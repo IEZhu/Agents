@@ -206,9 +206,10 @@ turn out altogether. A turn whose own call the server refused (an error result, 
 status other than those) is not logged at all, as it was not before this hook: the hook removes
 its own entry of the turn, writes nothing, since the call may have been redacting what the
 transcript holds, and exits 1 with the call's error code. A `journal=false` call answered with
-a written status (`recorded`, `duplicate`, `queued` or an `unknown` state) came from a server
-older than that parameter, which wrote the turn: the hook removes its own entry and exits 1,
-naming the status; one the server refused kept nothing
+a written status (`recorded`, `duplicate` or `queued`) came from a server older than that
+parameter, which wrote the turn, and one answered with an `unknown` state came from such a server
+whose write may still commit: either way the hook removes its own entry and exits 1, naming the
+status; one the server refused kept nothing
 either way, and the hook reports it the same way. A Stop input without a `prompt_id`,
 from a Claude Code version before it, ties its `last_assistant_message` to the transcript's last
 turn only once that turn holds the message, and is a reported failure when the transcript still
@@ -603,7 +604,7 @@ path in place of the placeholder (the one-command installer uses `~/.agents-core
         "hooks": [
           {
             "type": "command",
-            "command": "cd /absolute/path/to/Agents && .venv/bin/python -m src.memory.turn_log_hook",
+            "command": "cd \"/absolute/path/to/Agents\" && .venv/bin/python -m src.memory.turn_log_hook",
             "timeout": 30
           }
         ]
@@ -632,7 +633,7 @@ both events in one settings file: the user's (`~/.claude/settings.json`, or `set
         "hooks": [
           {
             "type": "command",
-            "command": "cd /absolute/path/to/Agents && .venv/bin/python -m src.memory.turn_log_hook --interactive",
+            "command": "cd \"/absolute/path/to/Agents\" && .venv/bin/python -m src.memory.turn_log_hook --interactive",
             "timeout": 30
           }
         ]
@@ -643,7 +644,7 @@ both events in one settings file: the user's (`~/.claude/settings.json`, or `set
         "hooks": [
           {
             "type": "command",
-            "command": "cd /absolute/path/to/Agents && .venv/bin/python -m src.memory.turn_log_hook --interactive",
+            "command": "cd \"/absolute/path/to/Agents\" && .venv/bin/python -m src.memory.turn_log_hook --interactive",
             "timeout": 30
           }
         ]

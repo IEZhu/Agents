@@ -45,6 +45,7 @@ on:
       - src/memory/turn_redaction.py
       - src/memory/shared.py
       - src/user_sync/history.py
+      - src/user_sync/scope.py
       - src/schedules/scan.py
       - src/schedules/records.py
       - tests/test_turn_log_hook.py

@@ -552,7 +552,8 @@ that record before it changes the journal, and resolves the checkout's key befor
 journal's locks, so only the state write happens under them. A record that cannot be written, such
 as a sync state on a full disk, fails the replacement or withdrawal before the journal changes, so
 both machines keep the earlier answer until the turn's next Stop writes it again, and `status` names
-the failure as `deletion_unrecorded`.
+the failure as `deletion_unrecorded` when that report could be written (on a disk still full only
+the warning in the log says so).
 Without sync set up for the repository nothing is recorded, and the hook's write goes on as before.
 A journal change that fails after the record, such as a write on a full disk, or an interruption
 inside the record step, takes the record back for every entry the journal still holds, so both
