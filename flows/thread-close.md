@@ -753,8 +753,13 @@ this turn's single `log_interaction` call under the client protocol, also in a
 session whose Stop hook logs its turns: the flow asks for this call, and the hook
 leaves the turn to it. For a
 policy-authorized privacy skip, report the gap and leave this closing-log step
-incomplete; do not classify that skip as a missed or misused call. Do not make
-a second call:
+incomplete; do not classify that skip as a missed or misused call. In a session
+whose Stop hook logs its turns, the hook journals a turn that made no call, so
+there the skip is this turn's single call, with `journal=false` and a `query` and
+`response_content` that hold none of the turn's text: a server that knows the
+parameter writes nothing and answers `history.status` `withheld`, and the hook then
+keeps the turn out as well. Report any other answer as the gap it leaves. Do not
+make a second call:
 
 - `agent_name` and `persona`: the active persona;
 - `persona_action`: `switch` when the flow's `persona_activation` returned
