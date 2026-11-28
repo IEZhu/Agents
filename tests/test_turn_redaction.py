@@ -1105,6 +1105,17 @@ def test_a_secret_written_as_a_fences_info_string_is_masked_and_the_fence_kept()
     assert redaction.redact(text, known=[scan.KnownSecret("DB_PASSWORD", value)]) == (expected, True)
 
 
+def test_a_fence_line_with_long_blanks_is_read_in_linear_time():
+    """#773 review: both fence patterns had two blank runs around an optional info word, so a fence line of
+    tens of thousands of spaces and one stray character took quadratic time in one regex call, which the
+    deadline cannot interrupt: 8 s for 50,000 spaces before, a few hundredths now."""
+    redaction.redact("warm up: the first call compiles the scanner's patterns")
+    text = "Run this:\n```" + " " * 50000 + "<\nmake\n```\nDone."
+    started = time.monotonic()
+    _masked, clean = redaction.redact(text)
+    assert clean and time.monotonic() - started < 2
+
+
 def test_a_seed_phrase_of_three_letter_words_goes_whole():
     """#773 review: ``all_masked`` skips pieces shorter than four letters, so a seed phrase's three-letter
     words could stay unseen there. Each word of such a phrase is checked by word boundary here."""

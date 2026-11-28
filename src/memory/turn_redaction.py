@@ -326,7 +326,8 @@ PROPERTY_TOKENS = 12
 _FENCE = re.compile(r"[ \t]{0,3}(`{3,}|~{3,})")
 # A fence line at any indentation, with at most an info word: never masked (#701 review: a closing
 # fence masked below a label made the rest of the answer code, and a block under a list item lost both).
-_FENCE_LINE = re.compile(r"[ \t]*(?:`{3,}|~{3,})[ \t]*[\w+#.-]{0,64}[ \t]*")
+# The info word owns the blanks after it, as in ``_FENCE_LINES`` (#773 review: quadratic on long blanks).
+_FENCE_LINE = re.compile(r"[ \t]*(?:`{3,}|~{3,})[ \t]*(?:[\w+#.-]{1,64}[ \t]*)?")
 _HEADING = re.compile(r"[ \t]{0,3}#{1,6}[ \t]")
 # A shell heredoc's opener: a terminator in capitals or quoted (EOF, 'EOF'), not C++'s << or <<<.
 _HEREDOC = re.compile(r"(?<!<)<<(?!<)-?[ \t]*(?:(['\"])([A-Za-z_][A-Za-z0-9_]{0,31})\1|()([A-Z_][A-Z0-9_]{0,31})\b)")
@@ -2449,7 +2450,9 @@ def _secret_spans(text: str, scanner, masks=()) -> list[tuple[int, int]] | None:
     return [span for span in spans if not _inside(span, masks)]
 
 
-_FENCE_LINES = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[ \t]*(?P<info>[\w+#.-]{0,64})[ \t]*\r?$")
+# The info word owns the blanks after it, so no two blank runs can split one run of spaces between
+# them (#773 review: a fence followed by thousands of spaces and one stray character took quadratic time).
+_FENCE_LINES = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:(?P<info>[\w+#.-]{1,64})[ \t]*)?\r?$")
 
 
 def _without_fences(text: str, spans, keep_info: bool = False) -> list[tuple[int, int]]:
