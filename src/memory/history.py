@@ -490,7 +490,9 @@ def _deleting(history_path: str, entries) -> None:
 def _recorded(history_path: str, entries) -> set:
     """The ``(id, timestamp)`` of ``entries`` whose removal the sync already keeps before a keyed
     write records it, as a write interrupted inside its journal change leaves it: a failed change of
-    this write leaves those records in place (#773 review). Unread, a record counts as not kept."""
+    this write leaves those records in place (#773 review). One that cannot be read counts as kept,
+    so a failed change leaves its record too: the entry then leaves the shared history at the next run
+    while this journal keeps it, the window docs/user-sync.md names, instead of staying shared."""
     hook = getattr(_sync, "recorded", None)
     if hook is None:
         return set()
@@ -500,7 +502,8 @@ def _recorded(history_path: str, entries) -> set:
             if hook(history_path, entry.id, entry.timestamp):
                 kept.add((entry.id, entry.timestamp))
         except Exception:
-            logger.warning("could not read the removals recorded for sync of %s", history_path, exc_info=True)
+            logger.warning("could not read the removals recorded for sync of %s; kept", history_path, exc_info=True)
+            kept.add((entry.id, entry.timestamp))
     return kept
 
 

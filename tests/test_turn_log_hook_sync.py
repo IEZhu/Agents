@@ -311,6 +311,27 @@ def test_a_failed_retry_keeps_the_record_an_interrupted_stop_left(
     assert question_outcomes(b) == []  # the first answer left the shared history; nothing stale remains
 
 
+def test_a_record_that_cannot_be_read_stays_after_a_failed_change(
+        shared, clock, hook_process, monkeypatch, tmp_path):
+    """#773 review: when reading whether a removal was already recorded failed, it counted as not recorded,
+    so a failed change took the record back, also one an interrupted Stop had left. An unread record counts
+    as kept: the record stays, and the next reconcile takes the entry out of the shared history."""
+    a, b = shared
+    as_this_machine(monkeypatch, a)
+    transcript, first_answer, corrected = hook_turn(tmp_path)
+    first = hook_process.record_turn(hook_stop(a, transcript, last_assistant_message=first_answer), interactive=True)
+    assert reconcile(a)["status"] == "exported"
+    monkeypatch.setattr(hook_process._RemovalsForSync, "recorded", no_space_left)  # the read fails
+    real_replace = journal._replace
+    monkeypatch.setattr(journal, "_replace", replace_failing_for(corrected, no_space_left))
+    with pytest.raises(OSError):
+        hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=corrected),
+                                 interactive=True)
+    monkeypatch.setattr(journal, "_replace", real_replace)
+    assert history_sync._read_state(a.machine.state)["deleted"] == {KEY: [[first["entry_id"], first["timestamp"]]]}
+    assert reconcile(a)["removed"] == [first["entry_id"]]
+
+
 def test_the_hook_resolves_the_checkout_before_it_takes_the_journal_lock(
         shared, clock, hook_process, monkeypatch, tmp_path):
     """v701-4 info: the record ran two git calls under the journal's write locks (17 of 18 ms), keeping
