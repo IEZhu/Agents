@@ -1550,6 +1550,15 @@ def _fence_openers(text: str, lines) -> dict[int, int]:
     return openers
 
 
+def _closes_block(line: str, mark: str) -> bool:
+    """Whether ``line`` closes the fenced block that ``mark`` opened: a run of the mark's character at
+    least as long as it, with nothing but blanks around it, as in ``_fence_openers``. A closing fence has
+    no info string, so ``` python inside the block is its content (#773 review: it ended the block below
+    a label and left the lines after it unmasked)."""
+    run = line.strip()
+    return len(run) >= len(mark) and run == mark[0] * len(run)
+
+
 def _enclosing_close(openers: dict[int, int], opener_lines: list[int], index: int) -> int | None:
     """The index of the line that closes the fenced block line ``index`` stands in, else None."""
     at = bisect_left(opener_lines, index) - 1
@@ -1629,7 +1638,7 @@ def _below(text: str, lines, index: int, mode: str, openers=None) -> tuple[list[
             return spans, index + 1
         mark, last = fence.group(1), min(len(lines), below + FENCE_LINES + 1)
         inner = below + 1
-        while inner < last and not text[lines[inner][0]:lines[inner][1]].lstrip().startswith(mark):
+        while inner < last and not _closes_block(text[lines[inner][0]:lines[inner][1]], mark):
             content = text[lines[inner][0]:lines[inner][1]]
             if content.strip() and not _is_fence(content):
                 spans.append((lines[inner][0] + _indent(content), lines[inner][1]))

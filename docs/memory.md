@@ -321,7 +321,9 @@ sometimes lost from the journal. Before anything is written, the hook masks
   -field=password secret/db`, `PS C:\> $env:DB_PASSWORD`, `>>> os.environ["DB_PASSWORD"]`,
   `127.0.0.1:6379> CONFIG GET requirepass`), the output lines that read as a value, up to a blank
   line, a fence, the next prompt or eight lines; a fenced block first below a label, whose content goes and whose fences
-  stay (forty lines at most), and never a fence that closes a block; the next line after a quoted
+  stay (forty lines at most, up to a fence of its character at least as long with nothing after it,
+  so a fence line with an info string inside it is content), and never a fence that closes a block;
+  the next line after a quoted
   field name (`name="password"`); a heredoc's body after a line that names a secret (`chpasswd
   <<EOF`), to its terminator within fifty lines and within the fenced block it stands in, and of a
   heredoc whose terminator never comes, to its first blank or fence line; the lines a masked line

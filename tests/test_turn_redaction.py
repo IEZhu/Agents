@@ -1076,6 +1076,22 @@ def test_a_fenced_block_under_a_label_is_masked_to_its_bound():
     assert clean and masked.endswith("\n".join(lines[redaction.FENCE_LINES:])), masked[-200:]
 
 
+@pytest.mark.parametrize("template,expected", [
+    ("password:\n```\n{v}\n``` python\n{v}\n```\nThe rest of the answer.",
+     "password:\n```\n<secret>\n``` python\n<secret>\n```\nThe rest of the answer."),
+    ("Token:\n```\n{v}\n```text {v}\n{v}\n```\nkept", "Token:\n```\n<secret>\n<secret>\n<secret>\n```\nkept"),
+    ("Password:\n````\n{v}\n```\n{v}\n````\nkept", "Password:\n````\n<secret>\n```\n<secret>\n````\nkept"),
+    ("Пароль:\n~~~\n{v}\n```\n{v}\n  ~~~~  \nkept", "Пароль:\n~~~\n<secret>\n```\n<secret>\n  ~~~~  \nkept"),
+])
+def test_only_a_closing_fence_ends_a_fenced_block_under_a_label(template, expected):
+    """#773 review: any line that began with the opening fence ended the block, so ``` python inside it,
+    whose info string a closing fence cannot have, left the lines after it unmasked. The block ends only
+    on a fence of its character, at least as long, with nothing but blanks around it, and the answer
+    after that fence is kept whole."""
+    text, _secrets = fill(template, 17101)
+    assert redaction.redact(text) == (expected, True)
+
+
 # --- The verification of attempt 5 (#701 review, v701-5 redaction) ------------------------------------
 # Each class by its finding, held by shapes the verification named and by others of the same class;
 # "{v}" is where a synthetic secret goes, made at run time by ``fill``.
