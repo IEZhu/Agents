@@ -278,7 +278,53 @@ def test_a_branch_merged_or_rebased_onto_the_remote_by_hand_is_ahead(pair, how):
     assert b.run()["status"] == "synced" and b.text("common/shared.md") == EDITED
 
 
-def test_an_amend_of_the_last_sync_commit_is_ahead(pair):
+REWRITTEN = "the library's branch was rewritten outside sync and no longer holds the remote head integrated last"
+
+
+def _received(a: Machine, b: Machine, path: str, content: str) -> None:
+    """B adds a file (a flow, or a script no flow library writes) and pushes; A integrates it."""
+    if path.startswith("common/") and path.endswith(".md") and path.count("/") == 1:
+        b.save("user:" + path[len("common/"):-3], content)
+    else:
+        (b.lib / path).parent.mkdir(parents=True, exist_ok=True)
+        (b.lib / path).write_text(content)
+    assert b.run()["pushed"]
+    assert a.run()["status"] == "synced" and a.text(path) == content
+
+
+def _reset_back(a: Machine) -> str:
+    plain_git("reset", "--quiet", "--hard", "HEAD~1", cwd=a.lib)
+    return by_hand(a, "edit on an older commit", {"common/notes.md": "# Notes\n"})
+
+
+def _drop_by_rebase(a: Machine) -> str:
+    by_hand(a, "edit by hand", {"common/notes.md": "# Notes\n"})
+    plain_git("rebase", "--quiet", "--onto", "HEAD~2", "HEAD~1", cwd=a.lib)  # drops the received commit
+    return branch(a)
+
+
+@pytest.mark.parametrize("rewrite, path", [("reset --hard back", "common/from-b.md"),
+                                           ("rebase dropping it", "common/from-b.md"),
+                                           ("reset --hard back", "common/hooks/b.sh")])
+def test_a_branch_that_dropped_a_received_commit_by_hand_asks_and_keeps_it(pair, rewrite, path):
+    a, b = settled(pair)
+    _received(a, b, path, "# from B\n")
+    pushed = remote_branch(a)
+    local = (_reset_back if rewrite == "reset --hard back" else _drop_by_rebase)(a)
+    assert not (a.lib / path).exists()  # the working tree lost it with the rewrite
+    result = a.run()
+    assert result["reason"] == "confirmation_needed" and REWRITTEN in result["message"], result
+    assert remote_branch(a) == pushed and path in remote_files(a.remote)
+    assert b.run()["status"] == "synced" and b.text(path) == "# from B\n"
+    preview = a.sync.preview()
+    assert preview["kind"] == "merge" and path not in preview["remove_from_remote"] and preview["conflicts"] == []
+    assert a.run(confirm=preview["hash"])["status"] == "synced"
+    assert a.text(path) == "# from B\n" and a.text("common/notes.md") == "# Notes\n"  # it came back here
+    assert path in remote_files(a.remote) and kept(a) == {LOCAL_COMMITS + local: local}
+    assert b.run()["status"] == "synced" and b.text(path) == "# from B\n" and b.text("common/notes.md") == "# Notes\n"
+
+
+def test_an_amend_of_the_last_sync_commit_asks_and_keeps_both(pair):
     a, b = settled(pair)
     a.save("user:note", "# Note\n")
     assert a.run()["pushed"]
@@ -288,9 +334,58 @@ def test_an_amend_of_the_last_sync_commit_is_ahead(pair):
     plain_git("commit", "--quiet", "--no-verify", "--amend", "--no-edit", cwd=a.lib)
     local = branch(a)
     result = a.run()
-    assert result["status"] == "synced" and result["sent"] == ["common/extra.md"], result
+    assert result["reason"] == "confirmation_needed" and REWRITTEN in result["message"], result
+    preview = a.sync.preview()
+    assert preview["kind"] == "merge" and preview["conflicts"] == [] and preview["remove_from_remote"] == []
+    assert a.run(confirm=preview["hash"])["status"] == "synced"
     assert remote_parent(a) == pushed and kept(a) == {LOCAL_COMMITS + local: local}
     assert b.run()["status"] == "synced" and b.text("common/extra.md") == "# Extra\n"
+    assert b.text("common/note.md") == "# Note\n"
+
+
+def _merge_ours(a: Machine) -> None:
+    plain_git("merge", "--quiet", "-s", "ours", "--no-edit", "refs/remotes/origin/main", cwd=a.lib)
+
+
+def _reset_soft(a: Machine) -> None:
+    plain_git("reset", "--soft", "refs/remotes/origin/main", cwd=a.lib)
+    plain_git("commit", "--quiet", "--no-verify", "-m", "squash by hand", cwd=a.lib)
+
+
+@pytest.mark.parametrize("rewrite", [_merge_ours, _reset_soft], ids=["merge -s ours", "reset --soft"])
+def test_a_branch_on_the_remote_head_that_drops_what_it_brought_asks(pair, rewrite):
+    """The branch holds the remote head as an ancestor, but not the change it brought."""
+    a, b = settled(pair)
+    by_hand(a, "an edit by hand", {"common/shared.md": EDITED})
+    b.save("user:from-b", "# B\n")
+    assert b.run()["pushed"]
+    pushed = remote_branch(a)
+    assert a.run()["reason"] == "confirmation_needed"  # diverged; this run fetched the remote head
+    rewrite(a)
+    assert not (a.lib / "common" / "from-b.md").exists()
+    result = a.run()
+    assert result["reason"] == "confirmation_needed", result
+    assert "would undo what the remote changed since the last cycle (common/from-b.md)" in result["message"]
+    assert remote_branch(a) == pushed and "common/from-b.md" in remote_files(a.remote)
+    assert b.run()["status"] == "synced" and b.text("common/from-b.md") == "# B\n"
+    preview = a.sync.preview()
+    assert preview["kind"] == "push" and "common/from-b.md" in preview["remove_from_remote"]  # what yes would do
+
+
+def test_a_scopes_file_deleted_by_hand_keeps_every_exclusion(pair):
+    a, b = pair
+    a.sync.change_scopes(exclude=[GROUP])
+    a, b = settled((a, b))
+    (a.lib / GROUP).mkdir(parents=True)
+    (a.lib / GROUP / ".repo.json").write_text(json.dumps({"origin": "github.com/corp/work"}) + "\n")
+    (a.lib / GROUP / "deploy.md").write_text("MARKER-EXCL\n")
+    plain_git("rm", "--quiet", "--", ".agents-sync/scopes.json", cwd=a.lib)
+    plain_git("commit", "--quiet", "--no-verify", "-m", "drop scopes by hand", cwd=a.lib)
+    result = a.run()
+    assert result["status"] == "synced" and result["reason"] is None, result  # nothing waits for approval
+    assert GROUP in json.loads(remote_files(a.remote)[".agents-sync/scopes.json"])["exclude"]
+    assert b"MARKER-EXCL" not in remote_objects(a.remote)
+    assert a.run()["status"] == "synced" and (a.lib / ".agents-sync" / "scopes.json").exists()  # restored here
 
 
 # --- diverged, rewritten, recreated: what may not leave never does -----------------------------------------

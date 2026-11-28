@@ -613,13 +613,14 @@ authors and intermediate versions stay here. A cycle counts their files as edits
 tree since a commit the remote held, and its own commit, with the configured identity and the
 usual scope rules, size limit and secret scanner, uploads what may go up. Every version a cycle
 keeps for a file it cannot commit (a scanner hit, a file over 5 MiB, an unreadable one) comes from
-that commit too, never from a commit made by hand.
+that commit too, never from a commit made by hand, and so do the exclusions when a commit made by
+hand deletes `.agents-sync/scopes.json`.
 
 | Relation | What a cycle does |
 |---|---|
-| The remote has not moved since the last cycle, or the branch already holds what it gained (merged or rebased onto it by hand), or the last sync commit was amended | the remote head is the base: nothing goes back to the remote's version, nothing conflicts, and the preview is an upload; unattended |
-| The remote moved on (another machine pushed) | `confirmation_needed` naming the commits made outside sync; the preview merges on the remote head integrated last, as for any change both machines made |
-| The remote branch is gone | as before, the owner confirms an upload; it goes on the remote head integrated last, never on the commits made by hand |
+| The branch holds the remote head: commits on top of it, or a merge or rebase onto it by hand | the remote head is the base: nothing goes back to the remote's version, nothing conflicts, and the preview is an upload; unattended, unless the upload would undo what the remote changed since the last cycle (a `git merge -s ours` or `git reset --soft` onto it), which waits for the owner's confirmation |
+| The branch no longer holds the remote head: the remote moved on, or the branch was reset, amended or rebased by hand | `confirmation_needed` naming the case; the preview merges on the last commit both hold, so a received change the branch dropped comes back instead of being deleted on every machine |
+| The remote branch is gone | as before, the owner confirms an upload; it goes on the remote head integrated last, never on the commits made by hand, so a repository recreated empty receives the old branch history again |
 | The remote was rewritten or is unrelated | as before, a join after the owner confirms the preview |
 
 Before the branch moves on, `refs/agents-core/local-commits/<commit>` keeps the commits it leaves
@@ -679,7 +680,7 @@ normal save (or, for a deletion, a normal delete, which keeps the text in the fl
 | Empty local library | the library is downloaded |
 | Initial connection with local content or saved versions and a populated remote | the owner chooses Merge or Replace, reviews the selected comparison, and confirms its current preview |
 | Remote history rewritten or reset during an already-started connection | merge recovery preserves files from either side after the owner confirms the preview; connection modes apply only before sync starts |
-| [Commits made in the library outside sync](#commits-made-in-the-library-outside-sync) | their files go up as edits of the working tree in a sync commit; the commits stay here; once the remote moved on, the owner confirms the merge first |
+| [Commits made in the library outside sync](#commits-made-in-the-library-outside-sync) | their files go up as edits of the working tree in a sync commit and the commits stay here; when the branch no longer holds the remote head, or the upload would undo what the remote changed since the last cycle, the owner confirms first |
 
 - The remote must be empty or hold `.agents-library.json`; a newer `format` stops with
   `format_newer`.

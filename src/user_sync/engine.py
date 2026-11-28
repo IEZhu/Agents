@@ -39,10 +39,11 @@ runner reports ``lock_held``. Git lock files that a killed run left behind are r
 are older than a few seconds, because no other syncer can hold them.
 
 The first upload, joining a remote that has flows without common history, a remote whose history
-was rewritten, commits made outside sync while the remote moved on, a commit that would delete
-most of the library, and including again what another machine excluded all wait for the owner's
-confirmation of the exact preview, identified by its hash. Network failures retry after 1, 2, 5,
-10 and 30 minutes; access and safety failures stop with a reason until the owner acts.
+was rewritten, commits made outside sync on a branch that does not hold the remote head or that
+would undo what the remote changed since the last cycle, a commit that would delete most of the
+library, and including again what another machine excluded all wait for the owner's confirmation
+of the exact preview, identified by its hash. Network failures retry after 1, 2, 5, 10 and 30
+minutes; access and safety failures stop with a reason until the owner acts.
 
 Settings, state, this machine's key, ``known_hosts``, the isolated ``gitconfig`` and the log live
 in a private per-installation directory (``default_state_dir``), never in the library.
@@ -103,6 +104,8 @@ TRAILER = "Agents-Sync-Machine"
 MASS_DELETION_FILES = 10
 # Commits made in the library outside sync that the branch leaves behind, kept here and never pushed.
 LOCAL_COMMITS_REFS = "refs/agents-core/local-commits/"
+# The paths a confirmation names when commits made outside sync would undo the remote's changes.
+UNDONE_SHOWN = 5
 
 _LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _EMAIL = re.compile(r"[^@\s<>]+@[^@\s<>]+")
@@ -2074,8 +2077,11 @@ class Syncer:
             return cache[blob]
 
         local_files: dict[str, str] = {}
-        working = self._working_scopes()
         committed = self._scopes_in(current, read)
+        scopes_file = self.library / SCOPES_PATH
+        # A working tree that lost the file (a commit made by hand deleted it) keeps the exclusions of
+        # the commit the cycle stands on, as the merge does: losing it must not lift every exclusion.
+        working = self._working_scopes() if scopes_file.exists() or scopes_file.is_symlink() else committed
         base_scopes = self._scopes_in(base, read)
         # A side without the file counts as unchanged, as in the merge itself: a remote that lost it,
         # or is gone, must not lift every exclusion.
@@ -2085,6 +2091,8 @@ class Syncer:
         snap = scope.snapshot(self.library, effective, held_groups=held_groups, held_files=held_files)
         local_files.update({blob: path for path, blob in snap.files.items()})
         desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files)
+        if SCOPES_PATH not in desired and SCOPES_PATH in current:
+            desired[SCOPES_PATH] = current[SCOPES_PATH]  # the same: an upload never deletes the exclusions
         plan = _Plan(head, remote_head, snap, current, desired, remote_tree, remote_other, base,
                      remote_executable=remote_executable,
                      target=desired, rewritten=rewritten, held_groups=held_groups, held_files=held_files,
@@ -2094,6 +2102,15 @@ class Syncer:
             plan.kind = "push" if desired and (desired != current or head is None) else "none"
             return plan
         if relation == "ahead":
+            undone = [] if joining or remote_head == known_last else [
+                path for path in changed_paths(self._tree(git, known_last), remote_tree)
+                if desired.get(path) != remote_tree.get(path)]
+            if undone:  # a hand merge -s ours or reset --soft onto the remote head drops what it brought
+                shown = ", ".join(undone[:UNDONE_SHOWN]) + (f" and {len(undone) - UNDONE_SHOWN} more"
+                                                            if len(undone) > UNDONE_SHOWN else "")
+                raise SyncError("confirmation_needed", f"{self._outside_count(plan)} that would undo what the "
+                                                       f"remote changed since the last cycle ({shown}); review the "
+                                                       "preview and confirm it")
             # Always a push, even of nothing new: the branch must move off the commits made outside
             # sync, or it would diverge from the next commit another machine pushes.
             plan.kind = "push"
@@ -2102,8 +2119,12 @@ class Syncer:
             plan.kind = "push" if desired != current else "none"
             return plan
         if relation == "diverged" and not joining:
-            raise SyncError("confirmation_needed", f"{self._outside_count(plan)} that the remote does not "
-                                                   "have, and the remote has changed since; review the preview "
+            if known_last and self._is_ancestor(git, known_last, head):
+                raise SyncError("confirmation_needed", f"{self._outside_count(plan)} that the remote does not "
+                                                       "have, and the remote has changed since; review the "
+                                                       "preview and confirm it")
+            raise SyncError("confirmation_needed", "the library's branch was rewritten outside sync and no longer "
+                                                   "holds the remote head integrated last; review the preview "
                                                    "and confirm it")
         if not integrated or rewritten:
             if not joining:
@@ -2156,22 +2177,24 @@ class Syncer:
                   outside: list[str]) -> tuple[str, str | None]:
         """How the branch relates to the remote, and the commit the remote held that the cycle stands on.
 
-        ``own``: no commits made outside sync, so the branch itself. Otherwise, with ``last_seen``
-        the remote head integrated last: ``ahead`` when the remote has not moved since, or the branch
-        already holds what it gained (a merge or rebase onto it by hand), standing on the remote head;
-        ``diverged`` when the remote moved on, standing on ``last_seen``; ``gone`` when the remote
-        branch is gone, standing on ``last_seen``; ``rewritten`` when neither is trustworthy (a
-        rewritten remote, or no recorded head), standing on ``last_seen`` or else the remote head.
+        ``own``: no commits made outside sync, so the branch itself. Otherwise, while the remote kept
+        ``last_seen``, the remote head integrated last: ``ahead`` when the branch holds the remote head
+        (commits on top of it, or a merge or rebase onto it by hand), standing on the remote head;
+        ``diverged`` when it does not (the remote moved on, or the branch was reset, amended or
+        rebased by hand), standing on the last commit both hold; ``gone`` when the remote branch is
+        gone, standing on ``last_seen``; ``rewritten`` when neither is trustworthy (a rewritten
+        remote, no recorded head, no common commit), standing on ``last_seen`` or the remote head.
         """
         if not outside:
             return "own", head
         if remote_head is None:
             return ("gone" if last_seen else "rewritten"), last_seen
-        if last_seen and (remote_head == last_seen or self._is_ancestor(git, last_seen, remote_head)):
-            if remote_head == last_seen or self._is_ancestor(git, remote_head, head):
-                return "ahead", remote_head
-            return "diverged", last_seen
-        return "rewritten", last_seen or remote_head
+        if not (last_seen and (remote_head == last_seen or self._is_ancestor(git, last_seen, remote_head))):
+            return "rewritten", last_seen or remote_head
+        if self._is_ancestor(git, remote_head, head):
+            return "ahead", remote_head
+        common = git.run("merge-base", head, remote_head, check=False).stdout.decode().strip()
+        return ("diverged", common) if common else ("rewritten", last_seen)
 
     @staticmethod
     def _outside_count(plan: _Plan) -> str:
