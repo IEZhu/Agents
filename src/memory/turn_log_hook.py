@@ -282,9 +282,11 @@ def _persona_tool(name) -> str | None:
 
 def _agents_core_server(server: str) -> bool:
     """Whether an MCP server name is one of Agents-Core's registrations, in any letter case, also as
-    a plugin's server (``plugin_<plugin>_Agents-Core``)."""
+    a plugin's server (``plugin_<plugin>_Agents-Core``). Another server whose name only ends in
+    ``_Agents-Core`` is none (#773 review: ``crm_Agents-Core`` attributed turns and withdrew entries)."""
     server = server.lower()
-    return server in SERVER_NAMES or any(server.endswith("_" + known) for known in SERVER_NAMES)
+    return server in SERVER_NAMES or server.startswith("plugin_") and any(
+        server.endswith("_" + known) and len(server) > len("plugin_") + len(known) + 1 for known in SERVER_NAMES)
 
 
 # What only Agents-Core's log_interaction is called with: a call of that name under another server
@@ -660,6 +662,10 @@ class _RemovalsForSync:
         from src.user_sync import history as history_sync
         history_sync.forget_deletion(history_path, entry_id, timestamp)
 
+    def recorded(self, history_path: str, entry_id: str, timestamp: str) -> bool:
+        from src.user_sync import history as history_sync
+        return history_sync.deletion_recorded(history_path, entry_id, timestamp)
+
     def deleted(self, history_path: str, entry_id: str, timestamp: str) -> None:
         return None  # recorded before the change
 
@@ -867,7 +873,7 @@ def _main(argv, deadline: float) -> int:
     try:
         raw = sys.stdin.buffer.read(MAX_INPUT_BYTES + 1)
         payload = json.loads(raw) if len(raw) <= MAX_INPUT_BYTES else None
-    except ValueError:
+    except (ValueError, OSError, AttributeError):  # unreadable input, or none (#773 review: OSError escaped)
         payload = None
     event = payload.get("hook_event_name") if isinstance(payload, dict) else None
     if event == NOTICE_EVENT:

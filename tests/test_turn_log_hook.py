@@ -1062,6 +1062,31 @@ def test_supersede_needs_a_key_and_a_busy_journal_raises_after_the_timeout(tmp_p
     assert writer.withdraw("k", lock_timeout=0.1)["status"] == "withdrawn"
 
 
+def test_a_busy_journal_is_not_waited_for_past_the_timeout(tmp_path, monkeypatch):
+    """#773 review: the retry slept a whole poll interval between its probes, so the deadline could pass
+    by that much and a lock freed meanwhile started the write late. The last sleep ends at the deadline."""
+    from src.file_lock import file_lock
+    monkeypatch.setattr(history_module, "_LOCK_POLL_SECONDS", 30.0)
+    writer = HistoryWriter(str(tmp_path / "history.md"), str(tmp_path / "history"))
+    with file_lock(tmp_path / ".history.md.lock"):
+        started = time.monotonic()
+        with pytest.raises(JournalBusy):
+            writer.append_entry("q", "Agent: a", "o", lock_timeout=0.2)
+        assert time.monotonic() - started < 5
+
+
+def test_an_unreadable_standard_input_exits_zero(monkeypatch):
+    """#773 review: an OSError from reading standard input escaped ``_main`` as a traceback, though
+    unreadable input exits 0."""
+    class Unreadable:
+        class buffer:
+            @staticmethod
+            def read(_size=-1):
+                raise OSError(5, "Input/output error")
+    monkeypatch.setattr(sys, "stdin", Unreadable)
+    assert hook.main(["--interactive"]) == 0
+
+
 def test_without_supersede_a_changed_payload_is_still_a_conflict(tmp_path):
     """log_interaction's own keyed retries keep their contract."""
     from src.memory.history import MemoryWriteRejected
@@ -1409,7 +1434,9 @@ ENVIRONMENT_FORMS_PASSING = {
 def test_an_environment_secret_is_masked_in_every_form_the_scanner_decodes(form):
     text, secret = environment_forms()[form]
     masked, clean = redaction.redact(text, redaction.environment_secrets(ENVIRONMENT))
-    assert clean and masked_away(secret, masked, 5), (form, masked)
+    # The zero-width form reads as the value it spells (#773 review: the check looked for the value
+    # whole, which the zero-width text never holds, so an unmasked form passed).
+    assert clean and masked_away(secret, masked.replace("​", ""), 5), (form, masked)
 
 
 @pytest.mark.parametrize("form", sorted(ENVIRONMENT_FORMS_PASSING))
@@ -1618,6 +1645,62 @@ def test_a_hook_killed_between_the_append_and_the_archive_rewrite_keeps_the_new_
                                         last_assistant_message=CORRECTED), interactive=True)
     assert again["entry_id"] == first["entry_id"]
     assert [entry.outcome for entry in entries(project) if entry.intent == "question"] == [flat(CORRECTED)]
+
+
+def killed_at_the_second_replace(monkeypatch):
+    """``history_module._replace`` that raises at its second call, as a client's timeout would."""
+    real_replace, calls = history_module._replace, []
+
+    def replace(path, text, *, info):
+        calls.append(os.path.basename(path))
+        if len(calls) == 2:
+            raise KeyboardInterrupt("the client cancelled the hook at its timeout")
+        return real_replace(path, text, info=info)
+    monkeypatch.setattr(history_module, "_replace", replace)
+    return lambda: monkeypatch.setattr(history_module, "_replace", real_replace)
+
+
+def test_a_stale_retry_of_the_first_answer_leaves_the_corrected_one(project, tmp_path, monkeypatch):
+    """#773 review: after a kill between the append and the archive rewrite, a retry of the first Stop
+    matched the receipt of the archived first answer, took the corrected entry in history.md for a stray
+    copy and deleted it, so readers fell back to the first answer. Only a retry of the newest answer under
+    the key clears the other copies now."""
+    monkeypatch.setattr(history_module, "HistoryWriter", SmallJournal)
+    transcript = corrected_turn(tmp_path, answer_row(CORRECTED, "m2"))
+    first = hook.record_turn(stop_event(project, transcript, prompt_id="p1", last_assistant_message=LONG_ANSWER),
+                             interactive=True)
+    restore = killed_at_the_second_replace(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        hook.record_turn(stop_event(project, transcript, prompt_id="p1", stop_hook_active=True,
+                                    last_assistant_message=CORRECTED), interactive=True)
+    restore()
+    stale = hook.record_turn(stop_event(project, transcript, prompt_id="p1", last_assistant_message=LONG_ANSWER),
+                             interactive=True)
+    assert stale["entry_id"] == first["entry_id"]
+    reader = HistoryReader(str(project / "history.md"), str(project / "history"))
+    assert [entry.outcome for entry in reader.read_recent(limit=10) if entry.intent == "question"] == [flat(CORRECTED)]
+
+
+def test_a_superseding_retry_after_an_interrupted_withdrawal_finishes_it(tmp_path, monkeypatch):
+    """#773 review: a withdrawal killed after it removed the live entry but before the archived copy left
+    a withdrawal receipt in history.md and the first answer in an archive; a retry of the first write
+    matched the archived receipt and answered recorded, so the withdrawn answer stayed. A superseding
+    write under a withdrawn key finishes the withdrawal now."""
+    path, archive = str(tmp_path / "history.md"), str(tmp_path / "history")
+    writer = SmallJournal(path, archive)
+    write = dict(idempotency_key="k", supersede=lambda earlier: True)
+    writer.append_entry("question", "Agent: a", "first answer " * 30, payload_fingerprint="f1", **write)
+    restore = killed_at_the_second_replace(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        writer.append_entry("question", "Agent: a", "corrected answer " * 30, payload_fingerprint="f2", **write)
+    restore()
+    restore = killed_at_the_second_replace(monkeypatch)
+    with pytest.raises(KeyboardInterrupt):
+        writer.withdraw("k")
+    restore()
+    retried = writer.append_entry("question", "Agent: a", "first answer " * 30, payload_fingerprint="f1", **write)
+    assert retried["status"] == "withdrawn", retried
+    assert [entry for entry in HistoryReader(path, archive).read_all() if entry.intent == "question"] == []
 
 
 def blocks(root):
@@ -1931,6 +2014,7 @@ def persona_rows(tool_name, persona):
 @pytest.mark.parametrize("tool_name,read", [
     ("mcp__some-other-server__route_and_load", False), ("mcp__Agents-Core__route_and_load", True),
     ("mcp__Agents-Core-Desktop__get_agent_context", True), ("mcp__plugin_agents-core_Agents-Core__route_and_load", True),
+    ("mcp__crm_Agents-Core__route_and_load", False), ("mcp__plugin__Agents-Core__route_and_load", False),
 ])
 def test_only_an_agents_core_servers_persona_result_attributes_the_turn(project, tmp_path, tool_name, read):
     """Final verification M3: a result of another server's tool of the same name set the attribution."""
@@ -1987,6 +2071,24 @@ def test_a_turn_kept_out_with_journal_false_under_any_server_name_is_not_written
         *log_rows({"status": "withheld", "state": "not_written"}, arguments={"journal": False}, server=server),
         answer_row("Kept out.")])
     result = hook.record_turn(stop_event(project, transcript, prompt_id="p1", last_assistant_message="Kept out."),
+                              interactive=True)
+    assert result == {"status": "skipped", "reason": "not_journaled", "withdrawn": False}
+    assert not (project / "history.md").exists()
+
+
+def test_a_thread_close_privacy_skip_writes_nothing_in_a_hooked_session(project, tmp_path):
+    """#773 review: thread-close's privacy skip made no call, so the Stop hook journaled the turn the skip
+    was to keep out. The flow's skip is one call with journal=false whose query and response hold none of
+    the turn's text, and the hook writes nothing for that turn."""
+    private = "my medical history, please do not record this"
+    arguments = {"agent_name": "investigative_analyst", "query": "privacy skip", "response_content": "privacy skip",
+                 "journal": False}
+    transcript = rows_file(tmp_path / "t.jsonl", [
+        opener("p1", private), *activation_rows(),
+        *log_rows({"status": "withheld", "state": "not_written"}, arguments=arguments),
+        answer_row("Closed; the closing log was skipped for privacy.")])
+    result = hook.record_turn(stop_event(project, transcript, prompt_id="p1",
+                                         last_assistant_message="Closed; the closing log was skipped for privacy."),
                               interactive=True)
     assert result == {"status": "skipped", "reason": "not_journaled", "withdrawn": False}
     assert not (project / "history.md").exists()
@@ -2299,16 +2401,17 @@ def test_an_error_while_resolving_the_checkout_does_not_stop_the_turn(project, t
     ({}, {"status": "error"}, False), (dict(MODEL_LOG_ARGUMENTS), {"status": "recorded"}, True),
     ({"journal": False}, {"status": "withheld", "state": "not_written"}, True),
 ])
+@pytest.mark.parametrize("server", ["crm", "crm_Agents-Core"])
 def test_another_servers_log_interaction_counts_only_with_agents_cores_arguments(project, tmp_path, arguments,
-                                                                               history, logged):
+                                                                               history, logged, server):
     """v701-5 regression: any tool named log_interaction made the hook drop the turn (exit 1, or no entry)
     and withdraw the entry an earlier Stop wrote. Under a name that is no Agents-Core registration a
     call counts as the model's own only with Agents-Core's arguments; a CRM's call of that name leaves
-    the turn to the hook."""
+    the turn to the hook, also when the CRM's server name ends in _Agents-Core (#773 review)."""
     first_rows = [opener("p1", "question"), *activation_rows(), answer_row("First.\n\n" + FOOTER, "m1")]
     transcript = rows_file(tmp_path / "t.jsonl", first_rows)
     assert hook.record_turn(stop_event(project, transcript, prompt_id="p1"), interactive=True)["status"] == "recorded"
-    rows_file(transcript, [*first_rows, FEEDBACK, *log_rows(history, arguments=arguments, server="crm"),
+    rows_file(transcript, [*first_rows, FEEDBACK, *log_rows(history, arguments=arguments, server=server),
                            answer_row("Logged the call.\n\n" + FOOTER, "m2")])
     again = hook.record_turn(stop_event(project, transcript, prompt_id="p1", stop_hook_active=True), interactive=True)
     kept = HistoryReader(str(project / "history.md")).read_all()

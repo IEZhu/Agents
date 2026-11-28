@@ -434,7 +434,9 @@ def set_sync(integration):
     the keyed write fails and the journal keeps the entry (#773 review); an optional
     ``integration.not_deleting(history_path, entry_id, timestamp)`` hears, under
     the same locks, of such an entry still in the journal after the change
-    raised, so the record is taken back. Without an integration the history is
+    raised, so the record is taken back, unless an optional
+    ``integration.recorded(history_path, entry_id, timestamp)`` said before the
+    write that the record was already there (#773 review). Without an integration the history is
     this machine's journal only.
     ``src.user_sync.history.install`` sets it.
     """
@@ -483,6 +485,23 @@ def _deleting(history_path: str, entries) -> None:
             logger.warning("could not record a removal of %s for sync; the journal is left as it was",
                            history_path, exc_info=True)
             raise
+
+
+def _recorded(history_path: str, entries) -> set:
+    """The ``(id, timestamp)`` of ``entries`` whose removal the sync already keeps before a keyed
+    write records it, as a write interrupted inside its journal change leaves it: a failed change of
+    this write leaves those records in place (#773 review). Unread, a record counts as not kept."""
+    hook = getattr(_sync, "recorded", None)
+    if hook is None:
+        return set()
+    kept = set()
+    for entry in entries:
+        try:
+            if hook(history_path, entry.id, entry.timestamp):
+                kept.add((entry.id, entry.timestamp))
+        except Exception:
+            logger.warning("could not read the removals recorded for sync of %s", history_path, exc_info=True)
+    return kept
 
 
 def _not_deleting(history_path: str, entries) -> None:
@@ -574,9 +593,12 @@ def _write_locks(history_path: str, timeout: Optional[float] = None):
                     stack.enter_context(file_lock(_sidecar(history_path), blocking=False))
                     break
                 except BlockingIOError:
-                    if time.monotonic() >= deadline:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
                         raise JournalBusy("journal_busy") from None
-                    time.sleep(_LOCK_POLL_SECONDS)
+                    # The last sleep ends at the deadline, so a lock freed in it starts no late write
+                    # (#773 review: a whole poll interval could pass after the timeout).
+                    time.sleep(min(_LOCK_POLL_SECONDS, left))
             yield
     finally:
         _WRITE_LOCK.release()
@@ -1271,13 +1293,17 @@ class HistoryWriter:
         parsed from ``texts``), after sync heard of them (``_deleting``). When the record or the
         change raises, sync hears again of those their file still holds (``_not_deleting``), so a
         write that failed, such as one on a full disk, or an interruption inside the record, takes no
-        entry out of the shared history while this journal keeps it (#701 reviews); the error goes on."""
+        entry out of the shared history while this journal keeps it (#701 reviews); the error goes on.
+        A record that was there before this write, left by one interrupted inside its change, stays:
+        taking it back would leave that entry shared (#773 review)."""
+        earlier = _recorded(self.history_path, [item[1] for item in items])
         try:
             _deleting(self.history_path, [item[1] for item in items])
             return change()
         except BaseException:
             _not_deleting(self.history_path, [item[1] for item in items
-                                              if self._holds(texts[item[0]][0], item[1], texts[item[0]][2])])
+                                              if (item[1].id, item[1].timestamp) not in earlier
+                                              and self._holds(texts[item[0]][0], item[1], texts[item[0]][2])])
             raise
 
     def _holds(self, path: str, entry: "HistoryEntry", identity=None) -> bool:
@@ -1368,6 +1394,11 @@ class HistoryWriter:
             holders, keyed, bare = self._keyed_entries(texts, key_digest, entry_id, strict=supersede is None)
             found = [(index, entry, receipt) for index, entry, receipt in keyed] + [
                 (index, None, receipt) for index, receipt in bare]
+            if supersede is not None and bare:
+                # Withdrawn on purpose: a retry of an earlier write whose archived copy still holds its
+                # receipt finishes the withdrawal instead of replaying that copy (#773 review).
+                found = []
+            newest = max(keyed, key=lambda item: item[1].timestamp)[1] if keyed else None
             for index, entry, receipt in found:
                 if receipt.get("payload_digest") == payload_digest and isinstance(receipt.get("result"), dict):
                     # A prior call could have died between replace and directory
@@ -1379,10 +1410,12 @@ class HistoryWriter:
                                    expected=file_info)
                     removed = []
                     others = [item for item in keyed if item[1] is not entry]
-                    if supersede is not None and others:
+                    if supersede is not None and others and entry is newest:
                         # A write killed between its new entry and the removal of the copy it
                         # replaced left that copy: this write under the key removes it, keeping
-                        # receipts only where the key was withdrawn.
+                        # receipts only where the key was withdrawn. Only a retry of the newest
+                        # entry does: a retry of an older one replays its receipt and removes
+                        # nothing (#773 review: it deleted the corrected answer).
                         removed = self._removing(texts, others, lambda: (
                             self._remove_keyed(texts, others, directory_info, archive_info) if entry is None
                             else self._remove_copies(texts, others, directory_info, archive_info)))

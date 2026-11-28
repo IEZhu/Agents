@@ -1296,6 +1296,20 @@ def forget_deletion(history_path: str, entry_id: str, timestamp: str, *, state_d
     return bool(taken)
 
 
+def deletion_recorded(history_path: str, entry_id: str, timestamp: str, *, state_dir=None, library=None) -> bool:
+    """Whether ``record_deletion`` already keeps this entry's deletion, as a write interrupted inside its
+    journal change leaves it: a retry whose change then fails must not take that record back, or the
+    next reconcile leaves the entry shared (#773 review). It only reads the sync state."""
+    machine = _machine(state_dir, library)
+    if machine is None:
+        return False
+    workspace = _workspace(Path(history_path).parent, machine)
+    if not _shared(workspace):
+        return False
+    pending = (_read_state(machine.state_dir).get("deleted") or {}).get(workspace.key)
+    return isinstance(pending, list) and [entry_id, timestamp] in pending
+
+
 def prepare_deletions(history_path: str, *, state_dir=None, library=None) -> None:
     """Resolve what ``record_deletion`` reads for ``history_path`` before a caller takes the journal's
     locks: this machine's settings and the checkout's key, origin and top level (two git calls),

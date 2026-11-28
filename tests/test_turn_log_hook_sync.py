@@ -282,6 +282,35 @@ def test_a_hook_killed_inside_the_journal_change_keeps_its_record_until_the_turn
     assert question_outcomes(b) == [flat(corrected)]
 
 
+def test_a_failed_retry_keeps_the_record_an_interrupted_stop_left(
+        shared, clock, hook_process, monkeypatch, tmp_path):
+    """#773 review: a Stop killed inside the journal change leaves its record; a retry whose change then
+    failed took that record back, since the journal still held the entry, and the next reconcile left the
+    first answer shared. A failed change leaves a record that was there before it."""
+    a, b = shared
+    as_this_machine(monkeypatch, a)
+    transcript, first_answer, corrected = hook_turn(tmp_path)
+    first = hook_process.record_turn(hook_stop(a, transcript, last_assistant_message=first_answer), interactive=True)
+    assert reconcile(a)["status"] == "exported"
+    real_replace, real_not_deleting = journal._replace, hook_process._RemovalsForSync.not_deleting
+    monkeypatch.setattr(journal, "_replace", replace_failing_for(corrected, cancelled))
+    monkeypatch.setattr(hook_process._RemovalsForSync, "not_deleting", lambda *arguments: None)  # the kill
+    with pytest.raises(KeyboardInterrupt):
+        hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=corrected),
+                                 interactive=True)
+    monkeypatch.setattr(hook_process._RemovalsForSync, "not_deleting", real_not_deleting)
+    monkeypatch.setattr(journal, "_replace", replace_failing_for(corrected, no_space_left))
+    with pytest.raises(OSError):
+        hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=corrected),
+                                 interactive=True)
+    monkeypatch.setattr(journal, "_replace", real_replace)
+    assert history_sync._read_state(a.machine.state)["deleted"] == {KEY: [[first["entry_id"], first["timestamp"]]]}
+    assert reconcile(a)["removed"] == [first["entry_id"]]
+    for box in (a, b, a, b):
+        box.sync()
+    assert question_outcomes(b) == []  # the first answer left the shared history; nothing stale remains
+
+
 def test_the_hook_resolves_the_checkout_before_it_takes_the_journal_lock(
         shared, clock, hook_process, monkeypatch, tmp_path):
     """v701-4 info: the record ran two git calls under the journal's write locks (17 of 18 ms), keeping
