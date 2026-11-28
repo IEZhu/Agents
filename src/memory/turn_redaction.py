@@ -1551,12 +1551,14 @@ def _fence_openers(text: str, lines) -> dict[int, int]:
 
 
 def _closes_block(line: str, mark: str) -> bool:
-    """Whether ``line`` closes the fenced block that ``mark`` opened: a run of the mark's character at
-    least as long as it, with nothing but blanks around it, as in ``_fence_openers``. A closing fence has
-    no info string, so ``` python inside the block is its content (#773 review: it ended the block below
-    a label and left the lines after it unmasked)."""
-    run = line.strip()
-    return len(run) >= len(mark) and run == mark[0] * len(run)
+    """Whether ``line`` closes the fenced block that ``mark`` opened, by ``_fence_openers``' rule: a run
+    of the mark's character at least as long as it, indented by three spaces at most, with nothing but
+    blanks after it (CommonMark). A closing fence has no info string, so ``` python inside the block is
+    its content, and so is a fence indented further (#773 review: either one ended the block below a
+    label and left the lines after it unmasked)."""
+    match = _FENCE.match(line)
+    return (match is not None and match.group(1)[0] == mark[0] and len(match.group(1)) >= len(mark)
+            and not line[match.end():].strip())
 
 
 def _enclosing_close(openers: dict[int, int], opener_lines: list[int], index: int) -> int | None:
@@ -1929,7 +1931,8 @@ def _mask_views(line: str, start: int, end: int, masks, mask_starts) -> tuple[st
     first = bisect_right(mask_starts, start) - 1
     first = max(first, 0)
     inside = []
-    for mask_start, mask_end in masks[first:]:
+    for index in range(first, len(masks)):  # no copy of the rest (#773 review: quadratic over many lines)
+        mask_start, mask_end = masks[index]
         if mask_start >= end:
             break
         if mask_end > start:
@@ -2254,11 +2257,16 @@ def _inside(span: tuple[int, int], regions: list[tuple[int, int]]) -> bool:
 
 def _outside(run: str, offset: int, regions: list[tuple[int, int]]) -> str:
     """``run``, found at ``offset``, with what ``regions`` cover turned into ``/``: a document's id
-    in a link is judged as a separator of the path around it, never as a piece of it."""
-    characters = list(run)
-    for start, end in regions:
-        for index in range(max(start, offset), min(end, offset + len(run))):
+    in a link is judged as a separator of the path around it, never as a piece of it. ``regions`` are
+    sorted and apart, as for `_inside`, so only those that can overlap the run are read (#773 review:
+    each candidate read every region)."""
+    characters, stop = list(run), offset + len(run)
+    number = max(bisect_right(regions, (offset, float("inf"))) - 1, 0)
+    while number < len(regions) and regions[number][0] < stop:
+        start, end = regions[number]
+        for index in range(max(start, offset), min(end, stop)):
             characters[index - offset] = "/"
+        number += 1
     return "".join(characters)
 
 
@@ -2441,15 +2449,18 @@ def _secret_spans(text: str, scanner, masks=()) -> list[tuple[int, int]] | None:
     return [span for span in spans if not _inside(span, masks)]
 
 
-_FENCE_LINES = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[ \t]*[\w+#.-]{0,64}[ \t]*\r?$")
+_FENCE_LINES = re.compile(r"(?m)^[ \t]*(?:`{3,}|~{3,})[ \t]*(?P<info>[\w+#.-]{0,64})[ \t]*\r?$")
 
 
-def _without_fences(text: str, spans) -> list[tuple[int, int]]:
+def _without_fences(text: str, spans, keep_info: bool = False) -> list[tuple[int, int]]:
     """``spans`` with every fence line and the line breaks around it left out: a fence is never
-    masked, so a block keeps its shape (#701 review)."""
+    masked, so a block keeps its shape (#701 review). With ``keep_info``, for a detector's finds, the
+    part of a span inside a fence's info string stays, so a credential written there is masked and the
+    fence marker kept (#773 review: the find was dropped and the turn reported clean)."""
     if "```" not in text and "~~~" not in text:
         return list(spans)
-    fences = [(max(0, match.start() - 1), min(len(text), match.end() + 1)) for match in _FENCE_LINES.finditer(text)]
+    lines = list(_FENCE_LINES.finditer(text))
+    fences = [(max(0, match.start() - 1), min(len(text), match.end() + 1)) for match in lines]
     if not fences:
         return list(spans)
     ends = [fence[1] for fence in fences]
@@ -2459,6 +2470,9 @@ def _without_fences(text: str, spans) -> list[tuple[int, int]]:
         while number < len(fences) and fences[number][0] < end:
             if piece < fences[number][0]:
                 out.append((piece, fences[number][0]))
+            info_start, info_end = lines[number].span("info")
+            if keep_info and max(start, info_start) < min(end, info_end):
+                out.append((max(start, info_start), min(end, info_end)))
             piece = max(piece, fences[number][1])
             number += 1
         if piece < end:
@@ -2538,15 +2552,16 @@ def redact(text: str, known=(), deadline: float | None = None) -> tuple[str, boo
         started = time.monotonic()
         # The detectors read the same text as the line rule, so a known secret is still whole
         # when they look for it, even where the line rule masks part of it.
-        spans = _secret_spans(text, scanner, masks)
+        found = _secret_spans(text, scanner, masks)
         estimate = time.monotonic() - started
-        if spans is None:
+        if found is None:
             return text, False
+        # A detector's find in a fence's info string is masked there; the fence marker stays.
+        spans = _without_fences(text, found, keep_info=True)
         if round_number == 0:
             # The line rule reads the turn's own lines once: a later round would read a label line
             # its own mask cut short (def check_password<secret> no longer opens a block of code).
-            spans += line_spans(text, masks)
-        spans = _without_fences(text, spans)
+            spans += _without_fences(text, line_spans(text, masks))
         if not spans:
             return text, True
         text, masks = _mask_spans(text, spans, masks)

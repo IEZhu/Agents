@@ -1082,14 +1082,36 @@ def test_a_fenced_block_under_a_label_is_masked_to_its_bound():
     ("Token:\n```\n{v}\n```text {v}\n{v}\n```\nkept", "Token:\n```\n<secret>\n<secret>\n<secret>\n```\nkept"),
     ("Password:\n````\n{v}\n```\n{v}\n````\nkept", "Password:\n````\n<secret>\n```\n<secret>\n````\nkept"),
     ("Пароль:\n~~~\n{v}\n```\n{v}\n  ~~~~  \nkept", "Пароль:\n~~~\n<secret>\n```\n<secret>\n  ~~~~  \nkept"),
+    ("Password:\n```\n{v}\n    ```\n{v}\n```\nkept", "Password:\n```\n<secret>\n    ```\n<secret>\n```\nkept"),
 ])
 def test_only_a_closing_fence_ends_a_fenced_block_under_a_label(template, expected):
     """#773 review: any line that began with the opening fence ended the block, so ``` python inside it,
-    whose info string a closing fence cannot have, left the lines after it unmasked. The block ends only
-    on a fence of its character, at least as long, with nothing but blanks around it, and the answer
-    after that fence is kept whole."""
+    whose info string a closing fence cannot have, left the lines after it unmasked, and so did a fence
+    indented by four spaces, which is content too. The block ends only on a fence of its character, at
+    least as long, indented by three spaces at most, with nothing but blanks after it, as
+    ``_fence_openers`` reads it, and the answer after that fence is kept whole."""
     text, _secrets = fill(template, 17101)
     assert redaction.redact(text) == (expected, True)
+
+
+def test_a_secret_written_as_a_fences_info_string_is_masked_and_the_fence_kept():
+    """#773 review: no fence line is masked, so a detector's find in a fence's info string was dropped and
+    the turn reported clean. The find is masked there now; the marker, the block, the answer after it and
+    an ordinary info string stay."""
+    from src.schedules import scan
+    value = "Hunter2" * 3  # built here, so the repository scan sees no literal secret
+    text = "Run this:\n```" + value + "\nmake\n```\nDone.\n```python\nprint(1)\n```"
+    expected = "Run this:\n```" + MASK + "\nmake\n```\nDone.\n```python\nprint(1)\n```"
+    assert redaction.redact(text, known=[scan.KnownSecret("DB_PASSWORD", value)]) == (expected, True)
+
+
+def test_a_seed_phrase_of_three_letter_words_goes_whole():
+    """#773 review: ``all_masked`` skips pieces shorter than four letters, so a seed phrase's three-letter
+    words could stay unseen there. Each word of such a phrase is checked by word boundary here."""
+    import re
+    words = "act age air all arm art ask bag bar bed bid box"
+    masked, clean = redaction.redact("Recovery seed: " + words)
+    assert clean and not [word for word in words.split() if re.search(rf"\b{word}\b", masked)], masked
 
 
 # --- The verification of attempt 5 (#701 review, v701-5 redaction) ------------------------------------
