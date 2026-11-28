@@ -430,7 +430,8 @@ def set_sync(integration):
     ``integration.deleting(history_path, entry_id, timestamp)`` hears of an entry a
     keyed write (``supersede``, ``withdraw``) is about to remove, under the
     journal's locks and before the journal changes, so a process ended right
-    after the change still leaves its record (#701 review); an optional
+    after the change still leaves its record (#701 review), and when it raises
+    the keyed write fails and the journal keeps the entry (#773 review); an optional
     ``integration.not_deleting(history_path, entry_id, timestamp)`` hears, under
     the same locks, of such an entry still in the journal after the change
     raised, so the record is taken back. Without an integration the history is
@@ -466,8 +467,12 @@ def _appended(history_path: str, entry_id: Optional[str]) -> None:
 
 def _deleting(history_path: str, entries) -> None:
     """Tell the sync, under the journal's locks and before the journal changes, which entries a
-    keyed write is about to remove (#701 review). A failure is logged and the write goes on, as
-    after a removal; an interruption (``KeyboardInterrupt``) ends it before the journal changes."""
+    keyed write is about to remove (#701 review). A record that cannot be stored raises, so the
+    keyed write fails before the journal changes and `_removing` takes back what was recorded: the
+    entry stays both in this journal and in what other machines pulled, instead of leaving this
+    journal with nothing left to take it out of theirs (#773 review). Without sync set up the hook
+    records nothing and returns, and the write goes on; an interruption (``KeyboardInterrupt``)
+    also ends it before the journal changes."""
     hook = getattr(_sync, "deleting", None)
     if hook is None:
         return
@@ -475,7 +480,9 @@ def _deleting(history_path: str, entries) -> None:
         try:
             hook(history_path, entry.id, entry.timestamp)
         except Exception:
-            logger.warning("could not record a removal of %s for sync", history_path, exc_info=True)
+            logger.warning("could not record a removal of %s for sync; the journal is left as it was",
+                           history_path, exc_info=True)
+            raise
 
 
 def _not_deleting(history_path: str, entries) -> None:

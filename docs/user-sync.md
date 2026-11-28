@@ -549,10 +549,14 @@ replaced with a corrected answer or withdrew, leaves this machine's segment at t
 deletion (its id and time) is kept in the sync state, a run takes the entry out of the part (a part
 left without entries is removed), and other machines lose it with their next pull. The hook writes
 that record before it changes the journal, and resolves the checkout's key before it takes the
-journal's locks, so only the state write happens under them. A journal change that fails after the
-record, such as a write on a full disk, or an interruption inside the record step, takes the record
-back for every entry the journal still holds, so both machines keep the earlier answer until the
-turn's next Stop replaces it. A file that cannot be read back at that moment holds the entry only
+journal's locks, so only the state write happens under them. A record that cannot be written, such
+as a sync state on a full disk, fails the replacement or withdrawal before the journal changes, so
+both machines keep the earlier answer until the turn's next Stop writes it again, and `status` names
+the failure as `deletion_unrecorded`.
+Without sync set up for the repository nothing is recorded, and the hook's write goes on as before.
+A journal change that fails after the record, such as a write on a full disk, or an interruption
+inside the record step, takes the record back for every entry the journal still holds, so both
+machines keep the earlier answer until the turn's next Stop replaces it. A file that cannot be read back at that moment holds the entry only
 while it is the file the entry was read from (the same size and modification time): a change that
 failed after its new file was moved in removed the entry, so its record stays. A hook killed inside
 the change itself (the replacement of `history.md`, about a millisecond) cannot take it back: the

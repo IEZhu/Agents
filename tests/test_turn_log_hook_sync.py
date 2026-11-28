@@ -195,6 +195,56 @@ def test_a_journal_change_that_raises_after_its_record_takes_the_record_back(
     assert question_outcomes(b) == [flat(corrected)]
 
 
+@pytest.mark.parametrize("keyed", ["replacement", "withdrawal"])
+def test_a_removal_that_cannot_be_recorded_leaves_the_journal_as_it_was(
+        shared, clock, hook_process, monkeypatch, tmp_path, keyed):
+    """#773 review: a removal whose record could not be stored was logged and the keyed write went on, so
+    this machine's journal lost the entry while the other machine kept the copy it had pulled, with no
+    record left to take it out of the shared history. With sync set up the replacement or withdrawal now
+    fails before the journal changes, both machines keep the first answer, and the turn's next Stop
+    writes it again."""
+    from tests.test_turn_log_hook import FEEDBACK, LONG_ANSWER, activation_rows, answer_row, flat, log_rows, opener, \
+        rows_file
+    a, b = shared
+    as_this_machine(monkeypatch, a)
+    if keyed == "replacement":
+        transcript, first_answer, last_message = hook_turn(tmp_path)
+        first = hook_process.record_turn(hook_stop(a, transcript, last_assistant_message=first_answer), interactive=True)
+        assert reconcile(a)["status"] == "exported"
+        settled = [flat(last_message)]
+    else:
+        rows = [opener("p1", "question"), *activation_rows(), answer_row(LONG_ANSWER, "m1")]
+        transcript = rows_file(tmp_path / "t.jsonl", rows)
+        first = hook_process.record_turn(hook_stop(a, transcript, last_assistant_message=LONG_ANSWER), interactive=True)
+        model = "The model's own redacted text of the same turn."
+        assert a.log("question", model)["status"] == "recorded"  # the server appends and its worker reconciles
+        rows_file(transcript, [*rows, FEEDBACK, *log_rows({"status": "recorded"}), answer_row("Logged.", "m2")])
+        first_answer, last_message, settled = LONG_ANSWER, "Logged.", [model]
+    for box in (a, b, a, b):
+        box.sync()
+    assert flat(first_answer) in question_outcomes(b)
+    real_change_state = history_sync._change_state
+    monkeypatch.setattr(history_sync, "_change_state", no_space_left)
+    with pytest.raises(OSError):
+        hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=last_message),
+                                 interactive=True)
+    monkeypatch.setattr(history_sync, "_change_state", real_change_state)
+    assert not (history_sync._read_state(a.machine.state).get("deleted") or {}).get(KEY)
+    assert journal._sync is None  # so this read is this machine's journal alone
+    assert first["entry_id"] in [entry.id for entry in journal.HistoryReader(str(a.history)).read_recent(limit=50)]
+    assert reconcile(a)["status"] == "unchanged"
+    for box in (a, b, a, b):
+        box.sync()
+    assert flat(first_answer) in question_outcomes(a) and flat(first_answer) in question_outcomes(b)
+    again = hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=last_message),
+                                     interactive=True)
+    assert ("replaced" in again) if keyed == "replacement" else again["withdrawn"] is True
+    assert reconcile(a)["removed"] == [first["entry_id"]]
+    for box in (a, b, a, b):
+        box.sync()
+    assert question_outcomes(b) == settled and question_outcomes(a) == settled
+
+
 def test_a_hook_killed_inside_the_journal_change_keeps_its_record_until_the_turns_next_stop(
         shared, clock, hook_process, monkeypatch, tmp_path):
     """Final verification T6, the window docs/user-sync.md names: a hook killed inside the journal's
