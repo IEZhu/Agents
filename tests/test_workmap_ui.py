@@ -452,3 +452,51 @@ async def test_a_map_file_the_store_refuses_is_counted_and_the_others_still_list
     repo = next(repo for repo in (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
                 if repo["workspace"] == ids["project"])
     assert [item["task_id"] for item in repo["maps"]] == [TASK] and repo["skipped"] == 1 and repo["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_map_file_that_cannot_be_opened_is_counted_and_the_others_still_listed(daemon, monkeypatch):
+    http, ids, project, _ = daemon
+    WorkmapStore(project, clock=lambda: 1_764_000_100.0).apply("second-task", [
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Another goal"}])
+    original, refused = WorkmapStore.fold_file, f"{map_key(TASK)}.jsonl"
+
+    def fold_file(self, name):
+        if name == refused:  # a file without read permission: the store's open raises a plain OSError
+            raise PermissionError(13, "Permission denied")
+        return original(self, name)
+
+    monkeypatch.setattr(WorkmapStore, "fold_file", fold_file)
+    await login(http)
+    repo = next(repo for repo in (await http.get("/ui/api/workmap/maps", headers=UI)).json()["workspaces"]
+                if repo["workspace"] == ids["project"])
+    assert [item["task_id"] for item in repo["maps"]] == ["second-task"]
+    assert repo["skipped"] == 1 and repo["total"] == 2 and not repo.get("unreadable")
+
+
+@pytest.mark.asyncio
+async def test_a_node_record_reads_its_stored_result_once_per_result(daemon, monkeypatch):
+    http, ids, project, sha = daemon
+    reads = []
+    original = WorkmapStore.stored_result
+    monkeypatch.setattr(WorkmapStore, "stored_result",
+                        lambda self, task_id, node: reads.append(node["id"]) or original(self, task_id, node))
+    await login(http)
+    url = f"/ui/api/workmap/node?workspace={ids['project']}&task_id={TASK}&node=build"
+    first = (await http.get(url, headers=UI)).json()
+    # The page asks for the open node's record again after every change of the map.
+    WorkmapStore(project, clock=lambda: 1_764_100_000.0).apply(TASK, [{"op": "update_node", "id": "ask", "title": "Port?"}])
+    second = (await http.get(url, headers=UI)).json()
+    assert second["revision"] == first["revision"] + 1 and second["node"]["result_sha256"] == sha
+    assert second["artifacts"] == first["artifacts"] and len(second["artifacts"]) == 3
+    assert second["has_result"] is True and second["result_chars"] == len(RESULT)
+    assert reads == ["build"]  # the text was read for the first record only
+
+
+@pytest.mark.asyncio
+async def test_the_result_route_names_the_result_it_served(daemon):
+    http, ids, _, sha = daemon
+    await login(http)
+    served = (await http.get(f"/ui/api/workmap/result?workspace={ids['project']}&task_id={TASK}&node=build",
+                             headers=UI)).json()
+    assert served["result_sha256"] == sha and hashlib.sha256(served["text"].encode()).hexdigest() == sha

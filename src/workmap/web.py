@@ -235,12 +235,16 @@ class FoldCache:
     time) stays the same, so a poll of an unchanged map costs one stat instead of a fold.
 
     Entries are bounded; the values are shared between the threads that answer requests and only
-    read. A file over ``WEB_MAX_BYTES`` is refused with map_too_large before it is read.
+    read. A file over ``WEB_MAX_BYTES`` is refused with map_too_large before it is read. Beside the
+    folds it keeps what a node's record shows of its stored result (``result_facts``), by the
+    result's sha256: a hash names one text, so that read is made once per result and not once per
+    node request, which the page repeats after every change of the map while a panel is open.
     """
 
-    def __init__(self, limit: int = 64):
-        self.limit = limit
+    def __init__(self, limit: int = 64, results: int = 128):
+        self.limit, self.results = limit, results
         self._entries: OrderedDict[tuple[str, str], tuple[tuple, History]] = OrderedDict()
+        self._facts: OrderedDict[tuple[str, str, str, str], tuple[list[dict], int]] = OrderedDict()
         self._lock = threading.Lock()
 
     def fold(self, store: WorkmapStore, name: str) -> History:
@@ -271,10 +275,35 @@ class FoldCache:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
         return history
 
+    def result_facts(self, store: WorkmapStore, task_id: str, node: dict) -> tuple[list[dict], int] | None:
+        """The artifacts the stored result of ``node`` names and its length in characters, or None
+        when the node holds no result or its text cannot be found. A text not found is not kept, so
+        a later request reads again."""
+        sha256 = node["refs"].get("result_sha256")
+        if not sha256:
+            return None
+        key = (str(store.root), task_id, node["id"], sha256)
+        with self._lock:
+            facts = self._facts.get(key)
+            if facts is not None:
+                self._facts.move_to_end(key)
+                return facts
+        text = store.stored_result(task_id, node)
+        if text is None:
+            return None
+        facts = (artifacts(text), len(text))
+        with self._lock:
+            self._facts[key] = facts
+            self._facts.move_to_end(key)
+            while len(self._facts) > self.results:
+                self._facts.popitem(last=False)
+        return facts
+
 
 def list_maps(store: WorkmapStore, cache: FoldCache, now: float | None = None) -> dict:
     """A workspace's most recently written maps as list lines, newest first; a map file the store
-    refuses or that is too large is counted, not listed, and the others still are."""
+    refuses, cannot open (a file without read permission raises a plain OSError) or that is too
+    large is counted, not listed, and the others still are."""
     names, total = store.newest()
     maps, unreadable, too_large = [], 0, 0
     for name in names:
@@ -283,6 +312,9 @@ def list_maps(store: WorkmapStore, cache: FoldCache, now: float | None = None) -
         except StoreError as error:
             too_large += error.code == "map_too_large"
             unreadable += error.code != "map_too_large"
+            continue
+        except OSError:
+            unreadable += 1
             continue
         workmap = history.workmap
         # A file holds the map of the task id it is named after; a foreign log is not listed under it.
@@ -312,15 +344,17 @@ def _node_id(node_id: object) -> str:
 
 def node_record(store: WorkmapStore, task_id: str, node_id: str, cache: FoldCache | None = None) -> dict:
     """One node's record: what the graph carries, plus its status and level history, its
-    relations and the artifacts its stored result names. The result text itself is not included."""
+    relations and the artifacts its stored result names. The result text itself is not included,
+    and it is read once per result (``FoldCache.result_facts``)."""
     node_id = _node_id(node_id)
-    history = (cache or FoldCache()).history(store, task_id)
+    cache = cache or FoldCache()
+    history = cache.history(store, task_id)
     workmap = _existing(history, task_id)
     node = workmap.nodes.get(node_id)
     if node is None:
         raise WorkmapError("unknown_node", f"the map has no node {node_id}")
     edges = EdgeIndex(workmap)
-    text = store.stored_result(task_id, node) if node["refs"].get("result_sha256") else None
+    facts = cache.result_facts(store, workmap.task_id, node)
     relations = {"depends_on": edges.targets(node_id, "depends_on"),
                  "needed_by": edges.sources(node_id, "depends_on"),
                  "verifies": edges.targets(node_id, "verifies"),
@@ -331,15 +365,20 @@ def node_record(store: WorkmapStore, task_id: str, node_id: str, cache: FoldCach
                  "contradicted_by": edges.sources(node_id, "contradicts")}
     return {"task_id": workmap.task_id, "revision": workmap.revision,
             "node": _node(workmap, node, edges, history.steps.get(node_id, [])),
-            "history": history.steps.get(node_id, []), "relations": relations, "artifacts": artifacts(text),
-            "has_result": text is not None, "result_chars": len(text) if text is not None else 0}
+            "history": history.steps.get(node_id, []), "relations": relations,
+            "artifacts": facts[0] if facts else [], "has_result": facts is not None,
+            "result_chars": facts[1] if facts else 0}
 
 
-def result_text(store: WorkmapStore, task_id: str, node_id: str, cache: FoldCache | None = None) -> str | None:
-    """The stored text of the result a node holds, or None."""
+def result_text(store: WorkmapStore, task_id: str, node_id: str,
+                cache: FoldCache | None = None) -> tuple[str | None, str | None]:
+    """The stored text of the result a node holds and that result's sha256, read from one fold, so
+    a caller can tell which result it got when the node has a newer one by the time it shows it;
+    (None, None) without one."""
     node_id = _node_id(node_id)
     workmap = _existing((cache or FoldCache()).history(store, task_id), task_id)
     node = workmap.nodes.get(node_id)
     if node is None:
         raise WorkmapError("unknown_node", f"the map has no node {node_id}")
-    return store.stored_result(task_id, node)
+    text = store.stored_result(task_id, node)
+    return (text, node["refs"].get("result_sha256")) if text is not None else (None, None)

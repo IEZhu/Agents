@@ -179,9 +179,9 @@ class WorkmapUI:
         return {"workspace": workspace, **web.node_record(self._store(workspace), task_id, node_id, self.cache)}
 
     def result(self, workspace: str, task_id: str, node_id: str) -> dict:
-        text = web.result_text(self._store(workspace), task_id, node_id, self.cache)
+        text, sha256 = web.result_text(self._store(workspace), task_id, node_id, self.cache)
         if text is None:
             raise WorkmapError("no_result", f"node {node_id} has no stored result")
         truncated = len(text) > RESULT_MAX_CHARS
         return {"workspace": workspace, "task_id": task_id, "node": node_id, "chars": len(text),
-                "truncated": truncated, "text": text[:RESULT_MAX_CHARS]}
+                "truncated": truncated, "result_sha256": sha256, "text": text[:RESULT_MAX_CHARS]}
