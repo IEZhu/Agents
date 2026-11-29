@@ -224,7 +224,8 @@ replacement in the same run; merged reads leave it out at once. A journal change
 the record, or an interruption inside the record step, takes the record back for what the journal
 still holds, and a file that cannot be read back then holds the entry only while it is the file the
 entry was read from; a hook killed inside the change itself (about a millisecond) leaves the
-record, so other machines read no entry of that turn until its next Stop, as
+record, so other machines read no entry of that turn until its next Stop, and so does a failed
+change after a read of the earlier records that failed, as
 [user sync](user-sync.md#repository-history) says. A replacement carries a later time
 than the entry it replaces, one second later when both fall in the same second, since it keeps that
 entry's id.

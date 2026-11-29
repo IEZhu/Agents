@@ -556,14 +556,20 @@ the failure as `deletion_unrecorded` when that report could be written (on a dis
 the warning in the log says so).
 Without sync set up for the repository nothing is recorded, and the hook's write goes on as before.
 A journal change that fails after the record, such as a write on a full disk, or an interruption
-inside the record step, takes the record back for every entry the journal still holds, so both
-machines keep the earlier answer until the turn's next Stop replaces it. A file that cannot be read back at that moment holds the entry only
+inside the record step, takes the record back for every entry the journal still holds, except the
+two kinds of record named below, so both machines keep the earlier answer until the turn's next
+Stop replaces it. A file that cannot be read back at that moment holds the entry only
 while it is the file the entry was read from (the same size and modification time): a change that
 failed after its new file was moved in removed the entry, so its record stays. A hook killed inside
 the change itself (the replacement of `history.md`, about a millisecond) cannot take it back: the
 next run takes the shared copy out, so nothing stale stays shared, and the turn's next Stop shares
 the corrected answer; without a next Stop the other machines read no entry of that turn, while this
-machine's journal keeps it. A record that pushed the oldest of the kept deletions out is taken back
+machine's journal keeps it. A record that was there before a write began, such as the one a killed
+hook left, stays when that write fails too, since taking it back would leave the entry shared. A
+record whose earlier state the hook could not read counts as one of those, so its entry then leaves
+the shared history while this machine's journal keeps it, the same window as a killed hook's; that
+needs the read to fail and the write to fail after the record was made. A record that pushed the
+oldest of the kept deletions out is taken back
 without bringing that one back. A replacement always carries a later time than the
 entry it replaced, also within one second. While sync is paused, the repository is not approved
 here or the group is excluded, the
