@@ -629,7 +629,9 @@ removed again) reaches the repository, and they stay here under the ref describe
 | The remote was rewritten or is unrelated | as before, a join after the owner confirms the preview |
 
 Before the branch moves on, `refs/agents-core/local-commits/<commit>` keeps the commits it leaves
-behind that neither the fetched remote head nor the one integrated last contains. Commits that
+behind that neither the fetched remote head nor the one integrated last contains, and a Replace or a
+setup for another repository keeps the branch's commits the same way unless a remote-tracking branch
+holds them. Commits that
 one of those two holds are not kept: a rewritten remote may have meant to drop them. The refs are
 never pushed and never pruned; list them with `git for-each-ref refs/agents-core/local-commits` in
 the library and remove one with `git update-ref -d <ref>` once its commits are no longer needed.

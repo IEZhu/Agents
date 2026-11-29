@@ -511,6 +511,38 @@ def test_a_credential_committed_by_hand_before_the_first_start_never_reaches_the
     assert kept(a) == {LOCAL_COMMITS + removed: removed} and branch(a) == remote_branch(a)
 
 
+def test_a_replace_keeps_the_commits_made_by_hand_before_it(machine):
+    """#781 review: a Replace moved the branch to the adopted remote head without keeping the commits made
+    in the library by hand before it, so they ended on no ref and only the reflog held them. They stay
+    here under their ref, like a commit a cycle leaves behind."""
+    a, b = machine("a"), machine("b")
+    a.save("user:shared", "# Remote current\n")
+    a.connect()
+    b.save("user:shared", "# Local\n")
+    b.sync.setup(remote=str(b.remote), name="Owner", email="owner@example.com", label="machine-b")
+    first = by_hand(b, "add a token by hand", {"common/creds.md": f"token: {TOKEN}\n"})
+    second = by_hand(b, "remove it again", {"common/creds.md": None, "common/notes.md": "# Notes\n"})
+    b.sync.check()
+    preview = b.sync.preview(connection_mode="replace")
+    assert b.sync.start(preview["hash"], connection_mode="replace")["status"] == "synced"
+    assert kept(b) == {LOCAL_COMMITS + second: second}
+    assert LOCAL_COMMITS + second in plain_git("for-each-ref", "--contains", first, "--format=%(refname)", cwd=b.lib)
+    assert TOKEN.encode() not in remote_objects(b.remote)
+
+
+def test_a_setup_for_another_repository_keeps_the_commits_made_by_hand(machine, tmp_path):
+    """#781 review: setting up another repository before the first start deleted the branch with the
+    commits made by hand on it, which then lived only in .git/logs/HEAD. They stay here under their ref."""
+    a = machine("a")
+    a.save("user:hello", "# Hello\n")
+    a.sync.setup(remote=str(a.remote), name="Owner", email="owner@example.com", label="machine-a")
+    local = by_hand(a, "notes by hand", {"common/notes.md": "# Notes\n"})
+    other = tmp_path / "other.git"
+    plain_git("init", "--bare", "--quiet", "--initial-branch=main", str(other))
+    a.sync.setup(remote=str(other), name="Owner", email="owner@example.com", label="machine-a")
+    assert kept(a) == {LOCAL_COMMITS + local: local}
+
+
 def test_a_started_library_that_knows_no_remote_head_asks_before_a_new_history(pair):
     """#781 review: after a confirmed upload that had nothing to send to a recreated repository, this
     machine knows no remote head, and the next unattended cycle uploaded a root commit, which another

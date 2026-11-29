@@ -846,6 +846,8 @@ class Syncer:
         """
         with self._library_lock():
             self._preserve_connected_history(git)
+        for head in git.text("for-each-ref", "--format=%(objectname)", "refs/heads").split():
+            self._keep_branch_commits(git, head)
         for ref in git.text("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes",
                             versions.PORTABLE_REFS, versions.INCOMING_REFS).split():
             git.run("update-ref", "-d", ref)
@@ -2226,6 +2228,19 @@ class Syncer:
         git.run("update-ref", LOCAL_COMMITS_REFS + head, head)
         self._log(f"kept commits made outside sync at {LOCAL_COMMITS_REFS}{head}")
 
+    def _keep_branch_commits(self, git: Git, head: str | None, new: str | None = None) -> None:
+        """Keep ``head`` under ``LOCAL_COMMITS_REFS`` before a branch leaves it outside a cycle, unless
+        ``new`` or a remote-tracking ref holds it: a Replace moves the branch to the adopted remote head,
+        and a setup for another repository deletes it, so the commits made in the library by hand on it
+        would end on no ref (#781 review)."""
+        if head is None or (new is not None and (head == new or self._is_ancestor(git, head, new))):
+            return
+        for tracked in git.text("for-each-ref", "--format=%(objectname)", "refs/remotes").split():
+            if head == tracked or self._is_ancestor(git, head, tracked):
+                return
+        git.run("update-ref", LOCAL_COMMITS_REFS + head, head)
+        self._log(f"kept commits made outside sync at {LOCAL_COMMITS_REFS}{head}")
+
     @staticmethod
     def _history_publication(backend, rules: Rules) -> versions.Publication:
         """The exported history filtered by ``rules``; a file is read only when no earlier pass scanned it."""
@@ -2503,7 +2518,9 @@ class Syncer:
         backend.ensure()  # strict recovery rolls forward exactly the pinned proposal
         adopted = backend.adoption()
         remote_head = adopted["remote_head"]
-        self._set_head(git, settings, remote_head, self._rev(git, f"refs/heads/{settings.branch}"))
+        replaced = self._rev(git, f"refs/heads/{settings.branch}")
+        self._keep_branch_commits(git, replaced, remote_head)
+        self._set_head(git, settings, remote_head, replaced)
         git.run("update-ref", f"refs/remotes/origin/{settings.branch}", remote_head)
         retained = set(adopted.get("retained_paths", {}))
         pending = sorted(set(state.get("pending_included_files", [])) | retained)
