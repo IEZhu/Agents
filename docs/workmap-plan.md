@@ -543,7 +543,9 @@ model tokens; the page calls no model.
   on a viewport 1920 pixels wide, scaled with the width and never under the automatic
   75 %. A larger map, a second state row or the browser's bars then leave the words their
   size, and "N more below" or "to the right" says what the canvas cannot show. A reload
-  keeps presenting in the same browser tab; the button or Escape brings the rest back.
+  keeps presenting in the same browser tab; the button or Escape brings the rest back, and
+  the button stays while the map loads or cannot be read and in the narrow layout, which
+  hide the other canvas tools, since the header is hidden and a touch screen has no Escape.
   Measured on the release map at revision 80: 115 % at 1920 x 1080 and 125 % with
   Present, 95 % and 110 % at 1920 x 960, the whole map at 90 % on 1440 x 900 and at 75 %
   on 1280 x 800; with one more layer 100 % and 110 %, with two more 90 % and 110 % (the
@@ -591,7 +593,12 @@ slow one never holds the daemon's shared executor, and the fold itself is linear
 commit is applied in place and undone when one of its events fails, and the edges are
 indexed for the cycle check. The artifacts a node's record lists come from the first
 200,000 characters of its result in one linear pass: no pattern backtracks over a run of
-spaces, and no string is rebuilt per line or per citation. A time or author in a log
+spaces, and no string is rebuilt per line or per citation. They and the result's length
+are kept by the result's sha256, so a result is read once and not on every record the
+page asks for after a change; the result route names the sha256 of the result it served,
+so the page keeps a full result under its own hash. A node's history has a step per event,
+with the status and level that event set, also when one commit changes the node twice; a
+map file that cannot be opened is counted with the skipped ones. A time or author in a log
 that is not the writers' own form is dropped, and a time later than now counts as none,
 so a planted log can neither break the list nor stay the latest map.
 
