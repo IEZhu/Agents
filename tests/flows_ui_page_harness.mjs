@@ -158,7 +158,9 @@ async function fetchStub(path, init = {}) {
 // workmap: three maps in two repositories. #workmap opens the open map changed last, though a closed one
 // changed later, and says that one other is open; a poll after `workmapRevision` changes sees the build
 // validated, and with `workmapExtra` a node added. Times are minutes before now.
-let workmapRevision = 9, workmapExtra = false;
+let workmapRevision = 9, workmapExtra = false, workmapServedSha = null;
+// workmap_retry: the first read of the linked map fails as a draining daemon answers it.
+let workmapRetryFailures = scenario === "workmap_retry" ? 1 : 0;
 const WORKMAP_SHA = "a".repeat(64), WORKMAP_FIX = "f".repeat(64);
 const workmapAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
 function workmapNodes() {
@@ -223,6 +225,11 @@ function workmapData(path) {
         { ...summary, task_id: "task:2", goal: "Other work", updated: "2026-11-27T09:00:00Z" }] }] }];
   }
   if (path.startsWith("/ui/api/workmap/map?")) {
+    if (scenario === "workmap_retry" && params.get("task_id") === "task:2") {
+      if (workmapRetryFailures > 0) { workmapRetryFailures -= 1; return [503, { error: "draining" }]; }
+      return [200, { ...summary, task_id: "task:2", goal: "Other work", workspace: "ws-2", name: "other",
+                     nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS, last_change: [] }];
+    }
     if (params.get("task_id") !== "task:1") return [404, { status: "error", error: "unknown_map: no work map for task x" }];
     const last = workmapExtra ? ["extra", "docs"] : workmapRevision > 9 ? ["build"] : ["docs", "old"];
     return [200, { ...summary, workspace: "ws-1", name: "agents", nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS,
@@ -237,7 +244,11 @@ function workmapData(path) {
       has_result: Boolean(node.result_sha256), result_chars: 31 }];
   }
   if (path.startsWith("/ui/api/workmap/result?")) {
+    // The route names the result it served: the node's own, or `workmapServedSha` as a newer result
+    // replacing it while the answer was on its way.
+    const node = workmapNodes().find((item) => item.id === params.get("node"));
     return [200, { workspace: "ws-1", task_id: "task:1", node: params.get("node"), chars: 31, truncated: false,
+                   result_sha256: workmapServedSha || (node ? node.result_sha256 : null),
                    text: "<script>alert(1)</script> <b>x</b>" }];
   }
   return [404, { error: "not_found" }];
@@ -900,7 +911,8 @@ const context = vm.createContext({
   },
   location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev"
                 : ["workmap", "workmap_refit", "workmap_present"].includes(scenario) ? "#workmap"
-                : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1" : "",
+                : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1"
+                : scenario === "workmap_retry" ? "#workmap/ws-2/task%3A2" : "",
               pathname: "/ui" },
   history: { replaceState(...args) { replacedUrls.push(args); } },
   fetch: fetchStub, alert(message) { alerts.push(message); }, confirm: (question) => { confirms.push(question); return confirmAnswer; },
@@ -2661,9 +2673,10 @@ function workmapSynth(n, seed) {
 // those within the height budget (`tight`), those its edges want, or (`tight` "least") every gap at its
 // least: 14 px of each, 26 where it holds a second straight end, fixed, 4 more for the least bend
 // (scaled above 100 %), the rest scaled. Each entry at its x, a card heightOf(id) px tall at 100 % and,
-// under a card with docked verifiers, a tray: 7 px, then a 24-px pill every 28 px, and room over the
-// first layer and under the last for the edges over and under them. Returns workmapRoutes' geo, the
-// boxes it was made of and the height drawn.
+// under a card with docked verifiers, a tray: 7 px, then its pills 4 px apart, each 24 px tall at 100 %
+// and never under 24 px, the floor `.wm-pill`'s min-height keeps at every zoom, and room over the first
+// layer and under the last for the edges over and under them. Returns workmapRoutes' geo, the boxes it
+// was made of and the height drawn.
 function workmapGeometry(layout, scale, heightOf, tight = true) {
   const rows = [], cards = new Map(), groups = new Map(), lanes = new Map(), trays = new Set(), next = new Map();
   let y = 12 + (layout.head ? 15 + (6 + 5 * (layout.head - 1)) * scale : 0);
@@ -2679,10 +2692,11 @@ function workmapGeometry(layout, scale, heightOf, tight = true) {
       const card = { l: left, t: top, r: left + entry.w * scale, b: top + heightOf(entry.id) * scale };
       cards.set(entry.id, card);
       let foot = card.b;
+      const pillH = Math.max(24, 24 * scale);
       entry.verifiers.forEach((id, i) => {
-        const pillTop = card.b + (7 + 28 * i) * scale;
-        cards.set(id, { l: left + 36 * scale, t: pillTop, r: card.r - 6 * scale, b: pillTop + 24 * scale });
-        foot = pillTop + 31 * scale;
+        const pillTop = card.b + 7 * scale + i * (pillH + 4 * scale);
+        cards.set(id, { l: left + 36 * scale, t: pillTop, r: card.r - 6 * scale, b: pillTop + pillH });
+        foot = pillTop + pillH + 7 * scale;
       });
       if (entry.verifiers.length) trays.add(entry.id);
       groups.set(entry.id, { l: left, t: top, r: card.r, b: foot });
@@ -2696,12 +2710,19 @@ function workmapGeometry(layout, scale, heightOf, tight = true) {
   return { geo: { scale, rows, card: (id) => cards.get(id), group: (id) => groups.get(host(id)), lane: (id) => lanes.get(id),
                   next: (id) => (next.has(host(id)) ? next.get(host(id)) : null) }, cards, groups, trays, height: y + 12 };
 }
-// Points along a route's steps about every px, for the checks below.
+// Points along a route's steps about every px, for the checks below. A move draws nothing: the point it
+// starts a further subpath at (a spur of a trunk of pills) is marked `jump`, and no segment ends there.
 function workmapSample(steps) {
   const points = [];
   let x = 0, y = 0;
   for (const [op, ...v] of steps) {
-    if (op === "M") { [x, y] = v; points.push([x, y]); continue; }
+    if (op === "M") {
+      [x, y] = v;
+      const point = [x, y];
+      if (points.length) point.jump = true;
+      points.push(point);
+      continue;
+    }
     if (op === "V" || op === "H") {
       const [tx, ty] = op === "V" ? [x, v[0]] : [v[0], y];
       const count = Math.max(1, Math.ceil(Math.hypot(tx - x, ty - y)));
@@ -2730,9 +2751,11 @@ function workmapCrossings(a, b) {
   let count = 0;
   for (let i = 0; i + 1 < a.length; i++) {
     const [p1, p2] = [a[i], a[i + 1]];
+    if (p2.jump) continue;  // from one subpath to the next: nothing is drawn there
     if (Math.max(p1[0], p2[0]) < bx0 || Math.min(p1[0], p2[0]) > bx1 || Math.max(p1[1], p2[1]) < by0 || Math.min(p1[1], p2[1]) > by1) continue;
     for (let j = 0; j + 1 < b.length; j++) {
       const [q1, q2] = [b[j], b[j + 1]];
+      if (q2.jump) continue;
       if (Math.max(p1[0], p2[0]) < Math.min(q1[0], q2[0]) || Math.max(q1[0], q2[0]) < Math.min(p1[0], p2[0])) continue;
       if (Math.max(p1[1], p2[1]) < Math.min(q1[1], q2[1]) || Math.max(q1[1], q2[1]) < Math.min(p1[1], p2[1])) continue;
       const d1 = side(q1, q2, p1), d2 = side(q1, q2, p2), d3 = side(p1, p2, q1), d4 = side(p1, p2, q2);
@@ -3287,6 +3310,10 @@ if (scenario === "workmap_layout") {
   const lookalike = context.workmapLayers(["wm-lane-0", "a", "b", "c"].map((id) => ({ id, kind: "stage" })),
     [{ from: "c", to: "b", type: "depends_on" }, { from: "b", to: "a", type: "depends_on" }, { from: "c", to: "wm-lane-0", type: "depends_on" }]);
   out.lookalike = { layers: lookalike.layers.map(ids), lanes: lookalike.layers.flat().filter((entry) => entry.lane).map((entry) => entry.id) };
+  // A node may be named after a property every plain object has: the layout's lookups find nodes only.
+  const named = context.workmapLayers(["constructor", "a"].map((id) => ({ id, kind: "stage" })),
+    [{ from: "constructor", to: "a", type: "depends_on" }]);
+  out.named = { docked: "constructor" in named.docked, layer: Object.keys(named.layer).sort(), inherited: "toString" in named.layer };
   // A map too large to draw is not laid out; the page says so and keeps the summary.
   const many = Array.from({ length: 401 }, (_, index) => ({ id: `n${index}`, kind: "stage" }));
   out.omitted = context.workmapLayers(many, []).omitted;
@@ -3447,6 +3474,9 @@ if (scenario === "workmap" || scenario === "workmap_signout") {
   out.filter = [byId("wm-stage").dataset.filter, you.attrs["aria-pressed"]];
   fire(you, "click");
   out.filter.push(byId("wm-stage").dataset.filter || null);
+  // A filter whose category emptied goes with its tile, which was the only control that cleared it.
+  vm.runInContext('wm.filter = "ready"; renderWorkmapSummary(wm.view);', context);
+  out.filter.push(vm.runInContext("wm.filter", context), byId("wm-stage").dataset.filter || null);
   // The theme: the header's switch overrides the system setting and is remembered in this browser.
   const [auto, , dark] = byId("theme").children;
   fire(dark, "click");
@@ -3485,6 +3515,14 @@ if (scenario === "workmap" || scenario === "workmap_signout") {
   for (const handler of windowHandlers.resize || []) handler({});
   await sleep(40);
   out.resized = [...fits];
+  // The result kept is named after the one the route served: when a newer one replaced it on the way,
+  // the dialog says so, and the next Show full result asks for the new one.
+  workmapServedSha = "0".repeat(64);
+  vm.runInContext("wm.result = null", context);
+  fire(walk(byId("wm-d"), [], (child) => child.tag === "button" && String(child.textContent).startsWith("Show full result"))[0], "click");
+  await sleep(50);
+  out.stale = { kept: vm.runInContext("wm.result && wm.result.sha256", context), note: byId("wm-result-note").textContent };
+  workmapServedSha = null;
   fire(byId("wm-result-close"), "click");  // Escape closes a modal dialog by itself, before the panel
   press("Escape");
   out.escaped = { panel: byId("wm-body").dataset.panel, hidden: byId("wm-d").hidden, pressed: cardOf("fix").attrs["aria-pressed"],
@@ -3504,6 +3542,18 @@ if (scenario === "workmap_picker") {
   const options = select.children.flatMap((child) => (child.tag === "optgroup"
     ? child.children.map((option) => [child.label, option.textContent, option.selected]) : [[null, child.textContent, child.selected]]));
   await finish({ options, value: select.value, url: replacedUrls.at(-1)[2] });
+}
+
+// workmap_retry: a link names a map whose first read fails as a draining daemon answers (503). The page
+// shows the error, and the next poll asks for that map again instead of opening the latest one.
+if (scenario === "workmap_retry") {
+  await sleep(40);
+  const mapRequests = () => requests.filter((path) => path.startsWith("/ui/api/workmap"));
+  const failed = { state: byId("workmap-page").dataset.state, requests: mapRequests() };
+  await fireTimers(5000);
+  await sleep(50);
+  await finish({ failed, retried: { state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2],
+                                    requests: mapRequests().slice(failed.requests.length) } });
 }
 
 // workmap_present: this tab was presenting before the reload, so the page opens presenting; Escape

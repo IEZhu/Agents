@@ -954,6 +954,11 @@ details.persona summary { cursor: pointer; }
 #workmap-page:not([data-state="ready"]) :is(.wm-stage, .wm-tools, .wm-legend, .wm-summary-stats, .wm-lists, .wm-detail, .wm-more),
 #workmap-page:not([data-state="ready"]) [data-when="ready"], #workmap-page[data-state="ready"] [data-when="unready"],
 #workmap-page:is([data-state="empty"], [data-state="error"]) [data-when="has-maps"] { display: none; }
+/* Present hides the header, so it keeps its own way out for a reader without Escape: while the map
+   loads or cannot be read, its switch stays alone where it always is, and below 761 px too. */
+#workmap-page[data-present]:not([data-state="ready"]) :is(.wm-summary-stats, .wm-tools) { display: flex; }
+#workmap-page[data-present]:not([data-state="ready"]) .wm-summary-stats > :not(.wm-tools),
+#workmap-page[data-present]:not([data-state="ready"]) .wm-tools > :not(#wm-present) { display: none; }
 #workmap-page:not([data-state="ready"]) .wm-body { grid-template-columns: minmax(0, 1fr); }
 #workmap-page:not([data-state="ready"]) .wm-canvas { cursor: default; }
 .wm-alert { font-size: var(--f-meta); }
@@ -991,6 +996,7 @@ details.persona summary { cursor: pointer; }
   .wm-canvas-wrap { overflow: visible; background: none; }
   .wm-canvas { display: block; overflow: visible; cursor: default; background: none; scrollbar-gutter: auto; }
   .wm-tools > :not([data-keep]), .wm-more { display: none; }
+  #workmap-page[data-present] .wm-tools > #wm-present { display: inline-flex; }
   .wm-legend { position: static; box-shadow: none; }
   .wm-summary-head > .wm-alert { flex-basis: 100%; }
   .wm-summary-head > .wm-alert > span { white-space: normal; overflow-wrap: anywhere; }
@@ -6298,7 +6304,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const wm = { shown: false, gen: 0, listGen: 0, list: null, open: null, data: null, view: null, node: null,
   record: null, timer: null, ticks: 0, result: null, zoom: 100, autoFit: true, whole: false, refit: true,
   filter: null, hovered: null, frame: 0, structure: "", ages: [], changed: new Map(), cards: new Map(), slots: [],
-  present: false, pick: null, expanded: new Set() };
+  present: false, pick: null, expanded: new Set(), nodeRead: 0, want: null };
 
 // #workmap, #workmap/<task id> or #workmap/<workspace>/<task id>; null for any other fragment.
 function workmapLink(hash) {
@@ -6707,8 +6713,10 @@ function workmapLayers(nodes, edges, previous = null) {
     layers: ordered.order.map((entries) => entries.map((id) => (lanes.has(id)
       ? { id, lane: true, name: names.get(id), x: placed.x.get(id), w: 0 }
       : { id, lane: false, verifiers: verifiersOf.get(id) || [], x: placed.x.get(id), w: widthOf(id) }))),
-    layer: Object.fromEntries([...layerOf].filter(([id]) => !lanes.has(id))),
-    docked: Object.fromEntries(docked), via, derived, crossings: ordered.crossings, gaps: placed.gaps, tight: placed.tight,
+    // Looked up by node id, and `constructor` is one: neither object inherits a property a node could be named.
+    layer: Object.assign(Object.create(null), Object.fromEntries([...layerOf].filter(([id]) => !lanes.has(id)))),
+    docked: Object.assign(Object.create(null), Object.fromEntries(docked)), via, derived, crossings: ordered.crossings,
+    gaps: placed.gaps, tight: placed.tight,
     least: placed.least, heads: placed.heads, width: placed.width, foot: placed.foot, head: placed.head, beside,
   };
 }
@@ -8175,11 +8183,14 @@ async function showWorkmapPage(link) {
     await openWorkmap(link.workspace, link.task, false, link.workspace ? null : "task").catch(workmapFailed);
     await listed;
   } else {
+    const navigation = wm.gen;  // a map opened while the list loads wins over the one this would open
     await loadWorkmapList();
-    const target = link ? workmapLatest(wm.list) : wm.open || workmapLatest(wm.list);
-    const chosen = Boolean(link) || !wm.open;
-    if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), chosen ? "latest" : null).catch(workmapFailed);
-    else if (wm.list && !wm.list.length) setWorkmapState("empty");
+    if (wm.gen === navigation) {
+      const target = link ? workmapLatest(wm.list) : wm.open || workmapLatest(wm.list);
+      const chosen = Boolean(link) || !wm.open;
+      if (target && target.task) await openWorkmap(target.workspace, target.task, Boolean(wm.open && !link), chosen ? "latest" : null).catch(workmapFailed);
+      else if (wm.list && !wm.list.length) setWorkmapState("empty");
+    }
   }
   if (!wm.timer) scheduleWorkmapPoll();
 }
@@ -8200,7 +8211,7 @@ function stopWorkmap() {
   wm.listGen += 1;  // answers still on their way are dropped
   hideWorkmapPage();
   closeWorkmapNode(false);
-  wm.data = wm.view = wm.record = wm.result = wm.open = wm.list = null;
+  wm.data = wm.view = wm.record = wm.result = wm.open = wm.list = wm.want = null;
   wm.structure = "";
   wm.cards = new Map();
   $("wm-layers").replaceChildren();
@@ -8296,12 +8307,17 @@ async function openWorkmap(workspace, task, keepNode = false, why = null) {
   } catch (error) {
     if (gen !== wm.gen) return;
     wm.open = null; wm.data = null; wm.view = null;
+    // A read that may succeed later (no answer, or a 5xx) leaves this map wanted: Try again and the
+    // polls ask for it again instead of opening the latest one. A refusal (4xx) cannot, so they do.
+    const refused = error.signedOut || (error.status >= 400 && error.status < 500);
+    wm.want = refused ? null : { workspace, task };
     throw error;
   }
   if (gen !== wm.gen || !wm.shown) return;
   workmapAlert("");
   const same = wm.open && wm.open.workspace === data.workspace && wm.open.task === data.task_id;
   wm.open = { workspace: data.workspace, task: data.task_id };
+  wm.want = null;
   if (!same) {
     wm.data = null; wm.filter = null; wm.autoFit = true; wm.whole = false;
     wm.expanded.clear();
@@ -8327,13 +8343,13 @@ async function pollWorkmap() {
   wm.ticks += 1;
   if (!wm.open || wm.ticks % WORKMAP_LIST_EVERY === 0) await loadWorkmapList();
   if (!wm.open) {
-    const latest = workmapLatest(wm.list);
-    if (latest) await openWorkmap(latest.workspace, latest.task, false, "latest");
+    const target = wm.want || workmapLatest(wm.list);  // a wanted map before the latest one
+    if (target) await openWorkmap(target.workspace, target.task, false, wm.want ? null : "latest");
     return;
   }
   const gen = wm.gen, { workspace, task } = wm.open;
   const data = await api("/ui/api/workmap/map?" + new URLSearchParams({ workspace, task_id: task }).toString());
-  if (gen !== wm.gen || !wm.shown || !wm.open || wm.open.task !== task) return;
+  if (gen !== wm.gen || !wm.shown || !wm.open || wm.open.workspace !== workspace || wm.open.task !== task) return;
   workmapAlert("");
   if (wm.data && data.revision === wm.data.revision && data.closed === wm.data.closed) {
     refreshWorkmapAges();
@@ -8456,6 +8472,8 @@ function renderWorkmapSummary(view) {
   }
   const tiles = $("wm-tiles");
   tiles.replaceChildren();
+  // A category that emptied takes its tile, and the filter on it, which nothing could clear any more.
+  if (wm.filter && !view.counts[wm.filter]) wm.filter = null;
   for (const [category, words, face] of WM_CATEGORIES) {
     if (!view.counts[category]) continue;
     const tile = node("button", tiles, null, "wm-tile");
@@ -9117,7 +9135,10 @@ function wmCopyButton(parent, value, what) {
 
 $("wm-copy-task").addEventListener("click", () => { if (wm.open) wmCopy(wm.open.task, "task id"); });
 $("wm-alert-retry").addEventListener("click", () => { pollWorkmap().catch(workmapFailed); });
-$("wm-error-retry").addEventListener("click", () => { showWorkmapPage(wm.open && { ...wm.open }).catch(workmapFailed); });
+$("wm-error-retry").addEventListener("click", () => {
+  const target = wm.open || wm.want;  // the map that failed, not the latest one
+  showWorkmapPage(target && { ...target }).catch(workmapFailed);
+});
 
 // --- selection and the panel ----------------------------------------------------------------------
 
@@ -9188,9 +9209,10 @@ document.addEventListener("keydown", (event) => {
 
 async function loadWorkmapNode(id) {
   if (!wm.open) return;
-  const gen = wm.gen, { workspace, task } = wm.open;
+  const gen = wm.gen, read = ++wm.nodeRead, { workspace, task } = wm.open;
   const record = await api("/ui/api/workmap/node?" + new URLSearchParams({ workspace, task_id: task, node: id }).toString());
-  if (gen !== wm.gen || wm.node !== id) return;
+  // Only the newest read applies: an older one that answers last would put an earlier record back.
+  if (gen !== wm.gen || wm.node !== id || read !== wm.nodeRead) return;
   if (wm.result && wm.result.sha256 !== record.node.result_sha256) {  // a new result replaced the one shown
     wm.result = null;
     $("wm-result-note").textContent = "A newer result replaced this one: close this and open the new one.";
@@ -9218,12 +9240,16 @@ function wmFacts(parent, rows) {
   return list;
 }
 
-// A summary shown in three lines; "more" opens the rest in place and stays open across updates.
+// A summary shown in three lines; "more" opens the rest in place and stays open across updates. The
+// stylesheet cuts by lines, so where the page is laid out the cut is measured (a short summary can wrap
+// past three lines in a narrow cell); elsewhere the length decides.
 function wmClamped(key, text) {
   return (cell) => {
     const span = node("span", cell, text, "wm-clamp");
-    if (wm.expanded.has(key)) span.dataset.open = "";
-    if (String(text).length <= 150) return;
+    const open = wm.expanded.has(key);
+    if (open) span.dataset.open = "";
+    const laid = typeof span.scrollHeight === "number" && typeof span.clientHeight === "number" && span.clientHeight > 0;
+    if (!open && !(laid ? span.scrollHeight > span.clientHeight + 1 : String(text).length > 150)) return;
     const more = node("button", cell, wm.expanded.has(key) ? "less" : "more", "wm-more-text");
     more.type = "button";
     more.dataset.focus = "clamp:" + key;  // its word changes on the click that redraws the panel
@@ -9566,10 +9592,15 @@ async function showWorkmapResult() {
   const gen = wm.gen, id = wm.node, { workspace, task } = wm.open;
   const data = await api("/ui/api/workmap/result?" + new URLSearchParams({ workspace, task_id: task, node: id }).toString());
   if (gen !== wm.gen || wm.node !== id || !wm.record) return;
-  wm.result = { text: data.text, truncated: data.truncated, chars: data.chars, sha256: wm.record.node.result_sha256 };
+  // Kept under the hash of the result the route served, not of the one the node holds now: a newer
+  // result may have arrived while this one was on its way, and Show full result must then fetch it.
+  wm.result = { text: data.text, truncated: data.truncated, chars: data.chars, sha256: data.result_sha256 };
   $("wm-result-text").textContent = data.text + (data.truncated ? "\n…" : "");  // text only: never markup
   $("wm-result-text").scrollTop = 0;
   openWorkmapResult();
+  if (data.result_sha256 !== wm.record.node.result_sha256) {
+    $("wm-result-note").textContent = "A newer result replaced this one: close this and open the new one.";
+  }
 }
 
 function openWorkmapResult() {
@@ -9594,9 +9625,10 @@ async function openWorkmapLink(link) {
   if (state.tab !== "workmap") await showTab("workmap", link);
   else if (link.task) await openWorkmap(link.workspace, link.task, false, link.workspace ? null : "task");
   else {
+    const navigation = wm.gen;  // a map opened while the list loads wins over the latest one
     await loadWorkmapList();  // a list loaded earlier may no longer name the map changed last
     const latest = workmapLatest(wm.list);
-    if (latest) await openWorkmap(latest.workspace, latest.task, false, "latest");
+    if (latest && wm.gen === navigation) await openWorkmap(latest.workspace, latest.task, false, "latest");
   }
 }
 window.addEventListener("hashchange", () => {

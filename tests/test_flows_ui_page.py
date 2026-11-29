@@ -1897,6 +1897,8 @@ def test_a_verifier_docks_under_the_node_it_checks_unless_it_follows_a_node_besi
     assert workmap_layout["trays"] == {"fix": ["check-fix"], "triage": ["triage-check"]}
     # v verifies a but also depends on b, in a's layer: docked, it would sit level with what it follows.
     assert workmap_layout["own"] == {"layers": [["a", "b"], ["v"]], "docked": {}}
+    # A node named constructor is a node like any other: no lookup finds an inherited property.
+    assert workmap_layout["named"] == {"docked": False, "layer": ["a", "constructor"], "inherited": False}
 
 
 @pytest.fixture(scope="module")
@@ -2116,12 +2118,12 @@ def test_the_layout_places_within_the_widest_layer_with_gaps_the_stylesheet_draw
                 f"  + (var(--{digits}1, 0) * 10 + var(--{digits}0, 0) - 18) * 1px * var(--k)); }}") in style
         assert (f'{prefix}[data-heads="2"] {{ margin-top: calc(26px + max(4px, 4px * var(--k))\n'
                 f"  + (var(--{digits}1, 0) * 10 + var(--{digits}0, 0) - 30) * 1px * var(--k)); }}") in style
-    for level in (1, 2, 3):  # room over the first layer for the edges over it, as under the last for dips
-        assert f'.wm-layer[data-head="{level}"] {{ margin-top: calc(15px + {1 + 5 * level}px * var(--k)); }}' in style
         for digit in range(1, 10):
             assert f'[data-{digits}0="{digit}"] {{ --{digits}0: {digit}; }}' in style
         for digit in range(1, high // 10 + 1):
             assert f'[data-{digits}1="{digit}"] {{ --{digits}1: {digit}; }}' in style
+    for level in (1, 2, 3):  # room over the first layer for the edges over it, as under the last for dips
+        assert f'.wm-layer[data-head="{level}"] {{ margin-top: calc(15px + {1 + 5 * level}px * var(--k)); }}' in style
     for place in range(5):
         for digit in range(1, 10):
             assert f'[data-x{place}="{digit}"] {{ --x{place}: {digit}; }}' in style
@@ -2410,10 +2412,15 @@ def test_the_panel_puts_the_ladder_first_and_the_full_result_in_a_dialog(workmap
     assert result["open"] and result["title"] == "fix: Fix the bug" and result["note"] == "31 characters"
     assert result["text"] == "<script>alert(1)</script> <b>x</b>" and result["html_children"] == 0
     assert result["requested"] == "/ui/api/workmap/result?workspace=ws-1&task_id=task%3A1&node=fix"
+    # A newer result replaced it while the answer was on its way: the text is kept under the hash of the
+    # result served, so the next Show full result fetches the new one, and the dialog says so.
+    assert workmap_page["stale"] == {"kept": "0" * 64,
+                                     "note": "A newer result replaced this one: close this and open the new one."}
 
 
 def test_a_tile_dims_the_other_categories_and_the_theme_switch_is_remembered(workmap_page):
-    assert workmap_page["filter"] == ["you", "true", None]
+    # A filter whose category emptied went with its tile, the only control that cleared it.
+    assert workmap_page["filter"] == ["you", "true", None, None, None]
     assert workmap_page["theme"] == ["dark", "dark", "true", None]  # Auto removes the override again
 
 
@@ -2463,6 +2470,29 @@ def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
     assert result["options"] == [["agents (2 older not listed)", "task:old (closed)", False], ["other", "task:2", False],
                                  [None, "task:1", True]]
     assert json.loads(result["value"]) == ["ws-1", "task:1"] and result["url"] == "/ui#workmap/ws-1/task%3A1"
+
+
+def test_a_linked_map_whose_read_failed_for_a_while_is_asked_for_again_not_the_latest():
+    result = run_sync("workmap_retry")
+    assert result["failed"]["state"] == "error"
+    assert "/ui/api/workmap/map?task_id=task%3A2&workspace=ws-2" in result["failed"]["requests"]
+    assert result["retried"]["state"] == "ready" and result["retried"]["url"] == "/ui#workmap/ws-2/task%3A2"
+    assert "/ui/api/workmap/map?task_id=task%3A2&workspace=ws-2" in result["retried"]["requests"]
+    assert not any("task_id=task%3A1" in request for request in result["retried"]["requests"])
+
+
+def test_present_keeps_its_switch_while_the_map_loads_or_fails_and_on_a_narrow_screen():
+    # Present hides the header: a reader without Escape still needs the switch, which the tools row holds
+    # and which the not-ready states and the narrow layout would otherwise hide.
+    _, _, style = page_parts()
+    assert ('#workmap-page[data-present]:not([data-state="ready"]) :is(.wm-summary-stats, .wm-tools) '
+            '{ display: flex; }') in style
+    assert ('#workmap-page[data-present]:not([data-state="ready"]) .wm-tools > :not(#wm-present) '
+            '{ display: none; }') in style
+    blocks = re.findall(r"@media \(max-width: 760px\) \{\n(.*?)\n\}\n", style, re.S)
+    narrow = [block for block in blocks if ".wm-tools > :not([data-keep]), .wm-more { display: none; }" in block]
+    assert len(narrow) == 1  # the Work map's narrow layout, which hides the canvas tools
+    assert "#workmap-page[data-present] .wm-tools > #wm-present { display: inline-flex; }" in narrow[0]
 
 
 def test_a_reload_in_this_tab_keeps_presenting_and_escape_forgets_it():
