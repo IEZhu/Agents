@@ -150,6 +150,10 @@ async function fetchStub(path, init = {}) {
   if (scenario === "persona_race") return personaRace(path, init);
   if (scenario === "history" || scenario === "history_adopt") return respond(...historyData(path, init));
   if (scenario === "memory" || scenario === "memory_codex") return respond(...memoryData(path, init));
+  if (isWorkmap && holdMapTask && path.startsWith("/ui/api/workmap/map?")
+      && new URLSearchParams(path.split("?")[1]).get("task_id") === holdMapTask) {
+    await new Promise((resolve) => heldMaps.push(resolve));  // workmap_choice: answered when released
+  }
   if (isWorkmap && path.startsWith("/ui/api/workmap")) return respond(...workmapData(path));
   if (path.startsWith("/ui/api/flows")) return respond(200, { flows: [], repositories: [] });
   return respond(200, { workspaces: [], items: [] });
@@ -159,8 +163,11 @@ async function fetchStub(path, init = {}) {
 // changed later, and says that one other is open; a poll after `workmapRevision` changes sees the build
 // validated, and with `workmapExtra` a node added. Times are minutes before now.
 let workmapRevision = 9, workmapExtra = false, workmapServedSha = null;
-// workmap_retry: the first read of the linked map fails as a draining daemon answers it.
-let workmapRetryFailures = scenario === "workmap_retry" ? 1 : 0;
+// workmap_retry, workmap_choice: the first read of the linked map fails as a draining daemon answers it;
+// workmap_choice also holds the reads of `holdMapTask` until the scenario releases them.
+const WORKMAP_RETRIED = ["workmap_retry", "workmap_choice"];
+let workmapRetryFailures = WORKMAP_RETRIED.includes(scenario) ? 1 : 0, holdMapTask = null;
+const heldMaps = [];
 const WORKMAP_SHA = "a".repeat(64), WORKMAP_FIX = "f".repeat(64);
 const workmapAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
 function workmapNodes() {
@@ -225,7 +232,7 @@ function workmapData(path) {
         { ...summary, task_id: "task:2", goal: "Other work", updated: "2026-11-27T09:00:00Z" }] }] }];
   }
   if (path.startsWith("/ui/api/workmap/map?")) {
-    if (scenario === "workmap_retry" && params.get("task_id") === "task:2") {
+    if (WORKMAP_RETRIED.includes(scenario) && params.get("task_id") === "task:2") {
       if (workmapRetryFailures > 0) { workmapRetryFailures -= 1; return [503, { error: "draining" }]; }
       return [200, { ...summary, task_id: "task:2", goal: "Other work", workspace: "ws-2", name: "other",
                      nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS, last_change: [] }];
@@ -912,7 +919,7 @@ const context = vm.createContext({
   location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev"
                 : ["workmap", "workmap_refit", "workmap_present"].includes(scenario) ? "#workmap"
                 : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1"
-                : scenario === "workmap_retry" ? "#workmap/ws-2/task%3A2" : "",
+                : ["workmap_retry", "workmap_choice"].includes(scenario) ? "#workmap/ws-2/task%3A2" : "",
               pathname: "/ui" },
   history: { replaceState(...args) { replacedUrls.push(args); } },
   fetch: fetchStub, alert(message) { alerts.push(message); }, confirm: (question) => { confirms.push(question); return confirmAnswer; },
@@ -3554,6 +3561,25 @@ if (scenario === "workmap_retry") {
   await sleep(50);
   await finish({ failed, retried: { state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2],
                                     requests: mapRequests().slice(failed.requests.length) } });
+}
+
+// workmap_choice: the linked map's first read fails, and the reader follows a link to another map whose
+// read is still on its way when the next poll comes: the poll asks for that map again, so the reader's
+// choice opens, not the map that failed.
+if (scenario === "workmap_choice") {
+  await sleep(40);
+  const mapReads = () => requests.filter((path) => path.startsWith("/ui/api/workmap/map?"));
+  const before = mapReads().length;
+  holdMapTask = "task:1";
+  context.location.hash = "#workmap/ws-1/task%3A1";
+  for (const handler of windowHandlers.hashchange || []) handler({});
+  await sleep(20);
+  await fireTimers(5000);
+  await sleep(20);
+  holdMapTask = null;
+  for (const release of heldMaps.splice(0)) release();
+  await sleep(80);
+  await finish({ state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2], reads: mapReads().slice(before) });
 }
 
 // workmap_present: this tab was presenting before the reload, so the page opens presenting; Escape

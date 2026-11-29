@@ -8299,6 +8299,9 @@ function renderWorkmapPick() {
 
 async function openWorkmap(workspace, task, keepNode = false, why = null) {
   const gen = ++wm.gen;
+  // The map asked for last is the wanted one until it opens: a poll while its read is on its way asks
+  // for it again, never for an earlier choice that failed or for the latest map.
+  wm.want = { workspace, task };
   const query = new URLSearchParams({ task_id: task });
   if (workspace) query.set("workspace", workspace);
   let data;
@@ -8309,8 +8312,7 @@ async function openWorkmap(workspace, task, keepNode = false, why = null) {
     wm.open = null; wm.data = null; wm.view = null;
     // A read that may succeed later (no answer, or a 5xx) leaves this map wanted: Try again and the
     // polls ask for it again instead of opening the latest one. A refusal (4xx) cannot, so they do.
-    const refused = error.signedOut || (error.status >= 400 && error.status < 500);
-    wm.want = refused ? null : { workspace, task };
+    if (error.signedOut || (error.status >= 400 && error.status < 500)) wm.want = null;
     throw error;
   }
   if (gen !== wm.gen || !wm.shown) return;

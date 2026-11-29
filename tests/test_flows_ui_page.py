@@ -2481,6 +2481,14 @@ def test_a_linked_map_whose_read_failed_for_a_while_is_asked_for_again_not_the_l
     assert not any("task_id=task%3A1" in request for request in result["retried"]["requests"])
 
 
+def test_a_map_chosen_while_a_failed_one_is_still_wanted_is_the_one_that_opens():
+    # The reader follows a link to task:1 after task:2's read failed, and the next poll comes while
+    # task:1's read is on its way: the poll asks for task:1 again instead of task:2, the map that failed.
+    result = run_sync("workmap_choice")
+    assert result["state"] == "ready" and result["url"] == "/ui#workmap/ws-1/task%3A1"
+    assert result["reads"] == ["/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"] * 2
+
+
 def test_present_keeps_its_switch_while_the_map_loads_or_fails_and_on_a_narrow_screen():
     # Present hides the header: a reader without Escape still needs the switch, which the tools row holds
     # and which the not-ready states and the narrow layout would otherwise hide.
