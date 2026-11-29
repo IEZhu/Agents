@@ -1415,3 +1415,19 @@ def test_the_fold_copies_no_map_per_commit_and_scans_no_edge_list():
     workmap = store_module.fold(_edges_in_one_commit(120, 30))
     assert len(workmap.edges) == 3224
     assert time.perf_counter() - started < 5
+
+
+def test_a_node_changed_twice_in_one_commit_keeps_each_step(tmp_path):
+    """One workmap_update may change a node more than once: each change is a step of the node's
+    history with the status that event set, not the status its whole commit left."""
+    workmap = WorkmapStore(tmp_path, clock=lambda: 1_764_000_000.0)
+    workmap.apply(TASK, [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Goal"},
+                         {"op": "add_node", "id": "a", "title": "A"}])
+    workmap.apply(TASK, [{"op": "update_node", "id": "a", "status": "blocked", "reason": "waiting"},
+                         {"op": "update_node", "id": "a", "status": "superseded", "reason": "replaced"}])
+    workmap.apply(TASK, [{"op": "update_node", "id": "a", "status": "blocked", "reason": "again"},
+                         {"op": "update_node", "id": "a", "status": "planned"}])
+    steps = workmap.history(TASK).steps["a"]
+    assert [(step["status"], step["op"], step["rev"]) for step in steps] == [
+        ("planned", "add_node", 3), ("blocked", "update_node", 4), ("superseded", "update_node", 5),
+        ("blocked", "update_node", 6), ("planned", "update_node", 7)]

@@ -637,13 +637,16 @@ def _put_back(values: dict, key: str, value: object) -> None:
         values[key] = value
 
 
-def _apply_commit(workmap: WorkMap, events: list) -> WorkMap | None:
+def _apply_commit(workmap: WorkMap, events: list,
+                  observe: Callable[[WorkMap, dict], None] | None = None) -> WorkMap | None:
     """The map after every event of one commit, or None when any of them fails to apply.
 
     The events apply in place. Each raises before it changes anything, and when one fails the
     events before it are undone, so a failing commit leaves none of its events behind. Undoing
     instead of applying a commit to a copy keeps a fold linear in the log: a copy of the whole map
-    per commit made a log of two-event commits cost seconds per hundred kilobytes.
+    per commit made a log of two-event commits cost seconds per hundred kilobytes. ``observe`` sees
+    the map right after each event applies, before the next one; a commit that fails later has
+    still been observed up to its failing event.
     """
     undo: list[Callable[[], None]] = []
     try:
@@ -652,6 +655,8 @@ def _apply_commit(workmap: WorkMap, events: list) -> WorkMap | None:
             _apply_event(workmap, event)
             if restore is not None:
                 undo.append(restore)
+            if observe is not None:
+                observe(workmap, event)
     except (KeyError, TypeError, ValueError):
         for restore in reversed(undo):
             restore()
@@ -664,12 +669,13 @@ def _apply_commit(workmap: WorkMap, events: list) -> WorkMap | None:
     return workmap
 
 
-def _applied(events: list):
+def _applied(events: list, observe: Callable[[WorkMap, dict], None] | None = None):
     """The map after each commit that applies, with that commit's events.
 
     A commit applies whole or not at all. It must start at the revision after the one already
     applied, so the tail of a commit whose first or middle lines were lost does not apply on its
-    own, and an event that fails to apply discards every other event of its commit.
+    own, and an event that fails to apply discards every other event of its commit. ``observe``
+    goes to ``_apply_commit``, so it also sees the events of commits that do not apply.
     """
     workmap = None
     for commit in _commits(events):
@@ -680,11 +686,11 @@ def _applied(events: list):
                 continue
             opened = WorkMap(task_id=head["task_id"], revision=head["rev"])
             opened.updated = head["at"] if _is_stamp(head.get("at")) else ""
-            trial = _apply_commit(opened, commit[1:])
+            trial = _apply_commit(opened, commit[1:], observe)
         elif commit[0]["rev"] != workmap.revision + 1:
             continue
         else:
-            trial = _apply_commit(workmap, commit)
+            trial = _apply_commit(workmap, commit, observe)
         if trial is None:
             continue
         workmap = trial
@@ -999,7 +1005,9 @@ class WorkmapStore:
         level, the nodes its last commit touched and the verdicts of each verifier's current attempt.
 
         A change is {rev, at, op, by, status, level}: the revision and time of the event that made
-        it, as the fold applied it, so a skipped or torn commit shows no step either; ``at`` and
+        it and the node's status and level right after that event, even when the same commit
+        changes the node again, as the fold applied it, so a skipped or torn commit shows no step
+        either; ``at`` and
         ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
         when it leaves a prepared node prepared, since it starts a new attempt, so the steps count the
         attempts and date the current one; the same package issued again under the contract the
@@ -1012,7 +1020,21 @@ class WorkmapStore:
         history = History()
         running: dict[str, object] = {}  # per node, the contract of its last prepared step
         verdicts: dict[tuple[str, str], dict] = {}
-        for workmap, commit in _applied(self._read(name)):
+        # Each event's node as that event left it, not as its whole commit did: one workmap_update
+        # can change a node more than once. A commit that does not apply leaves its observations
+        # here too, so a commit reads only the observations of its own events.
+        after: list[tuple[dict, str, str]] = []
+
+        def observe(workmap: WorkMap, event: dict) -> None:
+            value = event.get("id")
+            node = workmap.nodes.get(value) if isinstance(value, str) else None
+            if node is not None:
+                after.append((event, node["status"], node["level"]))
+
+        for workmap, commit in _applied(self._read(name), observe):
+            mine = {id(event) for event in commit}
+            states = {id(event): (status, level) for event, status, level in after if id(event) in mine}
+            after.clear()
             history.workmap, touched = workmap, []
             for event in commit:
                 for key in ("id", "from", "to"):
@@ -1028,17 +1050,18 @@ class WorkmapStore:
                 node = workmap.nodes.get(event.get("id")) if isinstance(event.get("id"), str) else None
                 if node is None:
                     continue
+                status, level = states.get(id(event), (node["status"], node["level"]))
                 steps = history.steps.setdefault(node["id"], [])
                 if event.get("op") == "prepared":
                     contract = event.get("contract_revision")
                     if steps and steps[-1]["status"] == "prepared" and running.get(node["id"]) == contract:
                         continue
                     running[node["id"]] = contract
-                elif steps and (steps[-1]["status"], steps[-1]["level"]) == (node["status"], node["level"]):
+                elif steps and (steps[-1]["status"], steps[-1]["level"]) == (status, level):
                     continue
                 steps.append({"rev": event["rev"], "at": event["at"] if _is_stamp(event.get("at")) else None,
                               "op": event.get("op"), "by": event.get("by") if event.get("by") in AUTHORS else None,
-                              "status": node["status"], "level": node["level"]})
+                              "status": status, "level": level})
             history.touched = touched
         if history.workmap is not None:
             nodes = history.workmap.nodes
