@@ -1075,6 +1075,28 @@ def test_a_busy_journal_is_not_waited_for_past_the_timeout(tmp_path, monkeypatch
         assert time.monotonic() - started < 5
 
 
+def test_a_lock_won_only_after_the_deadline_starts_no_write(tmp_path, monkeypatch):
+    """#773 review: a probe that won the sidecar lock after the deadline, as when the process woke late from
+    its last sleep, still started the write. Both locks must come before the deadline, or JournalBusy is
+    raised and nothing is written; a zero timeout keeps its one immediate attempt."""
+    import contextlib
+    from src.file_lock import file_lock
+    writer = HistoryWriter(str(tmp_path / "history.md"), str(tmp_path / "history"))
+    other = contextlib.ExitStack()
+    other.enter_context(file_lock(tmp_path / ".history.md.lock"))
+    real_sleep = time.sleep
+
+    def late_wake(seconds):
+        other.close()  # the other writer lets go during the sleep ...
+        real_sleep(seconds + 0.3)  # ... and this one wakes after its deadline
+    monkeypatch.setattr(history_module.time, "sleep", late_wake)
+    with pytest.raises(JournalBusy):
+        writer.append_entry("q", "Agent: a", "late", lock_timeout=0.2)
+    monkeypatch.setattr(history_module.time, "sleep", real_sleep)
+    assert HistoryReader(str(tmp_path / "history.md")).read_all() == []
+    assert writer.append_entry("q", "Agent: a", "now", lock_timeout=0)["status"] == "recorded"
+
+
 def test_an_unreadable_standard_input_exits_zero(monkeypatch):
     """#773 review: an OSError from reading standard input escaped ``_main`` as a traceback, though
     unreadable input exits 0."""

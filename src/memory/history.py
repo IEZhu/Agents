@@ -577,10 +577,10 @@ class JournalBusy(MemoryWriteRejected):
 def _write_locks(history_path: str, timeout: Optional[float] = None):
     """The locks every journal write holds: this process's mutex, then the sidecar lock.
 
-    Without ``timeout`` both are waited for as long as it takes. With it, ``JournalBusy`` is
-    raised once that many seconds pass without both, so a caller with a deadline of its own, such
-    as a Stop hook under its client's hook timeout (#701), fails visibly instead of being killed
-    while it waits.
+    Without ``timeout`` both are waited for as long as it takes. With it, both must be held within
+    that many seconds, or ``JournalBusy`` is raised and nothing is written (a zero timeout makes one
+    immediate attempt), so a caller with a deadline of its own, such as a Stop hook under its
+    client's hook timeout (#701), fails visibly instead of being killed while it waits.
     """
     if timeout is None:
         with _WRITE_LOCK, file_lock(_sidecar(history_path)):
@@ -602,6 +602,11 @@ def _write_locks(history_path: str, timeout: Optional[float] = None):
                     # The last sleep ends at the deadline, so a lock freed in it starts no late write
                     # (#773 review: a whole poll interval could pass after the timeout).
                     time.sleep(min(_LOCK_POLL_SECONDS, left))
+            if timeout > 0 and time.monotonic() > deadline:
+                # Both locks came only after the deadline, after a late wake or a mutex held that
+                # long: no write starts past the timeout, and the stack lets the sidecar lock go
+                # (#773 review).
+                raise JournalBusy("journal_busy")
             yield
     finally:
         _WRITE_LOCK.release()
