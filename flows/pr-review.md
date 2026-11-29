@@ -195,13 +195,18 @@ session's own worktree, and the branch pushed without a pull request: neither
 reaches the other session's reviewers or the owner. What the agreement gates is
 opening the pull request, or marking a draft ready, because that starts the
 reviewers and puts both changes in front of the owner. When no agreement can be
-recorded, because the other session cannot be reached or its participant is not
-live (a `propose` answers `stale_generation` while any participant it binds is
-`suspect`), say so and ask the user before opening it, or before marking an
-existing draft ready: the user's consent stands in for the agreement in both
-cases. When the other pull
-request merges first, the overlap is gone, and the branch is updated as
-[keep the branch current](#keep-the-branch-current-and-git-healthy) describes.
+recorded, because the other session cannot be reached or does not acknowledge
+before the proposal expires, say so and ask the user before opening it, or
+before marking an existing draft ready: the user's consent stands in for the
+agreement in both cases. A `suspect` peer blocks neither the `propose` nor a
+consent it already gave, but it has to `recover` before it can acknowledge, and
+the proposal waits an hour by default and a day at most
+(`acknowledgement_timeout_seconds`); the
+[runtime guide](../docs/agent-cooperation/runtime.md#priority-and-host-limitations)
+describes agreements between sessions that act only at their turn boundaries.
+When the other pull request merges first, the overlap is gone, and the branch is
+updated as [keep the branch current](#keep-the-branch-current-and-git-healthy)
+describes.
 
 The coordinator is optional, so this step must not become a prerequisite. When
 either call answers `store_unavailable`, report the unavailable coordinator and
@@ -470,12 +475,14 @@ Register those keys in the scope passed to `cooperation_register`, then:
    reviewers, and treat that reviewer as unavailable for this round if the
    recorded time has not passed. Do not wait on another session's claim in a
    loop.
-4. **Heartbeat while you hold it.** A claim whose holder goes quiet past the
-   120-second soft-stale threshold stops excluding other sessions, and so does
-   an allowance an agreement assigned to a session that went quiet, so a
-   crashed session cannot freeze a reviewer for everyone. The reverse also holds: let
-   the claim lapse while still alive and another session may spend the budget
-   you were waiting on.
+4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
+   excluding other sessions once its `checkpoint_due` has passed and 120
+   seconds have passed since the holder's last successful call, and so does an
+   allowance an agreement assigned to a session that went quiet, so a crashed
+   session cannot freeze a reviewer for everyone. Until that due time the
+   holder needs no heartbeat; past it, call at least every 120 seconds. The
+   reverse also holds: let the claim lapse while still alive and another
+   session may spend the budget you were waiting on.
 5. **Publish and release when the round ends.** Release each reviewer's claim,
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,
