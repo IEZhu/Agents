@@ -332,6 +332,28 @@ def test_a_record_that_cannot_be_read_stays_after_a_failed_change(
     assert reconcile(a)["removed"] == [first["entry_id"]]
 
 
+def test_a_sync_state_that_cannot_be_parsed_keeps_the_record_after_a_failed_change(
+        shared, clock, hook_process, monkeypatch, tmp_path):
+    """#773 review: the deletion probe read a sync state it could not parse as one without records, so the
+    rule that an unread record counts as kept never applied to it, and a failed change took the record back.
+    The probe raises on such a state now, with no stand-in for it here: the record stays, and the next
+    reconcile takes the entry out of the shared history."""
+    a, b = shared
+    as_this_machine(monkeypatch, a)
+    transcript, first_answer, corrected = hook_turn(tmp_path)
+    first = hook_process.record_turn(hook_stop(a, transcript, last_assistant_message=first_answer), interactive=True)
+    assert reconcile(a)["status"] == "exported"
+    (a.machine.state / history_sync.HISTORY_STATE_FILE).write_text("{", encoding="utf-8")  # cannot be parsed
+    real_replace = journal._replace
+    monkeypatch.setattr(journal, "_replace", replace_failing_for(corrected, no_space_left))
+    with pytest.raises(OSError):
+        hook_process.record_turn(hook_stop(a, transcript, stop_hook_active=True, last_assistant_message=corrected),
+                                 interactive=True)
+    monkeypatch.setattr(journal, "_replace", real_replace)
+    assert history_sync._read_state(a.machine.state)["deleted"] == {KEY: [[first["entry_id"], first["timestamp"]]]}
+    assert reconcile(a)["removed"] == [first["entry_id"]]
+
+
 def test_the_hook_resolves_the_checkout_before_it_takes_the_journal_lock(
         shared, clock, hook_process, monkeypatch, tmp_path):
     """v701-4 info: the record ran two git calls under the journal's write locks (17 of 18 ms), keeping

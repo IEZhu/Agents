@@ -1299,14 +1299,23 @@ def forget_deletion(history_path: str, entry_id: str, timestamp: str, *, state_d
 def deletion_recorded(history_path: str, entry_id: str, timestamp: str, *, state_dir=None, library=None) -> bool:
     """Whether ``record_deletion`` already keeps this entry's deletion, as a write interrupted inside its
     journal change leaves it: a retry whose change then fails must not take that record back, or the
-    next reconcile leaves the entry shared (#773 review). It only reads the sync state."""
+    next reconcile leaves the entry shared (#773 review). It only reads the sync state. Only a missing
+    state means no record: one that cannot be read or parsed raises, where ``_read_state`` reads it as
+    empty, so the caller keeps the record (#773 review: an unparsable state took back what an
+    interrupted Stop had left)."""
     machine = _machine(state_dir, library)
     if machine is None:
         return False
     workspace = _workspace(Path(history_path).parent, machine)
     if not _shared(workspace):
         return False
-    pending = (_read_state(machine.state_dir).get("deleted") or {}).get(workspace.key)
+    try:
+        state = json.loads((machine.state_dir / HISTORY_STATE_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    if not isinstance(state, dict):
+        raise ValueError(f"{HISTORY_STATE_FILE} holds no object")
+    pending = (state.get("deleted") or {}).get(workspace.key)
     return isinstance(pending, list) and [entry_id, timestamp] in pending
 
 
