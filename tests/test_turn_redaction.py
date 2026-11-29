@@ -1116,6 +1116,29 @@ def test_a_fence_line_with_long_blanks_is_read_in_linear_time():
     assert clean and time.monotonic() - started < 2
 
 
+def test_many_lines_under_earlier_masks_are_read_in_linear_time():
+    """#773 review: the line rule read each line's earlier masks from a copy of the rest of the mask list,
+    so a text of many lines that each hold a mask took quadratic time in the first round, which the
+    deadline does not interrupt: about 7 s for 80,000 such lines before, a third of a second now. Four
+    times the lines take at most about four times as long."""
+    def masked_lines(count):
+        pieces, masks, offset = [], [], 0
+        for number in range(count):
+            head = f"step {number}: the job used "
+            pieces.append(head + MASK + " again\n")
+            masks.append((offset + len(head), offset + len(head) + len(MASK)))
+            offset += len(pieces[-1])
+        return "".join(pieces), masks
+    small, large = masked_lines(20000), masked_lines(80000)
+    started = time.monotonic()
+    redaction.line_spans(*small)
+    middle = time.monotonic()
+    assert redaction.line_spans(*large) == []
+    finished = time.monotonic()
+    assert finished - middle < SLOW_SECONDS
+    assert finished - middle < 8 * (middle - started) + 0.5, (middle - started, finished - middle)
+
+
 def test_a_seed_phrase_of_three_letter_words_goes_whole():
     """#773 review: ``all_masked`` skips pieces shorter than four letters, so a seed phrase's three-letter
     words could stay unseen there. Each word of such a phrase is checked by word boundary here."""
