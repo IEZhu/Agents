@@ -156,7 +156,8 @@ sources and fields. A flow that cannot be loaded is left out of `flows` and
 reported in an `issues` array of `{id, error}` entries. `run_flow` returns
 `status="needs_execution"`, the flow's metadata under `flow`, the full `content`,
 `repo_path`, `workspace_id` (null on stdio), `request`, and execution `instruction`;
-a flow with a persona adds `persona_activation` and `previous_persona`
+a flow with a persona adds `persona_activation` and, unless `current_persona`
+is already a flow's activation, `previous_persona`
 ([flow personas](#choose-a-flows-agent-and-components)).
 Its `flow` has the listing's fields, except that `flow.id` is always
 scope-qualified (`builtin:<id>` for a built-in) and the listing-only
