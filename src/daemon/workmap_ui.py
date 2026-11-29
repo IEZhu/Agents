@@ -149,7 +149,8 @@ class WorkmapUI:
 
     def _find(self, task_id: str) -> tuple[str, int]:
         """The workspace whose map of ``task_id`` was written last, for a link that names none, and
-        how many workspaces hold a map of that task id. A time in the future counts as none."""
+        how many workspaces hold a map of that task id. A time more than five minutes ahead
+        (``web.FUTURE_SKEW``) counts as none."""
         task_id = _task_id(task_id)  # checked before the search: an error never repeats an unchecked value
         newest, found, candidates, now = "", None, 0, time.time()
         for identity, root in self._workspaces():

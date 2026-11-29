@@ -43,8 +43,10 @@ _CITATION = re.compile(r"\[\^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\]")
 # A map log the page folds: the writers' maps stay far below it (a day of work on a release map is
 # tens of kilobytes), and a planted log above it costs one stat instead of seconds per poll.
 WEB_MAX_BYTES = 2 * 1024 * 1024
-# A time later than now by more than this is no time: a log stamped in the future would otherwise
-# stay the map that changed last for good.
+# A time later than now by more than this many seconds is no time: a log stamped in the future would
+# otherwise stay the map that changed last for good. The allowance is for a write that lands while a
+# read has already taken its clock, and for a clock a little ahead; a planted time within it can stay
+# the latest for those five minutes at most.
 FUTURE_SKEW = 300
 
 

@@ -599,8 +599,9 @@ page asks for after a change; the result route names the sha256 of the result it
 so the page keeps a full result under its own hash. A node's history has a step per event,
 with the status and level that event set, also when one commit changes the node twice; a
 map file that cannot be opened is counted with the skipped ones. A time or author in a log
-that is not the writers' own form is dropped, and a time later than now counts as none,
-so a planted log can neither break the list nor stay the latest map.
+that is not the writers' own form is dropped, and a time more than five minutes later than
+now counts as none (the five minutes cover a write that lands while a read has taken its
+clock), so a planted log can neither break the list nor stay the latest map for longer.
 
 **Two designs, one view.** The view applies an information design (what each mark encodes
 and what each state means) and a visual design (tokens, layout direction, card anatomy,

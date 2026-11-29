@@ -500,3 +500,12 @@ async def test_the_result_route_names_the_result_it_served(daemon):
     served = (await http.get(f"/ui/api/workmap/result?workspace={ids['project']}&task_id={TASK}&node=build",
                              headers=UI)).json()
     assert served["result_sha256"] == sha and hashlib.sha256(served["text"].encode()).hexdigest() == sha
+
+
+def test_a_time_up_to_five_minutes_ahead_is_a_time_and_one_further_ahead_is_none():
+    """The allowance for a write that lands while a read has taken its clock: web.FUTURE_SKEW."""
+    now = 1_764_000_000.0
+    assert web.FUTURE_SKEW == 300
+    assert web._time(_iso(now + 300), now) == _iso(now + 300)
+    assert web._time(_iso(now + 301), now) is None
+    assert web._time(_iso(now - 86_400), now) == _iso(now - 86_400)
