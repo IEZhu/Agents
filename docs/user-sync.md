@@ -106,7 +106,9 @@ Hosts other than github.com print their host key fingerprints at setup; confirm 
 `--trust-host-key SHA256:…` after comparing it with the host's published fingerprint. github.com's
 keys are refreshed from its API on every setup. Where privacy cannot be checked over HTTPS,
 `--confirm-private` records the owner's confirmation. Setting up another remote starts a new
-history there: one root commit with the current files, so old commits never travel to it.
+history there: one root commit with the current files, so old commits never travel to it, nor
+do [commits made in the library](#commits-made-in-the-library-outside-sync) between setup and
+the first upload.
 
 ### The wizard
 
@@ -614,7 +616,10 @@ tree since a commit the remote held, and its own commit, with the configured ide
 usual scope rules, size limit and secret scanner, uploads what may go up. Every version a cycle
 keeps for a file it cannot commit (a scanner hit, a file over 5 MiB, an unreadable one) comes from
 that commit too, never from a commit made by hand, and so do the exclusions when a commit made by
-hand deletes `.agents-sync/scopes.json`.
+hand deletes `.agents-sync/scopes.json`. Before the first upload no commit is the remote's, so a
+library whose branch holds commits made by hand since setup uploads one root commit of what may go
+up: none of those commits, their messages or their earlier versions (a credential committed and
+removed again) reaches the repository, and they stay here under the ref described below.
 
 | Relation | What a cycle does |
 |---|---|
@@ -675,7 +680,7 @@ normal save (or, for a deletion, a normal delete, which keeps the text in the fl
 
 | Case | Behavior |
 |---|---|
-| Empty remote | the first upload, after the owner confirms the preview |
+| Empty remote | the first upload, one root commit of what may go up, after the owner confirms the preview |
 | Foreign content (no `.agents-library.json`) | refused |
 | Empty local library | the library is downloaded |
 | Initial connection with local content or saved versions and a populated remote | the owner chooses Merge or Replace, reviews the selected comparison, and confirms its current preview |

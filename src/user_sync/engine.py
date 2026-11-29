@@ -17,7 +17,9 @@ remote, not even in an intermediate commit.
 Someone may still run ``git commit`` (or merge, rebase, amend) in the library (#754). Such commits
 never leave the machine: their files count as edits of the working tree since a commit the remote
 held, which stays the merge base and the source of every version a cycle keeps, and a cycle's own
-commit, with the configured identity, takes only what the scanner and the scope allow.
+commit, with the configured identity, takes only what the scanner and the scope allow. Without a
+commit the remote held, as at the first upload of a library with commits of its own, the cycle
+stands on nothing and uploads a root commit.
 ``refs/agents-core/local-commits/<commit>``, never pushed, keeps each commit the branch leaves
 behind that no remote head this machine knows of contains.
 
@@ -2050,6 +2052,13 @@ class Syncer:
         known_last = self._rev(git, last_seen) if settings.started and last_seen else None
         outside = self._outside_commits(git, settings, head, remote_head, known_last)
         relation, base_commit = self._relation(git, head, remote_head, known_last, outside)
+        if base_commit is not None and not any(base_commit == known or self._is_ancestor(git, base_commit, known)
+                                               for known in (remote_head, known_last) if known):
+            # No commit the remote held to stand on, as at the first upload of a library with
+            # commits of its own: the cycle stands on nothing, so the upload is a root commit of what
+            # may go up, and no commit made in the library, its message or an earlier version (a
+            # credential committed and removed again) reaches the remote with it (#781 review).
+            base_commit = None
         # Commits made outside sync never give a version to the target: the cycle stands on a commit
         # the remote held, and their files count as edits of the working tree since then (#754).
         current, _, _ = self._tree_entries(git, base_commit)
@@ -2386,7 +2395,8 @@ class Syncer:
 
         Commits made in the library outside sync never go up: without a remote head the commit goes on
         ``plan.base_commit``, a commit the remote held, and when it would not change its parent's tree
-        the parent itself is pushed, which moves the branch off those commits.
+        the parent itself is pushed, which moves the branch off those commits. Without such a commit,
+        as at the first upload of a library with commits of its own, it is a root commit.
         """
         known = set(plan.remote_tree.values()) | set(plan.current.values()) | set(plan.base.values())
         stored = [path for path, value in plan.target.items() if isinstance(value, str)

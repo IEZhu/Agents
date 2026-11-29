@@ -471,6 +471,50 @@ def test_a_recreated_empty_remote_takes_only_what_syncs_and_no_hand_commit(pair)
     assert kept(a) == {LOCAL_COMMITS + local: local}
 
 
+def test_a_credential_committed_by_hand_before_the_first_start_never_reaches_the_remote(machine, remote):
+    """#781 review: before sync starts no commit is the remote's, yet the first upload stood on the local
+    branch, so a credential committed by hand and removed in a later commit went up in that branch's
+    history, where the scanner, which reads the tree, cannot see it. The first upload of a library with
+    commits of its own is a root commit of what may go up, and its commits stay here under their ref."""
+    a = machine("a")
+    a.save("user:hello", "# Hello\n")
+    a.sync.setup(remote=str(remote), name="Owner", email="owner@example.com", label="mac-a")
+    added = by_hand(a, "add the deploy token", {"common/deploy.md": f"token: {TOKEN}\n"})
+    removed = by_hand(a, "remove the deploy token", {"common/deploy.md": None})
+    a.save("user:later", "# Later\n")  # eligible, and not committed
+    assert a.sync.check()["remote_state"] == "empty"
+    preview = a.sync.preview()
+    assert preview["kind"] == "push"
+    assert {"common/hello.md", "common/later.md"} <= {entry["path"] for entry in preview["upload"]}
+    assert a.sync.start(preview["hash"])["pushed"]
+    listed = [line.split(" ", 1)[0] for line in
+              plain_git("--git-dir", str(remote), "rev-list", "--objects", "--all").splitlines() if line]
+    history = git_bytes("--git-dir", str(remote), "cat-file", "--batch", input="\n".join(listed).encode() + b"\n")
+    assert TOKEN.encode() not in history and TOKEN.encode() not in remote_objects(remote)
+    assert added not in listed and removed not in listed and not remote_has(a, added)
+    assert plain_git("--git-dir", str(remote), "rev-list", "--count", "main") == "1"  # a root commit
+    files = remote_files(remote)
+    assert files["common/hello.md"] == b"# Hello\n" and files["common/later.md"] == b"# Later\n"
+    assert "common/deploy.md" not in files
+    assert kept(a) == {LOCAL_COMMITS + removed: removed} and branch(a) == remote_branch(a)
+
+
+def test_a_started_library_still_uploads_on_the_commit_the_remote_held(pair):
+    """#781 review: only a library with no commit the remote held uploads a root commit. A started one
+    whose repository was recreated empty still uploads on the remote head it integrated last, so its
+    history goes up again, as docs/user-sync.md says."""
+    a, b = settled(pair)
+    integrated = remote_branch(a)
+    a.save("user:after", "# After\n")
+    recreate_empty(a.remote)
+    assert "the remote branch is gone" in a.run()["message"]
+    preview = a.sync.preview()
+    assert preview["kind"] == "push" and not preview["local_commits"]
+    assert a.run(confirm=preview["hash"])["pushed"]
+    assert remote_parent(a) == integrated and kept(a) == {}
+    assert remote_files(a.remote)["common/after.md"] == b"# After\n"
+
+
 def test_a_remote_without_the_scopes_file_lifts_no_exclusion(pair):
     a, b = pair
     a.sync.change_scopes(exclude=[GROUP])
