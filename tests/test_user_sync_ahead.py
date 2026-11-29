@@ -94,8 +94,11 @@ def settled(pair) -> tuple[Machine, Machine]:
 
 
 def recreate_empty(remote_path) -> None:
-    """The owner deletes the repository and creates it again at the same address."""
-    shutil.rmtree(remote_path)
+    """The owner deletes the repository and creates it again at the same address.
+
+    git writes its objects read-only, and Windows refuses to delete a read-only file.
+    """
+    shutil.rmtree(remote_path, onerror=lambda function, path, _: (os.chmod(path, 0o666), function(path)))
     plain_git("init", "--bare", "--quiet", "--initial-branch=main", str(remote_path))
 
 
@@ -152,7 +155,7 @@ def test_working_tree_changes_and_a_deletion_by_hand_go_up_together(pair):
     a, b = settled((a, b))
     start = remote_branch(a)
     local = by_hand(a, "remove keep by hand", {"common/keep.md": None})
-    (a.lib / "common" / "later.md").write_text("# Later\n")  # not committed
+    (a.lib / "common" / "later.md").write_bytes(b"# Later\n")  # not committed; bytes, so Windows adds no CR
     result = a.run()
     assert result["status"] == "synced" and sorted(result["sent"]) == ["common/keep.md", "common/later.md"]
     files = remote_files(a.remote)
@@ -287,7 +290,7 @@ def _received(a: Machine, b: Machine, path: str, content: str) -> None:
         b.save("user:" + path[len("common/"):-3], content)
     else:
         (b.lib / path).parent.mkdir(parents=True, exist_ok=True)
-        (b.lib / path).write_text(content)
+        (b.lib / path).write_bytes(content.encode())
     assert b.run()["pushed"]
     assert a.run()["status"] == "synced" and a.text(path) == content
 
@@ -329,7 +332,7 @@ def test_an_amend_of_the_last_sync_commit_asks_and_keeps_both(pair):
     a.save("user:note", "# Note\n")
     assert a.run()["pushed"]
     pushed = remote_branch(a)
-    (a.lib / "common" / "extra.md").write_text("# Extra\n")
+    (a.lib / "common" / "extra.md").write_bytes(b"# Extra\n")
     plain_git("add", "--", "common/extra.md", cwd=a.lib)
     plain_git("commit", "--quiet", "--no-verify", "--amend", "--no-edit", cwd=a.lib)
     local = branch(a)
@@ -377,8 +380,8 @@ def test_a_scopes_file_deleted_by_hand_keeps_every_exclusion(pair):
     a.sync.change_scopes(exclude=[GROUP])
     a, b = settled((a, b))
     (a.lib / GROUP).mkdir(parents=True)
-    (a.lib / GROUP / ".repo.json").write_text(json.dumps({"origin": "github.com/corp/work"}) + "\n")
-    (a.lib / GROUP / "deploy.md").write_text("MARKER-EXCL\n")
+    (a.lib / GROUP / ".repo.json").write_bytes(json.dumps({"origin": "github.com/corp/work"}).encode() + b"\n")
+    (a.lib / GROUP / "deploy.md").write_bytes(b"MARKER-EXCL\n")
     plain_git("rm", "--quiet", "--", ".agents-sync/scopes.json", cwd=a.lib)
     plain_git("commit", "--quiet", "--no-verify", "-m", "drop scopes by hand", cwd=a.lib)
     result = a.run()
@@ -472,8 +475,8 @@ def test_a_remote_without_the_scopes_file_lifts_no_exclusion(pair):
     a, b = pair
     a.sync.change_scopes(exclude=[GROUP])
     (a.lib / GROUP).mkdir(parents=True)
-    (a.lib / GROUP / ".repo.json").write_text(json.dumps({"origin": "github.com/corp/work"}) + "\n")
-    (a.lib / GROUP / "deploy.md").write_text("MARKER-EXCL\n")
+    (a.lib / GROUP / ".repo.json").write_bytes(json.dumps({"origin": "github.com/corp/work"}).encode() + b"\n")
+    (a.lib / GROUP / "deploy.md").write_bytes(b"MARKER-EXCL\n")
     a, b = settled((a, b))
     recreate_empty(a.remote)
     a.save("user:after", "# After\n")  # something to upload: an unchanged library uploads nothing (a known gap)
