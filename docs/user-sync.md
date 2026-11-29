@@ -616,10 +616,12 @@ tree since a commit the remote held, and its own commit, with the configured ide
 usual scope rules, size limit and secret scanner, uploads what may go up. Every version a cycle
 keeps for a file it cannot commit (a scanner hit, a file over 5 MiB, an unreadable one) comes from
 that commit too, never from a commit made by hand, and so do the exclusions when a commit made by
-hand deletes `.agents-sync/scopes.json`. Before the first upload no commit is the remote's, so a
-library whose branch holds commits made by hand since setup uploads one root commit of what may go
-up: none of those commits, their messages or their earlier versions (a credential committed and
-removed again) reaches the repository, and they stay here under the ref described below.
+hand deletes `.agents-sync/scopes.json`. Before the first upload no commit is the remote's, so the
+cycle stands on none: an empty repository receives one root commit of what may go up, and a joined
+one a commit on its head. None of the commits made by hand since setup, nor their messages, reaches
+the repository, and they stay here under the ref described below. An earlier version of a file goes
+up only as a saved version that the history recorded after the secret scanner, so a credential
+committed and then removed never does.
 
 | Relation | What a cycle does |
 |---|---|
