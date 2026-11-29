@@ -136,6 +136,18 @@ def test_commits_made_outside_sync_go_up_as_a_sync_commit_and_stay_here(pair):
     assert again["status"] == "synced" and not again["pushed"] and branch(a) == remote_branch(a)
 
 
+def test_the_preview_names_an_upload_to_a_repository_that_holds_the_library(pair):
+    """#781 review: an upload from a branch ahead of the remote is a push too, and the terminal preview
+    called every push an upload to the empty repository."""
+    a, b = settled(pair)
+    by_hand(a, "notes by hand", {"common/notes.md": "# Notes\n"})
+    preview = a.sync.preview()
+    assert preview["kind"] == "push" and preview["remote_head"] == remote_branch(a)
+    assert wizard.describe_preview(preview)[0] == "Preview: upload this library's changes to the repository"
+    first = wizard.describe_preview({"kind": "push", "remote_head": None})
+    assert first[0] == "Preview: upload this library to the empty repository"
+
+
 def test_commits_that_change_nothing_leave_the_remote_alone_and_stay_here(pair):
     a, b = settled(pair)
     start = remote_branch(a)

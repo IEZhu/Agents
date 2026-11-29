@@ -3648,7 +3648,9 @@ function previewBlockedList(parent, items, history = false) {
 
 function renderPreview(parent, preview, wizard = null) {
   const box = node("div", parent, null, "sync-preview");
+  // A push to a repository that holds the library, from a branch ahead of it, is no first upload (#781 review).
   node("p", box, preview.connection_mode === "replace" ? "Replace local library contents with the repository's." :
+    preview.kind === "push" && preview.remote_head ? "Upload this library's changes to the repository." :
     PREVIEW_KINDS[preview.kind] || preview.kind);
   if (preview.comparison) renderConnectionComparison(box, preview, wizard);
   const entry = (item) => (typeof item === "string" ? item

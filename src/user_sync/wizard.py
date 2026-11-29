@@ -168,7 +168,9 @@ def describe_comparison(detail: dict) -> list[str]:
 def describe_preview(preview: dict) -> list[str]:
     """The preview for a terminal: file/version transfers, scanner hits and repository groups."""
     kind = preview.get("kind")
+    # A push to a repository that holds the library, from a branch ahead of it, is no first upload (#781 review).
     description = ("upload saved flow versions" if kind == "none" and preview.get("history_versions")
+                   else "upload this library's changes to the repository" if kind == "push" and preview.get("remote_head")
                    else _KINDS.get(kind, kind))
     mode = preview.get("connection_mode") or ("merge" if not preview.get("allowed_modes")
                                                and not preview.get("connection_choice_required") else None)
