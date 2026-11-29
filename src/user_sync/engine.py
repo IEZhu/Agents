@@ -997,7 +997,7 @@ class Syncer:
         """Bring the working tree into a shape sync can commit. Call under the library lock.
 
         Creates missing root files, restores a missing ``.agents-sync/scopes.json`` from the last
-        commit (losing it must not lift every exclusion on every machine) and moves a clone path
+        commit that holds it (losing it must not lift every exclusion on every machine) and moves a clone path
         that a ``.repo.json`` from before #169 still holds into ``.repo.local.json``.
         """
         user_library.ensure_root_files(self.library)
@@ -1007,6 +1007,12 @@ class Syncer:
         scopes_file = self.library / SCOPES_PATH
         if not scopes_file.exists() and not scopes_file.is_symlink():
             committed = self._tree(git, head).get(SCOPES_PATH)
+            if committed is None and head is not None:
+                # A commit made by hand deleted it: the newest branch commit that still set it holds the
+                # exclusions, also before the first start, when no commit is the remote's (#781 review).
+                newest = git.text("log", "-1", "--format=%H", "--diff-filter=AM", head, "--", SCOPES_PATH,
+                                  check=False)
+                committed = self._tree(git, newest).get(SCOPES_PATH) if newest else None
             if committed is not None:
                 target = self._safe_target(SCOPES_PATH)
                 if target is not None:

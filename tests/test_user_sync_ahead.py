@@ -511,6 +511,27 @@ def test_a_credential_committed_by_hand_before_the_first_start_never_reaches_the
     assert kept(a) == {LOCAL_COMMITS + removed: removed} and branch(a) == remote_branch(a)
 
 
+def test_a_scopes_file_deleted_by_hand_before_the_first_start_keeps_every_exclusion(machine, remote):
+    """#781 review: before the first start, a commit made by hand that deleted .agents-sync/scopes.json lifted
+    every exclusion, because the file was restored only from the branch head, which lacks it, and the
+    excluded group went up with the first upload. It is restored from the newest commit that set it."""
+    a = machine("a")
+    a.save("user:hello", "# Hello\n")
+    a.sync.setup(remote=str(remote), name="Owner", email="owner@example.com", label="machine-a")
+    a.sync.change_scopes(exclude=[GROUP])
+    scopes = (a.lib / ".agents-sync/scopes.json").read_bytes()
+    by_hand(a, "work files by hand", {".agents-sync/scopes.json": scopes,
+                                      f"{GROUP}/.repo.json": json.dumps({"origin": "github.com/corp/work"}) + "\n",
+                                      f"{GROUP}/deploy.md": "MARKER-EXCL\n"})
+    by_hand(a, "drop the scopes file by hand", {".agents-sync/scopes.json": None})
+    assert a.sync.check()["remote_state"] == "empty"
+    preview = a.sync.preview()
+    assert not [entry for entry in preview["upload"] if entry["path"].startswith(GROUP)], preview["upload"]
+    assert a.sync.start(preview["hash"])["pushed"]
+    assert b"MARKER-EXCL" not in remote_objects(remote)
+    assert (a.lib / ".agents-sync/scopes.json").read_bytes() == scopes
+
+
 def test_a_replace_keeps_the_commits_made_by_hand_before_it(machine):
     """#781 review: a Replace moved the branch to the adopted remote head without keeping the commits made
     in the library by hand before it, so they ended on no ref and only the reflog held them. They stay
