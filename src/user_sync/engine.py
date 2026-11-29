@@ -3083,6 +3083,13 @@ class Syncer:
         elif state.get("remote_head") and settings.started and confirm is None:
             raise SyncError("confirmation_needed", "the remote branch is gone; review the preview and "
                                                    "confirm to upload this library again")
+        elif settings.started and confirm is None:
+            # Started, yet no remote head is known, as after a confirmed upload that had nothing to send
+            # or a lost state file: the upload stands on no commit and starts a new history, which every
+            # other machine would have to join (#781 review).
+            raise SyncError("confirmation_needed", "this library knows no head of the remote branch, so the "
+                                                   "upload starts a new history there; review the preview and "
+                                                   "confirm it")
         integrated = self._rev(git, f"refs/heads/{settings.branch}")
         # Who sent what may arrive, read before the library lock: writers wait for that lock.
         senders = self._senders(git, integrated, remote_head) if remote_head and remote_head != integrated else []

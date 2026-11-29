@@ -511,6 +511,21 @@ def test_a_credential_committed_by_hand_before_the_first_start_never_reaches_the
     assert kept(a) == {LOCAL_COMMITS + removed: removed} and branch(a) == remote_branch(a)
 
 
+def test_a_started_library_that_knows_no_remote_head_asks_before_a_new_history(pair):
+    """#781 review: after a confirmed upload that had nothing to send to a recreated repository, this
+    machine knows no remote head, and the next unattended cycle uploaded a root commit, which another
+    machine then had to join, reverting its unsynced edit. That upload starts a new history, so it asks
+    first."""
+    a, b = settled(pair)
+    recreate_empty(a.remote)
+    assert "the remote branch is gone" in a.run()["message"]
+    noop = a.run(confirm=a.sync.preview()["hash"])  # nothing new: main is not created
+    assert noop["status"] == "synced" and not answers(a, "rev-parse", "--verify", "--quiet", "main"), noop
+    unattended = a.run()
+    assert unattended["reason"] == "confirmation_needed" and "new history" in unattended["message"], unattended
+    assert not answers(a, "rev-parse", "--verify", "--quiet", "main")
+
+
 def test_a_started_library_still_uploads_on_the_commit_the_remote_held(pair):
     """#781 review: only a library with no commit the remote held uploads a root commit. A started one
     whose repository was recreated empty still uploads on the remote head it integrated last, so its
