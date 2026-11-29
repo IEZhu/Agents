@@ -532,6 +532,24 @@ def test_a_scopes_file_deleted_by_hand_before_the_first_start_keeps_every_exclus
     assert (a.lib / ".agents-sync/scopes.json").read_bytes() == scopes
 
 
+def test_a_join_before_the_first_start_names_no_hand_commit_in_its_records(machine):
+    """#781 review: a join's conflict record carried local_commit, the id of the commit made by hand that the
+    branch stood on, to the repository. Before the first start it names no local commit."""
+    a, b = machine("a"), machine("b")
+    a.save("user:shared", "# Remote text\n")
+    a.connect()
+    b.save("user:shared", "# Local text\n")
+    b.sync.setup(remote=str(b.remote), name="Owner", email="owner@example.com", label="machine-b")
+    hand = by_hand(b, "edit by hand", {"common/shared.md": "# Edited by hand\n"})
+    b.sync.check()
+    preview = b.sync.preview(connection_mode="merge")
+    assert b.sync.start(preview["hash"], connection_mode="merge")["status"] == "synced"
+    conflicts = [json.loads(data) for path, data in remote_files(b.remote).items()
+                 if path.startswith(".agents-sync/conflicts/")]
+    assert conflicts and all(record.get("local_commit") is None for record in conflicts), conflicts
+    assert hand.encode() not in remote_objects(b.remote)
+
+
 def test_a_replace_keeps_the_commits_made_by_hand_before_it(machine):
     """#781 review: a Replace moved the branch to the adopted remote head without keeping the commits made
     in the library by hand before it, so they ended on no ref and only the reflog held them. They stay

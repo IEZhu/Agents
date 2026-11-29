@@ -2149,8 +2149,11 @@ class Syncer:
                                 "the remote history was rewritten or is unrelated to this library; "
                                 "review the preview and confirm it" if settings.started else
                                 "review the preview and start sync")
+        # A conflict record goes up with the merge: it names the commit the cycle stands on, never a
+        # commit made in the library by hand, whose id the remote has no business holding (#781 review).
         merged = merging.merge(base, desired, remote_tree, read, label=settings.label, now=self._clock(),
-                               local_commit=head, remote_commit=remote_head)
+                               local_commit=head if settings.started and not outside else base_commit,
+                               remote_commit=remote_head)
         marker = merged.tree.get(MARKER)
         if marker is not None:
             value = json.loads(marker if isinstance(marker, bytes) else read(marker))
