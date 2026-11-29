@@ -568,7 +568,9 @@ opens over the canvas and the refresh alert stands in the summary's first row, i
 place of the revision line, so neither rescales the graph.
 `/ui#workmap/<workspace id>/<task id>` opens one map and the address bar keeps that link;
 `/ui#workmap/<task id>` finds the most recently written map of that task id among the
-registered workspaces; `/ui#workmap` opens the open map that changed last. When the page
+registered workspaces; `/ui#workmap` opens the open map that changed last among each
+repository's 20 most recently written maps, the ones the list reads, so an open map with 20
+more recently written maps in its repository is not chosen. When the page
 chose among several (more than one open map, or one task id in several repositories), a
 line beside the select says so and the select stays ringed until the viewer picks. The
 select always names the open map, also one older than the maps a repository lists.

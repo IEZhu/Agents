@@ -6319,10 +6319,11 @@ function workmapHash(workspace, task) {
   return "#workmap/" + (workspace ? encodeURIComponent(workspace) + "/" : "") + encodeURIComponent(task);
 }
 
-// The map #workmap opens: the open map changed last in any registered workspace, else the map changed
-// last. A thread working on a map changes it, so its own map is the one this finds while it is the only
-// one being written; with more open maps the page says so beside the select (setWorkmapPick). The
-// daemon sends no time later than now, so a planted log cannot stay the latest.
+// The map #workmap opens: the open map changed last among the maps the list holds (each registered
+// workspace's 20 most recently written, the store's LIST_LIMIT), else the map changed last. A thread
+// working on a map changes it, so its own map is the one this finds while it is the only one being
+// written; with more open maps the page says so beside the select (setWorkmapPick). The daemon sends no
+// time more than five minutes ahead (FUTURE_SKEW), so a planted log cannot stay the latest for longer.
 function workmapLatest(list) {
   let best = null;
   for (const repo of list || []) {
