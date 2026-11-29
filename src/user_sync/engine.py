@@ -993,7 +993,7 @@ class Syncer:
 
     # --- reading the library ----------------------------------------------------------
 
-    def _prepare_library(self, git: Git, head: str | None) -> None:
+    def _prepare_library(self, git: Git, head: str | None, *, started: bool = True) -> None:
         """Bring the working tree into a shape sync can commit. Call under the library lock.
 
         Creates missing root files, restores a missing ``.agents-sync/scopes.json`` from the last
@@ -1007,9 +1007,10 @@ class Syncer:
         scopes_file = self.library / SCOPES_PATH
         if not scopes_file.exists() and not scopes_file.is_symlink():
             committed = self._tree(git, head).get(SCOPES_PATH)
-            if committed is None and head is not None:
-                # A commit made by hand deleted it: the newest branch commit that still set it holds the
-                # exclusions, also before the first start, when no commit is the remote's (#781 review).
+            if committed is None and head is not None and not started:
+                # Before the first start no commit is the remote's, so a commit made by hand that deleted it
+                # must not lift the exclusions: the newest branch commit that still set it holds them. A
+                # started cycle reads them from the commit it stands on instead (#781 review).
                 newest = git.text("log", "-1", "--format=%H", "--diff-filter=AM", head, "--", SCOPES_PATH,
                                   check=False)
                 committed = self._tree(git, newest).get(SCOPES_PATH) if newest else None
@@ -2851,7 +2852,8 @@ class Syncer:
                                     "python -m src.user_sync run before another preview")
                 remote_head, _ = self._inspect_remote(git, settings)
                 with self._library_lock():
-                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"))
+                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"),
+                                          started=bool(settings.started))
                     plan = self._plan(git, settings, state, remote_head, joining=True,
                                       connection_mode=connection_mode)
                 plan.remote_sizes = self._blob_sizes(git, plan.remote_tree.values())
@@ -2931,7 +2933,8 @@ class Syncer:
                                     "python -m src.user_sync run before another preview")
                 remote_head, _ = self._inspect_remote(git, settings)
                 with self._library_lock():
-                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"))
+                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"),
+                                          started=bool(settings.started))
                     plan = self._plan(git, settings, self._state(), remote_head, joining=True,
                                       connection_mode=connection_mode)
                     preview = self._preview_of(plan)
@@ -3120,7 +3123,7 @@ class Syncer:
         # Who sent what may arrive, read before the library lock: writers wait for that lock.
         senders = self._senders(git, integrated, remote_head) if remote_head and remote_head != integrated else []
         with self._library_lock():
-            self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"))
+            self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"), started=bool(settings.started))
             plan = self._plan(git, settings, state, remote_head, joining=confirm is not None,
                               connection_mode=connection_mode, details=confirm is not None or not settings.started)
             if plan.connection_choice_required:

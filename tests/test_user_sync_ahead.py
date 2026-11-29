@@ -532,6 +532,26 @@ def test_a_scopes_file_deleted_by_hand_before_the_first_start_keeps_every_exclus
     assert (a.lib / ".agents-sync/scopes.json").read_bytes() == scopes
 
 
+def test_a_started_library_reads_its_exclusions_from_the_commit_the_remote_held(pair):
+    """#781 review: the scopes file a commit made by hand deleted came back from the newest branch commit that
+    set it on every cycle, so after the first start a hand commit that had lifted an exclusion before deleting
+    the file lifted it for the cycle too. A started library restores it only from the branch head and reads its
+    exclusions from the commit it stands on."""
+    a, b = pair
+    a.sync.change_scopes(exclude=[GROUP])
+    a, b = settled((a, b))
+    lifted = json.loads((a.lib / ".agents-sync/scopes.json").read_text())
+    lifted["exclude"] = [group for group in lifted.get("exclude", []) if group != GROUP]
+    by_hand(a, "lift the exclusion by hand", {".agents-sync/scopes.json": json.dumps(lifted) + "\n",
+                                              f"{GROUP}/.repo.json": json.dumps({"origin": "github.com/corp/work"}) + "\n",
+                                              f"{GROUP}/deploy.md": "MARKER-EXCL\n"})
+    by_hand(a, "drop the scopes file by hand", {".agents-sync/scopes.json": None})
+    a.run()
+    assert b"MARKER-EXCL" not in remote_objects(a.remote)
+    assert not (a.lib / ".agents-sync/scopes.json").exists() or GROUP in json.loads(
+        (a.lib / ".agents-sync/scopes.json").read_text()).get("exclude", [])
+
+
 def test_a_join_before_the_first_start_names_no_hand_commit_in_its_records(machine):
     """#781 review: a join's conflict record carried local_commit, the id of the commit made by hand that the
     branch stood on, to the repository. Before the first start it names no local commit."""
