@@ -327,7 +327,8 @@ def _append(root, task, event):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("at, by", [(float("nan"), "parent"), ("\ud800", "parent"), ({"a": 1}, "parent"),
-                                    ("2025-11-24T16:00:00Z", "\ud800"), ("x" * 100_000, ["parent"])])
+                                    ("2025-11-24T16:00:00Z", "\ud800"), ("x" * 100_000, ["parent"]),
+                                    ("2025-99-99T99:99:99Z", "parent"), ("2025-02-30T12:00:00Z", "parent")])
 async def test_a_log_whose_times_or_authors_are_not_the_writers_is_still_listed_and_opened(daemon, at, by):
     http, ids, project, _ = daemon
     _append(project, TASK, {"op": "update_node", "id": "build", "title": "Built again", "at": at, "by": by})

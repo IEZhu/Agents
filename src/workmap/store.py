@@ -592,8 +592,15 @@ def _commits(events: list):
 
 def _is_stamp(value: object) -> bool:
     """A time as ``_iso`` writes it. The fold takes no other: a log's ``at`` is never checked when an
-    event is applied, and a value a JSON answer cannot encode must not reach the views."""
-    return isinstance(value, str) and STAMP.fullmatch(value) is not None
+    event is applied, and a value a JSON answer cannot encode, or a date and time no clock shows
+    (month 99, February 30), must not reach the views."""
+    if not (isinstance(value, str) and STAMP.fullmatch(value) is not None):
+        return False
+    try:
+        datetime.fromisoformat(value[:-1])  # the shape is checked, so this only checks the fields
+    except ValueError:
+        return False
+    return True
 
 
 def _undo(workmap: WorkMap, event: dict) -> Callable[[], None]:
