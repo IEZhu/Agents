@@ -552,6 +552,14 @@ def test_bounded_return_gate_is_stated_once_per_client_class_and_linked():
             assert restated not in text, (name, restated)
 
 
+def test_thread_close_keeps_a_privacy_skip_out_of_a_hooked_journal():
+    """#773 review: a privacy skip made no log_interaction call, so a session whose Stop hook logs its
+    turns journaled the turn the skip was to keep out; the skip is a journal=false call there."""
+    text = " ".join(FlowCatalog().load("thread-close").content.split())
+    assert ("there the skip is this turn's single call, with `journal=false` and a `query` and "
+            "`response_content` that hold none of the turn's text") in text
+
+
 def test_thread_close_dates_misses_and_keeps_the_report_entry_distinct():
     """Repeats are judged by the miss's own time, and the closing entry stays selectable."""
     text = " ".join(FlowCatalog().load("thread-close").content.split())
