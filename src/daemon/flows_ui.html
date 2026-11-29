@@ -6304,7 +6304,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const wm = { shown: false, gen: 0, listGen: 0, list: null, open: null, data: null, view: null, node: null,
   record: null, timer: null, ticks: 0, result: null, zoom: 100, autoFit: true, whole: false, refit: true,
   filter: null, hovered: null, frame: 0, structure: "", ages: [], changed: new Map(), cards: new Map(), slots: [],
-  present: false, pick: null, expanded: new Set(), nodeRead: 0, want: null };
+  present: false, pick: null, expanded: new Set(), nodeRead: 0, want: null, panelWidth: 0 };
 
 // #workmap, #workmap/<task id> or #workmap/<workspace>/<task id>; null for any other fragment.
 function workmapLink(hash) {
@@ -8946,7 +8946,19 @@ const wmResized = typeof ResizeObserver === "function" ? new ResizeObserver(() =
   scheduleWorkmapEdges();
 }) : null;
 if (wmResized) wmResized.observe($("wm-canvas"));
-window.addEventListener("resize", () => { if (wm.shown) { fitWorkmapSlots(); scheduleWorkmapEdges(true); } });
+// The panel's summaries are measured at the width it was drawn at (wmClamped), so a panel the window made
+// narrower or wider is drawn again: a summary that now wraps past its three lines gets its "more". The
+// reader's place in the panel stays, which a redraw that measures while it is half built would lose.
+window.addEventListener("resize", () => {
+  if (!wm.shown) return;
+  fitWorkmapSlots();
+  scheduleWorkmapEdges(true);
+  if (wm.node && $("wm-d").clientWidth !== wm.panelWidth) {
+    const detail = $("wm-detail"), top = detail.scrollTop;
+    renderWorkmapNode();
+    detail.scrollTop = top;
+  }
+});
 try { window.matchMedia("(max-width: 760px)").addEventListener("change", () => scheduleWorkmapEdges(true)); } catch (_) {}
 
 // Present: the projector's view hides the page header, the slots, the ids and the map select, and
@@ -9558,6 +9570,7 @@ function renderWorkmapNode() {
         + (step.by ? ` (${step.by})` : "")));
     }
   }
+  wm.panelWidth = sheet.clientWidth;  // the width its summaries were measured at (wmClamped)
   if (focused) wmRestoreFocus(sheet, focused);
 }
 

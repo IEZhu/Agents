@@ -2489,6 +2489,16 @@ def test_a_map_chosen_while_a_failed_one_is_still_wanted_is_the_one_that_opens()
     assert result["reads"] == ["/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"] * 2
 
 
+def test_a_panel_the_window_narrows_measures_its_summaries_again():
+    # A summary that fit its three lines wraps past them in a narrower panel: the resize draws the panel
+    # again, so the summary gets its "more", and the reader's scroll in the panel stays. A resize that
+    # leaves the panel's width alone does not draw it again.
+    result = run_sync("workmap_resize")
+    assert result["wide"] == 0 and result["kept"] is True
+    assert result["narrow"] == 2 and result["scroll"] == 120
+    assert result["widened"] == 0
+
+
 def test_present_keeps_its_switch_while_the_map_loads_or_fails_and_on_a_narrow_screen():
     # Present hides the header: a reader without Escape still needs the switch, which the tools row holds
     # and which the not-ready states and the narrow layout would otherwise hide.

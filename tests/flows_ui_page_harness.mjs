@@ -917,7 +917,7 @@ const context = vm.createContext({
     setItem: (key, value) => { if (scenario.endsWith("nostorage")) throw new Error("denied"); storage.set(key, value); },
   },
   location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev"
-                : ["workmap", "workmap_refit", "workmap_present"].includes(scenario) ? "#workmap"
+                : ["workmap", "workmap_refit", "workmap_present", "workmap_resize"].includes(scenario) ? "#workmap"
                 : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1"
                 : ["workmap_retry", "workmap_choice"].includes(scenario) ? "#workmap/ws-2/task%3A2" : "",
               pathname: "/ui" },
@@ -3390,7 +3390,7 @@ if (scenario === "workmap_layout") {
   await finish(out);
 }
 
-if (scenario === "workmap" || scenario === "workmap_signout") {
+if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "workmap_resize") {
   const texts = (element) => [element.textContent, ...(element.children || []).flatMap((child) => (child.nodeType === 3
     ? [child.textContent] : texts(child)))].filter(Boolean);
   const walk = (element, found = [], test = (child) => String(child.className || "").split(" ").includes("wm-node")) => {
@@ -3434,6 +3434,39 @@ if (scenario === "workmap" || scenario === "workmap_signout") {
                   requests: mapRequests().length, result_text: byId("wm-result-text").textContent };
     await fireTimers(5000);
     out.after.requests_later = mapRequests().length;
+    await finish(out);
+  }
+  if (scenario === "workmap_resize") {
+    // The panel measures its summaries at the width it is drawn at (wmClamped). Here a summary takes its
+    // three lines (60 px) in a panel 360 px wide or more and four (80 px) in a narrower one, and measuring
+    // it while the panel is half built moves the panel's scroll to the top, as a browser's layout does.
+    const sheet = byId("wm-d"), detail = byId("wm-detail"), create = documentStub.createElement;
+    documentStub.createElement = (tag) => {
+      const made = create(tag), clamp = () => made.className === "wm-clamp";
+      Object.defineProperties(made, {
+        clientHeight: { get: () => (clamp() ? 60 : undefined) },
+        scrollHeight: { get: () => { if (!clamp()) return undefined; detail.scrollTop = 0; return sheet.clientWidth < 360 ? 80 : 60; } },
+      });
+      return made;
+    };
+    const more = () => classed(sheet, "wm-more-text").length;
+    const resize = () => { for (const handler of windowHandlers.resize || []) handler({}); };
+    await sleep(40);
+    sheet.clientWidth = 400;
+    fire(cardOf("fix"), "click");
+    await sleep(50);
+    out.wide = more();
+    const drawn = sheet.children[0];
+    resize();
+    out.kept = sheet.children[0] === drawn;  // the width did not change: the panel is not drawn again
+    sheet.clientWidth = 300;
+    detail.scrollTop = 120;  // the reader scrolled the panel
+    resize();
+    out.narrow = more();
+    out.scroll = detail.scrollTop;
+    sheet.clientWidth = 400;
+    resize();
+    out.widened = more();
     await finish(out);
   }
   const layers = byId("wm-layers").children;
