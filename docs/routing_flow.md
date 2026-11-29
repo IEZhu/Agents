@@ -533,8 +533,9 @@ default bundle. A flow's `activation_id` starts with `flow-`. Beside the
 activation, `previous_persona` returns the `current_persona` received (null
 without one), the role the client switches back to once the flow is done; it is
 absent when that descriptor is already a flow's activation, and
-`get_agent_context` for a flow activation's own agent compares bundles by
-revision instead of answering `NO_CHANGE` by name. The current model then
+`get_agent_context` for a flow activation's own agent never answers `NO_CHANGE`:
+it returns a new activation without the `flow-` mark, even with the same bundle.
+The current model then
 executes the flow with its own tools. Loading a flow does not route or complete
 the task. See the
 [workflow contract](../flows/README.md#through-agents-core-mcp) and

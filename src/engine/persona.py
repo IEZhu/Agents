@@ -648,9 +648,10 @@ async def load_persona(
 ) -> str:
     """With ``selection`` (a flow's persona) bundles are compared by revision, not
     agent name, the new activation ID starts with ``FLOW_ACTIVATION_PREFIX``, and the choice
-    does not train the shared router cache. A ``current_persona`` that is a flow's activation is
-    compared by revision as well, so loading its own agent again replaces the flow's components;
-    a refresh or a ``force_reload`` restore of it keeps the prefix.
+    does not train the shared router cache. From a ``current_persona`` that is a flow's activation,
+    loading its own agent without a selection is a new activation without the prefix, which
+    replaces the flow's components, even with the same bundle; a refresh or a ``force_reload``
+    restore of it keeps the prefix.
 
     ``learn=False`` keeps the choice out of that cache as well: an agent the server picked
     without a model choice must not later be served from the cache as if a model had chosen it.
@@ -671,7 +672,12 @@ async def load_persona(
                                            ctx=ctx, workspace=workspace)
 
         bundle = await build_persona_bundle(agent_name, query, history, selection=selection)
-        if ((refresh or by_revision) and current and not force_reload
+        # Leaving a flow's activation without a selection is a new activation even with the same
+        # bundle: NO_CHANGE would keep the flow's mark, so the next run_flow would return no
+        # previous_persona for the role the session switched to (#778 review).
+        leaving_flow = (selection is None and not refresh and current is not None
+                        and is_flow_activation(current))
+        if ((refresh or by_revision) and current and not force_reload and not leaving_flow
                 and current.agent == agent_name
                 and current.bundle_revision == bundle.bundle_revision):
             return await with_repo_context(unchanged(current, request_id),

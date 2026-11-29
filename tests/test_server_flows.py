@@ -454,8 +454,8 @@ async def test_a_refresh_or_restore_under_a_flow_stays_the_flows_activation(swit
 async def test_switching_back_to_the_flows_own_agent_replaces_the_flows_lists(switch_back):
     """#456 review: get_agent_context answers NO_CHANGE by agent name, so a code_reviewer session that
     ran a code_reviewer flow with its own skill list kept that list after switching back. From a
-    flow's activation the agent's bundle is rebuilt and compared by revision; from any other
-    activation of the same agent it is still NO_CHANGE without a rebuild."""
+    flow's activation the agent's bundle is rebuilt as a new activation; from any other activation
+    of the same agent it is still NO_CHANGE without a rebuild."""
     reviewer = (await _load("code_reviewer", None))["persona"]
     assert reviewer["bundle_revision"] == "d" * 64
     json.loads(await server.set_flow_persona("check", agent="code_reviewer", skills=["skill-a"]))
@@ -472,6 +472,27 @@ async def test_switching_back_to_the_flows_own_agent_replaces_the_flows_lists(sw
     builds = len(switch_back)
     kept = await _load("code_reviewer", back["persona"])
     assert kept["status"] == "NO_CHANGE" and len(switch_back) == builds
+
+
+@pytest.mark.asyncio
+async def test_leaving_an_agent_only_flow_for_its_own_agent_drops_the_flow_mark(switch_back):
+    """#778 review: a flow that names only its agent builds that agent's own bundle, so loading the agent
+    from the flow's activation found the same revision and answered NO_CHANGE, keeping the flow- mark: the
+    next flow returned no previous_persona, and the session went back to the role from before the first
+    flow. Leaving a flow is a new activation without the mark even with the same bundle; the same flow run
+    again and an ordinary load of the same agent still answer NO_CHANGE."""
+    json.loads(await server.set_flow_persona("close", agent="investigative_analyst"))
+    marked = (await _flow("close", current_persona=ENGINEER))["persona_activation"]["persona"]
+    assert marked["activation_id"].startswith("flow-") and marked["bundle_revision"] == "d" * 64
+
+    left = await _load("investigative_analyst", marked)
+    assert left["status"] == "SUCCESS" and left["replaces_activation_id"] == marked["activation_id"]
+    assert left["persona"]["bundle_revision"] == "d" * 64
+    assert not left["persona"]["activation_id"].startswith("flow-")
+    assert (await _flow("close", current_persona=left["persona"]))["previous_persona"] == left["persona"]
+
+    assert (await _flow("close", current_persona=marked))["persona_activation"]["status"] == "NO_CHANGE"
+    assert (await _load("investigative_analyst", left["persona"]))["status"] == "NO_CHANGE"
 
 
 @pytest.mark.asyncio

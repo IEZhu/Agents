@@ -281,9 +281,9 @@ does not continue it against the last `previous_persona` that `run_flow`
 returned, never keep the flow's persona: switch back to that role with
 `get_agent_context` (the flow's descriptor as `current_persona`) when it fits,
 else call `route_and_load`. Loading the flow persona's own agent from a flow's
-activation compares bundles by revision, so switching back to that agent
-replaces the flow's lists with the agent's own bundle instead of answering
-`NO_CHANGE` by name.
+activation never answers `NO_CHANGE`: it is a new activation without the `flow-`
+mark, so switching back to that agent replaces the flow's lists with the agent's
+own bundle, even when the two are the same.
 
 ### Without Agents-Core MCP
 

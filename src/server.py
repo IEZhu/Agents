@@ -1665,7 +1665,7 @@ async def get_agent_context(
     Load an explicitly chosen agent or a ROUTE_REQUIRED selection.
     Pass protocol_version=2 and current_persona. The same active agent
     returns NO_CHANGE without enrichment, unless the active activation is a flow's
-    (activation_id flow-...): then its agent's bundle is rebuilt and compared by revision.
+    (activation_id flow-...): then its agent's bundle is rebuilt as a new activation without that mark.
     Use force_reload=True to restore lost instructions; use refresh_persona_context to
     refresh the same role's skills.
     SUCCESS contains separate blocks and a descriptor; apply only when its
