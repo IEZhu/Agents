@@ -276,14 +276,14 @@ activation has an `activation_id` starting with `flow-`, kept by a refresh or a
 `force_reload` restore of it, and `run_flow` called with such a descriptor, for
 another flow or for the same one again (a `NO_CHANGE` or a `force_reload`
 restore), returns no `previous_persona`, so the last one returned names the role
-from before the first flow. Once the flow is done, assess the next request that
-does not continue it against the last `previous_persona` that `run_flow`
-returned, never keep the flow's persona: switch back to that role with
-`get_agent_context` (the flow's descriptor as `current_persona`) when it fits,
-else call `route_and_load`. Loading the flow persona's own agent from a flow's
-activation never answers `NO_CHANGE`: it is a new activation without the `flow-`
-mark, so switching back to that agent replaces the flow's lists with the agent's
-own bundle, even when the two are the same.
+from before the first flow. Once a flow whose `persona_activation` you applied is
+done, assess the next request that does not continue it against the last
+`previous_persona` that `run_flow` returned, never keep the flow's persona:
+switch back to that role with `get_agent_context` (the flow's descriptor as
+`current_persona`) when it fits, else call `route_and_load`. Loading the flow
+persona's own agent from a flow's activation never answers `NO_CHANGE`: it is a
+new activation without the `flow-` mark, so switching back to that agent replaces
+the flow's lists with the agent's own bundle, even when the two are the same.
 
 ### Without Agents-Core MCP
 

@@ -468,13 +468,15 @@ def test_protocol_runs_a_named_flow_before_improvising():
 def test_protocol_switches_back_to_the_previous_persona_after_a_flow():
     """#456: the answers after a flow ran under its persona; every surface that states the flow
     rule now names the role to return to. The review of the fix added that the rule decides over
-    keep, which descriptor the switch passes, and what a null previous_persona means."""
+    keep, which descriptor the switch passes, and what a null previous_persona means; the #778
+    review, that it applies only after a flow whose persona_activation the caller applied."""
     from pathlib import Path
 
     import src.server as server
     from src.engine import protocol_text
     root = Path(__file__).resolve().parents[1]
-    rule = ("Once the flow is done, assess the next request that does not continue it against the last "
+    rule = ("Once a flow whose `persona_activation` you applied is done, assess the next request that does "
+            "not continue it against the last "
             "`previous_persona` that `run_flow` returned, never keep the flow's persona: switch back to that "
             "role with `get_agent_context` (the flow's descriptor as `current_persona`) when it fits, else "
             "call `route_and_load`.")
