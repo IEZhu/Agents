@@ -199,8 +199,10 @@ class WorkMap:
 class EdgeIndex:
     """A map's edges by node and type, built in one pass: what a view asks of every node.
 
-    ``WorkMap.targets`` scans every edge, which a whole-map view would repeat once per node; the
-    index answers the same lists, in edge order, from the snapshot it was built from.
+    It answers the same lists as ``WorkMap.targets`` and ``sources``, in edge order, from the
+    snapshot it was built from, and never writes to the map: a map rebuilds its own index in place
+    when it is out of date, and the web views read maps that ``web.FoldCache`` shares between
+    threads.
     """
 
     def __init__(self, workmap: WorkMap):
@@ -719,7 +721,7 @@ def settled(node: dict) -> bool:
 def is_ready(workmap: WorkMap, node: dict, edges: EdgeIndex | None = None) -> bool:
     """A planned non-goal node whose dependencies are settled and whose verified targets each hold a
     result that workmap_inputs would take: one in INPUT_STATUSES. ``edges`` is an index a caller
-    asking about every node built once; without it the map's own edges are scanned."""
+    asking about every node built once; without it the map's own index answers."""
     edges = workmap if edges is None else edges
     if node["kind"] == "goal" or node["status"] != "planned":
         return False
@@ -968,8 +970,8 @@ class WorkmapStore:
 
     def stamp(self, name: str) -> tuple[int, int, int, int] | None:
         """What tells one state of a map file from another without reading it: device, inode, size
-        and change time, the file itself and not what a link names; None when it does not exist.
-        The writers only append, so every write changes the size."""
+        and modification time, the file itself and not what a link names; None when it does not
+        exist. The writers only append, so every write changes the size."""
         if not MAP_FILE.fullmatch(name):
             raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
         with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:

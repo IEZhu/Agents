@@ -8,8 +8,8 @@ so a running stage can show how long it has run without one request per node. Th
 verdicts the store recorded, so the page shows them instead of guessing them from findings.
 
 The page polls the open map every few seconds and the list every half minute, so every read goes
-through ``FoldCache``: a map file is folded again only when its size or change time moved, and a log
-larger than ``WEB_MAX_BYTES`` is not folded for the page at all.
+through ``FoldCache``: a map file is folded again only when its size or modification time moved,
+and a log larger than ``WEB_MAX_BYTES`` is not folded for the page at all.
 """
 from __future__ import annotations
 
@@ -231,8 +231,8 @@ def artifacts(text: str | None) -> list[dict]:
 
 
 class FoldCache:
-    """Each map file's ``History``, kept while the file's stamp (device, inode, size and change time)
-    stays the same, so a poll of an unchanged map costs one stat instead of a fold.
+    """Each map file's ``History``, kept while the file's stamp (device, inode, size and modification
+    time) stays the same, so a poll of an unchanged map costs one stat instead of a fold.
 
     Entries are bounded; the values are shared between the threads that answer requests and only
     read. A file over ``WEB_MAX_BYTES`` is refused with map_too_large before it is read.

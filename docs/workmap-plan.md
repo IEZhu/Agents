@@ -584,8 +584,8 @@ the verdicts each verifier's current attempt recorded. No answer names a path: a
 refusal says what failed instead.
 
 The page polls, so the routes fold a map file once per change: a cache keyed on the
-file's device, inode, size and change time answers a poll of an unchanged map with one
-stat. A log over 2 MiB is not folded for the page (`map_too_large`, and counted in the
+file's device, inode, size and modification time answers a poll of an unchanged map with
+one stat. A log over 2 MiB is not folded for the page (`map_too_large`, and counted in the
 list); `workmap_view` still reads it. The reads run on two threads of their own, so a
 slow one never holds the daemon's shared executor, and the fold itself is linear: a
 commit is applied in place and undone when one of its events fails, and the edges are
