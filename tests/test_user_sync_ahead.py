@@ -405,6 +405,21 @@ def test_a_scopes_file_deleted_by_hand_keeps_every_exclusion(pair):
     assert a.run()["status"] == "synced" and (a.lib / ".agents-sync" / "scopes.json").exists()  # restored here
 
 
+def test_a_commit_made_and_reset_away_by_hand_stays_here(pair):
+    """#781 review: a commit made by hand and then dropped with ``git reset --hard`` reaches no cycle's
+    outside: with the branch back at the synced head the early return finds nothing, so the cycle was an
+    ordinary equal-history one and kept no ref. Only the reflog held the commit, until its entry expired."""
+    a, b = settled(pair)
+    synced = branch(a)
+    dropped = by_hand(a, f"a token by hand {TOKEN}", {"common/notes.md": "# Notes\n"})
+    plain_git("reset", "--hard", "--quiet", synced, cwd=a.lib)
+    assert branch(a) == synced and not (a.lib / "common" / "notes.md").exists()
+    assert a.run()["status"] == "synced"  # an ordinary cycle: nothing to send and nothing to take
+    assert kept(a) == {LOCAL_COMMITS + dropped: dropped}
+    assert a.run()["status"] == "synced" and kept(a) == {LOCAL_COMMITS + dropped: dropped}  # kept once
+    assert TOKEN.encode() not in remote_objects(a.remote)  # the ref is this machine's; it is never pushed
+
+
 # --- diverged, rewritten, recreated: what may not leave never does -----------------------------------------
 
 

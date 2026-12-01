@@ -21,7 +21,9 @@ commit, with the configured identity, takes only what the scanner and the scope 
 commit the remote held, as at the first upload of a library with commits of its own, the cycle
 stands on nothing and uploads a root commit.
 ``refs/agents-core/local-commits/<commit>``, never pushed, keeps each commit the branch leaves
-behind that no remote head this machine knows of contains.
+behind that no remote head this machine knows of contains, and, when a cycle finds the histories
+equal, each tip the reflog still names that was dropped in the library by hand before any cycle saw
+it on the branch.
 
 One cycle:
 
@@ -108,6 +110,9 @@ MASS_DELETION_FILES = 10
 LOCAL_COMMITS_REFS = "refs/agents-core/local-commits/"
 # The paths a confirmation names when commits made outside sync would undo the remote's changes.
 UNDONE_SHOWN = 5
+# The newest branch tips a cycle reads from the reflog, looking for a commit made in the library and
+# dropped there by hand. The reflog grows by an entry per cycle that moves the branch.
+DROPPED_TIPS = 200
 
 _LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _EMAIL = re.compile(r"[^@\s<>]+@[^@\s<>]+")
@@ -2224,6 +2229,11 @@ class Syncer:
         count = len(plan.outside)
         return f"the library's branch has {count} commit{'s' if count != 1 else ''} made outside sync"
 
+    def _keep(self, git: Git, commit: str) -> None:
+        """Keep ``commit`` on this machine under its own ref, which never enters a push refspec."""
+        git.run("update-ref", LOCAL_COMMITS_REFS + commit, commit)
+        self._log(f"kept commits made outside sync at {LOCAL_COMMITS_REFS}{commit}")
+
     def _keep_local_commits(self, git: Git, state: dict, plan: _Plan, new: str | None) -> None:
         """Before the branch moves from ``plan.head`` to ``new``, keep the commits only it holds.
 
@@ -2237,8 +2247,7 @@ class Syncer:
         known = (plan.remote_head, state.get("remote_head"))
         if any(commit and self._is_ancestor(git, head, commit) for commit in known):
             return
-        git.run("update-ref", LOCAL_COMMITS_REFS + head, head)
-        self._log(f"kept commits made outside sync at {LOCAL_COMMITS_REFS}{head}")
+        self._keep(git, head)
 
     def _keep_branch_commits(self, git: Git, head: str | None, new: str | None = None) -> None:
         """Keep ``head`` under ``LOCAL_COMMITS_REFS`` before a branch leaves it outside a cycle, unless
@@ -2250,8 +2259,58 @@ class Syncer:
         for tracked in git.text("for-each-ref", "--format=%(objectname)", "refs/remotes").split():
             if head == tracked or self._is_ancestor(git, head, tracked):
                 return
-        git.run("update-ref", LOCAL_COMMITS_REFS + head, head)
-        self._log(f"kept commits made outside sync at {LOCAL_COMMITS_REFS}{head}")
+        self._keep(git, head)
+
+    def _keep_dropped_commits(self, git: Git, settings: Settings, state: dict, plan: _Plan) -> None:
+        """Keep a commit made outside sync that the branch dropped before this cycle saw it.
+
+        A ``git reset`` in the library takes the branch back to the commit a cycle left it at, so the
+        next cycle finds the histories equal, ``plan.outside`` is empty, and ``_keep_local_commits``
+        never sees the commit made in between: only the reflog holds it, until its entry expires. Each
+        tip it still names that no commit this machine knows of contains, and that sync did not write,
+        is kept like a commit a cycle leaves behind (#781 review).
+
+        Only an equal history is scanned. A branch that does hold commits made outside sync keeps its
+        own tip when it moves, and a rebase or an amend by hand put what it dropped on that tip, so a
+        tip it left before this cycle is reachable from the ref that cycle writes. Call under the
+        library lock.
+        """
+        if plan.outside or not (settings.started and plan.head):
+            return
+        last_seen = state.get("remote_head")
+        known = [commit for commit in (plan.head, plan.remote_head,
+                                       self._rev(git, last_seen) if last_seen else None) if commit]
+        for tip in self._dropped_tips(git, settings, known):
+            self._keep(git, tip)
+
+    def _dropped_tips(self, git: Git, settings: Settings, known: list[str]) -> list[str]:
+        """The branch tips in the reflog that no commit in ``known`` contains and sync did not write.
+
+        A reflog entry whose commit is already gone leaves nothing to keep, so a git failure here keeps
+        nothing. A commit of sync's own that a rewritten remote or a rejected push left behind is not
+        kept either: the guarantee covers the commits someone made in the library.
+        """
+        try:
+            listing = git.text("reflog", "show", f"-n{DROPPED_TIPS}", "--format=%H",
+                               f"refs/heads/{settings.branch}")
+            tips = [tip for tip in dict.fromkeys(listing.split()) if tip not in known]
+            if not tips:
+                return []
+            # One call for every tip: those left over are reachable from no other commit named here.
+            standing = set(git.text("merge-base", "--independent", *known, *tips).split())
+            dropped = [tip for tip in tips if tip in standing]
+            if not dropped:
+                return []
+            written = git.text("log", "--no-walk", "-z",
+                               f"--format=%H %(trailers:key={TRAILER},valueonly)", *dropped, "--")
+        except GitError:
+            return []
+        made_here = []
+        for record in written.split("\0"):
+            commit, _, label = record.strip().partition(" ")
+            if commit and not label.strip():
+                made_here.append(commit)
+        return made_here
 
     @staticmethod
     def _history_publication(backend, rules: Rules) -> versions.Publication:
@@ -3128,6 +3187,7 @@ class Syncer:
             self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"), started=bool(settings.started))
             plan = self._plan(git, settings, state, remote_head, joining=confirm is not None,
                               connection_mode=connection_mode, details=confirm is not None or not settings.started)
+            self._keep_dropped_commits(git, settings, state, plan)
             if plan.connection_choice_required:
                 raise SyncError("connection_choice_required", "choose merge or replace, then review its preview")
             if confirm is None and self._reconcile_held(git, settings, state, plan):
