@@ -1971,8 +1971,11 @@ async def log_interaction(
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.LOG_WORKSPACE_DESC) = None,
     idempotency_key: Annotated[str | None, Field(min_length=1, max_length=256,
-        description="Fresh UUID per logical write; reuse it only for its retries."),
+        description="Fresh UUID per logical write; reuse it for retries and, with `revises`, a corrected answer."),
         WithJsonSchema({"type": "string", "minLength": 1, "maxLength": 256})] = None,
+    revises: Annotated[bool, Field(description=(
+        "true replaces what the earlier call under that key wrote, so a bounced turn keeps one "
+        "entry. Needs the key."))] = False,
     record: ta.record_arg(turn_record.describe()) = None,
     journal: Annotated[bool, Field(description=(
         "false keeps this turn out of the journal: nothing is written, and a Stop hook that "
@@ -2001,6 +2004,9 @@ async def log_interaction(
                                        or not idempotency_key.strip()):
         return error_response(ValueError("invalid_idempotency_key"), request_id,
                               instruction="Nothing was accepted. Use a non-blank idempotency_key of at most 256 characters, or omit it.")
+    if revises and idempotency_key is None:
+        return error_response(ValueError("revises_needs_idempotency_key"), request_id,
+                              instruction="Nothing was accepted. Pass the idempotency_key of this turn's earlier call, or omit revises.")
     stored_record = None
     if record is not None:
         # Strict, unlike attribution: a record is for machines, and an entry written without it
@@ -2155,6 +2161,8 @@ async def log_interaction(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
                 idempotency_key=idempotency_key, payload_fingerprint=payload_fingerprint,
+                # The caller declared the revision, so every entry under the key gives way to it.
+                supersede=(lambda earlier: True) if revises else None,
             )
             if result.get("status") == "error":
                 logger.error("History append failed: %s", result.get("error"))

@@ -280,6 +280,40 @@ async def test_a_failed_write_says_whether_its_record_may_have_landed(writer, hi
     assert "record was not stored" not in response["instruction"]
 
 
+
+@pytest.mark.asyncio
+async def test_a_bounced_turn_revises_its_entry_instead_of_adding_one(workspace):
+    """#793: a Stop hook that sends the turn back made the corrected answer a second entry, because a
+    changed payload under the same key is a conflict. `revises` replaces it, as the turn-log hook does."""
+    first = await call(response_content="the answer the hook sent back", idempotency_key="turn-k")
+    assert first["history"]["status"] == "recorded"
+    assert server.drain_pending_logs(5)
+    second = await call(response_content="the answer the user finally read", idempotency_key="turn-k",
+                        revises=True)
+    assert second["history"]["status"] == "recorded"
+    assert server.drain_pending_logs(5)
+    entry, = HistoryReader(str(workspace / "history.md")).read_all()
+    assert entry.outcome == "the answer the user finally read"
+    assert "the answer the hook sent back" not in (workspace / "history.md").read_text()
+
+
+@pytest.mark.asyncio
+async def test_revises_without_a_key_is_refused_and_nothing_is_written(writer, workspace):
+    response = await call(revises=True)
+    assert response["status"] == "ERROR" and response["message"] == "revises_needs_idempotency_key"
+    assert "timestamp" not in response
+    assert "idempotency_key of this turn's earlier call" in response["instruction"]
+    writer.return_value.append_entry.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_revises_supersedes_whatever_the_key_left(writer, workspace):
+    await call(idempotency_key="turn-k", revises=True)
+    (_, kwargs), = entries(writer)
+    assert kwargs["supersede"] is not None and kwargs["supersede"](object()) is True
+    await call(idempotency_key="turn-k")
+    assert entries(writer)[1][1]["supersede"] is None
+
 FORBIDDEN = ("anyOf", "oneOf", "allOf", "$ref", "pattern", "enum", "additionalProperties",
              "minLength", "maxLength")
 

@@ -59,7 +59,7 @@ footer as
 and the actual keep/switch/refresh/restore action only together with it; `files`/`tags`
 are JSON arrays. Compact workers use the mode above. Other callers without a
 retained descriptor omit both and add no footer; that logging compatibility does
-not waive initial activation. Incomplete attribution is still logged as `unverified`; do not retry. The call waits for the local journal commit; report any memory acceptance error. When the footer's `Rules` list includes
+not waive initial activation. Incomplete attribution is still logged as `unverified`; do not retry. Pass a fresh `idempotency_key` on the turn's first log call and keep it: when a client's Stop hook sends the turn back and you deliver a corrected answer, log it under that same key with `revises=true`, so the turn keeps one entry, holding the text the user finally read, instead of one per delivery. Where no project resolves, a keyed call is refused, so log that turn unkeyed into the installation's fallback journal, which no revision can replace. The call waits for the local journal commit; report any memory acceptance error. When the footer's `Rules` list includes
 `answer-timestamp` and it returns a `timestamp`, deliver the answer with that
 `timestamp` as its first line followed by an empty line (it is not part of
 `response_content`), otherwise with no time line. The final answer may end the tool loop.

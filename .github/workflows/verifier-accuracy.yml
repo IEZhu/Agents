@@ -8,6 +8,7 @@ on:
       - evals/verifier_accuracy/**
       - evals/scripts/verifier_accuracy.py
       - tests/test_verifier_accuracy.py
+      - requirements.txt
       - .github/workflows/verifier-accuracy.yml
   push:
     branches: [main, dev]
@@ -15,6 +16,7 @@ on:
       - evals/verifier_accuracy/**
       - evals/scripts/verifier_accuracy.py
       - tests/test_verifier_accuracy.py
+      - requirements.txt
       - .github/workflows/verifier-accuracy.yml
   workflow_dispatch:
 
