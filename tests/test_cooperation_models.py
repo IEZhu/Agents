@@ -76,14 +76,17 @@ def test_each_action_round_trips_and_is_closed(action):
 
 
 def _schema_refs(node):
-    """Every reference the export carries: ``$ref`` and discriminator mappings alike."""
+    """Every reference the export carries: ``$ref`` and discriminator mappings alike.
+
+    A mapping target is yielded whatever it is, so an absolute URI or a non-string
+    cannot slip past the caller's prefix and lookup assertions (#788 review).
+    """
     if isinstance(node, dict):
         for key, value in node.items():
             if key == "$ref" and isinstance(value, str):
                 yield value
             elif key == "mapping" and isinstance(value, dict):
-                yield from (target for target in value.values()
-                            if isinstance(target, str) and target.startswith("#"))
+                yield from value.values()
             else:
                 yield from _schema_refs(value)
     elif isinstance(node, list):
@@ -106,6 +109,7 @@ def test_exact_action_set_and_exported_schemas():
             assert schema["additionalProperties"] is False, name
     prefix = SCHEMA_REF_TEMPLATE.removesuffix("{model}")
     for ref in _schema_refs(stored["schemas"]):
+        assert isinstance(ref, str), ref
         assert ref.startswith(prefix), ref
         assert ref.removeprefix(prefix) in stored["schemas"], ref
     assert len(json.dumps(stored, ensure_ascii=False, separators=(",", ":"))) < SCHEMA_EXPORT_CEILING

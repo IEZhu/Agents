@@ -102,7 +102,10 @@ def test_tool_and_resource_sizes_add_up(empty_router_cache, embedding_calls):
         # The listing entry carries the name and annotations on top of the three measured parts.
         assert sizes["list_entry"] >= sizes["output_schema"], name
     assert tools["total_chars"] == sum(sizes["total"] for sizes in tools["per_tool"].values())
-    assert tools["list_chars"] == sum(sizes["list_entry"] for sizes in tools["per_tool"].values())
+    # list_chars is the whole result, so it adds the array separators and {"tools":[]} to
+    # the entries it holds (#788 review).
+    entries = sum(sizes["list_entry"] for sizes in tools["per_tool"].values())
+    assert tools["list_chars"] == entries + (tools["count"] - 1) + len('{"tools":[]}')
     assert tools["output_schema_chars"] == sum(
         sizes["output_schema"] for sizes in tools["per_tool"].values())
     assert tools["with_output_schema"] == sum(
@@ -119,8 +122,9 @@ def test_tool_and_resource_sizes_add_up(empty_router_cache, embedding_calls):
     assert resources["count"] == len(uris)
     assert resources["payload_chars"] == sum(
         sizes["payload"] for sizes in resources["per_resource"].values())
-    assert resources["list_chars"] == sum(
-        sizes["list_entry"] for sizes in resources["per_resource"].values())
+    resource_entries = sum(sizes["list_entry"] for sizes in resources["per_resource"].values())
+    assert resources["list_chars"] == resource_entries + (resources["count"] - 1) + len(
+        '{"resources":[]}')
     # The payload the resource hands a client, which the audit did not look at before #787.
     schema = resources["per_resource"]["agents-core://cooperation/schema"]
     assert schema["payload"] == len(
