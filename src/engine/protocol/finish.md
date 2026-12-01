@@ -19,7 +19,7 @@ send `persona_action` only together with `persona`; `files` and `tags` are JSON
 arrays. Compact workers follow the delegated worker mode above. Other callers
 without a retained descriptor omit `persona` and `persona_action` and add no
 footer; this logging compatibility does not waive initial persona activation.
-Incomplete attribution is still written, marked `unverified`; do not retry it. Pass a fresh `idempotency_key` on the turn's first log call and keep it: a corrected answer, after a client's Stop hook sends the turn back, is logged under that same key with `revises=true`, so the turn keeps one entry holding what the user read.
+Incomplete attribution is still written, marked `unverified`; do not retry it. Pass a fresh `idempotency_key` on the turn's first log call and keep it: a corrected answer, after a client's Stop hook sends the turn back, is logged under that same key with `revises=true`, so the turn keeps one entry holding what the user read. Where no project resolves, a keyed call is refused: log that turn unkeyed into the installation's fallback journal, which no revision can replace.
 Pass the current user request verbatim as `query`, except for the redactions
 below; do not paraphrase it or substitute a different request or a conversation
 summary. Before the call, replace secrets and capability values in every logged
@@ -57,7 +57,7 @@ A message that ends the turn is a final answer even when it only reports progres
 Before logging, replace secrets and capability values in every field with safe references and omit prohibited personal details.
 
 <!-- variant: bundle -->
-Save the applied persona descriptor and exact footer. Before sending the final answer, compose it with that footer and call log_interaction with the complete answer (without any time line), the current user request verbatim except for the redactions below, the descriptor and actual persona_action. This also applies to the first answer after initial activation and to any message that ends the turn even when it only reports progress while a background worker, timer or another session is still running. Include the footer and log it before delivery. Pass a fresh idempotency_key and keep it for the turn, so a corrected answer goes under it with revises=true instead of leaving a second entry.
+Save the applied persona descriptor and exact footer. Before sending the final answer, compose it with that footer and call log_interaction with the complete answer (without any time line), the current user request verbatim except for the redactions below, the descriptor and actual persona_action. This also applies to the first answer after initial activation and to any message that ends the turn even when it only reports progress while a background worker, timer or another session is still running. Include the footer and log it before delivery. Pass a fresh idempotency_key and keep it for the turn, so a corrected answer goes under it with revises=true instead of leaving a second entry; where no project resolves, log unkeyed into the fallback journal, which no revision replaces.
 
 <!-- variant: memory -->
 Except for the unavailable-MCP fallback below, compose the answer plus saved
@@ -72,7 +72,7 @@ footer as
 and the actual keep/switch/refresh/restore action only together with it; `files`/`tags`
 are JSON arrays. Compact workers use the mode above. Other callers without a
 retained descriptor omit both and add no footer; that logging compatibility does
-not waive initial activation. Incomplete attribution is still logged as `unverified`; do not retry. Pass a fresh `idempotency_key` on the turn's first log call and keep it: when a client's Stop hook sends the turn back and you deliver a corrected answer, log it under that same key with `revises=true`, so the turn keeps one entry, holding the text the user finally read, instead of one per delivery. The call waits for the local journal commit; report any memory acceptance error. When the footer's `Rules` list includes
+not waive initial activation. Incomplete attribution is still logged as `unverified`; do not retry. Pass a fresh `idempotency_key` on the turn's first log call and keep it: when a client's Stop hook sends the turn back and you deliver a corrected answer, log it under that same key with `revises=true`, so the turn keeps one entry, holding the text the user finally read, instead of one per delivery. Where no project resolves, a keyed call is refused, so log that turn unkeyed into the installation's fallback journal, which no revision can replace. The call waits for the local journal commit; report any memory acceptance error. When the footer's `Rules` list includes
 `answer-timestamp` and it returns a `timestamp`, deliver the answer with that
 `timestamp` as its first line followed by an empty line (it is not part of
 `response_content`), otherwise with no time line. The final answer may end the tool loop.

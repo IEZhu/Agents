@@ -38,7 +38,8 @@ described in [turn records](turn-records.md).
 - `revises=true` replaces what the earlier call under that key wrote, instead of refusing
   the changed payload: a turn a Stop hook sends back keeps one entry, holding the text the
   user finally read, and the result names the entry it `replaced`. Without a key the call
-  is refused and nothing is written.
+  is refused and nothing is written, and a turn logged unkeyed because no project resolved
+  cannot be revised: its fallback entry has no key to replace it under.
 - `journal=false` keeps the turn out of the journal: nothing is validated, written or
   traced, and `history.status` is `withheld` with `state` `not_written`. It is the
   signal for a turn that is not to be journaled at all, which a
