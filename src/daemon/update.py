@@ -627,8 +627,19 @@ def _offline_update(controller, expected_target, precheck, notes):
             raise
 
 
-def recover(controller):
+def recover(controller, precheck=None):
+    """Finish or undo an interrupted transaction, under the control lock.
+
+    The check before the lease read the service.json of that moment. Reread it here and run the
+    caller's `precheck`, as `offline_update` does under this same lock, so a service installed in
+    another tree in between is refused before `rollback` acts on the path read earlier (#592).
+    """
     with file_lock(controller.directory / "control.lock", blocking=False):
+        controller.config = read_json(controller.directory / "service.json")
+        require_service(controller, "recover")
+        executables.configure(controller.config)  # `rollback` runs git against the reread installation
+        if precheck is not None and (refusal := precheck()):
+            return refusal
         journal = read_json(controller.directory / "transaction.json")
         if not journal: return {"state": "no_transaction"}
         if journal.get("operation") == "token_rotate":

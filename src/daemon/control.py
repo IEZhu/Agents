@@ -644,9 +644,11 @@ def main(argv=None):
             require_service(controller, args.command)
             require_installation_source(controller, args.command)
             with run_lease.hold(controller.directory):
-                if args.command == "recover":  # acts on the configuration checked above
-                    result = recover(controller)
-                else:  # rereads service.json under the control lock, where the precheck checks the tree again
+                # Both reread service.json under the control lock, where the precheck checks the tree again.
+                if args.command == "recover":
+                    result = recover(
+                        controller, precheck=lambda: require_installation_source(controller, args.command))
+                else:
                     result = offline_update(
                         controller, precheck=lambda: require_installation_source(controller, args.command))
         except run_lease.LeaseBusy as error:
