@@ -112,7 +112,8 @@ proves that a worker's conclusions are correct.
 The owner must enable one shared daemon authority. Capabilities remain private.
 Declarations and resource claims coordinate participants; they do not fence
 filesystem writes or grant host permissions. Complete request/response schemas
-are available as `agents-core://cooperation/schema` from the connected server.
+are available as `agents-core://cooperation/schema` from the connected server, each
+model defined once and referenced as `#/schemas/<Name>` within that one document.
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|

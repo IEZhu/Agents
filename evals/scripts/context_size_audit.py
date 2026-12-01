@@ -12,8 +12,13 @@ Agents-Core) without a model. It reports characters (Python ``len``) of:
 * a ``ROUTE_REQUIRED`` response for a sample query on an empty router cache;
 * the first-activation ``SUCCESS`` per block (instruction, persona, rules, skills,
   implants) for data_analyst, software_engineer and security_expert;
-* per tool, the description plus the compact ``inputSchema``, and the sum for
+* per tool, the description, the compact ``inputSchema`` and the compact
+  ``outputSchema``, the whole compact ``tools/list`` entry, and the sum for
   route_and_load, get_agent_context and log_interaction;
+* per resource, the compact ``resources/list`` entry and the payload one read returns;
+
+The tool and resource numbers are this server's own: ``list_tools`` runs outside a daemon
+request, so the app-scoped proxy tools ``ProxyToolsMixin`` would append are not in them.
 * for every persona result above, its length and backslashes as the server returns
   it and as the client receives it.
 
@@ -151,17 +156,61 @@ async def _first_activation(server, agent: str, query: str) -> dict:
             **_sizes(text, client, wrapped)}
 
 
+def _compact(value) -> int:
+    """Characters of the compact JSON a listing carries.
+
+    Measured as the wire carries it, so non-ASCII stays one character, while the
+    description and schema rows keep this script's older escaped convention.
+    """
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
+
+
+def _wire_entry(model) -> dict:
+    """One listing entry as the wire carries it, aliases and all."""
+    return model.model_dump(mode="json", by_alias=True, exclude_none=True)
+
+
 async def _tools(server) -> dict:
-    per_tool = {}
+    per_tool, entries = {}, []
     for tool in await server.mcp.list_tools():
         data = tool.model_dump(exclude_none=True)
         description = len(data.get("description", ""))
         schema = len(json.dumps(data.get("inputSchema", {}), separators=(",", ":")))
+        # A tool annotated with a response model publishes one; it was counted by nothing
+        # before #787, and on this server it is the larger half of the listing. An empty
+        # schema is a published schema, so the test is against None, not truthiness.
+        published = data.get("outputSchema")
+        output = len(json.dumps(published, separators=(",", ":"))) if published is not None else 0
+        entry = _wire_entry(tool)
+        entries.append(entry)
         per_tool[tool.name] = {"description": description, "input_schema": schema,
-                               "total": description + schema}
+                               "output_schema": output, "list_entry": _compact(entry),
+                               "total": description + schema + output}
     return {"count": len(per_tool), "total_chars": sum(row["total"] for row in per_tool.values()),
+            "output_schema_chars": sum(row["output_schema"] for row in per_tool.values()),
+            "with_output_schema": sum(1 for row in per_tool.values() if row["output_schema"]),
+            # The whole tools/list result, so the array separators and the enclosing object
+            # are in it; the JSON-RPC envelope around it is not.
+            "list_chars": _compact({"tools": entries}),
             "per_tool": per_tool, "persona_tools": list(PERSONA_TOOLS),
             "persona_tools_chars": sum(per_tool[name]["total"] for name in PERSONA_TOOLS if name in per_tool)}
+
+
+async def _resources(server) -> dict:
+    """Each resource's listing entry and the payload one read hands the client."""
+    per_resource, entries = {}, []
+    for resource in await server.mcp.list_resources():
+        uri = str(resource.uri)
+        payload = "".join(block.content for block in await server.mcp.read_resource(uri)
+                          if isinstance(block.content, str))
+        entry = _wire_entry(resource)
+        entries.append(entry)
+        per_resource[uri] = {"description": len(resource.description or ""),
+                             "list_entry": _compact(entry), "payload": len(payload)}
+    return {"count": len(per_resource),
+            "list_chars": _compact({"resources": entries}),
+            "payload_chars": sum(row["payload"] for row in per_resource.values()),
+            "per_resource": per_resource}
 
 
 async def _measure(server) -> dict:
@@ -185,6 +234,7 @@ async def _measure(server) -> dict:
     report["first_activation"] = {agent: await _first_activation(server, agent, query)
                                   for agent, query in ACTIVATIONS.items()}
     report["tools"] = await _tools(server)
+    report["resources"] = await _resources(server)
     return report
 
 
@@ -276,7 +326,7 @@ def _run_child(profile: str, embedder: bool) -> dict:
 
 
 def build_report(profiles: dict[str, dict], *, embedder: bool, revision: str | None) -> dict:
-    return {"issues": ["#734", "#251"], "revision": revision, "embedder": embedder,
+    return {"issues": ["#734", "#251", "#787"], "revision": revision, "embedder": embedder,
             "unit": "characters (Python len) unless a key says bytes", "profiles": profiles}
 
 
@@ -308,8 +358,16 @@ def _rows(measurement: dict) -> dict[str, int]:
         rows[f"{prefix}, client text backslashes"] = activation["client_backslashes"]
     tools = measurement["tools"]
     rows["tools, count"] = tools["count"]
-    rows["tools, description + compact inputSchema"] = tools["total_chars"]
+    rows["tools, whole compact tools/list result"] = tools["list_chars"]
+    rows["tools, description + compact inputSchema + compact outputSchema"] = tools["total_chars"]
+    rows["tools, compact outputSchema alone"] = tools["output_schema_chars"]
+    rows["tools declaring an outputSchema"] = tools["with_output_schema"]
     rows[" + ".join(tools["persona_tools"])] = tools["persona_tools_chars"]
+    resources = measurement["resources"]
+    rows["resources, count"] = resources["count"]
+    rows["resources, whole compact resources/list result"] = resources["list_chars"]
+    for uri, sizes in sorted(resources["per_resource"].items()):
+        rows[f"resource {uri}, one read"] = sizes["payload"]
     ranked = sorted(tools["per_tool"].items(), key=lambda item: (-item[1]["total"], item[0]))
     for name, sizes in ranked:
         rows[f"tool {name}"] = sizes["total"]
