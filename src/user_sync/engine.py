@@ -844,13 +844,15 @@ class Syncer:
         events after its first-upload preview is confirmed. Existing snapshot
         ancestry and excluded contents never travel to the new remote.
         """
+        # One lock over all of it: a session committing in the library between the scan and the
+        # deletions would lose its commit, which the scan did not see and the deletion unrefs (#781 review).
         with self._library_lock():
             self._preserve_connected_history(git)
-        for head in git.text("for-each-ref", "--format=%(objectname)", "refs/heads").split():
-            self._keep_branch_commits(git, head)
-        for ref in git.text("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes",
-                            versions.PORTABLE_REFS, versions.INCOMING_REFS).split():
-            git.run("update-ref", "-d", ref)
+            for head in git.text("for-each-ref", "--format=%(objectname)", "refs/heads").split():
+                self._keep_branch_commits(git, head)
+            for ref in git.text("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes",
+                                versions.PORTABLE_REFS, versions.INCOMING_REFS).split():
+                git.run("update-ref", "-d", ref)
 
     def _preserve_connected_history(self, git: Git, *, archive_received: bool = True) -> None:
         """Freeze received versions as local history before detaching. Caller holds ``.lock``.

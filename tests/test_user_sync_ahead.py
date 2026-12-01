@@ -18,7 +18,9 @@ import sys
 
 import pytest
 
+from src.file_lock import file_lock
 from src.user_sync import wizard
+from src.user_sync.gitcmd import Git
 from src.user_sync.scope import MAX_FILE_BYTES
 from tests.test_user_sync import (TOKEN, Machine, git_bytes, machine, pair, plain_git, records,  # noqa: F401 (fixtures)
                                   remote, remote_files, remote_objects)
@@ -599,6 +601,36 @@ def test_a_setup_for_another_repository_keeps_the_commits_made_by_hand(machine, 
     other = tmp_path / "other.git"
     plain_git("init", "--bare", "--quiet", "--initial-branch=main", str(other))
     a.sync.setup(remote=str(other), name="Owner", email="owner@example.com", label="machine-a")
+    assert kept(a) == {LOCAL_COMMITS + local: local}
+
+
+def test_a_setup_for_another_repository_deletes_the_branch_under_the_library_lock(machine, tmp_path, monkeypatch):
+    """#781 review: the lock wrapped only the history archive, so the retention scan and the deletions ran
+    with the library unlocked. A session committing in between (every writer of a flow takes that lock)
+    lost its commit: the scan had already listed the branch, and the deletion took its only ref."""
+    a = machine("a")
+    a.save("user:hello", "# Hello\n")
+    a.sync.setup(remote=str(a.remote), name="Owner", email="owner@example.com", label="machine-a")
+    local = by_hand(a, "notes by hand", {"common/notes.md": "# Notes\n"})
+    other = tmp_path / "other.git"
+    plain_git("init", "--bare", "--quiet", "--initial-branch=main", str(other))
+    library, held = a.lib, {}
+    original = Git.run
+
+    def run(self, *arguments, **options):
+        step = ("scan" if arguments[0] == "for-each-ref" and "--format=%(objectname)" in arguments
+                else "delete" if arguments[:2] == ("update-ref", "-d") else None)
+        if step:
+            try:
+                with file_lock(library / ".lock", blocking=False):
+                    held.setdefault(step, set()).add(False)
+            except BlockingIOError:
+                held.setdefault(step, set()).add(True)
+        return original(self, *arguments, **options)
+    monkeypatch.setattr(Git, "run", run)
+
+    a.sync.setup(remote=str(other), name="Owner", email="owner@example.com", label="machine-a")
+    assert held == {"scan": {True}, "delete": {True}}, held  # both ran while the library was locked
     assert kept(a) == {LOCAL_COMMITS + local: local}
 
 
