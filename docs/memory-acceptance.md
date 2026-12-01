@@ -124,7 +124,9 @@ tags and persona attribution; generated timestamps and transport labels are not
 part of that fingerprint. A retry returns the original **history receipt and
 answer timestamp**. The request ID, PID, workspace report and telemetry status
 describe the current invocation and may differ. Changing attribution under the
-same key is a conflict; the older unkeyed attribution-repair behavior is retained.
+same key is a conflict for an ordinary retry; a `revises` call replaces the whole
+keyed payload, attribution included. The older unkeyed attribution-repair behavior
+is retained.
 
 Keys are scoped to the canonical, trusted Personal journal path and the
 `log_interaction/v1` operation. The local owner and filesystem authorization are

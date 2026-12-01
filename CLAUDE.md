@@ -222,7 +222,7 @@ send `persona_action` only together with `persona`; `files` and `tags` are JSON
 arrays. Compact workers follow the delegated worker mode above. Other callers
 without a retained descriptor omit `persona` and `persona_action` and add no
 footer; this logging compatibility does not waive initial persona activation.
-Incomplete attribution is still written, marked `unverified`; do not retry it. A corrected answer, after a client's Stop hook sends the turn back, is logged under that turn's earlier `idempotency_key` with `revises=true`, so the turn keeps one entry holding what the user read.
+Incomplete attribution is still written, marked `unverified`; do not retry it. Pass a fresh `idempotency_key` on the turn's first log call and keep it: a corrected answer, after a client's Stop hook sends the turn back, is logged under that same key with `revises=true`, so the turn keeps one entry holding what the user read.
 Pass the current user request verbatim as `query`, except for the redactions
 below; do not paraphrase it or substitute a different request or a conversation
 summary. Before the call, replace secrets and capability values in every logged
