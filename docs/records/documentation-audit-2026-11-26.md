@@ -215,8 +215,9 @@ Open at this head:
   Work map tab's reads run only in the full suite. Adjacent to this pass, and not a
   document.
 
-This delta stops at `b5c975a6`. What merges after it, its own pull request and #781 among
-it, is outside it.
+This delta stops at `b5c975a6`. What merges after it, its own pull request,
+[#781](https://github.com/IEZhu/Agents/pull/781) and
+[#788](https://github.com/IEZhu/Agents/pull/788) among it, is outside it.
 
 Checks of the third delta, run from the worktree root with `src` resolving to the
 worktree: `scripts/check_docs.py` reported "Checked 199 Markdown files; 0
