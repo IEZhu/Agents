@@ -111,6 +111,39 @@ async def call(http, name, arguments, workspace_id=None):
 
 
 @pytest.mark.asyncio
+async def test_one_schema_at_a_time_closes_over_its_references():
+    """#791 review: the template resource was measured by hand and tested by nothing.
+
+    Every reference a narrowed document carries has to resolve inside it, the twelve
+    action models among them, since ApplyRequest reaches them through a discriminator
+    mapping and not through a property.
+    """
+    from src.cooperation.models import ACTION_MODELS
+    from tests.test_cooperation_models import _schema_refs
+
+    whole = json.loads("".join(
+        block.content for block in await server.mcp.read_resource("agents-core://cooperation/schema")))
+    for name in ("RegisterRequest", "ApplyRequest", "Heartbeat", "ReadResponse"):
+        contents = list(await server.mcp.read_resource(f"agents-core://cooperation/schema/{name}"))
+        assert contents[0].mime_type == "application/json"
+        document = json.loads(contents[0].content)
+        assert document["protocol"] == whole["protocol"]
+        assert name in document["schemas"]
+        assert set(document["schemas"]) <= set(whole["schemas"])
+        for key, schema in document["schemas"].items():
+            assert schema == whole["schemas"][key], key
+        for ref in _schema_refs(document["schemas"]):
+            assert ref.removeprefix("#/schemas/") in document["schemas"], (name, ref)
+        assert len(document["schemas"]) < len(whole["schemas"])
+    actions = json.loads("".join(block.content for block in await server.mcp.read_resource(
+        "agents-core://cooperation/schema/ApplyRequest")))["schemas"]
+    assert {model.__name__ for model in ACTION_MODELS} <= set(actions)
+    with pytest.raises(Exception) as unknown:
+        await server.mcp.read_resource("agents-core://cooperation/schema/NoSuchModel")
+    assert "NoSuchModel" in str(unknown.value)
+
+
+@pytest.mark.asyncio
 async def test_tool_schemas_and_stdio_unavailability(checkouts):
     main, _, _ = checkouts
     schemas = {tool.name: tool for tool in await server.mcp.list_tools()}
@@ -119,6 +152,9 @@ async def test_tool_schemas_and_stdio_unavailability(checkouts):
         assert tool.inputSchema["properties"]["request"]["type"] == "object"
         assert tool.inputSchema["properties"]["workspace"]["type"] == "string"
         assert tool.outputSchema["type"] == "object"
+        # The closed schema is not listed; the listing says where it is (#787).
+        assert f"agents-core://cooperation/schema/{server.SCHEMA_IN_RESOURCE_TOOLS[name]}" in (
+            tool.outputSchema["description"])
         assert tool.annotations.openWorldHint is False
     content, structured = await server.mcp.call_tool("cooperation_register", {"request": registration(main)})
     assert json.loads(content[0].text) == structured
@@ -267,15 +303,16 @@ def test_invalid_mailbox_response_cannot_leak_message_or_capability(model, caplo
 
 
 @pytest.mark.asyncio
-async def test_liveness_window_results_validate_against_the_listed_schemas(tmp_path):
-    """The window and the refusal that names its cause add no key to the closed listed objects (#628).
+async def test_liveness_window_results_validate_against_their_closed_schemas(tmp_path):
+    """The window and the refusal that names its cause add no key to the closed objects (#628).
 
-    A client validates each result against the output schema it listed at session start, and a
-    key the schema does not name fails every result that carries it, also a default null.
+    A key the response model does not name fails every result that carries it, also a default
+    null. Since #787 the listing carries an open object instead of the closed schema, so this
+    validates against the model's own schema: the guarantee is the model's, and checking the
+    listing would now pass whatever the result held.
     """
     from tests.test_cooperation_service import WINDOW, Harness, _release
 
-    listed = {tool.name: tool.outputSchema for tool in await server.mcp.list_tools() if tool.name in NAMES}
     h = Harness(tmp_path)
     try:
         holder = h.register("holder")
@@ -293,7 +330,7 @@ async def test_liveness_window_results_validate_against_the_listed_schemas(tmp_p
         for name, model, result in results:
             structured = server._cooperation_result(model, result).model_dump(mode="json", by_alias=True)
             assert structured.get("error") != "store_unavailable", structured
-            jsonschema.validate(structured, listed[name])
+            jsonschema.validate(structured, model.model_json_schema())
     finally:
         h.service.close()
 

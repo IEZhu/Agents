@@ -127,6 +127,16 @@ async def test_only_the_output_schema_of_these_tools_changes():
     listed = {tool.name: tool for tool in await server.mcp.list_tools()}
     assert set(listed) == set(base)
     for name, tool in listed.items():
+        if name in server.SCHEMA_IN_RESOURCE_TOOLS:
+            # A cooperation tool lists an open object naming where its closed schema is (#787).
+            model = server.SCHEMA_IN_RESOURCE_TOOLS[name]
+            assert "$defs" in base[name].outputSchema, name
+            assert tool.model_copy(update={"outputSchema": None}) == base[name].model_copy(
+                update={"outputSchema": None})
+            assert tool.outputSchema["type"] == "object"
+            assert {"properties", "$defs", "anyOf", "required"}.isdisjoint(tool.outputSchema), name
+            assert f"agents-core://cooperation/schema/{model}" in tool.outputSchema["description"]
+            continue
         if name not in server.SINGLE_ENCODED_TOOLS:
             assert tool == base[name]
             continue
