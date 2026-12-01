@@ -640,8 +640,9 @@ the library and remove one with `git update-ref -d <ref>` once its commits are n
 A commit dropped by hand before any cycle saw it on the branch, `git commit` and then
 `git reset --hard` back to the synced head, is kept the same way: a cycle that finds the histories
 equal reads the newest 200 branch tips from the reflog and keeps each one that no commit it knows of
-contains and that sync did not write. A branch that does hold commits made outside sync keeps its own
-tip instead, as above, which a rebase or an amend by hand replayed them onto. An older tip, one whose
+contains and that the remote never held, which the remote-tracking branch and the newest 200 entries
+of its own reflog say. A branch that does hold commits made outside sync keeps its own tip instead,
+as above, and a rebase or an amend by hand put what it dropped on that tip. An older tip, one whose
 reflog entry git has already expired, and one the branch dropped before a cycle that is not an equal
 history are beyond reach.
 

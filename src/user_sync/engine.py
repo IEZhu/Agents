@@ -22,8 +22,8 @@ commit the remote held, as at the first upload of a library with commits of its 
 stands on nothing and uploads a root commit.
 ``refs/agents-core/local-commits/<commit>``, never pushed, keeps each commit the branch leaves
 behind that no remote head this machine knows of contains, and, when a cycle finds the histories
-equal, each tip the reflog still names that was dropped in the library by hand before any cycle saw
-it on the branch.
+equal, each tip the reflog still names that the remote never held and that was dropped in the
+library by hand before any cycle saw it on the branch.
 
 One cycle:
 
@@ -2284,11 +2284,15 @@ class Syncer:
             self._keep(git, tip)
 
     def _dropped_tips(self, git: Git, settings: Settings, known: list[str]) -> list[str]:
-        """The branch tips in the reflog that no commit in ``known`` contains and sync did not write.
+        """The branch tips in the reflog that no commit in ``known`` contains and the remote never held.
 
-        A reflog entry whose commit is already gone leaves nothing to keep, so a git failure here keeps
-        nothing. A commit of sync's own that a rewritten remote or a rejected push left behind is not
-        kept either: the guarantee covers the commits someone made in the library.
+        A reflog entry whose commit is already gone leaves nothing to keep, so a git failure over the
+        branch reflog keeps nothing. Which commits were sync's own is read from the remote-tracking
+        branch and its reflog, never from a commit message: a commit the remote held once, which a
+        rewritten remote may have meant to drop, is not kept, while ``git commit --amend`` in the
+        library keeps the ``Agents-Sync-Machine`` trailer of the commit it rewrites, so the message
+        would call that commit made by hand one of sync's own (#781 review). A remote-tracking reflog
+        that is missing or already expired keeps more than needed rather than losing a commit.
         """
         try:
             listing = git.text("reflog", "show", f"-n{DROPPED_TIPS}", "--format=%H",
@@ -2299,18 +2303,14 @@ class Syncer:
             # One call for every tip: those left over are reachable from no other commit named here.
             standing = set(git.text("merge-base", "--independent", *known, *tips).split())
             dropped = [tip for tip in tips if tip in standing]
-            if not dropped:
-                return []
-            written = git.text("log", "--no-walk", "-z",
-                               f"--format=%H %(trailers:key={TRAILER},valueonly)", *dropped, "--")
         except GitError:
             return []
-        made_here = []
-        for record in written.split("\0"):
-            commit, _, label = record.strip().partition(" ")
-            if commit and not label.strip():
-                made_here.append(commit)
-        return made_here
+        if not dropped:
+            return []
+        tracking = f"refs/remotes/origin/{settings.branch}"
+        sent = git.text("reflog", "show", f"-n{DROPPED_TIPS}", "--format=%H", tracking,
+                        check=False).split()
+        return [tip for tip in dropped if tip not in sent]
 
     @staticmethod
     def _history_publication(backend, rules: Rules) -> versions.Publication:

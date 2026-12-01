@@ -20,6 +20,7 @@ import pytest
 
 from src.file_lock import file_lock
 from src.user_sync import wizard
+from src.user_sync.engine import TRAILER
 from src.user_sync.gitcmd import Git
 from src.user_sync.scope import MAX_FILE_BYTES
 from tests.test_user_sync import (TOKEN, Machine, git_bytes, machine, pair, plain_git, records,  # noqa: F401 (fixtures)
@@ -420,6 +421,26 @@ def test_a_commit_made_and_reset_away_by_hand_stays_here(pair):
     assert TOKEN.encode() not in remote_objects(a.remote)  # the ref is this machine's; it is never pushed
 
 
+def test_an_amended_sync_commit_reset_away_by_hand_stays_here(pair):
+    """#781 review: ``git commit --amend --no-edit`` on the last sync commit keeps its
+    ``Agents-Sync-Machine`` trailer, so reading provenance from the message took the amended commit for
+    one of sync's own and kept no ref when a reset dropped it. The remote never held that commit, and
+    the reflog of the remote-tracking branch says so, so it is kept like any other."""
+    a, b = settled(pair)
+    a.save("user:note", "# Note\n")
+    assert a.run()["pushed"]
+    synced = branch(a)
+    (a.lib / "common" / "extra.md").write_bytes(b"# Extra\n")
+    plain_git("add", "--", "common/extra.md", cwd=a.lib)
+    plain_git("commit", "--quiet", "--no-verify", "--amend", "--no-edit", cwd=a.lib)
+    amended = branch(a)
+    assert amended != synced and TRAILER in plain_git("log", "-1", "--format=%B", cwd=a.lib)
+    plain_git("reset", "--hard", "--quiet", synced, cwd=a.lib)
+    assert branch(a) == synced and not (a.lib / "common" / "extra.md").exists()
+    assert a.run()["status"] == "synced"
+    assert kept(a) == {LOCAL_COMMITS + amended: amended}
+
+
 # --- diverged, rewritten, recreated: what may not leave never does -----------------------------------------
 
 
@@ -766,3 +787,6 @@ def test_a_rewritten_remote_without_local_commits_keeps_no_ref(pair):
     assert a.run()["reason"] == "confirmation_needed"
     assert a.run(confirm=a.sync.preview()["hash"])["status"] == "synced"
     assert kept(a) == {}
+    # The next cycle is an equal history, which scans the reflog: the commit the remote held once,
+    # and dropped, is not kept there either.
+    assert a.run()["status"] == "synced" and kept(a) == {}
