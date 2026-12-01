@@ -99,6 +99,7 @@ directory cannot be created. Over stdio the last two also carry `pid` and
 |---|---|
 | `history.status: recorded`, `history.state: durably_accepted` | The complete journal entry and, when keyed, its retry receipt are committed. |
 | `history.status: duplicate`, `history.state: durably_accepted` | An unkeyed legacy content duplicate already exists in the live deduplication window. |
+| `history.status: withheld`, `history.state: not_written` | `journal=false`: nothing was validated, written or traced; a Stop hook that logs turns leaves the turn out as well. |
 | `history.status: error`, `history.state: rejected`, `error: idempotency_conflict` | The key was used with different content; the journal is unchanged. |
 | `history.status: error`, `history.state: rejected`, `error: idempotency_collision` | The shortened entry ID collides with another entry; nothing is overwritten. Inspect the conflicting entry before submitting a new logical write. |
 | `history.status: error`, `history.state: rejected`, `error: history_entry_conflict` | An unkeyed retry's ID matches a complete different entry. Inspect the journal; the existing entry is preserved. |
