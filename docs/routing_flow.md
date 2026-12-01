@@ -535,8 +535,9 @@ activation, `previous_persona` returns the `current_persona` received (null
 without one), the role the client switches back to once the flow is done; it is
 absent when that descriptor is already a flow's activation, and
 `get_agent_context` for a flow activation's own agent never answers `NO_CHANGE`:
-it returns a new activation without the `flow-` mark, even with the same bundle.
-The current model then
+it returns a new activation without the `flow-` mark, even with the same bundle;
+a `refresh_persona_context` or a `force_reload` restore of that activation keeps
+the mark. The current model then
 executes the flow with its own tools. Loading a flow does not route or complete
 the task. See the
 [workflow contract](../flows/README.md#through-agents-core-mcp) and

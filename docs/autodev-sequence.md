@@ -196,7 +196,7 @@ the resume checked) is invalid: the record keeps `submit_problems`, `pr_url_repo
 A submit stage that ends `blocked` (or without a valid output) blocks the issue with the fixed
 phrase "the submit stage ended blocked"; when the branch the submit stage handed over touches a
 control path (the broker refused its push), the change is exported as after the implement stage
-and the control-path blocker is added; the session's reason stays in the record's `reason`, and
+while the branch stays at `refs/heads/<branch>`, and the control-path blocker is added; the session's reason stays in the record's `reason`, and
 the claim stays while a PR exists. The tick's `next_attempt` is written only after the state
 comment was, since the gate trusts nothing else. The broker refuses a pull request while a
 security risk is open, and in a new run (not a resume) before the pre-mortem was accepted
