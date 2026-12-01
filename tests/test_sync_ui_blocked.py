@@ -66,3 +66,28 @@ const sync = {scopes: {groups: []}, scopeConfirm: {
     lists = [item for item in flat if item["tag"] == "ul" and item["children"]]
     assert any([child["text"] for child in item["children"]] == ["common/deploy.md (github_token)"] for item in lists)
     assert any([child["text"] for child in item["children"]] == ["mcp/servers/example.json (invalid_mcp_record)"] for item in lists)
+
+
+@pytest.mark.skipif(NODE is None, reason="needs node")
+@pytest.mark.parametrize("remote_head, line", [(None, "Upload this library to the empty repository."),
+                                               ("1a2b3c4d", "Upload this library's changes to the repository.")])
+def test_the_preview_names_an_upload_to_a_repository_that_holds_the_library(remote_head, line):
+    """#781 review: an upload from a branch ahead of the remote is a push too, and the page called every
+    push an upload to the empty repository; it keeps that line for a first upload."""
+    source = PAGE.read_text(encoding="utf-8")
+    functions = [re.search(r"^function " + name + r"\([^\n]*\) \{.*?^\}", source, re.M | re.S).group()
+                 for name in ("previewList", "previewBlockedList", "renderPreview")]
+    kinds = re.search(r"^const PREVIEW_KINDS = \{.*?\};", source, re.M | re.S).group()
+    script = r'''
+const node = (tag, parent, text = "") => {
+  const result = {tag, text, children: [], replaceChildren() { this.children = []; }};
+  if (parent) parent.children.push(result);
+  return result;
+};
+const root = node("div");
+const plural = (n, word) => n + " " + word;
+''' + kinds + "\n" + "\n".join(functions) + "\nrenderPreview(root, " + json.dumps(
+        {"kind": "push", "remote_head": remote_head}) + ");\nconsole.log(JSON.stringify(root));"
+    completed = subprocess.run([NODE, "-e", script], capture_output=True, text=True, timeout=10, check=True)
+    box = json.loads(completed.stdout)["children"][0]
+    assert box["children"][0] == {"tag": "p", "text": line, "children": []}

@@ -23,6 +23,8 @@ their commits never have private commits as ancestors. Incoming version refs are
 `refs/agents-core/incoming/*`, and the flow tools read them alongside local history. The
 locally retained `refs/agents-core/received/*` tips keep received versions available when a
 remote history ref is later deleted or rewritten, including after Git garbage collection.
+`refs/agents-core/local-commits/*` keeps the commits someone made in the library outside sync,
+which never leave the machine ([below](#commits-made-in-the-library-outside-sync)).
 These retained refs are never pushed. The
 `.agents-history-event.json` records in these Git trees are transport metadata, never another
 directory of snapshot files in the library.
@@ -104,7 +106,9 @@ Hosts other than github.com print their host key fingerprints at setup; confirm 
 `--trust-host-key SHA256:…` after comparing it with the host's published fingerprint. github.com's
 keys are refreshed from its API on every setup. Where privacy cannot be checked over HTTPS,
 `--confirm-private` records the owner's confirmation. Setting up another remote starts a new
-history there: one root commit with the current files, so old commits never travel to it.
+history there: one root commit with the current files, so old commits never travel to it, nor
+do [commits made in the library](#commits-made-in-the-library-outside-sync) between setup and
+the first upload.
 
 ### The wizard
 
@@ -595,10 +599,11 @@ remote's git history.
 ## One cycle
 
 History is linear and holds only what was meant to sync. The local branch points at the last
-remote commit this machine integrated. A cycle builds one commit on top of the remote head whose
-tree is the three-way merge of that integrated tree, the working tree and the remote tree, filtered
-by the merged exclusions; nothing is committed on its own first, so text another machine excluded
-never reaches the remote in any commit.
+remote commit this machine integrated, with any [commits made in the library outside
+sync](#commits-made-in-the-library-outside-sync) on top of it. A cycle builds one commit on top of
+the remote head whose tree is the three-way merge of that integrated tree, the working tree and the
+remote tree, filtered by the merged exclusions; nothing is committed on its own first, so text
+another machine excluded never reaches the remote in any commit.
 
 1. `git fetch`, without any lock.
 2. Under the library's `.lock`, which every writer of personal flows and component switches takes:
@@ -627,6 +632,51 @@ is terminated and reaped before the error reaches the caller and its library loc
 Commits carry the configured identity and messages such as
 `sync(laptop): update user:release-notes, persona builtin:pr-review` with the trailer
 `Agents-Sync-Machine: laptop`.
+
+### Commits made in the library outside sync
+
+Someone may run `git commit`, `git merge`, `git rebase` or `git commit --amend` in the library, as a
+session does when it commits files by hand. Such commits never leave this machine: their messages,
+authors and intermediate versions stay here. A cycle counts their files as edits of the working
+tree since a commit the remote held, and its own commit, with the configured identity and the
+usual scope rules, size limit and secret scanner, uploads what may go up. Every version a cycle
+keeps for a file it cannot commit (a scanner hit, a file over 5 MiB, an unreadable one) comes from
+that commit too, never from a commit made by hand, and so do the exclusions when a commit made by
+hand deletes `.agents-sync/scopes.json`. Before the first upload no commit is the remote's, so the
+cycle stands on none: an empty repository receives one root commit of what may go up, and a joined
+one a commit on its head. None of the commits made by hand since setup, nor their messages, reaches
+the repository, and they stay here under the ref described below. An earlier version of a file goes
+up only as a saved version that the history recorded after the secret scanner, so a credential
+committed and then removed never does.
+
+| Relation | What a cycle does |
+|---|---|
+| The branch holds the remote head: commits on top of it, or a merge or rebase onto it by hand | the remote head is the base: nothing goes back to the remote's version, nothing conflicts, and the preview is an upload; unattended, unless the upload would undo what the remote changed since the last cycle (a `git merge -s ours` or `git reset --soft` onto it), which waits for the owner's confirmation |
+| The branch no longer holds the remote head: the remote moved on, or the branch was reset, amended or rebased by hand | `confirmation_needed` naming the case; the preview merges on the last commit both hold, so a received change the branch dropped comes back instead of being deleted on every machine |
+| The remote branch is gone | as before, the owner confirms an upload; it goes on the commit the branch holds, which is the remote head integrated last unless the branch was reset behind it by hand, and never on the commits made by hand, so a repository recreated empty receives the old branch history again up to that commit. A library that then knows no remote head at all (that confirmed upload had nothing to send, or the state file was lost) asks before its upload starts a new history; confirming that today needs the history refs left on the repository (`refs/agents-core/portable/*`) removed first, because the preview refuses a repository that holds branches but not `main` |
+| The remote was rewritten or is unrelated | as before, a join after the owner confirms the preview |
+
+Before the branch moves on, `refs/agents-core/local-commits/<commit>` keeps the commits it leaves
+behind that neither the fetched remote head nor the one integrated last contains, and a Replace or a
+setup for another repository keeps the branch's commits the same way unless a remote-tracking branch
+holds them. Commits that
+one of those two holds are not kept: a rewritten remote may have meant to drop them. The refs are
+never pushed and never pruned; list them with `git for-each-ref refs/agents-core/local-commits` in
+the library and remove one with `git update-ref -d <ref>` once its commits are no longer needed.
+A commit dropped by hand before any cycle saw it on the branch, `git commit` and then
+`git reset --hard` back to the synced head, is kept the same way: a cycle that finds the histories
+equal reads the newest 200 branch tips from the reflog and keeps each one that no commit it knows of
+contains and that the remote never held, which the remote-tracking branch and the newest 200 entries
+of its own reflog say. A branch that does hold commits made outside sync keeps its own tip instead,
+as above, and a rebase or an amend by hand put what it dropped on that tip. An older tip, one whose
+reflog entry git has already expired, and one the branch dropped before a cycle that is not an equal
+history are beyond reach.
+
+Stage by path when committing in the library. `git add -A` also stages files that never sync here
+(excluded or machine-local groups, files at the root, `.DS_Store`), because the library's
+`.gitignore` is shared by every machine and cannot list what only this machine keeps out. Sync
+never uploads them, but each such commit stays here under its own ref, and the files come back as
+untracked after every cycle.
 
 ## Conflicts
 
@@ -668,11 +718,12 @@ normal save (or, for a deletion, a normal delete, which keeps the text in the fl
 
 | Case | Behavior |
 |---|---|
-| Empty remote | the first upload, after the owner confirms the preview |
+| Empty remote | the first upload, one root commit of what may go up, after the owner confirms the preview |
 | Foreign content (no `.agents-library.json`) | refused |
 | Empty local library | the library is downloaded |
 | Initial connection with local content or saved versions and a populated remote | the owner chooses Merge or Replace, reviews the selected comparison, and confirms its current preview |
 | Remote history rewritten or reset during an already-started connection | merge recovery preserves files from either side after the owner confirms the preview; connection modes apply only before sync starts |
+| [Commits made in the library outside sync](#commits-made-in-the-library-outside-sync) | their files go up as edits of the working tree in a sync commit and the commits stay here; when the branch no longer holds the remote head, or the upload would undo what the remote changed since the last cycle, the owner confirms first |
 
 - The remote must be empty or hold `.agents-library.json`; a newer `format` stops with
   `format_newer`.
@@ -763,7 +814,12 @@ as the new directory, while any other command keeps a directory it is given. The
 joining cases, every row of the conflict table, exclusions (checked against every object the remote
 holds, not only its last tree), the scanner, privacy, a hostile global git configuration, symlinks,
 concurrent saves, push races, offline retries, refused keys, stale git locks, mass deletions and
-seeded random edits on both machines. `tests/test_user_sync_history.py` adds clones of one project
+seeded random edits on both machines. `tests/test_user_sync_ahead.py` pins each relation of the local
+branch to the remote one on the same setup: equal, behind, ahead with commits made outside sync
+(also merged, rebased or amended by hand, and each kind of file that never goes up), diverged,
+unrelated, a rewritten remote and a remote recreated empty; none of them loses a local commit, and
+no hand commit, its message or a held-back file reaches the remote.
+`tests/test_user_sync_history.py` adds clones of one project
 for the repository history: nothing shared before approval, the preview (also limited to one
 repository, and changed by another checkout or an older entry), waiting counts that leave out what
 stays local, revocation, also while a run waits for the library; the past of a clone, a worktree or
