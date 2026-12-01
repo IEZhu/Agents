@@ -637,8 +637,9 @@ def recover(controller, precheck=None):
     with file_lock(controller.directory / "control.lock", blocking=False):
         controller.config = read_json(controller.directory / "service.json")
         require_service(controller, "recover")
-        if precheck is not None:
-            precheck()
+        executables.configure(controller.config)  # `rollback` runs git against the reread installation
+        if precheck is not None and (refusal := precheck()):
+            return refusal
         journal = read_json(controller.directory / "transaction.json")
         if not journal: return {"state": "no_transaction"}
         if journal.get("operation") == "token_rotate":

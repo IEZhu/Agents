@@ -602,6 +602,32 @@ def test_a_service_reinstalled_elsewhere_after_the_check_is_not_recovered_from_t
     assert list(elsewhere.iterdir()) == []
 
 
+def test_recover_returns_a_precheck_refusal_instead_of_acting_on_the_journal(installation):
+    """Review of the fix: `_offline_update` returns a refusal its precheck hands back instead of raising,
+    and `recover` took the same precheck, so it has to propagate one too."""
+    controller, root, old, target = installation
+    journal = {"phase": "draining", "was_running": False}
+    write_json(controller.directory / "transaction.json", journal)
+    refusal = {"state": "deferred", "reason": "service is busy"}
+    assert recover(controller, precheck=lambda: refusal) == refusal
+    assert read_json(controller.directory / "transaction.json") == journal  # nothing was cleared
+
+
+def test_recover_configures_the_executables_of_the_service_it_rereads(installation, monkeypatch):
+    """Review of the fix: `rollback` and `restore_files` call `executables.path("git")`, so the
+    configuration has to follow the service.json that recover rereads, as `load_service` does."""
+    from src.daemon import update
+    controller, root, old, target = installation
+    fresh = {**controller.config, "model": "the-reread-service"}
+    write_json(controller.directory / "service.json", fresh)
+    controller.config = {**controller.config, "model": "the-pre-lease-snapshot"}
+    write_json(controller.directory / "transaction.json", {"phase": "draining", "was_running": False})
+    configured = []
+    monkeypatch.setattr(update.executables, "configure", configured.append)
+    assert recover(controller)["state"] == "recovered_before_mutation"
+    assert configured == [fresh]
+
+
 def test_the_installations_own_tree_is_accepted_however_it_is_spelled(tmp_path):
     from src import runtime_paths
     running = runtime_paths.runtime_root()
