@@ -1747,10 +1747,17 @@
           "default": null
         },
         "wait_source": {
-          "enum": [
-            "stated",
-            "rule",
-            "default"
+          "anyOf": [
+            {
+              "enum": [
+                "stated",
+                "rule",
+                "default"
+              ]
+            },
+            {
+              "type": "null"
+            }
           ],
           "default": null
         }
@@ -2003,15 +2010,22 @@
           "type": "number"
         },
         "request_state": {
-          "enum": [
-            "pending",
-            "accepted",
-            "input_required",
-            "completed",
-            "declined",
-            "failed",
-            "cancelled",
-            "expired"
+          "anyOf": [
+            {
+              "enum": [
+                "pending",
+                "accepted",
+                "input_required",
+                "completed",
+                "declined",
+                "failed",
+                "cancelled",
+                "expired"
+              ]
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "request_revision": {

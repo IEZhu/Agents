@@ -111,6 +111,39 @@ async def call(http, name, arguments, workspace_id=None):
 
 
 @pytest.mark.asyncio
+async def test_one_schema_at_a_time_closes_over_its_references():
+    """#791 review: the template resource was measured by hand and tested by nothing.
+
+    Every reference a narrowed document carries has to resolve inside it, the twelve
+    action models among them, since ApplyRequest reaches them through a discriminator
+    mapping and not through a property.
+    """
+    from src.cooperation.models import ACTION_MODELS
+    from tests.test_cooperation_models import _schema_refs
+
+    whole = json.loads("".join(
+        block.content for block in await server.mcp.read_resource("agents-core://cooperation/schema")))
+    for name in ("RegisterRequest", "ApplyRequest", "Heartbeat", "ReadResponse"):
+        contents = list(await server.mcp.read_resource(f"agents-core://cooperation/schema/{name}"))
+        assert contents[0].mime_type == "application/json"
+        document = json.loads(contents[0].content)
+        assert document["protocol"] == whole["protocol"]
+        assert name in document["schemas"]
+        assert set(document["schemas"]) <= set(whole["schemas"])
+        for key, schema in document["schemas"].items():
+            assert schema == whole["schemas"][key], key
+        for ref in _schema_refs(document["schemas"]):
+            assert ref.removeprefix("#/schemas/") in document["schemas"], (name, ref)
+        assert len(document["schemas"]) < len(whole["schemas"])
+    actions = json.loads("".join(block.content for block in await server.mcp.read_resource(
+        "agents-core://cooperation/schema/ApplyRequest")))["schemas"]
+    assert {model.__name__ for model in ACTION_MODELS} <= set(actions)
+    with pytest.raises(Exception) as unknown:
+        await server.mcp.read_resource("agents-core://cooperation/schema/NoSuchModel")
+    assert "NoSuchModel" in str(unknown.value)
+
+
+@pytest.mark.asyncio
 async def test_tool_schemas_and_stdio_unavailability(checkouts):
     main, _, _ = checkouts
     schemas = {tool.name: tool for tool in await server.mcp.list_tools()}

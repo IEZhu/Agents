@@ -3,6 +3,7 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+import jsonschema
 import pytest
 from pydantic import ValidationError
 
@@ -16,7 +17,7 @@ from src.cooperation.models import (ACTION_MODELS, PROTOCOL, SCHEMA_REF_TEMPLATE
 
 
 # A regression ceiling, not a client limit: shared definitions and the four rewrites of
-# json_schemas() export 47,396 characters, the per-root copies with titles were 204,893, and a
+# json_schemas() export 47,558 characters, the per-root copies with titles were 204,893, and a
 # figure near this one means some of that came back (#787).
 SCHEMA_EXPORT_CEILING = 60_000
 RESOURCE = {"resource_type": "physical_file", "resource_key": "checkout:src/a.py", "access": "write"}
@@ -131,6 +132,36 @@ def test_exact_action_set_and_exported_schemas():
         assert ref.startswith(prefix), ref
         assert ref.removeprefix(prefix) in stored["schemas"], ref
     assert len(json.dumps(stored, ensure_ascii=False, separators=(",", ":"))) < SCHEMA_EXPORT_CEILING
+
+
+def _nullable_enums(schemas):
+    """Every exported field that is an enum or a const beside a null branch."""
+    for name, schema in schemas.items():
+        for field, spec in schema.get("properties", {}).items():
+            branches = spec.get("anyOf")
+            if not isinstance(branches, list) or {"type": "null"} not in branches:
+                continue
+            fixed = [b for b in branches if isinstance(b, dict) and ("enum" in b or "const" in b)]
+            if fixed:
+                yield name, field, spec, fixed[0]
+
+
+def test_a_nullable_enum_still_accepts_the_null_its_model_allows():
+    """#791 review: merged into a type array, the enum would have rejected null.
+
+    ``enum`` lists the accepted values and null is not among them, so a nullable enum has
+    to keep its null branch however the type keyword is written around it.
+    """
+    stored = json.loads((Path(__file__).parents[1] / "docs/agent-cooperation/schemas.json").read_text())
+    fields = list(_nullable_enums(stored["schemas"]))
+    assert {name for name, _, _, _ in fields} >= {"ExternalQuotaObservation", "MailboxNotification"}
+    for name, field, spec, fixed in fields:
+        schema = {**spec, "schemas": stored["schemas"]}
+        jsonschema.Draft202012Validator(schema).validate(None)
+        member = fixed["const"] if "const" in fixed else fixed["enum"][0]
+        jsonschema.Draft202012Validator(schema).validate(member)
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.Draft202012Validator(schema).validate("not-a-member-of-this-enum")
 
 
 def test_register_and_read_defaults_and_parent_binding():
