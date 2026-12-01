@@ -201,7 +201,9 @@ runs workspace resolution, installer migration, the Node bridge and the journal:
 `test_thread_close_miss_rate.py`, on Linux, macOS and Windows with Python 3.11
 and on Windows with Python 3.13 as well. Its journal step sets
 `AGENTS_TEST_REQUIRE_SYMLINKS=1`, so a Windows runner without the symlink
-privilege fails the artifact-safety cases instead of skipping them.
+privilege fails the artifact-safety cases instead of skipping them. A second job,
+`turn-log-hook`, runs `test_turn_log_hook.py`, `test_turn_redaction.py` and
+`test_turn_log_hook_sync.py` on the same three platforms with Python 3.11 only.
 
 These files cover durable identity and first-descriptor retention, workspace and
 safe-capture boundaries, byte quotas, complete integrity checks, bounded UTF-8

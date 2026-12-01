@@ -58,7 +58,7 @@ Agents/
 │   │   ├── fingerprint.py # Index compatibility fingerprint
 │   │   ├── context.py    # Context retrieval (history formatting)
 │   │   └── language.py   # Language detection
-│   ├── memory/           # Repository summary, journal and typed turn records, managed sections, the native-memory reader (read_shared_memory), the headless Stop-hook turn logger
+│   ├── memory/           # Repository summary, journal and typed turn records, managed sections, the native-memory reader (read_shared_memory), the Stop-hook turn logger of headless and interactive Claude Code sessions
 │   ├── claims/           # Validated-claims store: verdicts filtered into a confidence (claim_record, claim_lookup)
 │   ├── workmap/          # Per-task work maps of delegated stages, folded from events (workmap_update, workmap_view, workmap_submit)
 │   ├── safe_store.py     # Private append-only JSON-lines files under data/ that claims/ and workmap/ share
