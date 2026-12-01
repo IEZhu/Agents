@@ -1,4 +1,4 @@
-"""The offline context-size audit (#734, #251): every cheap part, without the embedder."""
+"""The offline context-size audit (#734, #251, #787): every cheap part, without the embedder."""
 from __future__ import annotations
 
 import asyncio
@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from evals.scripts import context_size_audit as audit
+from src.cooperation.models import json_schemas
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -87,18 +88,44 @@ def test_cheap_measurement_covers_every_listed_part(empty_router_cache, embeddin
             assert activation["client_backslashes"] <= activation["response_backslashes"]
 
 
-def test_tool_sizes_add_up(empty_router_cache, embedding_calls):
+def test_tool_and_resource_sizes_add_up(empty_router_cache, embedding_calls):
     from src import server
 
-    tools = audit.measure(embedder=False)["tools"]
+    measured = audit.measure(embedder=False)
+    tools = measured["tools"]
     names = {tool.name for tool in asyncio.run(server.mcp.list_tools())}
     assert set(tools["per_tool"]) == names
     assert tools["count"] == len(names)
     for name, sizes in tools["per_tool"].items():
-        assert sizes["total"] == sizes["description"] + sizes["input_schema"] > 0, name
+        assert sizes["total"] == sizes["description"] + sizes["input_schema"] + sizes[
+            "output_schema"] > 0, name
+        # The listing entry carries the name and annotations on top of the three measured parts.
+        assert sizes["list_entry"] >= sizes["output_schema"], name
     assert tools["total_chars"] == sum(sizes["total"] for sizes in tools["per_tool"].values())
+    assert tools["list_chars"] == sum(sizes["list_entry"] for sizes in tools["per_tool"].values())
+    assert tools["output_schema_chars"] == sum(
+        sizes["output_schema"] for sizes in tools["per_tool"].values())
+    assert tools["with_output_schema"] == sum(
+        1 for sizes in tools["per_tool"].values() if sizes["output_schema"])
+    # The omission #787 found: the schemas were over half the listing and counted by nothing.
+    assert tools["output_schema_chars"] > 0
+    assert tools["list_chars"] > tools["total_chars"]
     assert set(audit.PERSONA_TOOLS) <= names
     assert tools["persona_tools_chars"] == sum(tools["per_tool"][name]["total"] for name in audit.PERSONA_TOOLS)
+
+    resources = measured["resources"]
+    uris = {str(resource.uri) for resource in asyncio.run(server.mcp.list_resources())}
+    assert set(resources["per_resource"]) == uris
+    assert resources["count"] == len(uris)
+    assert resources["payload_chars"] == sum(
+        sizes["payload"] for sizes in resources["per_resource"].values())
+    assert resources["list_chars"] == sum(
+        sizes["list_entry"] for sizes in resources["per_resource"].values())
+    # The payload the resource hands a client, which the audit did not look at before #787.
+    schema = resources["per_resource"]["agents-core://cooperation/schema"]
+    assert schema["payload"] == len(
+        json.dumps(json_schemas(), ensure_ascii=False, separators=(",", ":")))
+    assert schema["payload"] > resources["list_chars"]
 
 
 def _patched_state():
