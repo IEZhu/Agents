@@ -62,7 +62,8 @@ Non-goals:
 - Semantic verification by the server. Validation stays structural; verification is a
   verifier worker's job.
 - Coordination across machines (#690) and resource scheduling (#723).
-- A graphical view. A mind-map tab in the daemon's web UI is a later step.
+- Editing a map from a page. The daemon's web UI shows maps read-only on its Work map tab
+  ([Web view and footer link](#web-view-and-footer-link)); only the tools write them.
 - Replacing validated claims. The map is about one task's stages; a fact that outlives
   the task still goes to `claim_record`.
 
@@ -369,6 +370,285 @@ description of `validate_subagent_result` states the exception for bound package
 
 By default the parent does not read results or evidence; `detail="result"` is a decision
 it states.
+
+### Web view and footer link
+
+The daemon's web UI (`/ui`) has a **Work map** tab that shows one map at a time, read-only,
+for the person following the work rather than the parent's context. Everything on it is
+drawn in the browser from the daemon's read-only routes below, so following a map costs no
+model tokens; the page calls no model.
+
+- **Summary.** Three rows that never wrap, so the summary keeps one height whatever the
+  map holds. The goal's title (the first goal created, as the text views name it), `open`
+  or `closed`, then the task id, the repository, the revision, the time and age of the
+  last change with every node its last commit touched, and the poll interval; a select
+  of the registered repositories' maps. Then a stacked bar, the settled count, the
+  **critical path** (the longest chain of stages still to settle, with a sample of the
+  bar that underlines the cards the goal waits on now), a tile per category (waiting for
+  you, needs attention, running, ready, waiting, done, blocked, set aside), each dimming
+  the other categories on the graph, and the view's tools: zoom, **Fit**, **Present**
+  and **Legend**. Then one row of four slots, always drawn: **Waiting for you**,
+  **Needs attention** (orchestrator first, then what a verifier is checking), **Running
+  now** with each stage's elapsed time and **Next**. A slot names nodes by id, ends in
+  "and N more" when they do not fit, and says "nothing" when it is empty; a tile and its
+  slot use one term and count the same nodes. Labels and counts are set at the title size
+  and chips at the body size, so the projector-wide step enlarges them.
+- **Graph.** Layers top to bottom in dependency order, the goal alone in the last layer.
+  A card shows its status as a disc and a word (`running` for `prepared`, with the elapsed
+  time and the attempt), its level, the risk, stale or ready, and the check counts; its
+  state row wraps rather than leave the card. A running card's elapsed time is its
+  largest unit (`13m`, `4h`, `2d`) in a monospaced box of one width, so the refresh between
+  polls never wraps or unwraps the row. A level reached is a filled box (`V2`), a level
+  still needed an outlined one with an arrow (`→V3`), and while nothing is reached one
+  outlined box says both (`V0→V3`). Every node the tiles count as waiting for you or as
+  needing attention has a solid attention border, a validated one below its need
+  included, and a node whose who acts is the owner a filled `you` badge as well. A
+  verifier that follows nothing but the node it checks docks in a tray under it, as a
+  pill that names its id and shows its verdict on the target's current result: an empty
+  ring while pending (a running one keeps its turning ring), a check when clean, the
+  attention triangle and the counts for a critical or high finding, a struck ring when it
+  judged an older result or runs on one, a dash when no verdict was recorded; a verifier
+  with another input is a card of its own, so no edge has to enter a tray. Edges differ
+  by line and head: `depends_on` from the prerequisite to its dependant, the head hollow
+  while the prerequisite is not settled; `verifies` dashed; `supersedes` dotted;
+  `contradicts` dash-dot. Edges of one type from one group (a node and the verifiers
+  docked under it) into one card are one trunk with one arrowhead, as the tray's own
+  verifies comb is, instead of a bend repeated side by side: a review that waits for an
+  attempt and its verifiers takes one line from that tray's foot, its head hollow while
+  any of them is unsettled, and hovering any of them lights it; the legend says so. Edges
+  side to side from pills of one tray into one card make one trunk only where the pills
+  lie next to one another, no other edge side to side touches them and the tray holds no
+  edge of its own: it leaves the top pill and a spur joins each pill below, so every pill
+  shows its line; elsewhere each pill keeps a line of its own. The layout depends on node
+  ids, kinds, which nodes are set aside and edges only, so a live status update never
+  re-lays the map or moves a card across (setting a node aside does, since no derived
+  connector leaves it); a card that takes a second state row grows and moves the cards
+  below it down. Within each layer the order is the one with the fewest crossings that
+  sweeps of the weighted median, swaps of neighbours, layers re-sorted by their
+  neighbours and sifting (each entry tried at every place of its layer) find, from the
+  payload's order and others shuffled by a fixed seed, a docked tray moving with its
+  node; every trunk that crosses a layer, a `supersedes` or `contradicts` one too, passes
+  a lane there that no card covers. An edge between two nodes of one layer counts as
+  well, and a detour (an edge between two that are not neighbours) as two crossings
+  besides, so neighbours join side to side, a chain of attempts in its order, unless
+  that costs more: between two cards the edge runs straight across, and from a docked
+  verifier it leaves its pill's side (the left edge of the tray, past its comb, where the
+  card lies left), turning in the room kept between the two into the card's side. Two
+  such edges between one pair of neighbours whose ends come in opposite orders on the
+  two sides (the upper pill to the other's pill, the lower pill to the other's card)
+  cross once, and the order counts that crossing. A
+  detour runs over the layer, its arrowhead down into the other top, where nothing enters
+  the nodes between from above (the gap over the layer holds it, and the first layer
+  keeps room over it for that), and otherwise dips below the layer, past the edges down
+  from the nodes between, which it crosses and the order counts. Across, each node sits
+  where most of its edges run straight (least total run across, a trunk counting as the
+  one line it is drawn as, within the widest layer's width, so placing never widens the
+  map; weighing a trunk as its edges bent 52 of the trunks on 27 maps, as one line 44).
+  Opened afresh the side of the map that holds more cards comes first, since a map wider
+  than the canvas opens at its left edge. A change of structure on the map on screen is
+  laid out from the layout it replaces: the order starts from the places the cards had
+  there (a new node beside the node it joins in its layer, else under or over its
+  neighbours) and sifts, swaps and sweeps from there, downward and upward; each order it
+  finds is taken the way round that moves fewer cards, every card moved back toward its
+  place wherever that crosses no more, and of those with the fewest crossings the one
+  that moves the fewest cards wins. Where that order still crosses or moves a card, the
+  orders from the payload's and the shuffled first orders, settled the same way, count as
+  well, but only those that move no more cards. The side is never chosen again. Grown by
+  one node of each kind it grows by (a further attempt, one with two verifiers, a
+  verifier, an attempt on another line, a stage after the docs), the release map keeps
+  its other rows in their order, no card moves more than one place and it crosses no more
+  than opened afresh; a verifier of the #701 review, and a further design on a release
+  map of 36 nodes, keep every card in place at one crossing more than afresh, where
+  another first order would move six cards; a stage added after `fix-701` on its copy of
+  revision 149, which turned the previous version of this layout round (28 of 28 cards
+  moved, up to 2,021 px), moves 11 of 28 cards by at most 98 px. The price is that a
+  change may cross more than the same map opened afresh: of 411 single additions to eight
+  maps 93 did, 1,808 crossings against 1,675 in all; reloading the page lays the map out
+  afresh. A card may still move several places where that saves a crossing: on a copy of
+  the live map at revision 241, grown by a further #701 attempt and its two verifiers, a
+  stage added after `fix-754` moved that fix four places (1,145 px in Present, with 22 of
+  50 cards) and added a crossing the map opened afresh avoids. The change costs more than
+  opening: a change of structure on 400 nodes and 766 edges is drawn 212 to 251 ms after
+  it arrives (104 to 139 ms at b855b17f), about a second on a CPU four times slower.
+  The gap
+  above a layer is as tall as the edges entering it need to bend, 8 px more for each
+  level of curves that run the same way above the first. Within the height
+  budget the gaps take 26 px each together, the tallest giving way first down to their
+  least: the straight end (12 px and a px either side), a bend of 4 px and 6 px for
+  each level of curves that run the same way above the first, so two of them never lie
+  on one line. A gap's first 18 px stay that size at every zoom (above 100 % the bend
+  scales) and the rest scales, so from 90 % up a map within the budget is no taller than
+  with the uniform 28 px of the layout before, while a gap of 26 px is 3 px taller at
+  75 % and 8 px at 50 %: on 23 maps in five scenes each, Fit and the opening zoom came out
+  a step lower than at b855b17f in 12 of 115 and more cards were cut in 26 (on another 9
+  maps in ten scenes each, a step lower in 14 of 90 and higher in 6, more cards cut in 16
+  and fewer in 2). A map whose
+  least takes more than the budget, many levels of curves in its gaps, is taller by that
+  excess: a map of 78 nodes takes 495 px of gaps at 100 % where the budget gives 312 and
+  is 12 % taller. Fit and Present use the taller gaps the edges want only where the map's
+  height still fits the canvas with them at the zoom the budget reaches.
+  An edge leaves the foot of its group, under the tray (an edge from a docked verifier
+  too), and enters the top of a card; the ends on one side are spread in the order of
+  their other ends, each aimed at its lane, then at the end it runs to, so the edges
+  between two boxes that overlap run straight side by side, and an end a few px off its
+  other end's line moves onto it. Between two layers an edge is one smooth curve with
+  vertical ends, through its lanes; the curves of one span bend between the same two
+  heights, starting right under the lowest box above them (below a dip, and ending their
+  bends over an edge over the layer below), staggered so that two running the same way
+  never lie on one line and every pair crosses as the order says: the drawing crosses
+  only where the order does and no curve passes through a card or a tray. Where more
+  levels stack in one span than a gap of 56 px holds, as on maps of 60 nodes and more,
+  two curves that run the same way can still come within 1.5 px of each other for over
+  40 px: 18 to 24 pairs a scene on a map of 78 nodes and 4 to 10 and 3 to 9 on two of 64
+  and 72 (93 to 186, 32 to 64 and 12 to 27 before), against one pair a scene on one of 20
+  maps of up to 46 nodes. Long dips under one row of attempts can meet at a shallow angle
+  where they cross: on a map of two chains of attempts with `contradicts` across
+  non-neighbours, three dips 941 to 1,250 px wide, two of their pairs within 1.5 px for
+  73.5 to 107 px, their dashes interleaving, though they cross where the order counts.
+  Fewer lanes cost a crossing now and then: on a map of trays at five depths feeding one
+  card, trunks take 19 lanes where single edges took 35, and one trunk crosses a lane
+  that jogs there, one crossing more than b855b17f. Every edge ends in a straight piece
+  12 px long at every zoom, so
+  its arrowhead lies along it with no turn within it: vertical, or level side to side and
+  between two pills of a tray (round the tray's right edge, its reach and bulge scaled
+  with the zoom; the 36 px kept right of a tray keep the next card clear of both at
+  every zoom from 50 %).
+  Only a gap planned lower than its least, which the budget never sets, would shorten
+  one. With one goal and no edge into it, a dotted connector marked derived leads to it
+  from the live nodes nothing follows. The edges
+  of the critical path are drawn at double weight and the stages the goal waits on are
+  underlined: what runs, can start or needs someone on it, the verifier checking a node
+  on it, and a stale node on it. A node set aside stays in place as a ghost. A map of
+  more than 400 nodes, or whose long edges would need more than 2,000 lanes, is not
+  drawn: the page says so and the summary still shows how it stands.
+- **Panel.** A node's kind, id, status and risk; the verification ladder V0 to V4 first,
+  with what the level means and why it is needed (V0 on a node that holds a result says
+  that nothing is established yet and why); a sentence on its state and who acts; the
+  plan beside the result, three lines each with **more**, or one **Summary** row when the
+  two are the same text; the worker's status, hand-back, question and escalation; checks
+  and findings; relations, a verifier's with its verdict; the result hash, contract and
+  pinned inputs marked current or older; the artifacts the stored result names; the
+  status history, dated when a step is not today's. The stored result itself is fetched
+  only by **Show full result** and shown as text, never as markup, in a dialog a room can
+  read, whose scroll a live update leaves alone.
+- **Who acts and verdicts.** The page derives who acts: you for a ready decision or
+  question, or a critical node below V3 without a live verifier; nobody while a verifier
+  that was given the result the node holds runs on it; the orchestrator otherwise, and a
+  verifier that is ready to start is its step. A verdict is the one the store recorded
+  for the verifier's current attempt (`verdicts` in the map route): the page never
+  derives one from findings. On a closed map nobody acts: the summary lists what was
+  left unfinished, and no card is ready or running.
+- **Present** hides the page header, the slots, the ids and the map select and refits the
+  graph into the room they leave, for a projector, but never below a readable zoom: 110 %
+  on a viewport 1920 pixels wide, scaled with the width and never under the automatic
+  75 %. A larger map, a second state row or the browser's bars then leave the words their
+  size, and "N more below" or "to the right" says what the canvas cannot show. A reload
+  keeps presenting in the same browser tab; the button or Escape brings the rest back, and
+  the button stays while the map loads or cannot be read and in the narrow layout, which
+  hide the other canvas tools, since the header is hidden and a touch screen has no Escape.
+  Measured on the release map at revision 80: 115 % at 1920 x 1080 and 125 % with
+  Present, 95 % and 110 % at 1920 x 960, the whole map at 90 % on 1440 x 900 and at 75 %
+  on 1280 x 800; with one more layer 100 % and 110 %, with two more 90 % and 110 % (the
+  goal below the fold). **Fit** shows the whole map however small, down to 50 %.
+- Light, dark or the system's theme from the header's switch (remembered in the browser),
+  and in Present from the **Dark** switch that closes the summary's first row, since the
+  header is hidden; the running disc turns and its halo breathes unless the reader asked
+  for reduced motion; at 760 px and below the layers become an outline of steps without
+  edges and the panel a bottom sheet.
+
+The page polls the open map every five seconds and redraws when its revision changes; a
+status change repaints the cards in place and rings the changed ones briefly, a new node
+is ringed too, and only a change of nodes or edges lays the graph out again. The graph is
+fitted only on the first load, a change of nodes or edges, a window resize, **Fit**,
+**Present**, and a repaint that left a fitted map larger than its canvas, as a card that
+takes a second state row does, so the goal never slips under the fold with **Fit**
+pressed. Opening the panel keeps the zoom and scrolls the selected card back under the
+pointer; a card that changes size between repaints has its edges drawn again; the legend
+opens over the canvas and the refresh alert stands in the summary's first row, in the
+place of the revision line, so neither rescales the graph.
+`/ui#workmap/<workspace id>/<task id>` opens one map and the address bar keeps that link;
+`/ui#workmap/<task id>` finds the most recently written map of that task id among the
+registered workspaces; `/ui#workmap` opens the open map that changed last among each
+repository's 20 most recently written maps, the ones the list reads, so an open map with 20
+more recently written maps in its repository is not chosen. When the page
+chose among several (more than one open map, or one task id in several repositories), a
+line beside the select says so and the select stays ringed until the viewer picks. The
+select always names the open map, also one older than the maps a repository lists.
+
+The data comes from `GET /ui/api/workmap/maps`, `/ui/api/workmap/map?workspace=&task_id=`,
+`/ui/api/workmap/node?workspace=&task_id=&node=` and
+`/ui/api/workmap/result?workspace=&task_id=&node=` (`src/daemon/workmap_ui.py` over
+`src/workmap/web.py`), behind the UI session and the page header like the History tab's
+reads. They address a workspace by its registry id, never by a path, and none of them
+writes. Beside the stored fields a node carries the states the store derives (`settled`,
+`ready`, `stale`, `attention`), the time of its current status and its number of attempts
+(the same package issued again is no new attempt), so the page repeats none of the store's
+rules and needs no request per node; the map carries the nodes its last commit touched and
+the verdicts each verifier's current attempt recorded. No answer names a path: a store
+refusal says what failed instead.
+
+The page polls, so the routes fold a map file once per change: a cache keyed on the
+file's device, inode, size and modification time answers a poll of an unchanged map with
+one stat. A log over 2 MiB is not folded for the page (`map_too_large`, and counted in the
+list); `workmap_view` still reads it. The reads run on two threads of their own, so a
+slow one never holds the daemon's shared executor, and the fold itself is linear: a
+commit is applied in place and undone when one of its events fails, and the edges are
+indexed for the cycle check. The artifacts a node's record lists come from the first
+200,000 characters of its result in one linear pass: no pattern backtracks over a run of
+spaces, and no string is rebuilt per line or per citation. They and the result's length
+are kept by the result's sha256, so a result is read once and not on every record the
+page asks for after a change; the result route names the sha256 of the result it served,
+so the page keeps a full result under its own hash. A node's history has a step per event,
+with the status and level that event set, also when one commit changes the node twice; a
+map file that cannot be opened is counted with the skipped ones. A time or author in a log
+that is not the writers' own form is dropped, and a time more than five minutes later than
+now counts as none (the five minutes cover a write that lands while a read has taken its
+clock), so a planted log can neither break the list nor stay the latest map for longer.
+
+**Two designs, one view.** The view applies an information design (what each mark encodes
+and what each state means) and a visual design (tokens, layout direction, card anatomy,
+motion). Where they differed, the information design decided what is encoded and the
+visual design how it looks:
+
+| Point | Information design | Visual design | Chosen |
+|---|---|---|---|
+| Direction | columns left to right, goal rightmost | layers top to bottom, goal last | top to bottom; the goal alone in the last layer |
+| Verifiers | own column after the target | docked in a tray under the target | docked when the target is all it follows, a card of its own otherwise; the comb's head points into the target, and it never crosses a layer; a pill names its id and shows its recorded verdict |
+| Glyphs | text glyphs | SVG discs | SVG discs; ready and stale as marks |
+| Words | status names, `prepared` as running | `attention` on a card | status names everywhere, `needs attention` included |
+| Running | word and elapsed time | word, attempt | word, elapsed time and attempt |
+| Card | id on the card | title only, id in the panel | title; the id in the tooltip, the panel, the slots and the verifier pills |
+| Risk, level | spine width and a mark; a four-segment meter | chevrons; solid and dashed level boxes, a five-step ladder | chevrons; a filled box for a level reached and an outlined arrow for one needed; the ladder, first in the panel, says what each level means |
+| Summary | categories by who acts, ids | status families, titles | the categories, `waiting for you` and `needs attention` apart, one row of slots of ids |
+| Blocked | stuck: its own category, full contrast | set-aside family, ghosted | its own category and solid border, the set-aside colour and hatch |
+| depends_on head | filled when settled, hollow when not | always filled | filled or hollow |
+| Goal | banner with no level, derived connector | wide card with a level badge | wide card, `open` or `closed`, no level, derived connector |
+| Motion | none for running | turning disc, breathing halo | turning and breathing; nothing under reduced motion |
+
+Left out for now: the foundation lens and underline, the hide-set-aside toggle, a
+changed-since-your-last-visit dot and the narrow layout's graph toggle; the lists and the
+panel carry what they would show.
+
+**Footer link.** While a thread works on an open map, each answer's footer ends with
+` · [Work map](<url>#workmap)`, where `<url>` is the footer's own Agents-Core link, the
+bare UI link the persona footer carries under the daemon; a footer without that link (a
+stdio server, which has no page) gets nothing. The rule lives in the description of
+`workmap_view`. The link is the same for every map, so no tool answer carries a URL: the
+page opens the open map changed last, which is the thread's own while it alone writes a
+map, and the select switches. With two open maps the link may open the other thread's;
+the page then says which one it chose and of how many, and rings the select. A link
+naming the task (`#workmap/<task id>`) would avoid that at 27 more characters per footer
+for this task; it is left out to keep the footer's cost below. Measured against the first version, which returned a per-map
+`map_url` in every answer about a map and linked it in the footer:
+
+| Model-side cost | First version | Now |
+|---|---|---|
+| Tool descriptions (`workmap_update`, `workmap_view`), against dev | +435 characters | +175 characters |
+| Each `workmap_update` or `workmap_view` answer about a map | +111 characters | 0 |
+| Each answer's footer | +111 characters | +47 characters |
+
+The persona footer itself is unchanged, since it belongs to an activation and a map to a
+task.
 
 ### Rollback
 

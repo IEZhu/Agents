@@ -38,6 +38,9 @@ INVALID_LIMIT = 5
 NODE_ID = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?")
 TASK_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}")
 MAP_FILE = re.compile(r"[0-9a-f]{16}\.jsonl")
+# The time _iso stamps on every event, and who may write one: the views take no other value.
+STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+AUTHORS = ("parent", "server")
 NODE_KINDS = ("goal", "stage", "decision", "question")
 RISKS = ("routine", "load_bearing", "critical")
 EDGE_TYPES = ("depends_on", "verifies", "supersedes", "contradicts")
@@ -109,7 +112,13 @@ def _choice(where: str, value: object, allowed: tuple[str, ...]) -> str:
 
 @dataclass
 class WorkMap:
-    """A map's state, folded from its events; ``nodes`` keeps creation order."""
+    """A map's state, folded from its events; ``nodes`` keeps creation order.
+
+    ``edges`` keeps the order the edges were added in. ``add_edge`` and ``remove_edge`` change it
+    together with an index beside it, so ``has_edge``, ``targets`` and ``sources`` scan no edge list:
+    the fold checks every new depends_on edge for a cycle, which would otherwise walk the whole list
+    once per node it reaches, and a log of a few thousand edges took seconds to fold.
+    """
 
     task_id: str
     revision: int = 0
@@ -122,19 +131,78 @@ class WorkMap:
     # The contracts that have a result: neither a second result nor an invalid count follows one.
     resulted: set[str] = field(default_factory=set)
     updated: str = ""  # when the last applied event was written, as the store stamps it
+    # The index of ``edges``: the set, targets by (source, type) and sources by (target, type), each in
+    # edge order. ``_indexed`` is how many edges it covers; a map built with an edge list rebuilds it.
+    _set: set = field(default_factory=set, init=False, repr=False, compare=False)
+    _out: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _in: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _indexed: int = field(default=0, init=False, repr=False, compare=False)
+
+    def _index(self) -> None:
+        if self._indexed == len(self.edges) and len(self._set) == len(self.edges):
+            return
+        self._set, self._out, self._in = set(), {}, {}
+        for source, target, kind in self.edges:
+            self._set.add((source, target, kind))
+            self._out.setdefault((source, kind), []).append(target)
+            self._in.setdefault((target, kind), []).append(source)
+        self._indexed = len(self.edges)
+
+    def has_edge(self, edge: tuple[str, str, str]) -> bool:
+        self._index()
+        return edge in self._set
+
+    def add_edge(self, edge: tuple[str, str, str]) -> None:
+        self._index()
+        source, target, kind = edge
+        self.edges.append(edge)
+        self._set.add(edge)
+        self._out.setdefault((source, kind), []).append(target)
+        self._in.setdefault((target, kind), []).append(source)
+        self._indexed += 1
+
+    def remove_edge(self, edge: tuple[str, str, str]) -> None:
+        self._index()
+        source, target, kind = edge
+        self.edges.remove(edge)
+        self._set.discard(edge)
+        self._out[(source, kind)].remove(target)
+        self._in[(target, kind)].remove(source)
+        self._indexed -= 1
+
+    def _pop_edge(self, edge: tuple[str, str, str]) -> None:
+        """Take back the edge ``add_edge`` added last (an undone commit)."""
+        self._index()
+        if not self.edges or self.edges[-1] != edge:
+            self.remove_edge(edge)
+            return
+        source, target, kind = self.edges.pop()
+        self._set.discard(edge)
+        self._out[(source, kind)].pop()
+        self._in[(target, kind)].pop()
+        self._indexed -= 1
+
+    def _set_edges(self, edges: list[tuple[str, str, str]]) -> None:
+        """Put back an edge list exactly as it was, order included (an undone commit); reindexes."""
+        self.edges[:] = edges
+        self._indexed = -1
 
     def targets(self, node_id: str, edge_type: str) -> list[str]:
-        return [target for source, target, kind in self.edges if source == node_id and kind == edge_type]
+        self._index()
+        return list(self._out.get((node_id, edge_type), ()))
 
     def sources(self, node_id: str, edge_type: str) -> list[str]:
-        return [source for source, target, kind in self.edges if target == node_id and kind == edge_type]
+        self._index()
+        return list(self._in.get((node_id, edge_type), ()))
 
 
 class EdgeIndex:
     """A map's edges by node and type, built in one pass: what a view asks of every node.
 
-    ``WorkMap.targets`` scans every edge, which a whole-map view would repeat once per node; the
-    index answers the same lists, in edge order, from the snapshot it was built from.
+    It answers the same lists as ``WorkMap.targets`` and ``sources``, in edge order, from the
+    snapshot it was built from, and never writes to the map: a map rebuilds its own index in place
+    when it is out of date, and the web views read maps that ``web.FoldCache`` shares between
+    threads.
     """
 
     def __init__(self, workmap: WorkMap):
@@ -343,13 +411,13 @@ def _check_event(workmap: WorkMap, event: dict) -> None:
             raise ValueError(f"{op} between unknown nodes")
         edge = (source, target, kind)
         if op == "remove_edge":
-            if edge not in workmap.edges:
+            if not workmap.has_edge(edge):
                 raise ValueError("remove_edge of a missing edge")
         # _parent_event's rules for add_edge: no edge from a node to itself, of any type; no
         # duplicate; and a depends_on edge neither onto a goal nor closing a cycle.
         elif source == target:
             raise ValueError(f"{kind} edge from a node to itself")
-        elif edge in workmap.edges:
+        elif workmap.has_edge(edge):
             raise ValueError("duplicate edge")
         elif kind == "depends_on" and (workmap.nodes[target]["kind"] == "goal" or _reaches(workmap, target, source)):
             raise ValueError("depends_on edge the writer refuses")
@@ -440,9 +508,9 @@ def _apply_event(workmap: WorkMap, event: dict) -> None:
         edge = (event["from"], event["to"], event["type"])
         ends = [workmap.nodes[node_id] for node_id in edge[:2]]
         if op == "add_edge":
-            workmap.edges.append(edge)
+            workmap.add_edge(edge)
         else:
-            workmap.edges.remove(edge)
+            workmap.remove_edge(edge)
         for node in ends:
             node["changed"] = rev
         return
@@ -522,32 +590,99 @@ def _commits(events: list):
             run = []
 
 
-def _apply_commit(workmap: WorkMap, events: list) -> WorkMap | None:
+def _is_stamp(value: object) -> bool:
+    """A time as ``_iso`` writes it. The fold takes no other: a log's ``at`` is never checked when an
+    event is applied, and a value a JSON answer cannot encode, or a date and time no clock shows
+    (month 99, February 30), must not reach the views."""
+    if not (isinstance(value, str) and STAMP.fullmatch(value) is not None):
+        return False
+    try:
+        datetime.fromisoformat(value[:-1])  # the shape is checked, so this only checks the fields
+    except ValueError:
+        return False
+    return True
+
+
+def _undo(workmap: WorkMap, event: dict) -> Callable[[], None]:
+    """What puts back everything ``_apply_event(workmap, event)`` changes, taken before it runs.
+
+    The nodes an event names are copied shallowly (an event replaces ``refs``, never edits it), and
+    only the parts of the map it can touch are kept. An event too damaged to describe needs nothing:
+    ``_apply_event`` raises before it changes anything.
+    """
+    steps: list[Callable[[], None]] = []
+    for key in ("id", "from", "to"):
+        value = event.get(key)
+        node = workmap.nodes.get(value) if isinstance(value, str) else None
+        if node is not None:
+            before = dict(node)
+            steps.append(lambda node=node, before=before: (node.clear(), node.update(before)))
+    op, revision = event.get("op"), event.get("contract_revision")
+    if op == "add_node" and isinstance(event.get("id"), str) and event["id"] not in workmap.nodes:
+        steps.append(lambda node_id=event["id"]: workmap.nodes.pop(node_id, None))
+    elif op == "add_edge":
+        # Only an event that applied is undone, so its edge is the last one added.
+        steps.append(lambda: workmap._pop_edge((event["from"], event["to"], event["type"])))
+    elif op == "remove_edge":
+        edges = list(workmap.edges)  # put back in its place, so the edges keep their order
+        steps.append(lambda: workmap._set_edges(edges))
+    elif op == "close":
+        steps.append(lambda closed=workmap.closed: setattr(workmap, "closed", closed))
+    elif op == "invalid" and isinstance(revision, str):
+        count, codes = workmap.invalid.get(revision), workmap.invalid_codes.get(revision)
+        steps.append(lambda: (_put_back(workmap.invalid, revision, count),
+                              _put_back(workmap.invalid_codes, revision, codes)))
+    elif op == "result" and isinstance(revision, str) and revision not in workmap.resulted:
+        steps.append(lambda: workmap.resulted.discard(revision))
+    return lambda: [step() for step in reversed(steps)]
+
+
+def _put_back(values: dict, key: str, value: object) -> None:
+    if value is None:
+        values.pop(key, None)
+    else:
+        values[key] = value
+
+
+def _apply_commit(workmap: WorkMap, events: list,
+                  observe: Callable[[WorkMap, dict], None] | None = None) -> WorkMap | None:
     """The map after every event of one commit, or None when any of them fails to apply.
 
-    A single event raises before it changes anything, so it applies in place; a longer commit
-    is applied to a copy, so that its failing event leaves none of the others behind.
+    The events apply in place. Each raises before it changes anything, and when one fails the
+    events before it are undone, so a failing commit leaves none of its events behind. Undoing
+    instead of applying a commit to a copy keeps a fold linear in the log: a copy of the whole map
+    per commit made a log of two-event commits cost seconds per hundred kilobytes. ``observe`` sees
+    the map right after each event applies, before the next one; a commit that fails later has
+    still been observed up to its failing event.
     """
-    trial = copy.deepcopy(workmap) if len(events) > 1 else workmap
+    undo: list[Callable[[], None]] = []
     try:
         for event in events:
-            _apply_event(trial, event)
+            restore = _undo(workmap, event) if len(events) > 1 else None
+            _apply_event(workmap, event)
+            if restore is not None:
+                undo.append(restore)
+            if observe is not None:
+                observe(workmap, event)
     except (KeyError, TypeError, ValueError):
+        for restore in reversed(undo):
+            restore()
         return None
     if events:
-        trial.revision = events[-1]["rev"]
-        stamps = [event["at"] for event in events if isinstance(event.get("at"), str)]
+        workmap.revision = events[-1]["rev"]
+        stamps = [event["at"] for event in events if _is_stamp(event.get("at"))]
         if stamps:
-            trial.updated = stamps[-1]
-    return trial
+            workmap.updated = stamps[-1]
+    return workmap
 
 
-def _applied(events: list):
+def _applied(events: list, observe: Callable[[WorkMap, dict], None] | None = None):
     """The map after each commit that applies, with that commit's events.
 
     A commit applies whole or not at all. It must start at the revision after the one already
     applied, so the tail of a commit whose first or middle lines were lost does not apply on its
-    own, and an event that fails to apply discards every other event of its commit.
+    own, and an event that fails to apply discards every other event of its commit. ``observe``
+    goes to ``_apply_commit``, so it also sees the events of commits that do not apply.
     """
     workmap = None
     for commit in _commits(events):
@@ -557,12 +692,12 @@ def _applied(events: list):
             if head.get("op") != "open" or head.get("rev") != 1 or not _is_identifier(head.get("task_id")):
                 continue
             opened = WorkMap(task_id=head["task_id"], revision=head["rev"])
-            opened.updated = head["at"] if isinstance(head.get("at"), str) else ""
-            trial = _apply_commit(opened, commit[1:])
+            opened.updated = head["at"] if _is_stamp(head.get("at")) else ""
+            trial = _apply_commit(opened, commit[1:], observe)
         elif commit[0]["rev"] != workmap.revision + 1:
             continue
         else:
-            trial = _apply_commit(workmap, commit)
+            trial = _apply_commit(workmap, commit, observe)
         if trial is None:
             continue
         workmap = trial
@@ -599,7 +734,7 @@ def settled(node: dict) -> bool:
 def is_ready(workmap: WorkMap, node: dict, edges: EdgeIndex | None = None) -> bool:
     """A planned non-goal node whose dependencies are settled and whose verified targets each hold a
     result that workmap_inputs would take: one in INPUT_STATUSES. ``edges`` is an index a caller
-    asking about every node built once; without it the map's own edges are scanned."""
+    asking about every node built once; without it the map's own index answers."""
     edges = workmap if edges is None else edges
     if node["kind"] == "goal" or node["status"] != "planned":
         return False
@@ -697,14 +832,14 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
         if kind == "add_edge":
             if source == target:
                 raise WorkmapError("invalid_request", f"{where}: a node cannot point to itself")
-            if edge in workmap.edges:
+            if workmap.has_edge(edge):
                 raise WorkmapError("invalid_request", f"{where}: the edge exists")
             if edge_type == "depends_on" and workmap.nodes[target]["kind"] == "goal":
                 raise WorkmapError("invalid_request", f"{where}: {target} is a goal, which never settles; "
                                                       "nothing can depend_on it")
             if edge_type == "depends_on" and _reaches(workmap, target, source):
                 raise WorkmapError("cycle", f"{where}: {source} depends_on {target} would close a cycle")
-        elif edge not in workmap.edges:
+        elif not workmap.has_edge(edge):
             raise WorkmapError("invalid_request", f"{where}: no such edge")
         return {"op": kind, "by": "parent", "from": source, "to": target, "type": edge_type}
     return {"op": "close", "by": "parent"}
@@ -734,6 +869,16 @@ def _require_open(workmap: WorkMap, node: dict, contract_revision: str) -> None:
     if not current:
         raise WorkmapError("stale_contract", f"node {node['id']} was prepared again; this contract is "
                                              "no longer its current attempt")
+
+
+@dataclass
+class History:
+    """A map file as the web view reads it (``WorkmapStore.fold_file``); empty when it holds no map."""
+
+    workmap: WorkMap | None = None
+    steps: dict[str, list[dict]] = field(default_factory=dict)
+    touched: list[str] = field(default_factory=list)
+    verdicts: dict[tuple[str, str], dict] = field(default_factory=dict)
 
 
 class WorkmapStore:
@@ -816,11 +961,14 @@ class WorkmapStore:
         task_id = _task_id(task_id)
         return self._state(self._read(f"{map_key(task_id)}.jsonl"), task_id)
 
-    def list_maps(self, limit: int = LIST_LIMIT) -> tuple[list[WorkMap], int]:
-        """The ``limit`` most recently written maps, folded, and how many map files there are.
+    def _stat(self, directory, name: str) -> os.stat_result:
+        if isinstance(directory, int):
+            return os.stat(name, dir_fd=directory, follow_symlinks=False)
+        return os.lstat(Path(directory) / name)
 
-        Each log may hold up to the store's size cap and closed maps stay, so the list reads only
-        the newest files instead of folding every log of the workspace for a few lines of view."""
+    def newest(self, limit: int = LIST_LIMIT) -> tuple[list[str], int]:
+        """The names of the ``limit`` most recently written map files, newest first, and how many
+        map files there are."""
         with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
             if directory is None:
                 return [], 0
@@ -828,16 +976,117 @@ class WorkmapStore:
 
             def written(name: str) -> float:
                 try:
-                    if isinstance(directory, int):
-                        return os.stat(name, dir_fd=directory, follow_symlinks=False).st_mtime
-                    return os.lstat(Path(directory) / name).st_mtime
+                    return self._stat(directory, name).st_mtime
                 except OSError:
                     return 0.0
-            newest = sorted(names, key=lambda name: (written(name), name), reverse=True)[:limit]
+            return sorted(names, key=lambda name: (written(name), name), reverse=True)[:limit], len(names)
+
+    def stamp(self, name: str) -> tuple[int, int, int, int] | None:
+        """What tells one state of a map file from another without reading it: device, inode, size
+        and modification time, the file itself and not what a link names; None when it does not
+        exist. The writers only append, so every write changes the size."""
+        if not MAP_FILE.fullmatch(name):
+            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+            if directory is None:
+                return None
+            try:
+                info = self._stat(directory, name)
+            except FileNotFoundError:
+                return None
+            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+    def list_maps(self, limit: int = LIST_LIMIT) -> tuple[list[WorkMap], int]:
+        """The ``limit`` most recently written maps, folded, and how many map files there are.
+
+        Each log may hold up to the store's size cap and closed maps stay, so the list reads only
+        the newest files instead of folding every log of the workspace for a few lines of view."""
+        newest, total = self.newest(limit)
         folded = [(name, fold(self._read(name))) for name in newest]
         # A file holds the map of the task id it is named after; a foreign log is not listed under it.
         return [workmap for name, workmap in folded
-                if workmap is not None and f"{map_key(workmap.task_id)}.jsonl" == name], len(names)
+                if workmap is not None and f"{map_key(workmap.task_id)}.jsonl" == name], total
+
+    def fold_file(self, name: str) -> History:
+        """One map file folded for the views: the map, each node's committed changes of status or
+        level, the nodes its last commit touched and the verdicts of each verifier's current attempt.
+
+        A change is {rev, at, op, by, status, level}: the revision and time of the event that made
+        it and the node's status and level right after that event, even when the same commit
+        changes the node again, as the fold applied it, so a skipped or torn commit shows no step
+        either; ``at`` and
+        ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
+        when it leaves a prepared node prepared, since it starts a new attempt, so the steps count the
+        attempts and date the current one; the same package issued again under the contract the
+        node already runs is no new attempt and no step. A verdict counts while its verifier still
+        runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
+        A file whose map is another task's is folded all the same; ``history`` refuses it.
+        """
+        if not MAP_FILE.fullmatch(name):
+            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        history = History()
+        running: dict[str, object] = {}  # per node, the contract of its last prepared step
+        verdicts: dict[tuple[str, str], dict] = {}
+        # Each event's node as that event left it, not as its whole commit did: one workmap_update
+        # can change a node more than once. A commit that does not apply leaves its observations
+        # here too, so a commit reads only the observations of its own events.
+        after: list[tuple[dict, str, str]] = []
+
+        def observe(workmap: WorkMap, event: dict) -> None:
+            value = event.get("id")
+            node = workmap.nodes.get(value) if isinstance(value, str) else None
+            if node is not None:
+                after.append((event, node["status"], node["level"]))
+
+        for workmap, commit in _applied(self._read(name), observe):
+            mine = {id(event) for event in commit}
+            states = {id(event): (status, level) for event, status, level in after if id(event) in mine}
+            after.clear()
+            history.workmap, touched = workmap, []
+            for event in commit:
+                for key in ("id", "from", "to"):
+                    value = event.get(key)
+                    if isinstance(value, str) and value in workmap.nodes and value not in touched:
+                        touched.append(value)
+                if event.get("op") == "verdict":  # checked when it applied: its verifier is a node
+                    verifier = workmap.nodes[event["verifier"]]
+                    verdicts[(event["verifier"], event["id"])] = {
+                        "verdict": "found" if event.get("status") == "disputed" else "clean",
+                        "result_sha256": event.get("result_sha256"),
+                        "contract": verifier["refs"].get("contract_revision")}
+                node = workmap.nodes.get(event.get("id")) if isinstance(event.get("id"), str) else None
+                if node is None:
+                    continue
+                status, level = states.get(id(event), (node["status"], node["level"]))
+                steps = history.steps.setdefault(node["id"], [])
+                if event.get("op") == "prepared":
+                    contract = event.get("contract_revision")
+                    if steps and steps[-1]["status"] == "prepared" and running.get(node["id"]) == contract:
+                        continue
+                    running[node["id"]] = contract
+                elif steps and (steps[-1]["status"], steps[-1]["level"]) == (status, level):
+                    continue
+                steps.append({"rev": event["rev"], "at": event["at"] if _is_stamp(event.get("at")) else None,
+                              "op": event.get("op"), "by": event.get("by") if event.get("by") in AUTHORS else None,
+                              "status": status, "level": level})
+            history.touched = touched
+        if history.workmap is not None:
+            nodes = history.workmap.nodes
+            history.verdicts = {pair: verdict for pair, verdict in verdicts.items()
+                                if nodes[pair[0]]["refs"].get("contract_revision") == verdict["contract"]}
+        return history
+
+    def history(self, task_id: object) -> History:
+        """``fold_file`` for the map of ``task_id``."""
+        task_id = _task_id(task_id)
+        history = self.fold_file(f"{map_key(task_id)}.jsonl")
+        if history.workmap is not None and history.workmap.task_id != task_id:
+            raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
+        return history
+
+    def stored_result(self, task_id: object, node: dict) -> str | None:
+        """The stored text of the result ``node`` holds, from a map already read."""
+        return self._result(_task_id(task_id), node)
 
     def _result(self, task_id: str, node: dict) -> str | None:
         sha256 = node["refs"].get("result_sha256")

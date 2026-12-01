@@ -661,15 +661,16 @@ TOOL_HINTS = {
 }
 
 
-def protocol_tool(name: str):
+def protocol_tool(name: str, **options):
     """``mcp.tool`` with the tool's hints, for a tool whose description carries a protocol procedure.
 
     protocol_text.tool_description puts the procedure that the always-on surfaces only trigger
-    (protocol_text.TOOL_PARTS, #734) after the docstring's summary.
+    (protocol_text.TOOL_PARTS, #734) after the docstring's summary. ``options`` go to
+    ``mcp.tool`` as they are, such as a tool's ``meta``.
     """
     def register(function):
         description = protocol_text.tool_description(name, function.__doc__)
-        return mcp.tool(**TOOL_HINTS[name], description=description)(function)
+        return mcp.tool(**TOOL_HINTS[name], description=description, **options)(function)
     return register
 
 
@@ -2884,7 +2885,7 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
             "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since)}
 
 
-@mcp.tool(**TOOL_HINTS["workmap_view"], meta=WORKMAP_VIEW_META)
+@protocol_tool("workmap_view", meta=WORKMAP_VIEW_META)
 async def workmap_view(
     task_id: ta.opt_str("Optional task ID of one map; without it, the workspace's maps, one line each.") = None,
     node: ta.opt_str("Optional node ID: that node's record instead of the map.") = None,
@@ -2920,6 +2921,7 @@ async def workmap_view(
                                       "since": since, "detail": detail})
     return await _workmap_call("workmap_view", ctx, workspace, writing=False,
                                work=lambda store: _workmap_read(store, task_id, node, since, detail, budget))
+
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---
 

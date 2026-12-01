@@ -12,7 +12,13 @@
 // /ui/api/sync requests the page sent, against a scripted API and timers the scenario fires, or, for
 // the "autodev*" scenarios (#348), what the Autodev page shows and which /ui/api/autodev requests it sent, or,
 // for the "landing_updates*" scenarios (#381), what the overview's Updates section shows and saves, or,
-// for "memory" and "memory_codex" (#297), what the Memory tab lists, shows and sends.
+// for "memory" and "memory_codex" (#297), what the Memory tab lists, shows and sends, or, for
+// "workmap_layout", what the Work map tab's pure helpers compute (layers, docking, lanes, the goal's
+// connectors, categories, who acts, recorded verdicts, the critical path, level badges and words), or,
+// for "workmap", what the Work map tab summarizes in its slots, draws, opens and polls from a #workmap
+// link, and when it refits, or, for "workmap_signout", that a revoked session stops it, or, for
+// "workmap_routes", how the layout orders and places a map and how its edges run, checked by geometry
+// over synthetic boxes.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -51,7 +57,7 @@ function element(id = "", tag = "") {
     scrollIntoView() { self.scrolled += 1; },
     contains: (node) => node === self || self.children.some((child) => child.nodeType !== 3 && child.contains(node)),
     removeAttribute(name) { delete self.attrs[name]; }, getAttribute: (name) => (name in self.attrs ? self.attrs[name] : null),
-    querySelector: () => element(), querySelectorAll: () => [], showModal() {}, close() {},
+    querySelector: () => element(), querySelectorAll: () => [], showModal() { self.open = true; }, close() { self.open = false; },
     focus() { self.focused += 1; },
   };
   return self;
@@ -64,8 +70,9 @@ const requests = [];  // every path the page fetched, in order
 const isUi = scenario.startsWith("ui");
 const isSync = scenario.startsWith("sync");
 const isAutodev = scenario.startsWith("autodev");
+const isWorkmap = scenario.startsWith("workmap");
 let signedIn = ["search", "render", "persona_race", "agents", "history", "history_adopt", "memory", "memory_codex"].includes(scenario) || isUi || isSync
-  || isAutodev;
+  || isAutodev || isWorkmap;
 const revisions = {};  // sync_notice: a flow's revision after another machine changed it
 const deletedFlows = new Set();  // sync_notice: flows a cycle deleted (GET answers 404)
 const confirms = [];  // every question the page asked with confirm()
@@ -82,6 +89,7 @@ let releasePersonaPut = null;  // persona_race: the test decides when the PUT an
 const deletes = [];
 let holdDelete = false, releaseDelete = null;  // ui_panes: a delete that answers late
 let holdFlowGet = false, releaseFlowGet = null;  // ui_signout: a flow that loads past the sign-in screen
+let refuseSignIn = false;  // workmap_signout: the session was revoked and automatic sign-in is off
 let holdHistory = false, failHistory = false;  // ui_history: version lists answer when the scenario releases them, in its order
 const historyHolds = [];
 const respond = (status, body) => ({ status, ok: status < 400, statusText: "", json: async () => body });
@@ -96,7 +104,7 @@ async function fetchStub(path, init = {}) {
     }
     await sleep(10);  // keep the attempt pending while other 401s arrive
     if ("code" in body) return respond(401, { error: "code_invalid" });
-    if (scenario === "refused" || scenario === "ui_signout") return respond(401, { error: "sign_in_required" });
+    if (scenario === "refused" || scenario === "ui_signout" || refuseSignIn) return respond(401, { error: "sign_in_required" });
     if (scenario !== "cookie_lost") signedIn = true;
     return respond(200, { status: "ok" });
   }
@@ -142,8 +150,115 @@ async function fetchStub(path, init = {}) {
   if (scenario === "persona_race") return personaRace(path, init);
   if (scenario === "history" || scenario === "history_adopt") return respond(...historyData(path, init));
   if (scenario === "memory" || scenario === "memory_codex") return respond(...memoryData(path, init));
+  if (isWorkmap && holdMapTask && path.startsWith("/ui/api/workmap/map?")
+      && new URLSearchParams(path.split("?")[1]).get("task_id") === holdMapTask) {
+    await new Promise((resolve) => heldMaps.push(resolve));  // workmap_choice: answered when released
+  }
+  if (isWorkmap && path.startsWith("/ui/api/workmap")) return respond(...workmapData(path));
   if (path.startsWith("/ui/api/flows")) return respond(200, { flows: [], repositories: [] });
   return respond(200, { workspaces: [], items: [] });
+}
+
+// workmap: three maps in two repositories. #workmap opens the open map changed last, though a closed one
+// changed later, and says that one other is open; a poll after `workmapRevision` changes sees the build
+// validated, and with `workmapExtra` a node added. Times are minutes before now.
+let workmapRevision = 9, workmapExtra = false, workmapServedSha = null;
+// workmap_retry, workmap_choice: the first read of the linked map fails as a draining daemon answers it;
+// workmap_choice also holds the reads of `holdMapTask` until the scenario releases them.
+const WORKMAP_RETRIED = ["workmap_retry", "workmap_choice"];
+let workmapRetryFailures = WORKMAP_RETRIED.includes(scenario) ? 1 : 0, holdMapTask = null;
+const heldMaps = [];
+const WORKMAP_SHA = "a".repeat(64), WORKMAP_FIX = "f".repeat(64);
+const workmapAgo = (minutes) => new Date(Date.now() - minutes * 60000).toISOString();
+function workmapNodes() {
+  const later = workmapRevision > 9;
+  const base = { summary: "", planned_summary: "", risk: "load_bearing", reason: null, needs: "V2", complexity: null,
+    attempts: 0, settled: false, ready: false, stale: false, attention: false, result_status: null, checks: null,
+    findings: null, limitations: 0, handback: null, question: null, escalation: null, contract_revision: null,
+    attempt_id: null, result_sha256: null, inputs: {}, invalid: 0, invalid_codes: [] };
+  const done = { result_status: "completed", handback: "line", attempt_id: "1", attempts: 1 };
+  return [
+    { ...base, id: "goal", kind: "goal", title: "Ship the demo", status: "planned", level: "V0", changed: 1, since: workmapAgo(90) },
+    { ...base, ...done, id: "triage", kind: "stage", title: "Triage the issues", status: "accepted", level: "V2", settled: true,
+      changed: 3, since: workmapAgo(60), checks: { passed: 3, failed: 0, not_run: 1 }, limitations: 2, contract_revision: "c".repeat(64),
+      result_sha256: WORKMAP_SHA, summary: "Three bugs matter", planned_summary: "Triage the open issues" },
+    { ...base, id: "decide", kind: "decision", title: "Pick the fixes", status: "planned", level: "V0", ready: true, changed: 4,
+      since: workmapAgo(50) },
+    { ...base, ...done, id: "fix", kind: "stage", title: "Fix the bug", risk: "critical", status: "validated", level: "V2", needs: "V3",
+      attention: true, changed: 6, since: workmapAgo(20), checks: { passed: 5, failed: 0, not_run: 0 }, contract_revision: "d".repeat(64),
+      result_sha256: WORKMAP_FIX, summary: "Fixed it", planned_summary: "Fix bug 1" },
+    { ...base, id: "check-fix", kind: "stage", title: "Review the fix", status: "prepared", level: "V0", needs: "V3", complexity: "high",
+      attempts: 1, changed: 7, since: workmapAgo(10), inputs: { fix: WORKMAP_FIX }, contract_revision: "e".repeat(64), attempt_id: "1" },
+    { ...base, ...done, id: "triage-check", kind: "stage", title: "Review the triage", status: "validated", level: "V2", settled: true,
+      changed: 3, since: workmapAgo(55), checks: { passed: 2, failed: 0, not_run: 0 }, findings: {}, inputs: { triage: WORKMAP_SHA },
+      contract_revision: "1".repeat(64), result_sha256: "2".repeat(64) },
+    { ...base, id: "build", kind: "stage", title: "Build the page", status: later ? "validated" : "prepared", level: later ? "V2" : "V0",
+      settled: later, attempts: 2, changed: later ? 10 : 8, since: workmapAgo(13), invalid: later ? 0 : 1,
+      invalid_codes: later ? [] : ["separator_required"], ...(later ? { result_status: "completed", handback: "line",
+      checks: { passed: 2, failed: 0, not_run: 0 }, result_sha256: "b".repeat(64), summary: "Built" } : {}) },
+    { ...base, ...done, id: "audit", kind: "stage", title: "Audit the release", status: "needs_attention", level: "V0", attention: true,
+      result_status: "partial", changed: 5, since: workmapAgo(40), checks: { passed: 2, failed: 1, not_run: 0 }, result_sha256: "9".repeat(64),
+      question: "Ship with the known failure?" },
+    { ...base, id: "docs", kind: "stage", title: "Write the docs", risk: "routine", status: "planned", level: "V0", changed: 9,
+      since: workmapAgo(30) },
+    { ...base, id: "old", kind: "stage", title: "Old approach", status: "superseded", level: "V0", reason: "the docs replace it",
+      changed: 9, since: workmapAgo(25) },
+    { ...base, id: "port", kind: "question", title: "Which port?", status: "blocked", level: "V0", reason: "waiting for the owner",
+      changed: 5, since: workmapAgo(35) },
+    ...(workmapExtra ? [{ ...base, id: "extra", kind: "stage", title: "Announce it", status: "planned", level: "V0", changed: 11,
+      since: workmapAgo(0) }] : []),
+  ];
+}
+const WORKMAP_EDGES = [
+  { from: "decide", to: "triage", type: "depends_on" }, { from: "fix", to: "triage", type: "depends_on" },
+  { from: "check-fix", to: "fix", type: "verifies" }, { from: "docs", to: "fix", type: "depends_on" },
+  { from: "triage-check", to: "triage", type: "verifies" },
+  { from: "docs", to: "build", type: "depends_on" }, { from: "docs", to: "decide", type: "depends_on" },
+  { from: "docs", to: "old", type: "supersedes" }, { from: "port", to: "triage", type: "depends_on" },
+  { from: "audit", to: "triage", type: "depends_on" }];
+// The verdict the store recorded for triage-check's current attempt, on the result triage holds.
+const WORKMAP_VERDICTS = [{ verifier: "triage-check", target: "triage", verdict: "clean", result_sha256: WORKMAP_SHA }];
+function workmapData(path) {
+  const params = new URLSearchParams(path.split("?")[1] || "");
+  const edges = workmapExtra ? [...WORKMAP_EDGES, { from: "extra", to: "docs", type: "depends_on" }] : WORKMAP_EDGES;
+  const summary = { task_id: "task:1", goal: "Ship the demo", closed: false, revision: workmapRevision + (workmapExtra ? 1 : 0),
+    updated: "2026-11-27T10:00:00Z", counts: {}, nodes: 11, edges: 10, running: ["check-fix", "build"] };
+  if (path === "/ui/api/workmap/maps") {
+    // workmap_picker: the open map is older than the maps its repository lists, so the list leaves it out.
+    return [200, { workspaces: [{ workspace: "ws-1", name: "agents", total: 3, skipped: 0, too_large: 0, maps: [
+      { ...summary, task_id: "task:old", goal: "Older work", closed: true, updated: "2026-11-27T11:00:00Z" },
+      ...(scenario === "workmap_picker" ? [] : [summary])] },
+      { workspace: "ws-2", name: "other", total: 1, skipped: 0, too_large: 0, maps: [
+        { ...summary, task_id: "task:2", goal: "Other work", updated: "2026-11-27T09:00:00Z" }] }] }];
+  }
+  if (path.startsWith("/ui/api/workmap/map?")) {
+    if (WORKMAP_RETRIED.includes(scenario) && params.get("task_id") === "task:2") {
+      if (workmapRetryFailures > 0) { workmapRetryFailures -= 1; return [503, { error: "draining" }]; }
+      return [200, { ...summary, task_id: "task:2", goal: "Other work", workspace: "ws-2", name: "other",
+                     nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS, last_change: [] }];
+    }
+    if (params.get("task_id") !== "task:1") return [404, { status: "error", error: "unknown_map: no work map for task x" }];
+    const last = workmapExtra ? ["extra", "docs"] : workmapRevision > 9 ? ["build"] : ["docs", "old"];
+    return [200, { ...summary, workspace: "ws-1", name: "agents", nodes: workmapNodes(), edges, verdicts: WORKMAP_VERDICTS,
+                   last_change: last, ...(params.get("workspace") ? {} : { candidates: 2 }) }];
+  }
+  if (path.startsWith("/ui/api/workmap/node?")) {
+    const node = workmapNodes().find((item) => item.id === params.get("node"));
+    return [200, { workspace: "ws-1", task_id: "task:1", revision: workmapRevision, node,
+      history: [{ rev: 3, at: "2026-11-18T09:00:00Z", op: "add_node", by: "parent", status: "planned", level: "V0" },
+                { rev: 6, at: new Date().toISOString(), op: "result", by: "server", status: "validated", level: "V2" }],
+      relations: {}, artifacts: [{ ref: "artifact://m1/" + "d".repeat(64) + "/a1", purpose: "the report" }],
+      has_result: Boolean(node.result_sha256), result_chars: 31 }];
+  }
+  if (path.startsWith("/ui/api/workmap/result?")) {
+    // The route names the result it served: the node's own, or `workmapServedSha` as a newer result
+    // replacing it while the answer was on its way.
+    const node = workmapNodes().find((item) => item.id === params.get("node"));
+    return [200, { workspace: "ws-1", task_id: "task:1", node: params.get("node"), chars: 31, truncated: false,
+                   result_sha256: workmapServedSha || (node ? node.result_sha256 : null),
+                   text: "<script>alert(1)</script> <b>x</b>" }];
+  }
+  return [404, { error: "not_found" }];
 }
 
 const DOCS = {
@@ -725,11 +840,62 @@ async function fireTimers(delay) {
   }
   await sleep(30);
 }
+// The Work map scenarios' viewport width (Present's readable floor scales with it), their tab's
+// sessionStorage (workmap_present starts presenting), and a ResizeObserver whose callback a scenario
+// runs itself, as a browser would after a box changed size.
+let viewportWidth = 1920;
+const session = new Map(scenario === "workmap_present" ? [["agents-core.workmap-present", "1"]] : []);
+const resizeObservers = [];
+class StubResizeObserver {
+  constructor(callback) { this.callback = callback; this.observed = new Set(); resizeObservers.push(this); }
+  observe(target) { this.observed.add(target); }
+  disconnect() { this.observed.clear(); }
+}
+// The map select as a browser keeps it, an HTML single-select of display size 1: one option is always
+// selected once there is one. An option inserted into a select with none selected is selected; selecting
+// one deselects the others; deselecting the selected one selects the first again, so `selected` read
+// back is not what was assigned. `value` is the selected option's.
+function browserSelect(select) {
+  select.tag = "select";
+  const options = () => select.children.flatMap((child) => (child.tag === "optgroup" ? child.children : [child]))
+    .filter((child) => child.tag === "option");
+  const settle = () => {
+    const all = options();
+    if (all.length && !all.some((option) => option.chosen)) all[0].chosen = true;
+  };
+  const adopt = (option) => {
+    if (option.tag !== "option" || "chosen" in option) return;
+    option.chosen = false;
+    Object.defineProperty(option, "selected", {
+      get: () => option.chosen,
+      set: (value) => {
+        if (value) for (const other of options()) other.chosen = false;
+        option.chosen = Boolean(value);
+        settle();
+      },
+    });
+  };
+  const watch = (parent) => {
+    const append = parent.appendChild;
+    parent.appendChild = (child) => {
+      append(child);
+      if (child.tag === "optgroup") watch(child);
+      adopt(child);
+      settle();
+    };
+  };
+  watch(select);
+  Object.defineProperty(select, "value", {
+    get: () => (options().find((option) => option.chosen) || { value: "" }).value, set: () => {} });
+}
+if (isWorkmap) browserSelect(byId("wm-map"));
 const documentStub = {
   getElementById: byId, createElement: (tag) => element("", tag),
+  createElementNS: (namespace, tag) => Object.assign(element("", tag), { namespace }),
   createTextNode: (text) => ({ nodeType: 3, textContent: text }),
   addEventListener(type, handler) { (docHandlers[type] = docHandlers[type] || []).push(handler); },
   visibilityState: "visible",
+  documentElement: element("", "html"),  // the theme switch sets data-theme on it
 };
 const context = vm.createContext({
   document: documentStub,
@@ -737,14 +903,23 @@ const context = vm.createContext({
     addEventListener(type, handler) { (windowHandlers[type] = windowHandlers[type] || []).push(handler); },
     matchMedia: (query) => ({ matches: query.includes("reduced-motion") ? scenario.includes("reduced")
                                                                     : scenario.includes("narrow") || narrowNow }),
+    get innerWidth() { return viewportWidth; },
   },
+  sessionStorage: {
+    getItem: (key) => (session.has(key) ? session.get(key) : null), setItem: (key, value) => session.set(key, String(value)),
+    removeItem: (key) => session.delete(key),
+  },
+  ...(isWorkmap ? { ResizeObserver: StubResizeObserver } : {}),
   // ui_place measures stub boxes; the page reads the header gap, the pane's corner and the joint.
   getComputedStyle: () => ({ columnGap: "8px", borderTopLeftRadius: "22px", width: "13px" }),
   localStorage: {
     getItem: (key) => { if (scenario.endsWith("nostorage")) throw new Error("denied"); return storage.has(key) ? storage.get(key) : null; },
     setItem: (key, value) => { if (scenario.endsWith("nostorage")) throw new Error("denied"); storage.set(key, value); },
   },
-  location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev" : "",
+  location: { hash: scenario === "used_code" ? "#code=used-code" : scenario === "autodev_link" ? "#autodev"
+                : ["workmap", "workmap_refit", "workmap_present", "workmap_resize"].includes(scenario) ? "#workmap"
+                : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1"
+                : ["workmap_retry", "workmap_choice"].includes(scenario) ? "#workmap/ws-2/task%3A2" : "",
               pathname: "/ui" },
   history: { replaceState(...args) { replacedUrls.push(args); } },
   fetch: fetchStub, alert(message) { alerts.push(message); }, confirm: (question) => { confirms.push(question); return confirmAnswer; },
@@ -753,11 +928,17 @@ const context = vm.createContext({
   console, URLSearchParams,
   Option: function Option(text, value) { return Object.assign(element(), { text, value }); },
 });
-for (const [index, tab] of ["flows", "agents", "rules", "skills", "implants", "history", "memory"].entries()) {
+for (const [index, tab] of ["flows", "agents", "rules", "skills", "implants", "history", "memory",
+                            ...(isWorkmap ? ["workmap"] : [])].entries()) {
   const button = element();
   button.dataset.tab = tab;
   if (tab === "flows") button.classes.add("active");  // as the markup has it
   byId("tabs").children[index] = button;
+}
+for (const theme of ["auto", "light", "dark"]) {  // the header's theme switch, as the markup has it
+  const button = element("", "button");
+  button.dataset.theme = theme;
+  byId("theme").children.push(button);
 }
 vm.runInContext(script, context);
 await sleep(100);  // the page's start-up sequence
@@ -2427,6 +2608,1137 @@ if (scenario === "place") {
     context.itemPlace({ narrow, groupWidth, groupEnd: 800, versionEnd: 230, straightStart: 339 });
   await finish({ on_pane: at(461), past_corner: at(462), after_version: at(570),
                                too_wide: at(571), narrow: at(100, true) });
+}
+
+// --- workmap_routes: the layout and the edges' routes, checked by geometry ---------------------------
+// The shape of a real release map (ids, kinds and edges of the reviewers' copy at revision 80): six
+// stages first, two verifier trays, the long edges the old drawing crossed and ran through a tray.
+const RELEASE_SHAPE = {
+  nodes: [["goal", "goal"], ["triage", "stage"], ["readiness", "stage"], ["fix-701", "stage"], ["workmap-ui", "stage"],
+    ["v701-contract", "stage"], ["v701-failure", "stage"], ["vui-security", "stage"], ["vui-correctness", "stage"],
+    ["vui-ux", "stage"], ["design-meaning", "stage"], ["design-visual", "stage"], ["decide-fixes", "decision"],
+    ["review-701", "stage"], ["apply-design", "stage"], ["fixes", "stage"], ["review-workmap-ui", "stage"],
+    ["docs-refresh", "stage"], ["promotion", "stage"]].map(([id, kind]) => ({ id, kind, title: id })),
+  edges: [["fixes", "triage"], ["fixes", "decide-fixes"], ["decide-fixes", "triage"], ["docs-refresh", "fixes"],
+    ["docs-refresh", "readiness"], ["promotion", "docs-refresh"], ["review-701", "fix-701"], ["docs-refresh", "review-701"],
+    ["review-workmap-ui", "workmap-ui"], ["docs-refresh", "review-workmap-ui"], ["v701-contract", "fix-701", "verifies"],
+    ["v701-failure", "fix-701", "verifies"], ["review-701", "v701-contract"], ["review-701", "v701-failure"],
+    ["review-workmap-ui", "vui-security"], ["review-workmap-ui", "vui-correctness"], ["review-workmap-ui", "vui-ux"],
+    ["apply-design", "design-meaning"], ["apply-design", "design-visual"], ["vui-security", "apply-design", "verifies"],
+    ["vui-correctness", "apply-design", "verifies"], ["vui-ux", "apply-design", "verifies"],
+    ["review-workmap-ui", "review-701"]].map(([from, to, type = "depends_on"]) => ({ from, to, type })),
+};
+// A work map of n nodes for the layout checks, the same for a seed: stages in rounds, each following one
+// to three earlier stages (now and then one two or three rounds up, so long edges cross layers), about
+// one in seven a verifier of a stage in the round above (docked when it follows nothing else), a
+// decision now and then, two supersedes edges between stages of one round and one between rounds, and
+// the goal; titles of two lengths.
+function workmapSynth(n, seed) {
+  let state = seed >>> 0;
+  const random = () => {  // mulberry32
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const pick = (list) => list[Math.floor(random() * list.length)];
+  const words = ["Audit", "Fix", "Review", "Plan", "Ship", "Verify", "Draft", "Merge", "Measure", "Refresh"];
+  const nodes = [{ id: "goal", kind: "goal", title: "Ship the release" }], edges = [], rounds = [];
+  const perRound = Math.max(2, Math.round(Math.sqrt(n) * 0.9));
+  for (let i = 1; i < n; i++) {
+    const round = Math.floor((i - 1) / perRound);
+    (rounds[round] = rounds[round] || []).push(`s${i}`);
+    const verifier = round > 0 && random() < 0.15;
+    const kind = !verifier && random() < 0.08 ? "decision" : "stage";
+    nodes.push({ id: `s${i}`, kind, title: `${pick(words)} ${pick(words).toLowerCase()} ${i}${random() < 0.4 ? " and the follow-up checks" : ""}` });
+    if (!round) continue;
+    if (verifier) {
+      const target = pick(rounds[round - 1]);
+      edges.push({ from: `s${i}`, to: target, type: "verifies" });
+      if (random() < 0.3 && round > 1) edges.push({ from: `s${i}`, to: pick(rounds[round - 2]), type: "depends_on" });
+      continue;
+    }
+    const count = 1 + Math.floor(random() * 3), seen = new Set();
+    for (let j = 0; j < count; j++) {
+      const back = random() < 0.2 && round > 1 ? 1 + Math.floor(random() * Math.min(3, round)) : 1;
+      const target = pick(rounds[round - back]);
+      if (seen.has(target)) continue;
+      seen.add(target);
+      edges.push({ from: `s${i}`, to: target, type: "depends_on" });
+    }
+  }
+  const last = rounds.length - 1;
+  for (const round of [Math.floor(last / 2), last]) {
+    const ids = rounds[round].filter((id) => !edges.some((edge) => edge.type === "verifies" && edge.from === id));
+    if (ids.length > 1) edges.push({ from: ids[ids.length - 1], to: ids[0], type: "supersedes" });
+  }
+  if (rounds.length > 2) edges.push({ from: pick(rounds[last]), to: pick(rounds[0]), type: "supersedes" });
+  return { nodes, edges };
+}
+// Boxes as the stylesheet draws a layout at `scale` (section 6): rows stacked with the layout's gaps,
+// those within the height budget (`tight`), those its edges want, or (`tight` "least") every gap at its
+// least: 14 px of each, 26 where it holds a second straight end, fixed, 4 more for the least bend
+// (scaled above 100 %), the rest scaled. Each entry at its x, a card heightOf(id) px tall at 100 % and,
+// under a card with docked verifiers, a tray: 7 px, then its pills 4 px apart, each 24 px tall at 100 %
+// and never under 24 px, the floor `.wm-pill`'s min-height keeps at every zoom, and room over the first
+// layer and under the last for the edges over and under them. Returns workmapRoutes' geo, the boxes it
+// was made of and the height drawn.
+function workmapGeometry(layout, scale, heightOf, tight = true) {
+  const rows = [], cards = new Map(), groups = new Map(), lanes = new Map(), trays = new Set(), next = new Map();
+  let y = 12 + (layout.head ? 15 + (6 + 5 * (layout.head - 1)) * scale : 0);
+  layout.layers.forEach((entries, k) => {
+    const gap = (tight === "least" ? layout.least : tight ? layout.tight : layout.gaps)[k], two = layout.heads[k] === 2;
+    if (k) y += (two ? 26 : 14) + Math.max(4, 4 * scale) + (gap - (two ? 30 : 18)) * scale;
+    const top = y;
+    let bottom = top;
+    for (const [i, entry] of entries.entries()) {
+      const left = 16 + entry.x * scale;
+      if (i + 1 < entries.length) next.set(entry.id, 16 + entries[i + 1].x * scale);
+      if (entry.lane) { lanes.set(entry.id, left); continue; }
+      const card = { l: left, t: top, r: left + entry.w * scale, b: top + heightOf(entry.id) * scale };
+      cards.set(entry.id, card);
+      let foot = card.b;
+      const pillH = Math.max(24, 24 * scale);
+      entry.verifiers.forEach((id, i) => {
+        const pillTop = card.b + 7 * scale + i * (pillH + 4 * scale);
+        cards.set(id, { l: left + 36 * scale, t: pillTop, r: card.r - 6 * scale, b: pillTop + pillH });
+        foot = pillTop + pillH + 7 * scale;
+      });
+      if (entry.verifiers.length) trays.add(entry.id);
+      groups.set(entry.id, { l: left, t: top, r: card.r, b: foot });
+      bottom = Math.max(bottom, foot);
+    }
+    rows.push({ t: top, b: bottom });
+    y = bottom;
+  });
+  if (layout.foot) y += 15 + (6 + 5 * (layout.foot - 1)) * scale;
+  const host = (id) => layout.docked[id] || id;
+  return { geo: { scale, rows, card: (id) => cards.get(id), group: (id) => groups.get(host(id)), lane: (id) => lanes.get(id),
+                  next: (id) => (next.has(host(id)) ? next.get(host(id)) : null) }, cards, groups, trays, height: y + 12 };
+}
+// Points along a route's steps about every px, for the checks below. A move draws nothing: the point it
+// starts a further subpath at (a spur of a trunk of pills) is marked `jump`, and no segment ends there.
+function workmapSample(steps) {
+  const points = [];
+  let x = 0, y = 0;
+  for (const [op, ...v] of steps) {
+    if (op === "M") {
+      [x, y] = v;
+      const point = [x, y];
+      if (points.length) point.jump = true;
+      points.push(point);
+      continue;
+    }
+    if (op === "V" || op === "H") {
+      const [tx, ty] = op === "V" ? [x, v[0]] : [v[0], y];
+      const count = Math.max(1, Math.ceil(Math.hypot(tx - x, ty - y)));
+      for (let i = 1; i <= count; i++) points.push([x + (tx - x) * i / count, y + (ty - y) * i / count]);
+      [x, y] = [tx, ty];
+      continue;
+    }
+    const [x1, y1, x2, y2, x3, y3] = v;
+    const count = Math.max(8, Math.ceil(Math.hypot(x1 - x, y1 - y) + Math.hypot(x2 - x1, y2 - y1) + Math.hypot(x3 - x2, y3 - y2)));
+    for (let i = 1; i <= count; i++) {
+      const t = i / count, u = 1 - t;
+      points.push([u * u * u * x + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
+                   u * u * u * y + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3]);
+    }
+    [x, y] = [x3, y3];
+  }
+  return points;
+}
+// Crossings of two polylines, pruned by their bounding boxes.
+function workmapCrossings(a, b) {
+  const bounds = (points) => points.reduce((r, [x, y]) => [Math.min(r[0], x), Math.min(r[1], y), Math.max(r[2], x), Math.max(r[3], y)],
+    [Infinity, Infinity, -Infinity, -Infinity]);
+  const [ax0, ay0, ax1, ay1] = bounds(a), [bx0, by0, bx1, by1] = bounds(b);
+  if (ax1 < bx0 || bx1 < ax0 || ay1 < by0 || by1 < ay0) return 0;
+  const side = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  let count = 0;
+  for (let i = 0; i + 1 < a.length; i++) {
+    const [p1, p2] = [a[i], a[i + 1]];
+    if (p2.jump) continue;  // from one subpath to the next: nothing is drawn there
+    if (Math.max(p1[0], p2[0]) < bx0 || Math.min(p1[0], p2[0]) > bx1 || Math.max(p1[1], p2[1]) < by0 || Math.min(p1[1], p2[1]) > by1) continue;
+    for (let j = 0; j + 1 < b.length; j++) {
+      const [q1, q2] = [b[j], b[j + 1]];
+      if (q2.jump) continue;
+      if (Math.max(p1[0], p2[0]) < Math.min(q1[0], q2[0]) || Math.max(q1[0], q2[0]) < Math.min(p1[0], p2[0])) continue;
+      if (Math.max(p1[1], p2[1]) < Math.min(q1[1], q2[1]) || Math.max(q1[1], q2[1]) < Math.min(p1[1], p2[1])) continue;
+      const d1 = side(q1, q2, p1), d2 = side(q1, q2, p2), d3 = side(p1, p2, q1), d4 = side(p1, p2, q2);
+      if ((d1 > 0) !== (d2 > 0) && (d3 > 0) !== (d4 > 0)) count += 1;  // half-open: through a sample point counts once
+    }
+  }
+  return count;
+}
+// Lays a map out and routes its edges over synthetic boxes, then measures what the criteria name: the
+// layout's crossings and the drawing's (every pair of edges, `dips` those that involve an edge below its
+// layer), points of any edge inside a card, a pill or a tray (a route inside one tray is left out of its
+// own), each end's straight piece, its angle and the angle where the curve before it meets it, the
+// angle at which any curve leaves or meets the steps beside it (`smooth`), the order of the ends on
+// every side against the order of their other ends, the foot an edge from a docked verifier leaves,
+// the spacing in each layer, the width, the gaps and the height drawn, and the curves that run under
+// WM_GEOM.jog px across (`jogs`) or bend at all (`bent`) between two given nodes (`between`).
+function workmapRouteChecks(data, scale = 1.25, heightOf = (id) => 52 + (id.charCodeAt(id.length - 1) % 3) * 20,
+                            { tight = true, between = null } = {}) {
+  const nodes = data.nodes.map((item) => ({ status: "planned", level: "V0", needs: "V2", risk: "routine", settled: false,
+    ready: false, attention: false, ...item }));
+  const map = { nodes, edges: data.edges, closed: false, verdicts: [] };
+  const t0 = performance.now();
+  const layout = context.workmapLayers(nodes, data.edges);
+  const ms = performance.now() - t0;
+  const { geo, cards, groups, trays, height } = workmapGeometry(layout, scale, heightOf, tight);
+  const edges = context.workmapEdgeList(context.workmapView(map, layout));
+  const routes = context.workmapRoutes(edges, layout, geo);
+  const points = routes.map((route) => workmapSample(route.steps));
+  const out = { crossings: layout.crossings, drawn: 0, dips: 0, inside: [], shortest: Infinity, steepest: 0, joint: 0, smooth: 0, misordered: [],
+                closest: Infinity, foot: [], spacing: Infinity, width: layout.width, packed: 0, gaps: layout.gaps.slice(1),
+                tight: layout.tight.slice(1), least: layout.least.slice(1), heads: layout.heads.slice(1),
+                foot_room: layout.foot, head_room: layout.head, height: Math.round(height),
+                ms: Math.round(ms), kinds: {}, routes: routes.length, edges: edges.length, jogs: 0, bent: 0, level_step: Infinity,
+                turn: null, above: 0, tray_run: 0 };
+  const jog = vm.runInContext("WM_GEOM.jog", context) * scale;
+  routes.forEach((route, i) => {
+    out.kinds[route.kind] = (out.kinds[route.kind] || 0) + 1;
+    const boxes = [...[...cards].map(([id, box]) => [id, box]), ...[...trays].map((id) => [id + "#tray", groups.get(id)])];
+    for (const [id, box] of boxes) {
+      if (route.kind === "tray" && (id === route.start + "#tray" || layout.docked[id] === route.start || id === route.start)) continue;
+      // An edge side to side from a pill leaves through its own tray's edge.
+      if (route.kind === "side" && route.pills.some((pill, end) => pill && id === (end ? route.end : route.start) + "#tray")) continue;
+      if (points[i].some(([x, y]) => x > box.l + 0.5 && x < box.r - 0.5 && y > box.t + 0.5 && y < box.b - 0.5)) out.inside.push(`${route.edge.key} in ${id}`);
+    }
+    // The straight end: the last step, from where the step before it ended, and its angle.
+    const last = route.steps.at(-1), before = route.steps.at(-2);
+    const from = before[0] === "C" ? [before[5], before[6]] : before[0] === "M" ? [before[1], before[2]] : null;
+    const end = points[i].at(-1), back = points[i].at(-4);
+    const vertical = route.kind !== "tray" && route.kind !== "side";
+    for (const curve of route.curves || []) if (curve.dx > 0.05 && curve.dx < jog) out.jogs += 1;
+    if (between && between.includes(route.start) && between.includes(route.end) && route.steps.some(([op]) => op === "C")) out.bent += 1;
+    const length = from ? (vertical ? Math.abs(last[1] - from[1]) : Math.abs(last[1] - from[0])) : Math.abs(last[1] - (before[0] === "V" ? before[1] : 0));
+    out.shortest = Math.min(out.shortest, length);
+    const angle = Math.atan2(Math.abs(vertical ? end[0] - back[0] : end[1] - back[1]), Math.abs(vertical ? end[1] - back[1] : end[0] - back[0])) * 180 / Math.PI;
+    out.steepest = Math.max(out.steepest, angle);
+    if (before[0] === "C") {  // where the curve meets the straight end: its last control point lies on that line
+      const [, , , x2, y2, x3, y3] = before;
+      out.joint = Math.max(out.joint, Math.atan2(Math.abs(vertical ? x3 - x2 : y3 - y2), Math.abs(vertical ? y3 - y2 : x3 - x2)) * 180 / Math.PI);
+    }
+    // One smooth curve: each cubic leaves the point before it and meets the step after it along the
+    // route's line, vertical (level inside a tray), so no piece kinks where it joins the next.
+    let at = [0, 0];
+    for (const [op, ...v] of route.steps) {
+      if (op === "C") {
+        const [x1, y1, x2, y2, x3, y3] = v;
+        const off = (dx, dy) => Math.atan2(Math.abs(vertical ? dx : dy), Math.abs(vertical ? dy : dx)) * 180 / Math.PI;
+        out.smooth = Math.max(out.smooth, off(x1 - at[0], y1 - at[1]), off(x3 - x2, y3 - y2));
+        at = [x3, y3];
+      } else at = op === "M" ? v : op === "V" ? [at[0], v[0]] : [v[0], at[1]];
+    }
+    if (layout.docked[route.edge.start] && route.kind === "down") {
+      const foot = groups.get(layout.docked[route.edge.start]).b + 1;
+      if (Math.abs(route.steps[0][2] - foot) > 0.01 || route.steps[1][0] === "H") out.foot.push(route.edge.key);
+    }
+  });
+  // Every side's ends in the order of their other ends, and no two closer than a px.
+  const sides = new Map();
+  for (const route of routes) {
+    if (route.kind !== "down" && route.kind !== "up") continue;
+    const lanesAt = (i) => (route.via.length ? geo.lane(route.via.at(i)) : null);
+    const mid = (id) => (geo.group(id).l + geo.group(id).r) / 2;
+    const ends = [[route.start, route.kind === "down" ? "foot" : "top", route.ports[0][0], lanesAt(0) ?? mid(route.end)],
+                  [route.end, route.kind === "down" ? "top" : "foot", route.ports[1][0], lanesAt(-1) ?? mid(route.start)]];
+    for (const [id, where, x, other] of ends) {
+      const key = id + " " + where;
+      if (!sides.has(key)) sides.set(key, []);
+      sides.get(key).push([x, other]);
+    }
+  }
+  for (const [key, list] of sides) {
+    list.sort((p, q) => p[0] - q[0]);
+    for (let i = 0; i + 1 < list.length; i++) {
+      out.closest = Math.min(out.closest, list[i + 1][0] - list[i][0]);
+      if (list[i + 1][1] < list[i][1] - 0.01) out.misordered.push(key);
+    }
+  }
+  for (let i = 0; i < routes.length; i++) {
+    for (let j = i + 1; j < routes.length; j++) {
+      const count = workmapCrossings(points[i], points[j]);
+      out.drawn += count;
+      if (routes[i].kind === "dip" || routes[j].kind === "dip") out.dips += count;
+    }
+  }
+  // Curves of one gap whose spans overlap, that run the same way and keep their order, on one level:
+  // their flat middles would lie on one line. And how far any edge runs below the last layer's room.
+  out.flat = 0;
+  const byGap = new Map();
+  for (const route of routes) for (const curve of route.curves || []) byGap.set(curve.k, [...(byGap.get(curve.k) || []), curve]);
+  for (const curves of byGap.values()) {
+    for (let a = 0; a < curves.length; a++) {
+      for (let b = a + 1; b < curves.length; b++) {
+        const p = curves[a], q = curves[b], way = Math.sign(p.bottom - p.top);
+        if (Math.abs(p.bottom - p.top) <= 0.5 || Math.abs(q.bottom - q.top) <= 0.5 || Math.sign(q.bottom - q.top) !== way) continue;
+        if (p.lo > q.hi + 2 || q.lo > p.hi + 2 || (p.top - q.top) * (p.bottom - q.bottom) < 0) continue;
+        if (p.level === q.level) out.flat += 1;
+      }
+    }
+  }
+  // The height between two levels of a zone, where curves that run the same way are staggered.
+  const zones = new Map();
+  for (const route of routes) for (const curve of route.curves || []) zones.set(curve.zone, [...(zones.get(curve.zone) || []), curve]);
+  for (const curves of zones.values()) {
+    const levels = [...new Set(curves.map((curve) => curve.ya))].sort((a, b) => a - b);
+    for (let i = 1; i < levels.length; i++) out.level_step = Math.min(out.level_step, levels[i] - levels[i - 1]);
+  }
+  out.level_step = out.level_step === Infinity ? null : Math.round(out.level_step * 100) / 100;
+  // Edges over a layer (px on the page): how far each arch keeps under the row above (`arch_room`), and
+  // how far the curves of the gap above that pass over it keep above its highest point (`over_clear`).
+  out.arch_room = null;
+  out.over_clear = null;
+  const least = (value, now) => (now === null ? value : Math.min(now, value));
+  routes.forEach((top, i) => {
+    if (top.kind !== "over") return;
+    const peak = Math.min(...points[i].map(([, y]) => y));
+    if (top.a > 0) out.arch_room = least(Math.round((peak - geo.rows[top.a - 1].b) * 100) / 100, out.arch_room);
+    routes.forEach((route, j) => {
+      if (!(route.curves || []).some((curve) => curve.k === top.a - 1 && curve.lo < top.hi && top.lo < curve.hi)) return;
+      const over = points[j].filter(([x]) => x > top.lo + 1 && x < top.hi - 1);
+      if (over.length) out.over_clear = least(Math.round((peak - Math.max(...over.map(([, y]) => y))) * 100) / 100, out.over_clear);
+    });
+  });
+  // The most levels of a zone in each gap, in the order of the gaps.
+  out.levels = layout.layers.slice(1).map(() => 1);
+  for (const curves of zones.values()) out.levels[curves[0].k] = Math.max(out.levels[curves[0].k], 1 + Math.max(...curves.map((curve) => curve.level)));
+  out.below = Math.max(0, Math.round(Math.max(...points.flat().map(([, y]) => y)) - (height - 12)));
+  out.above = Math.max(0, Math.round(12 - Math.min(...points.flat().map(([, y]) => y))));
+  // How far an edge side to side runs inside its own pill's tray (px at 100 %): the tray's right padding,
+  // never its left side, where the comb is.
+  routes.forEach((route, i) => {
+    if (route.kind !== "side") return;
+    route.pills.forEach((pill, end) => {
+      if (!pill) return;
+      const box = groups.get(end ? route.end : route.start), inside = points[i].filter(([x, y]) => x > box.l && x < box.r && y > box.t && y < box.b);
+      if (inside.length) out.tray_run = Math.max(out.tray_run, Math.round((Math.max(...inside.map(([x]) => x)) - Math.min(...inside.map(([x]) => x))) / scale * 10) / 10);
+    });
+  });
+  // Edges side to side: the pills they stand for that no line leaves at its own row, out of its side
+  // (a trunk of pills reaches each by a spur); how many stand for edges from more than one node; and
+  // how many of those leave anything but their top pill.
+  out.side_off = 0;
+  out.side_trunks = 0;
+  out.side_top = 0;
+  routes.forEach((route, i) => {
+    if (route.kind !== "side") return;
+    for (const id of route.edge.starts) {
+      if (layout.docked[id] === undefined) continue;
+      const pill = cards.get(id), tray = groups.get(layout.docked[id]), reach = 12 * scale + 2;
+      const row = points[i].filter(([, y]) => y > pill.t && y < pill.b);
+      if (!row.some(([x]) => (x >= pill.r && x <= tray.r + reach) || (x <= tray.l && x >= tray.l - reach))) out.side_off += 1;
+    }
+    if (route.edge.starts.length < 2) return;
+    out.side_trunks += 1;
+    const top = cards.get(route.edge.starts.reduce((p, q) => (cards.get(p).t < cards.get(q).t ? p : q)));
+    const main = route.steps.filter(([op]) => op === "M").at(-1);
+    if (!(main[2] > top.t && main[2] < top.b)) out.side_top += 1;
+  });
+  // The room an edge side to side from a pill turns in: the width of its curve, from the level piece
+  // it leaves.
+  for (const route of routes) {
+    route.steps.forEach(([op, ...v], i) => {
+      if (route.kind !== "side" || op !== "C") return;
+      const width = Math.abs(v[4] - route.steps[i - 1][1]);
+      out.turn = out.turn === null ? width : Math.min(out.turn, width);
+    });
+  }
+  // How far right of the middle the cards lie on average (px at 100 %): the side with more comes first.
+  const boxes = layout.layers.flat().filter((entry) => !entry.lane);
+  out.lean = Math.round(boxes.reduce((sum, entry) => sum + entry.x + entry.w / 2 - layout.width / 2, 0) / (boxes.length || 1) * 10) / 10;
+  // The room between two entries as the layout keeps it: more between neighbours joined side to side
+  // and right of a group whose tray holds an edge of its own.
+  // and between neighbours joined from a pill, where the edge turns; right of a group whose tray holds
+  // an edge of its own.
+  const host = (id) => layout.docked[id] || id, joined = new Map(), trayed = new Set();
+  for (const route of routes) {
+    const room = route.pills && (route.pills[0] || route.pills[1]) ? 48 : 28;
+    for (const pair of [route.start + "\n" + route.end, route.end + "\n" + route.start]) {
+      if (route.kind === "side") joined.set(pair, Math.max(joined.get(pair) || 0, room));
+    }
+    if (route.kind === "tray") trayed.add(host(route.start));
+  }
+  const sep = (a, b) => Math.max(a.lane && b.lane ? 12 : a.lane || b.lane ? 16 : 20, joined.get(a.id + "\n" + b.id) || 0, trayed.has(a.id) ? 36 : 0);
+  for (const entries of layout.layers) {
+    if (entries.length) out.packed = Math.max(out.packed, entries.reduce((sum, entry, i) => sum + entry.w + (i ? sep(entries[i - 1], entry) : 0), 0));
+    entries.forEach((entry, i) => {
+      out.spacing = Math.min(out.spacing, i ? entry.x - entries[i - 1].x - entries[i - 1].w - sep(entries[i - 1], entry) : entry.x);
+      if (entry.x + entry.w > layout.width) out.spacing = -1;
+    });
+  }
+  out.shortest = Math.round(out.shortest * 100) / 100;
+  out.steepest = Math.round(out.steepest * 100) / 100;
+  out.joint = Math.round(out.joint * 100) / 100;
+  out.smooth = Math.round(out.smooth * 100) / 100;
+  if (out.closest === Infinity) out.closest = null;
+  return out;
+}
+
+// A map written compactly: nodes "id:kind" (g goal, s stage, d decision, q question) and edges "a>b"
+// (a depends_on b), "a~b" (verifies), "a^b" (supersedes) and "a!b" (contradicts), in the payload's order.
+function workmapShape(nodes, edges) {
+  const kinds = { g: "goal", s: "stage", d: "decision", q: "question" }, types = { ">": "depends_on", "~": "verifies", "^": "supersedes", "!": "contradicts" };
+  return { nodes: nodes.split(" ").map((item) => { const [id, kind] = item.split(":"); return { id, kind: kinds[kind], title: id }; }),
+           edges: edges.split(" ").map((item) => { const [, from, type, to] = /^([^>~^!]+)([>~^!])(.+)$/.exec(item); return { from, to, type: types[type] }; }) };
+}
+// A map with the nodes named set aside (superseded).
+function workmapAside(shape, ...ids) {
+  return { ...shape, nodes: shape.nodes.map((item) => (ids.includes(item.id) ? { ...item, status: "superseded" } : item)) };
+}
+// The structures of four of the verification's maps (ids replaced, order kept): a wide fan-in and
+// fan-out, a plan as sessions write them, seven verifier trays and a plan of nineteen nodes, one of them
+// superseded. Their fewest
+// crossings: 17 and 2 (exact, by dynamic programming over the permutations of neighbouring layers), 6
+// (the best of 300 random restarts of barycentre sweeps and sifting) and 1 (what twelve shuffled first
+// orders find; eight stop at 2).
+const WORKMAP_ORDERS = {
+  fan: [workmapShape("f0:g f1:s f2:s f3:s f4:s f5:s f6:s f7:s f8:s f9:s f10:s f11:s f12:s f13:s f14:s f15:s f16:s f17:s f18:s f19:s f20:s f21:s f22:d",
+    "f3>f1 f4>f1 f5>f1 f6>f1 f7>f1 f8>f1 f9>f1 f10>f1 f11>f1 f3>f2 f7>f2 f11>f2 f12>f3 f12>f4 f12>f5 f12>f6 f12>f7 f12>f8 f12>f9 f12>f10 "
+    + "f12>f11 f13>f3 f13>f4 f13>f7 f14>f6 f14>f11 f15>f12 f16>f12 f17>f12 f18>f12 f19>f12 f20>f12 f15>f13 f18>f13 f18>f14 f19>f14 "
+    + "f21>f15 f21>f16 f21>f17 f21>f18 f21>f19 f21>f20 f22>f21"), 17],
+  mixed: [workmapShape("m0:s m1:s m2:s m3:s m4:q m5:s m6:s m7:d m8:s m9:s m10:s m11:s m12:s m13:s m14:s m15:s m16:s m17:s m18:g m19:s",
+    "m4>m0 m7>m4 m5>m0 m6>m0 m10>m7 m10^m6 m1~m10 m2~m10 m11>m5 m11>m7 m12>m7 m3~m12 m13>m12 m13>m10 m14>m10 m15>m11 m15>m10 m15>m14 "
+    + "m8~m15 m8>m5 m9>m5 m16>m15 m16>m13 m16>m9 m16>m0 m17>m16 m18>m16 m18>m17 m19>m17"), 2],
+  trays: [workmapShape("t0:g t1:s t2:s t3:s t4:s t5:s t6:s t7:s t8:s t9:s t10:s t11:s t12:s t13:s t14:s t15:s t16:s t17:s t18:s t19:s t20:s t21:s "
+    + "t22:s t23:s t24:s t25:s t26:s t27:s",
+    "t3~t1 t4~t1 t5~t2 t18>t1 t6~t18 t7~t18 t8~t18 t19>t1 t19>t2 t9~t19 t20>t2 t22>t18 t22>t19 t10~t22 t11~t22 t12~t22 t13~t22 t23>t19 "
+    + "t23>t20 t14~t23 t15~t23 t21~t18 t21>t2 t16~t19 t16~t20 t24~t22 t24>t23 t25>t22 t25>t10 t26>t22 t26>t23 t26>t14 t27>t25 t27>t26 t17~t27"), 6],
+  plan: [workmapAside(workmapShape("p0:g p1:s p2:q p3:d p4:s p5:s p6:s p7:s p8:s p9:s p10:s p11:s p12:s p13:s p14:s p15:s p16:d p17:s p18:s",
+    "p2>p1 p3>p2 p4>p3 p5~p4 p6~p4 p7>p3 p8>p3 p8^p7 p9~p8 p6!p7 p10>p1 p11>p1 p12>p4 "
+    + "p12>p8 p12>p10 p12>p11 p12>p6 p13~p12 p14>p12 p15>p1 p16>p10 p17>p14 p17>p13 p18>p14 p18>p15 p18>p16"), "p7"), 1],
+};
+// Alternatives as a session records them: three options after one brief, the second supersedes the
+// first, the third contradicts the second, one decision reads all three and a cost model the second.
+const WORKMAP_ALT = workmapShape("goal:g brief:s a:s b:s c:s compare:d cost:s build:s",
+  "a>brief b>brief c>brief b^a c!b compare>a compare>b compare>c cost>b build>compare build>cost goal>build");
+// Edges between nodes of one layer beside edges down: three of x, y, z joined in a ring, so one of
+// them cannot be between neighbours and runs below the layer, past the edges down from the one between.
+const WORKMAP_BESIDE = workmapShape("goal:g r:s x:s y:s z:s p:s q:s",
+  "x>r y>r z>r x^y y!z z^x p>x p>y q>y q>z goal>p goal>q");
+// A tray of four verifiers whose node and verifiers one card follows: the five edges between the two
+// run straight down side by side.
+const WORKMAP_COMB = workmapShape("goal:g h:s v1:s v2:s v3:s v4:s t:s u:s",
+  "v1~h v2~h v3~h v4~h t>h t>v1 t>v2 t>v3 t>v4 u>t goal>u");
+// A tray whose verifiers hold edges of their own (one supersedes another, one contradicts the node they
+// check) between two neighbours: the edges round the tray's right edge keep clear of them at every zoom.
+const WORKMAP_TRAY = workmapShape("goal:g r:s m:s a:s n:s v1:s v2:s v3:s",
+  "m>r a>r n>r v1~a v2~a v3~a v2^v1 v3!a goal>m goal>a goal>n");
+// Three goals joined in a ring by edges between them: one runs below the last layer, in the room the
+// layout keeps under it.
+const WORKMAP_GOALS = workmapShape("g1:g g2:g g3:g s:s t:s", "g1>s g2>s g3>t g1^g2 g2!g3 g3^g1");
+// The release map as it stood at revision 217 (ids, kinds and edges): the shape the owner watches, which
+// the stability checks grow by one node at a time.
+const WORKMAP_LIVE = workmapShape("goal:g triage:s readiness:s decide-fixes:d fixes:s docs-refresh:s promotion:s fix-701:s review-701:s "
+  + "workmap-ui:s review-workmap-ui:s v701-contract:s v701-failure:s vui-security:s vui-correctness:s vui-ux:s design-meaning:s "
+  + "design-visual:s apply-design:s edge-routing:s v701-4-redaction:s v701-4-regression:s v-edge-routing:s fix-701-5:s edge-routing-2:s "
+  + "v701-5-redaction:s v701-5-regression:s v-edge-routing-2:s fix-628:s fix-722:s fix-456:s fix-754:s fix-592-440:s fix-scan-test:s "
+  + "docs-delta:s fix-701-6:s sync-setup:s v-fix-456:s edge-routing-3:s v-docs-delta:s v-fix-592-440:s v-fix-628:s v-fix-722:s",
+  "fixes>triage fixes>decide-fixes decide-fixes>triage docs-refresh>fixes docs-refresh>readiness promotion>docs-refresh review-701>fix-701 "
+  + "docs-refresh>review-701 review-workmap-ui>workmap-ui docs-refresh>review-workmap-ui v701-contract~fix-701 v701-failure~fix-701 "
+  + "review-701>v701-contract review-701>v701-failure review-workmap-ui>vui-security review-workmap-ui>vui-correctness review-workmap-ui>vui-ux "
+  + "apply-design>design-meaning apply-design>design-visual vui-security~apply-design vui-correctness~apply-design vui-ux~apply-design "
+  + "review-workmap-ui>review-701 review-workmap-ui>edge-routing v701-4-redaction~fix-701 v701-4-regression~fix-701 review-701>v701-4-redaction "
+  + "review-701>v701-4-regression v-edge-routing~edge-routing review-workmap-ui>v-edge-routing fix-701-5^fix-701 review-701>fix-701-5 "
+  + "edge-routing-2^edge-routing review-workmap-ui>edge-routing-2 v701-5-redaction~fix-701-5 v701-5-regression~fix-701-5 "
+  + "review-701>v701-5-redaction review-701>v701-5-regression v-edge-routing-2~edge-routing-2 review-workmap-ui>v-edge-routing-2 "
+  + "fix-628>decide-fixes fix-722>decide-fixes fix-456>decide-fixes fix-754>decide-fixes fix-592-440>decide-fixes fix-scan-test>decide-fixes "
+  + "fixes>fix-628 fixes>fix-722 fixes>fix-456 fixes>fix-754 fixes>fix-592-440 fixes>fix-scan-test docs-refresh>docs-delta "
+  + "fix-701-6^fix-701-5 review-701>fix-701-6 v-fix-456~fix-456 fixes>v-fix-456 edge-routing-3^edge-routing-2 review-workmap-ui>edge-routing-3 "
+  + "v-docs-delta~docs-delta docs-refresh>v-docs-delta v-fix-592-440~fix-592-440 fixes>v-fix-592-440 v-fix-628~fix-628 fixes>v-fix-628 "
+  + "v-fix-722~fix-722 fixes>v-fix-722");
+// The second verification's map of attempts (its ids): two chains of three attempts in one layer, an
+// edge between two neighbours each way, a docked verifier's edge to the card beside its group, a
+// contradiction across the layer, and two nodes set aside (copy-v1 superseded, subject-a refuted).
+const WORKMAP_ATTEMPTS = workmapShape("goal:g brief:s audience:s copy-v1:s copy-v2:s copy-v3:s subject-a:s subject-b:s timing:s legal-note:s "
+  + "tone-check:s legal-check:s review-copy:s ab-subject:s send-plan:s launch:s launch-rv:s launch-2:s launch-3:s readout:d",
+  "copy-v1>brief copy-v2>brief copy-v3>brief copy-v2^copy-v1 copy-v3^copy-v2 subject-a>audience subject-b>audience subject-b!subject-a "
+  + "timing>brief timing>audience legal-note>audience legal-note!copy-v1 tone-check~copy-v2 tone-check!copy-v3 legal-check~legal-note "
+  + "review-copy>copy-v3 review-copy>tone-check ab-subject>subject-a ab-subject>subject-b send-plan>timing send-plan>copy-v3 launch>review-copy "
+  + "launch>ab-subject launch>send-plan launch>legal-note launch>legal-check launch-rv~launch launch-2>ab-subject launch-2>send-plan "
+  + "launch-2^launch launch-3>send-plan launch-3>review-copy launch-3^launch-2 readout>launch-3 readout>launch-rv");
+WORKMAP_ATTEMPTS.nodes.forEach((item) => { item.status = { "copy-v1": "superseded", "subject-a": "refuted" }[item.id] || "planned"; });
+// Docked verifiers whose edges go to the cards beside their group, one on the left and two on the right:
+// they leave the pill's side, past the tray's comb on the left, and the two into one card do not cross.
+const WORKMAP_PILL = workmapShape("goal:g p:s a:s b:s c:s v1:s v2:s v3:s",
+  "a>p b>p c>p v1~b v2~b v3~b v1!a v2^c v3!c goal>a goal>b goal>c");
+// Three nodes of the top layer in a ring of edges: the one between two that are not neighbours runs
+// over the layer, where nothing enters from above, in the room kept over it.
+const WORKMAP_OVER = workmapShape("goal:g x:s y:s z:s p:s q:s", "x^y y!z z^x p>x p>y q>y q>z goal>p goal>q");
+// Three goals in a ring, the middle one with nothing entering it: the edge between the other two runs
+// over the last layer, past the curves into their tops, which end their bends above it.
+const WORKMAP_GOALS_OVER = workmapShape("g1:g g2:g g3:g s:s t:s", "g1>s g3>t g1^g2 g2!g3 g3^g1");
+// Three goals in a ring, the middle one with nothing entering it, and the first waiting for three nodes,
+// wider together than it is: the edge between the outer two runs over the last layer, and the curve
+// from the node that overhangs the middle goal passes over the arch, ending its bend above it.
+const WORKMAP_OVER_PAST = workmapShape("g1:g g2:g g3:g s:s u:s v:s w:s t:s", "g1>s g1>u g1>v g1>w g3>t g1^g2 g2!g3 g3^g1");
+// Three verifiers docked under one card, one under the other, that all contradict its neighbour: one
+// trunk from the top one, a spur from each below (the edges listed bottom pill first).
+const WORKMAP_PILLS_SIDE = workmapShape("goal:g p:s a:s b:s v1:s v2:s v3:s", "a>p b>p v1~b v2~b v3~b v3!a v1!a v2!a goal>a goal>b");
+// Where a trunk of pills could cross another line, each pill keeps a line of its own: two pills that
+// contradict the neighbour with one between them that supersedes it; two side by side, one of them with
+// a second edge side to side (to the other neighbour); a card and its pill with the same edge to the
+// neighbour; and two whose tray holds an edge of its own.
+const WORKMAP_PILLS_APART = workmapShape("goal:g p:s a:s b:s c:s d:s e:s v1:s v2:s v3:s w1:s w2:s x1:s y1:s",
+  "a>p b>p c>p d>p e>p v1~b v2~b v3~b w1~c w2~c x1~d y1~e v1!a v2^a v3!a w1!b w2!b w2!d d!c x1!c e!d y1!d "
+  + "goal>a goal>b goal>c goal>d goal>e");
+const WORKMAP_PILLS_TRAYED = workmapShape("goal:g p:s a:s b:s v1:s v2:s v3:s", "a>p b>p v1~b v2~b v3~b v3^v2 v1!a v2!a goal>a goal>b");
+// Two neighbours with verifiers docked under them: the upper pill of the first contradicts a pill of the
+// second, the lower one the second's card, so the two lines cross once between them, as the order counts.
+const WORKMAP_PILL_CROSS = workmapShape("goal:g p:s A:s B:s a1:s a2:s b1:s", "A>p B>p a1~A a2~A b1~B a1!b1 a2!B goal>A goal>B");
+// A review card that takes five edges from a tray (a node and its four verifiers) that is not above it:
+// one trunk, one arrowhead.
+const WORKMAP_FAR = workmapShape("goal:g a:s b:s c:s d:s h:s v1:s v2:s v3:s v4:s x:s y:s z:s r:s s:s",
+  "h>a v1~h v2~h v3~h v4~h x>b y>c z>d r>h r>v1 r>v2 r>v3 r>v4 r>x r>y r>z s>a goal>r goal>s");
+// The second verification's release map of thirty-six nodes: three attempts at a fix with their verifiers,
+// a design applied and verified, three attempts at routing, a review board and the release after them.
+const WORKMAP_RELEASE36 = workmapShape("goal:g triage:s readiness:s decide-fixes:d fixes:s fix-sync:s vs-contract:s vs-failure:s vs-redaction:s "
+  + "vs-regression:s fix-sync-2:s vs2-redaction:s vs2-regression:s fix-sync-3:s vs3-redaction:s "
+  + "vs3-regression:s review-sync:s board:s design-meaning:s design-visual:s apply-design:s vb-security:s "
+  + "vb-correctness:s vb-ux:s routing:s v-routing:s routing-2:s v-routing-2:s routing-3:s v-routing-3:s "
+  + "review-board:s perf-budget:s v-perf:s changelog:s docs-refresh:s promotion:s",
+  "decide-fixes>triage fixes>triage fixes>decide-fixes vs-contract~fix-sync vs-failure~fix-sync "
+  + "vs-redaction~fix-sync vs-regression~fix-sync fix-sync-2^fix-sync vs2-redaction~fix-sync-2 "
+  + "vs2-regression~fix-sync-2 fix-sync-3^fix-sync-2 vs3-redaction~fix-sync-3 vs3-regression~fix-sync-3 "
+  + "review-sync>fix-sync review-sync>vs-contract review-sync>vs-failure review-sync>vs-redaction "
+  + "review-sync>vs-regression review-sync>fix-sync-2 review-sync>vs2-redaction review-sync>vs2-regression "
+  + "review-sync>fix-sync-3 review-sync>vs3-redaction review-sync>vs3-regression apply-design>design-meaning "
+  + "apply-design>design-visual vb-security~apply-design vb-correctness~apply-design vb-ux~apply-design "
+  + "v-routing~routing routing-2^routing v-routing-2~routing-2 routing-3^routing-2 v-routing-3~routing-3 "
+  + "review-board>board review-board>vb-security review-board>vb-correctness review-board>vb-ux "
+  + "review-board>review-sync review-board>routing review-board>v-routing review-board>routing-2 "
+  + "review-board>v-routing-2 review-board>routing-3 review-board>v-routing-3 v-perf~perf-budget "
+  + "changelog>fixes changelog>review-board changelog>perf-budget docs-refresh>fixes docs-refresh>readiness "
+  + "docs-refresh>review-sync docs-refresh>review-board promotion>docs-refresh promotion>changelog");
+// A tall map: twelve rounds of a fan out and back in, every gap wanting to bend far.
+const WORKMAP_TALL = (() => {
+  const nodes = ["goal:g"], edges = [];
+  for (let k = 0; k < 12; k++) {
+    for (let i = 0; i < 4; i++) {
+      nodes.push(`n${k}x${i}:s`);
+      if (k) for (const j of [i, (i + 1) % 4, (i + 3) % 4]) edges.push(`n${k}x${i}>n${k - 1}x${j}`);
+    }
+  }
+  for (let i = 0; i < 4; i++) edges.push(`goal>n11x${i}`);
+  return workmapShape(nodes.join(" "), edges.join(" "));
+})();
+
+if (scenario === "workmap_routes") {
+  const out = { release: workmapRouteChecks(RELEASE_SHAPE), release_100: workmapRouteChecks(RELEASE_SHAPE, 1, () => 72),
+                release_wide: workmapRouteChecks(RELEASE_SHAPE, 1.25, undefined, { tight: false }),
+                fixture: workmapRouteChecks({ nodes: workmapNodes(), edges: WORKMAP_EDGES }) };
+  for (const n of [20, 40, 60]) out[`synth_${n}`] = workmapRouteChecks(workmapSynth(n, n));
+  // Same-layer edges at every zoom from 50 to 160 %, and a tray of four verifiers feeding one card.
+  for (const scale of [0.5, 0.8, 1, 1.25, 1.6]) {
+    out[`alt_${scale * 100}`] = workmapRouteChecks(WORKMAP_ALT, scale);
+    out[`beside_${scale * 100}`] = workmapRouteChecks(WORKMAP_BESIDE, scale);
+    out[`tray_${scale * 100}`] = workmapRouteChecks(WORKMAP_TRAY, scale, () => 72);
+    out[`goals_${scale * 100}`] = workmapRouteChecks(WORKMAP_GOALS, scale, () => 72);
+  }
+  // A dip from a to b past m beside an edge from a that runs on past b, laid out by hand: the dip leaves
+  // a's foot at the end facing b, past that edge, and the curves of the gap bend below the dip, so the
+  // edge from a runs under it; the two crossings are the dip's over the edge down from m and that edge's
+  // with the one from a, as the order counts them.
+  const card = (id, x) => ({ id, lane: false, verifiers: [], x, w: 232 });
+  const dipLayout = { layers: [[card("a", 0), card("m", 252), card("b", 504)], [card("d", 252), card("c", 760)]],
+    layer: { a: 0, m: 0, b: 0, d: 1, c: 1 }, docked: {}, via: {}, derived: [], crossings: 2, gaps: [0, 56], tight: [0, 56], heads: [0, 2],
+    width: 992, foot: 0, beside: { "a|b|supersedes": "dip" } };
+  const dipEdges = [{ key: "a|b|supersedes", type: "supersedes", start: "a", end: "b", via: [] },
+                    { key: "c|a|depends_on", type: "depends_on", start: "a", end: "c", via: [] },
+                    { key: "d|m|depends_on", type: "depends_on", start: "m", end: "d", via: [] }];
+  out.dip_under = [0.5, 1, 1.6].map((scale) => {
+    const routes = context.workmapRoutes(dipEdges, dipLayout, workmapGeometry(dipLayout, scale, () => 72).geo);
+    const points = routes.map((route) => workmapSample(route.steps));
+    let drawn = 0;
+    for (let i = 0; i < routes.length; i++) for (let j = i + 1; j < routes.length; j++) drawn += workmapCrossings(points[i], points[j]);
+    return drawn;
+  });
+  out.comb = workmapRouteChecks(WORKMAP_COMB, 1.25, () => 72, { between: ["h", "t"] });
+  out.comb_wide = workmapRouteChecks(WORKMAP_COMB, 1, () => 72, { tight: false, between: ["h", "t"] });
+  for (const scale of [0.5, 0.8, 1, 1.25, 1.6]) {
+    out[`attempts_${scale * 100}`] = workmapRouteChecks(WORKMAP_ATTEMPTS, scale);
+    out[`pill_${scale * 100}`] = workmapRouteChecks(WORKMAP_PILL, scale, () => 72);
+    out[`over_${scale * 100}`] = workmapRouteChecks(WORKMAP_OVER, scale, () => 72);
+    out[`far_${scale * 100}`] = workmapRouteChecks(WORKMAP_FAR, scale, () => 72, { between: ["h", "r"] });
+    out[`goals_over_${scale * 100}`] = workmapRouteChecks(WORKMAP_GOALS_OVER, scale, () => 72);
+    out[`over_past_${scale * 100}`] = workmapRouteChecks(WORKMAP_OVER_PAST, scale, () => 72);
+    out[`pills_side_${scale * 100}`] = workmapRouteChecks(WORKMAP_PILLS_SIDE, scale, () => 72);
+    out[`pills_apart_${scale * 100}`] = workmapRouteChecks(WORKMAP_PILLS_APART, scale, () => 72);
+    out[`pills_trayed_${scale * 100}`] = workmapRouteChecks(WORKMAP_PILLS_TRAYED, scale, () => 72);
+    out[`pill_cross_${scale * 100}`] = workmapRouteChecks(WORKMAP_PILL_CROSS, scale, () => 72);
+  }
+  // Every map at 50 % with every gap at its least: the straight ends and the least bend still hold.
+  for (const [name, shape, height] of [["release", RELEASE_SHAPE], ["fixture", { nodes: workmapNodes(), edges: WORKMAP_EDGES }],
+    ["synth_40", workmapSynth(40, 40)], ["synth_60", workmapSynth(60, 60)], ["beside", WORKMAP_BESIDE], ["tray", WORKMAP_TRAY, () => 72],
+    ["goals", WORKMAP_GOALS, () => 72], ["attempts", WORKMAP_ATTEMPTS], ["pill", WORKMAP_PILL, () => 72], ["over", WORKMAP_OVER, () => 72],
+    ["live", WORKMAP_LIVE], ["tall", WORKMAP_TALL, () => 72], ["goals_over", WORKMAP_GOALS_OVER, () => 72],
+    ["over_past", WORKMAP_OVER_PAST, () => 72], ["pills_side", WORKMAP_PILLS_SIDE, () => 72], ["pills_apart", WORKMAP_PILLS_APART, () => 72],
+    ["pills_trayed", WORKMAP_PILLS_TRAYED, () => 72], ["pill_cross", WORKMAP_PILL_CROSS, () => 72]]) {
+    out[`${name}_least`] = workmapRouteChecks(shape, 0.5, height, { tight: "least" });
+  }
+  // The trunks into the review card: h is settled and its verifiers are not, so the head of the trunk
+  // from its tray is hollow; with the first layer settled too, the critical path runs through a
+  // verifier's edge, not the trunk's first, and the trunk is drawn on it.
+  const farNodes = WORKMAP_FAR.nodes.map((item) => ({ status: "planned", level: "V0", needs: "V2", risk: "routine", ready: false,
+    attention: false, settled: false, ...item,
+    ...(["h", "a", "b", "c", "d"].includes(item.id) ? { status: "validated", level: "V2", settled: true } : {}) }));
+  const far = context.workmapLayers(farNodes, WORKMAP_FAR.edges);
+  const farList = context.workmapEdgeList(context.workmapView({ nodes: farNodes, edges: WORKMAP_FAR.edges, closed: false, verdicts: [] }, far));
+  out.trunks = farList.filter((edge) => edge.end === "r").map((edge) => ({ start: edge.start, starts: edge.starts, keys: edge.keys.length,
+    marker: edge.marker, path: edge.path }));
+  // One node added to a map, laid out from the layout before it, against the same map opened afresh: rows
+  // other than the new node's whose order changed, the largest move of a card by places, how many cards
+  // left the longest run that keeps their order in each row, the share of pairs of cards in a row that
+  // swapped (1 turned round), and the crossings.
+  const grow = (shape, added, edges) => {
+    const base = shape.nodes.map((item) => ({ status: "planned", ...item })), before = context.workmapLayers(base, shape.edges);
+    const nodes = [...base, ...added.map((id) => ({ id, kind: "stage", title: id, status: "planned" }))];
+    const after = context.workmapLayers(nodes, [...shape.edges, ...edges], before), fresh = context.workmapLayers(nodes, [...shape.edges, ...edges]);
+    const rows = (layout) => layout.layers.map((entries) => entries.filter((entry) => !entry.lane).map((entry) => entry.id));
+    const at = new Map();
+    rows(after).forEach((row, k) => row.forEach((id, i) => at.set(id, [k, i])));
+    let reordered = 0, slot = 0, moved = 0, swapped = 0, pairs = 0;
+    rows(before).forEach((row, k) => {
+      const kept = row.filter((id) => at.has(id) && at.get(id)[0] === k), now = rows(after)[k].filter((id) => kept.includes(id));
+      if (now.join() !== kept.join() && !added.some((id) => rows(after)[k].includes(id))) reordered += 1;
+      row.forEach((id, i) => { if (at.has(id) && at.get(id)[0] === k) slot = Math.max(slot, Math.abs(at.get(id)[1] - i)); });
+      const places = kept.map((id) => at.get(id)[1]), tails = [];
+      for (const place of places) {
+        let lo = 0, hi = tails.length;
+        while (lo < hi) { const mid = (lo + hi) >> 1; if (tails[mid] < place) lo = mid + 1; else hi = mid; }
+        tails[lo] = place;
+      }
+      moved += places.length - tails.length;
+      for (let i = 0; i < places.length; i++) for (let j = i + 1; j < places.length; j++) { pairs += 1; swapped += places[i] > places[j] ? 1 : 0; }
+    });
+    return { reordered, slot, moved, turned: Math.round(swapped / (pairs || 1) * 100) / 100, crossings: after.crossings, fresh: fresh.crossings };
+  };
+  // A further attempt after a node: it supersedes the node and the node's dependants wait for it too.
+  const attempt = (shape, id, older) => [[id], [{ from: id, to: older, type: "supersedes" },
+    ...shape.edges.filter((edge) => edge.to === older && edge.type === "depends_on").map((edge) => ({ from: edge.from, to: id, type: "depends_on" }))]];
+  out.grow = {
+    attempt: grow(WORKMAP_LIVE, ["fix-701-7"], [{ from: "fix-701-7", to: "fix-701-6", type: "supersedes" }, { from: "review-701", to: "fix-701-7", type: "depends_on" }]),
+    verified: grow(WORKMAP_LIVE, ["fix-701-7", "v701-7-a", "v701-7-b"], [{ from: "fix-701-7", to: "fix-701-6", type: "supersedes" },
+      { from: "review-701", to: "fix-701-7", type: "depends_on" }, { from: "v701-7-a", to: "fix-701-7", type: "verifies" },
+      { from: "review-701", to: "v701-7-a", type: "depends_on" }, { from: "v701-7-b", to: "fix-701-7", type: "verifies" },
+      { from: "review-701", to: "v701-7-b", type: "depends_on" }]),
+    verifier: grow(WORKMAP_LIVE, ["v701-6-a"], [{ from: "v701-6-a", to: "fix-701-6", type: "verifies" }, { from: "review-701", to: "v701-6-a", type: "depends_on" }]),
+    routing: grow(WORKMAP_LIVE, ["edge-routing-4"], [{ from: "edge-routing-4", to: "edge-routing-3", type: "supersedes" },
+      { from: "review-workmap-ui", to: "edge-routing-4", type: "depends_on" }]),
+    stage: grow(WORKMAP_LIVE, ["release-notes"], [{ from: "release-notes", to: "docs-refresh", type: "depends_on" }]),
+    // Cases each step of the search from the previous places decides: the sweeps from there and the move
+    // count among equal crossings (a further decision), the new node guessed beside the node it supersedes
+    // (a further audit), sweeps as well as sifting (a verifier of the first card), the side kept (a
+    // verifier of a node set aside), the way round that moves fewer (a further launch) and settling toward
+    // the previous places (a further review).
+    decision: grow(WORKMAP_LIVE, ...attempt(WORKMAP_LIVE, "zz-decide", "decide-fixes")),
+    audit: grow(WORKMAP_LIVE, ...attempt(WORKMAP_LIVE, "zz-readiness", "readiness")),
+    triage: grow(WORKMAP_LIVE, ["zz-check"], [{ from: "zz-check", to: "triage", type: "verifies" }]),
+    aside: grow(WORKMAP_ATTEMPTS, ["zz-check"], [{ from: "zz-check", to: "subject-a", type: "verifies" }]),
+    launch: grow(WORKMAP_ATTEMPTS, ...attempt(WORKMAP_ATTEMPTS, "zz-launch", "launch")),
+    review: grow(WORKMAP_ATTEMPTS, ...attempt(WORKMAP_ATTEMPTS, "zz-review", "review-copy")),
+    // An order from another first order counts only where it moves no more cards: it takes the fewer
+    // crossings after a further launch, and not the one that would move six cards for one crossing less
+    // after a verifier of the #701 review.
+    launch3: grow(WORKMAP_ATTEMPTS, ...attempt(WORKMAP_ATTEMPTS, "zz-launch", "launch-3")),
+    review701: grow(WORKMAP_LIVE, ["zz-check"], [{ from: "zz-check", to: "review-701", type: "verifies" }]),
+    design: grow(WORKMAP_RELEASE36, ...attempt(WORKMAP_RELEASE36, "zz-added", "apply-design")),
+    readiness: grow(WORKMAP_RELEASE36, ...attempt(WORKMAP_RELEASE36, "zz-added", "readiness")),
+  };
+  // The order on the verification's maps, and the height budget on a tall one: the gaps within it, and
+  // the height drawn at 50, 100 and 160 % against the layout before (28 px a gap, scaled).
+  out.orders = Object.fromEntries(Object.entries(WORKMAP_ORDERS).map(([name, [shape, fewest]]) => {
+    const laid = context.workmapLayers(shape.nodes, shape.edges), boxes = laid.layers.flat().filter((entry) => !entry.lane);
+    return [name, { crossings: laid.crossings, fewest,
+                    lean: Math.round(boxes.reduce((sum, entry) => sum + entry.x + entry.w / 2 - laid.width / 2, 0) / boxes.length * 10) / 10 }];
+  }));
+  const tall = context.workmapLayers(WORKMAP_TALL.nodes, WORKMAP_TALL.edges);
+  out.tall = { layers: tall.layers.length, tight: tall.tight.slice(1).reduce((sum, gap) => sum + gap, 0),
+               least: tall.least.slice(1).reduce((sum, gap) => sum + gap, 0),
+               wanted: tall.gaps.slice(1).reduce((sum, gap) => sum + gap, 0),
+               budget: vm.runInContext("WM_GEOM.gap.budget", context) * (tall.layers.length - 1),
+               drawn: [0.5, 1, 1.6].map((scale) => [workmapGeometry(tall, scale, () => 72).height,
+                                                   12 + 12 + tall.layers.length * 72 * scale + (tall.layers.length - 1) * 28 * scale]) };
+  // The same structure, any statuses but set aside: the layout reads ids, kinds, which nodes are set aside
+  // and edges only. A node set aside sends no derived connector to the goal, and changes the structure.
+  const aside = (item) => ["refuted", "superseded"].includes(item.status);
+  const restless = workmapNodes().map((item, i) => (aside(item) ? item
+    : { ...item, status: ["prepared", "validated", "needs_attention"][i % 3], settled: i % 2 === 0 }));
+  out.stable = JSON.stringify(context.workmapLayers(workmapNodes(), WORKMAP_EDGES)) === JSON.stringify(context.workmapLayers(restless, WORKMAP_EDGES));
+  const awake = workmapNodes().map((item) => (aside(item) ? { ...item, status: "planned" } : item));
+  out.aside = { derived: context.workmapLayers(workmapNodes(), WORKMAP_EDGES).derived.map(([id]) => id),
+                awake: context.workmapLayers(awake, WORKMAP_EDGES).derived.map(([id]) => id),
+                structure: vm.runInContext("workmapStructure", context)({ nodes: workmapNodes(), edges: WORKMAP_EDGES })
+                  !== vm.runInContext("workmapStructure", context)({ nodes: awake, edges: WORKMAP_EDGES }) };
+  // A verifier with an input besides the node it checks is a card of its own; one with none docks.
+  const extra = context.workmapLayers(["a", "b", "v", "w"].map((id) => ({ id, kind: "stage" })),
+    [{ from: "b", to: "a", type: "depends_on" }, { from: "v", to: "b", type: "verifies" }, { from: "v", to: "a", type: "depends_on" },
+     { from: "w", to: "b", type: "verifies" }]);
+  out.docking = { docked: extra.docked, layers: extra.layers.map((entries) => entries.filter((entry) => !entry.lane).map((entry) => entry.id)) };
+  // Edges that climb, that join two nodes of one layer, and that join two pills of one tray.
+  const odd = { nodes: ["a", "b", "c", "d", "e", "v1", "v2"].map((id) => ({ id, kind: "stage", title: id })), edges: [
+    { from: "b", to: "a", type: "depends_on" }, { from: "c", to: "b", type: "depends_on" }, { from: "d", to: "a", type: "depends_on" },
+    { from: "e", to: "a", type: "depends_on" }, { from: "a", to: "c", type: "contradicts" }, { from: "e", to: "d", type: "supersedes" },
+    { from: "v1", to: "b", type: "verifies" }, { from: "v2", to: "b", type: "verifies" }, { from: "v2", to: "v1", type: "supersedes" }] };
+  out.odd = workmapRouteChecks(odd);
+  // The largest map the page draws, for the time its layout takes.
+  const large = workmapSynth(400, 400), started = performance.now();
+  const laid = context.workmapLayers(large.nodes, large.edges);
+  out.large = { ms: Math.round(performance.now() - started), drawn: !laid.omitted, nodes: large.nodes.length };
+  await finish(out);
+}
+
+if (scenario === "workmap_layout") {
+  const nodes = workmapNodes(), out = {};
+  const layout = context.workmapLayers(nodes, WORKMAP_EDGES);
+  const ids = (entries) => entries.filter((entry) => !entry.lane).map((entry) => entry.id).sort();
+  out.layers = layout.layers.map(ids);
+  out.lanes = layout.layers.map((entries) => entries.filter((entry) => entry.lane).length);
+  out.lane_ids = [...new Set(layout.layers.flat().filter((entry) => entry.lane).map((entry) => entry.id.replace(/\d+$/, "")))];
+  out.trays = Object.fromEntries(layout.layers.flat().filter((entry) => !entry.lane && entry.verifiers.length)
+    .map((entry) => [entry.id, entry.verifiers]));
+  out.docked = layout.docked;
+  out.via = Object.fromEntries(Object.entries(layout.via).map(([key, lanes]) => [key, lanes.length]));
+  out.derived = layout.derived;
+  out.crossings = layout.crossings;
+  // A verifier that also follows a node in its target's layer stays a card of its own, a layer lower.
+  const own = context.workmapLayers([{ id: "a", kind: "stage" }, { id: "b", kind: "stage" }, { id: "v", kind: "stage" }],
+    [{ from: "v", to: "a", type: "verifies" }, { from: "v", to: "b", type: "depends_on" }]);
+  out.own = { layers: own.layers.map(ids), docked: own.docked };
+  const cycle = context.workmapLayers([{ id: "p", kind: "stage" }, { id: "r", kind: "stage" }],
+    [{ from: "p", to: "r", type: "depends_on" }, { from: "r", to: "p", type: "depends_on" }]);
+  out.cycle = cycle.layers.map(ids);
+  out.empty = context.workmapLayers([], []);
+  // A node whose id looks like a lane is a node: lanes have ids no node can have.
+  const lookalike = context.workmapLayers(["wm-lane-0", "a", "b", "c"].map((id) => ({ id, kind: "stage" })),
+    [{ from: "c", to: "b", type: "depends_on" }, { from: "b", to: "a", type: "depends_on" }, { from: "c", to: "wm-lane-0", type: "depends_on" }]);
+  out.lookalike = { layers: lookalike.layers.map(ids), lanes: lookalike.layers.flat().filter((entry) => entry.lane).map((entry) => entry.id) };
+  // A node may be named after a property every plain object has: the layout's lookups find nodes only.
+  const named = context.workmapLayers(["constructor", "a"].map((id) => ({ id, kind: "stage" })),
+    [{ from: "constructor", to: "a", type: "depends_on" }]);
+  out.named = { docked: "constructor" in named.docked, layer: Object.keys(named.layer).sort(), inherited: "toString" in named.layer };
+  // A map too large to draw is not laid out; the page says so and keeps the summary.
+  const many = Array.from({ length: 401 }, (_, index) => ({ id: `n${index}`, kind: "stage" }));
+  out.omitted = context.workmapLayers(many, []).omitted;
+  const data = { nodes, edges: WORKMAP_EDGES, closed: false, verdicts: WORKMAP_VERDICTS };
+  const view = context.workmapView(data, layout), index = view.index;
+  out.categories = Object.fromEntries(view.categories);
+  out.counts = view.counts;
+  out.who = Object.fromEntries(view.who);
+  out.reasons = Object.fromEntries(["decide", "fix", "audit"].map((id) => [id, context.workmapReason(index.byId.get(id), view)]));
+  out.brief = context.workmapReason(index.byId.get("fix"), view, true);
+  out.chain = { length: view.chain.length, band: [...view.chain.band], frontier: view.chain.frontier,
+                edges: [...view.chain.edges].sort() };
+  // Verdicts: the store's own, on the result the target holds now; nothing derived from findings.
+  const fix = index.byId.get("fix");
+  const verifier = (status, findings, pin) => ({ id: "v", status, findings, inputs: pin ? { fix: pin } : {} });
+  const recorded = (verdict, sha) => new Map([["v\nfix", { verifier: "v", target: "fix", verdict, result_sha256: sha }]]);
+  out.verdicts = [
+    [verifier("prepared", null, WORKMAP_FIX)], [verifier("planned", null)],
+    [verifier("validated", {}, WORKMAP_FIX), recorded("clean", WORKMAP_FIX)],
+    [verifier("validated", { high: 1 }, WORKMAP_FIX), recorded("found", WORKMAP_FIX)],
+    [verifier("validated", { high: 1 }, "0".repeat(64)), recorded("found", "0".repeat(64))],  // judged an older result
+    [verifier("validated", {}, "0".repeat(64))],  // given an older result, no verdict
+    [verifier("validated", {}, WORKMAP_FIX)],  // the store recorded none (the target was not a verdict target)
+    [verifier("validated", { critical: 2 })],  // no pin: no verdict, whatever its findings
+    [verifier("refuted", {})],
+    [verifier("prepared", null, "0".repeat(64))],  // running on an older result: no verdict on this one is coming
+  ].map(([item, map]) => context.workmapVerdict(item, fix, map || new Map()));
+  // Who acts while a verifier runs on an older result, is only ready, or checks a disputed node.
+  const scene = (target, verifier) => {
+    const pair = { nodes: [target, verifier], edges: [{ from: verifier.id, to: target.id, type: "verifies" }], closed: false };
+    const sceneView = context.workmapView(pair, context.workmapLayers(pair.nodes, pair.edges));
+    return [sceneView.who.get(target.id), context.workmapReason(target, sceneView)];
+  };
+  const t = { ...nodes[3], id: "t", ready: false }, running = { ...nodes[4], id: "w", inputs: { t: WORKMAP_FIX } };
+  out.scenes = {
+    checking: scene(t, running),
+    older_pin: scene(t, { ...running, inputs: { t: "0".repeat(64) } }),
+    ready: scene(t, { ...running, status: "planned", ready: true, inputs: {} }),
+    disputed: scene({ ...t, status: "disputed", level: "V2" }, running),
+    closed: context.workmapView({ ...data, closed: true }, layout).who.size,
+  };
+  out.words = ["goal", "build", "audit", "old"].map((id) => context.workmapStatusWord(index.byId.get(id), data));
+  out.closed_goal = context.workmapStatusWord(index.byId.get("goal"), { closed: true });
+  out.closed_prepared = context.workmapStatusWord(index.byId.get("build"), { closed: true });
+  out.badges = ["triage", "fix", "build", "audit", "old", "goal"].map((id) => context.workmapLevelBadge(index.byId.get(id)));
+  out.level_sentences = [index.byId.get("audit"), { ...index.byId.get("audit"), result_status: "failed" },
+    { ...index.byId.get("audit"), result_status: "input_required" }, { ...index.byId.get("audit"), result_status: "completed" },
+    index.byId.get("docs"), index.byId.get("fix")].map((item) => context.workmapLevelSentence(item));
+  out.invalid = [2, 5, 7].map((count) => context.wmInvalid(count));
+  out.ages = [0, 13, 125, 3 * 1440].map((minutes) => context.workmapAge(workmapAgo(minutes)));
+  // A running card's age, every minute of two days and every hour up to 999 days: its longest text,
+  // which the card's box for it (.wm-age, in ch of a monospaced face) must hold.
+  const started = Date.parse("2026-11-27T12:00:00Z"), since = new Date(started).toISOString();
+  let longest = "";
+  for (let minute = 0; minute <= 999 * 1440; minute += minute < 2 * 1440 ? 1 : 60) {
+    const text = context.workmapCardAge(since, started + minute * 60000);
+    if (text.length > longest.length) longest = text;
+  }
+  out.card_ages = { longest, samples: [0, 59, 60, 119, 615, 1439, 1440, 999 * 1440]
+    .map((minutes) => context.workmapCardAge(since, started + minutes * 60000)) };
+  const noon = Date.parse("2026-11-27T12:00:00Z");
+  out.when = ["2026-11-27T09:05:00Z", "2026-11-18T20:40:00Z", "2025-11-18T20:40:00Z"].map((iso) => context.workmapWhen(iso, noon));
+  out.links = ["#workmap", "#workmap/task%3A1", "#workmap/ws-1/task%3A1", "#workmap/ws/%E0%A4%A", "#history/x", "#workmapx"]
+    .map((hash) => context.workmapLink(hash));
+  out.hashes = [context.workmapHash("ws-1", "task:1"), context.workmapHash("", "a/b")];
+  out.latest = context.workmapLatest(workmapData("/ui/api/workmap/maps")[1].workspaces);
+  await finish(out);
+}
+
+if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "workmap_resize") {
+  const texts = (element) => [element.textContent, ...(element.children || []).flatMap((child) => (child.nodeType === 3
+    ? [child.textContent] : texts(child)))].filter(Boolean);
+  const walk = (element, found = [], test = (child) => String(child.className || "").split(" ").includes("wm-node")) => {
+    for (const child of element.children || []) {
+      if (child.nodeType !== 3 && test(child)) found.push(child);
+      if (child.nodeType !== 3) walk(child, found, test);
+    }
+    return found;
+  };
+  const cards = () => Object.fromEntries(walk(byId("wm-layers")).map((card) => [card.dataset.id, card]));
+  const cardOf = (id) => cards()[id];
+  const classed = (element, name) => walk(element, [], (child) => String(child.className || "").split(" ").includes(name));
+  const describe = (card) => ({ status: card.dataset.status, cat: card.dataset.cat, pill: card.className.includes("wm-pill"),
+    text: texts(card), pressed: card.attrs["aria-pressed"], path: card.dataset.path || null, changed: "changed" in card.dataset,
+    who: card.dataset.who || null, verdict: card.dataset.verdict || null,
+    discs: classed(card, "wm-disc").map((disc) => disc.dataset.verdict || "status"),
+    levels: classed(card, "wm-lv").map((box) => [box.dataset.lv, box.textContent]) });
+  const mapRequests = () => requests.filter((path) => path.startsWith("/ui/api/workmap"));
+  const slot = (row) => ({ list: row.dataset.list, label: texts(classed(row, "wm-list-label")[0]).join(""),
+    chips: classed(row, "wm-jump").map((chip) => texts(chip).join(" ")), titles: classed(row, "wm-jump").map((chip) => chip.title),
+    none: classed(row, "wm-list-none").map((none) => none.textContent),
+    more: classed(row, "wm-list-more").map((more) => [more.textContent, more.hidden]) });
+  // Every fit the page runs: an automatic fit only on a new map or a change of nodes or edges.
+  const fits = [];
+  const fitWorkmap = context.fitWorkmap;
+  context.fitWorkmap = () => { fits.push(vm.runInContext("workmapFitFloor()", context)); return fitWorkmap(); };
+  const out = {};
+  // The legend's items: their words and their sample lines (path data, marker).
+  out.legend = classed(byId("wm-legend"), "wm-lg-item").map((entry) => ({ text: texts(entry).join(" "),
+    paths: walk(entry, [], (child) => child.tag === "path").map((path) => [path.attrs.d, path.attrs["marker-end"] || null]) }));
+  if (scenario === "workmap_signout") {
+    out.before = { hidden: byId("workmap-page").classes.has("hidden"), cards: Object.keys(cards()).length,
+                   polls: pendingTimers(5000).length };
+    byId("wm-result-text").textContent = "a result shown before";  // as the dialog holds one it showed
+    refuseSignIn = true;  // the session is revoked with automatic sign-in off
+    signedIn = false;
+    await fireTimers(5000);
+    await sleep(50);
+    out.after = { hidden: byId("workmap-page").classes.has("hidden"), cards: walk(byId("wm-layers")).length,
+                  polls: pendingTimers(5000).length, signin: !byId("signin").classList.contains("hidden"),
+                  requests: mapRequests().length, result_text: byId("wm-result-text").textContent };
+    await fireTimers(5000);
+    out.after.requests_later = mapRequests().length;
+    await finish(out);
+  }
+  if (scenario === "workmap_resize") {
+    // The panel measures its summaries at the width it is drawn at (wmClamped). Here a summary takes its
+    // three lines (60 px) in a panel 360 px wide or more and four (80 px) in a narrower one, and measuring
+    // it while the panel is half built moves the panel's scroll to the top, as a browser's layout does.
+    const sheet = byId("wm-d"), detail = byId("wm-detail"), create = documentStub.createElement;
+    documentStub.createElement = (tag) => {
+      const made = create(tag), clamp = () => made.className === "wm-clamp";
+      Object.defineProperties(made, {
+        clientHeight: { get: () => (clamp() ? 60 : undefined) },
+        scrollHeight: { get: () => { if (!clamp()) return undefined; detail.scrollTop = 0; return sheet.clientWidth < 360 ? 80 : 60; } },
+      });
+      return made;
+    };
+    const more = () => classed(sheet, "wm-more-text").length;
+    const resize = () => { for (const handler of windowHandlers.resize || []) handler({}); };
+    await sleep(40);
+    sheet.clientWidth = 400;
+    fire(cardOf("fix"), "click");
+    await sleep(50);
+    out.wide = more();
+    const drawn = sheet.children[0];
+    resize();
+    out.kept = sheet.children[0] === drawn;  // the width did not change: the panel is not drawn again
+    sheet.clientWidth = 300;
+    detail.scrollTop = 120;  // the reader scrolled the panel
+    resize();
+    out.narrow = more();
+    out.scroll = detail.scrollTop;
+    sheet.clientWidth = 400;
+    resize();
+    out.widened = more();
+    await finish(out);
+  }
+  const layers = byId("wm-layers").children;
+  await sleep(40);  // the frame that fits and draws
+  out.opened = {
+    tabs: byId("tabs").children.map((b) => b.attrs["aria-pressed"]), main_hidden: byId("main").classes.has("hidden"),
+    page_hidden: byId("workmap-page").classes.has("hidden"), landing_hidden: byId("landing").classes.has("hidden"),
+    state: byId("workmap-page").dataset.state, requests: mapRequests(), url: replacedUrls.at(-1)[2],
+    goal: byId("wm-goal").textContent, flag: byId("wm-flag").textContent, ids: texts(byId("wm-ids")).join(""),
+    progress: texts(byId("wm-progress-text")).join(""), path: texts(byId("wm-path")).join(""), path_title: byId("wm-path").title,
+    bar: byId("wm-progress").attrs["aria-label"],
+    tiles: byId("wm-tiles").children.map((tile) => [tile.dataset.cat, texts(tile).join("")]),
+    slots: byId("wm-lists").children.map(slot),
+    pick: [byId("wm-pick-note").textContent, byId("wm-pick-note").hidden, "ring" in byId("wm-map").dataset],
+    picker: byId("wm-map").children.map((group) => [group.label, group.children.map((option) => [option.textContent, option.selected])]),
+    captions: layers.map((row) => row.attrs["aria-label"]),
+    layer_ids: layers.map((row) => row.children.filter((child) => child.dataset && child.dataset.id).map((child) => child.dataset.id).sort()),
+    cards: Object.fromEntries(Object.entries(cards()).map(([id, card]) => [id, describe(card)])),
+    polls: pendingTimers(5000).length, fits: [...fits],
+  };
+  // Pointing at a chip outlines its card; leaving it takes the outline off.
+  const chip = classed(byId("wm-lists"), "wm-jump").find((button) => button.dataset.go === "decide");
+  fire(chip, "pointerenter");
+  out.hover = ["hover" in cardOf("decide").dataset];
+  fire(chip, "pointerleave");
+  out.hover.push("hover" in cardOf("decide").dataset);
+  // The panel puts the ladder first; the full result opens in a dialog, as text.
+  fire(cardOf("fix"), "click");
+  await sleep(50);
+  const sheet = byId("wm-d");
+  out.node = { panel: byId("wm-body").dataset.panel, hidden: sheet.hidden, text: texts(sheet),
+               sections: classed(sheet, "wm-sec").map((section) => section.children[0].textContent),
+               pressed: cardOf("fix").attrs["aria-pressed"], result_requested: mapRequests().some((p) => p.includes("/result?")),
+               requests: mapRequests().slice(-1), fits: fits.length };
+  const show = walk(sheet, [], (child) => child.tag === "button" && String(child.textContent).startsWith("Show full result"))[0];
+  fire(show, "click");
+  await sleep(50);
+  const dialog = byId("wm-result-dialog"), pre = byId("wm-result-text");
+  out.result = { open: dialog.open, text: pre.textContent, html_children: pre.children.length, requested: mapRequests().at(-1),
+                 title: byId("wm-result-title").textContent, note: byId("wm-result-note").textContent };
+  pre.scrollTop = 900;  // the reader scrolled the result
+  // A category tile dims every other category; the same tile again shows all.
+  const you = byId("wm-tiles").children.find((tile) => tile.dataset.cat === "you");
+  fire(you, "click");
+  out.filter = [byId("wm-stage").dataset.filter, you.attrs["aria-pressed"]];
+  fire(you, "click");
+  out.filter.push(byId("wm-stage").dataset.filter || null);
+  // A filter whose category emptied goes with its tile, which was the only control that cleared it.
+  vm.runInContext('wm.filter = "ready"; renderWorkmapSummary(wm.view);', context);
+  out.filter.push(vm.runInContext("wm.filter", context), byId("wm-stage").dataset.filter || null);
+  // The theme: the header's switch overrides the system setting and is remembered in this browser.
+  const [auto, , dark] = byId("theme").children;
+  fire(dark, "click");
+  out.theme = [context.document.documentElement.attrs["data-theme"] || null, storage.get("agents-core.theme"), dark.attrs["aria-pressed"]];
+  fire(auto, "click");
+  out.theme.push(context.document.documentElement.attrs["data-theme"] || null);
+  // Present hides the header and the slots and refits; Fit may go below the automatic floor.
+  fits.length = 0;
+  fire(byId("wm-present"), "click");
+  await sleep(40);
+  out.present = { page: "present" in byId("workmap-page").dataset, root: "data-wm-present" in context.document.documentElement.attrs,
+                  pressed: byId("wm-present").attrs["aria-pressed"], fits: [...fits] };
+  fire(byId("wm-present"), "click");
+  await sleep(40);
+  out.present.off = ["present" in byId("workmap-page").dataset, "data-wm-present" in context.document.documentElement.attrs];
+  fits.length = 0;
+  fire(byId("wm-fit"), "click");
+  await sleep(40);
+  out.fit = [...fits];
+  // A status change repaints in place: no fit, a ring on the changed card, the open result untouched.
+  fits.length = 0;
+  workmapRevision = 10;
+  const before = mapRequests().length;
+  await fireTimers(5000);
+  await sleep(50);
+  out.polled = { requests: mapRequests().slice(before), build: describe(cardOf("build")), fits: [...fits],
+                 dialog: [dialog.open, pre.textContent, pre.scrollTop], polls: pendingTimers(5000).length,
+                 changed_cleared: pendingTimers(3000).length, ids: texts(byId("wm-ids")).join("") };
+  // A node added is a change of structure: the graph is refit and the new card ringed.
+  workmapExtra = true;
+  await fireTimers(5000);
+  await sleep(50);
+  out.grown = { fits: [...fits], extra: describe(cardOf("extra")) };
+  // A window resize refits as well.
+  fits.length = 0;
+  for (const handler of windowHandlers.resize || []) handler({});
+  await sleep(40);
+  out.resized = [...fits];
+  // The result kept is named after the one the route served: when a newer one replaced it on the way,
+  // the dialog says so, and the next Show full result asks for the new one.
+  workmapServedSha = "0".repeat(64);
+  vm.runInContext("wm.result = null", context);
+  fire(walk(byId("wm-d"), [], (child) => child.tag === "button" && String(child.textContent).startsWith("Show full result"))[0], "click");
+  await sleep(50);
+  out.stale = { kept: vm.runInContext("wm.result && wm.result.sha256", context), note: byId("wm-result-note").textContent };
+  workmapServedSha = null;
+  fire(byId("wm-result-close"), "click");  // Escape closes a modal dialog by itself, before the panel
+  press("Escape");
+  out.escaped = { panel: byId("wm-body").dataset.panel, hidden: byId("wm-d").hidden, pressed: cardOf("fix").attrs["aria-pressed"],
+                  dialog: dialog.open };
+  fire(byId("tabs").children[0], "click");
+  await sleep(50);
+  out.left = { page_hidden: byId("workmap-page").classes.has("hidden"), main_hidden: byId("main").classes.has("hidden"),
+               polls: pendingTimers(5000).length, url: replacedUrls.at(-1)[2] };
+  await finish(out);
+}
+
+// workmap_picker: the link opens a map older than the maps its repository lists, with a select that
+// behaves as a browser's (browserSelect). The select must still name the open map.
+if (scenario === "workmap_picker") {
+  await sleep(40);
+  const select = byId("wm-map");
+  const options = select.children.flatMap((child) => (child.tag === "optgroup"
+    ? child.children.map((option) => [child.label, option.textContent, option.selected]) : [[null, child.textContent, child.selected]]));
+  await finish({ options, value: select.value, url: replacedUrls.at(-1)[2] });
+}
+
+// workmap_retry: a link names a map whose first read fails as a draining daemon answers (503). The page
+// shows the error, and the next poll asks for that map again instead of opening the latest one.
+if (scenario === "workmap_retry") {
+  await sleep(40);
+  const mapRequests = () => requests.filter((path) => path.startsWith("/ui/api/workmap"));
+  const failed = { state: byId("workmap-page").dataset.state, requests: mapRequests() };
+  await fireTimers(5000);
+  await sleep(50);
+  await finish({ failed, retried: { state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2],
+                                    requests: mapRequests().slice(failed.requests.length) } });
+}
+
+// workmap_choice: the linked map's first read fails, and the reader follows a link to another map whose
+// read is still on its way when the next poll comes: the poll asks for that map again, so the reader's
+// choice opens, not the map that failed.
+if (scenario === "workmap_choice") {
+  await sleep(40);
+  const mapReads = () => requests.filter((path) => path.startsWith("/ui/api/workmap/map?"));
+  const before = mapReads().length;
+  holdMapTask = "task:1";
+  context.location.hash = "#workmap/ws-1/task%3A1";
+  for (const handler of windowHandlers.hashchange || []) handler({});
+  await sleep(20);
+  await fireTimers(5000);
+  await sleep(20);
+  holdMapTask = null;
+  for (const release of heldMaps.splice(0)) release();
+  await sleep(80);
+  await finish({ state: byId("workmap-page").dataset.state, url: replacedUrls.at(-1)[2], reads: mapReads().slice(before) });
+}
+
+// workmap_present: this tab was presenting before the reload, so the page opens presenting; Escape
+// leaves Present and the tab forgets it.
+if (scenario === "workmap_present") {
+  await sleep(40);
+  const state = () => ({ present: "present" in byId("workmap-page").dataset, pressed: byId("wm-present").attrs["aria-pressed"],
+    root: "data-wm-present" in context.document.documentElement.attrs, floor: vm.runInContext("workmapFitFloor()", context),
+    stored: session.get("agents-core.workmap-present") || null });
+  const opened = state();
+  press("Escape");
+  await sleep(40);
+  await finish({ opened, escaped: state() });
+}
+
+// workmap_refit: when a repaint refits, read from canvas and layer sizes the scenario sets, as a
+// browser's layout would give them: a status change refits only a fitted map it left larger than the
+// canvas (a card took a second state row), never with the panel open or after a manual zoom; the
+// observer that watches the canvas and every card draws the edges again and refits the same way;
+// a refresh rewrites only a running card's age, in its own box; Present's floor is the readable zoom
+// for the viewport's width, and its own theme switch changes colours without a refit.
+if (scenario === "workmap_refit") {
+  await sleep(40);
+  const canvas = byId("wm-canvas"), layers = byId("wm-layers");
+  Object.assign(canvas, { clientWidth: 1600, clientHeight: 800 });
+  Object.assign(layers, { offsetWidth: 1000, offsetHeight: 600 });
+  const nodes = (element, found = []) => {
+    for (const child of element.children || []) {
+      if (child.nodeType === 3) continue;
+      if (String(child.className || "").split(" ").includes("wm-node")) found.push(child);
+      nodes(child, found);
+    }
+    return found;
+  };
+  const cardOf = (id) => nodes(layers).find((card) => card.dataset.id === id);
+  const texts = (element) => [element.textContent, ...(element.children || []).flatMap((child) => (child.nodeType === 3
+    ? [child.textContent] : texts(child)))].filter(Boolean);
+  const fits = [], draws = [];
+  const fitWorkmap = context.fitWorkmap, drawWorkmapEdges = context.drawWorkmapEdges;
+  context.fitWorkmap = () => { fits.push(vm.runInContext("workmapFitFloor()", context)); return fitWorkmap(); };
+  context.drawWorkmapEdges = () => { draws.push(1); return drawWorkmapEdges(); };
+  const out = {};
+  // The running card's age has a box of its own; a refresh three hours on rewrites it and nothing else.
+  const meta = (id) => texts(cardOf(id)).slice(1, 4);
+  out.age = { before: meta("build") };
+  vm.runInContext("{ const real = Date.now; Date.now = () => real() + 3 * 3600000; }", context);
+  context.refreshWorkmapAges();
+  out.age.after = meta("build");
+  const poll = async (revision, height) => {
+    layers.offsetHeight = height;
+    workmapRevision = revision;
+    fits.length = 0;
+    await fireTimers(5000);
+    await sleep(50);
+    return [...fits];
+  };
+  out.fits = await poll(10, 600);  // a status change whose repaint still fits
+  out.outgrown = await poll(11, 900);  // one that left the map taller than its canvas
+  fire(cardOf("fix"), "click");  // the panel keeps the zoom while it is open
+  await sleep(50);
+  out.panel = await poll(12, 900);
+  fits.length = 0;
+  press("Escape");
+  await sleep(40);
+  out.panel_closed = [...fits];
+  fire(byId("wm-zoom-in"), "click");  // the viewer's own zoom stands
+  await sleep(40);
+  out.manual = await poll(13, 1200);
+  fire(byId("wm-fit"), "click");
+  await sleep(40);
+  const observer = resizeObservers[0];
+  out.observed = { canvas: observer.observed.has(canvas), cards: [...observer.observed].filter((element) => element !== canvas).length,
+                   drawn: nodes(layers).length };
+  for (const [name, height] of [["resized", 600], ["resized_outgrown", 900]]) {
+    layers.offsetHeight = height;
+    fits.length = 0;
+    draws.length = 0;
+    observer.callback([]);
+    await sleep(40);
+    out[name] = { draws: draws.length, fits: [...fits] };
+  }
+  layers.offsetHeight = 600;
+  fits.length = 0;
+  fire(byId("wm-present"), "click");
+  await sleep(40);
+  out.present = { fits: [...fits], stored: session.get("agents-core.workmap-present") || null };
+  viewportWidth = 1280;
+  fits.length = 0;
+  for (const handler of windowHandlers.resize || []) handler({});
+  await sleep(40);
+  out.present_1280 = [...fits];
+  viewportWidth = 1920;
+  fits.length = 0;
+  const root = context.document.documentElement;
+  fire(byId("wm-theme"), "click");
+  out.theme = [root.attrs["data-theme"], byId("wm-theme").attrs["aria-pressed"], storage.get("agents-core.theme")];
+  fire(byId("wm-theme"), "click");
+  out.theme.push(root.attrs["data-theme"], byId("wm-theme").attrs["aria-pressed"]);
+  await sleep(40);
+  out.theme_fits = [...fits];
+  fire(byId("wm-present"), "click");
+  await sleep(40);
+  out.present_off = session.has("agents-core.workmap-present");
+  // Fit takes the largest step at which the map shows whole with the gaps within the height budget
+  // (the stage's data-tight), then the gaps the edges want only where the map's height still fits with
+  // them at that step: here 600 px at 100 % with the budget's gaps, 700 or 620 with the wanted ones; and
+  // a map wider than the canvas at the floor takes them too while its height fits.
+  const stage = byId("wm-stage"), zoom = () => vm.runInContext("wm.zoom", context);
+  out.gaps = {};
+  for (const [name, wanted] of [["tight", 700], ["wanted", 620]]) {
+    Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(("tight" in stage.dataset ? 600 : wanted) * zoom() / 100) });
+    Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
+    context.fitWorkmap();
+    out.gaps[name] = [zoom(), "tight" in stage.dataset];
+  }
+  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(4000 * zoom() / 100) });
+  context.fitWorkmap();
+  out.gaps.wide = [zoom(), "tight" in stage.dataset];
+  // From the smallest zoom, with 200 px of the height not scaling: the estimate lands nine steps low,
+  // and Fit climbs on until the next step no longer fits (140 %: 200 + 400 x 1.4 = 760 of 776 px).
+  Object.defineProperty(layers, "offsetHeight", { configurable: true, get: () => Math.round(200 + 400 * zoom() / 100) });
+  Object.defineProperty(layers, "offsetWidth", { configurable: true, get: () => Math.round(1000 * zoom() / 100) });
+  context.setWorkmapZoom(50);
+  context.fitWorkmap();
+  out.climb = zoom();
+  await finish(out);
 }
 
 const result = { startup_posts: posts.length };
