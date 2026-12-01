@@ -57,7 +57,7 @@ A message that ends the turn is a final answer even when it only reports progres
 Before logging, replace secrets and capability values in every field with safe references and omit prohibited personal details.
 
 <!-- variant: bundle -->
-Save the applied persona descriptor and exact footer. Before sending the final answer, compose it with that footer and call log_interaction with the complete answer (without any time line), the current user request verbatim except for the redactions below, the descriptor and actual persona_action. This also applies to the first answer after initial activation and to any message that ends the turn even when it only reports progress while a background worker, timer or another session is still running. Include the footer and log it before delivery.
+Save the applied persona descriptor and exact footer. Before sending the final answer, compose it with that footer and call log_interaction with the complete answer (without any time line), the current user request verbatim except for the redactions below, the descriptor and actual persona_action. This also applies to the first answer after initial activation and to any message that ends the turn even when it only reports progress while a background worker, timer or another session is still running. Include the footer and log it before delivery. Pass a fresh idempotency_key and keep it for the turn, so a corrected answer goes under it with revises=true instead of leaving a second entry.
 
 <!-- variant: memory -->
 Except for the unavailable-MCP fallback below, compose the answer plus saved
