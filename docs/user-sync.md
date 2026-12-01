@@ -664,13 +664,14 @@ one of those two holds are not kept: a rewritten remote may have meant to drop t
 never pushed and never pruned; list them with `git for-each-ref refs/agents-core/local-commits` in
 the library and remove one with `git update-ref -d <ref>` once its commits are no longer needed.
 A commit dropped by hand before any cycle saw it on the branch, `git commit` and then
-`git reset --hard` back to the synced head, is kept the same way: a cycle that finds the histories
-equal reads the newest 200 branch tips from the reflog and keeps each one that no commit it knows of
+`git reset --hard` back to the synced head, is kept the same way: a cycle that finds no commits made
+outside sync on the branch, an equal history or one behind the remote, reads the newest 200
+branch tips from the reflog and keeps each one that no commit it knows of
 contains and that the remote never held, which the remote-tracking branch and the newest 200 entries
 of its own reflog say. A branch that does hold commits made outside sync keeps its own tip instead,
 as above, and a rebase or an amend by hand put what it dropped on that tip. An older tip, one whose
-reflog entry git has already expired, and one the branch dropped before a cycle that is not an equal
-history are beyond reach.
+reflog entry git has already expired, and one the branch dropped before a cycle that did find commits
+made outside sync on it are beyond reach.
 
 Stage by path when committing in the library. `git add -A` also stages files that never sync here
 (excluded or machine-local groups, files at the root, `.DS_Store`), because the library's

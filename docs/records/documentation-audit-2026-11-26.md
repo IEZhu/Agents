@@ -6,7 +6,8 @@ promotion. Its review covered `origin/dev` at `43a1d121`; a
 [second](#delta-for-759-760-763-764-765-769-and-770) covers #759, #760, #763, #764,
 #765, #769 and #770 at `10e1e6a1`; a
 [third](#delta-for-773-776-777-778-779-780-and-785) covers #773, #776, #777, #778, #779,
-#780 and #785 at `b5c975a6`, where this record stops. It is evidence for the
+#780 and #785 at `b5c975a6`; a [fourth](#delta-for-788-and-781) covers #788 and #781 at
+`e1c55e6d`, where this record stops. It is evidence for the
 revisions named below; repeat the
 [documentation refresh](../../flows/documentation-refresh.md) for a later one. The
 [documentation map](../README.md) lists the current reader entry points.
@@ -193,23 +194,23 @@ Open at this head:
 - The Repository Memory block of `CLAUDE.md`, the second delta's other open item, now
   drifts in three numbers: 14 workflows against 15, `37 @mcp.tool and 3 @protocol_tool`
   against 36 and 4, because #785 made `workmap_view` a protocol tool, and 273 tracked
-  `tests/test_*.py` files against 276. This pass left the block to a regeneration from the
+  `tests/test_*.py` files against 277, since #781 added `tests/test_user_sync_ahead.py`
+  after this head. This pass left the block to a regeneration from the
   main checkout instead of editing the managed section by hand, because
   `write_repo_summary` titles the block after the basename of its `repo_path`
   (`src/memory/describer.py`), so the run from a linked worktree that
   [step 2](../releases.md#prepare-a-promotion) prescribes would name it after that
   worktree. The mismatch between the step and the writer is unfixed.
 - [#781](https://github.com/IEZhu/Agents/pull/781) and
-  [#788](https://github.com/IEZhu/Agents/pull/788) are open at this head, and each carries
+  [#788](https://github.com/IEZhu/Agents/pull/788) were open at this head and merged into `dev` at 09:07Z on 2026-12-01; each carried
   its own documentation on its own branch: #781 the `docs/user-sync.md` change its review
   covered, #788 the `docs/README.md`, `docs/mcp-tools.md` and
-  `docs/agent-cooperation/README.md` changes beside its schema export. Both pairs need one
-  read against the merged source once they land, before the promotion head is frozen. The
+  `docs/agent-cooperation/README.md` changes beside its schema export. The [fourth delta](#delta-for-788-and-781) is that read. The
   release ships whatever `dev` holds at that head, so neither waits on this delta; it is
   the delta that stops at `b5c975a6`, not the release. The overlap with #788 on
   `docs/README.md` and with #781 on `tests/README.md` is recorded as the cooperation
-  agreement `release-bump-docs-vs-788-readme-1`: the hunks are in different regions,
-  whichever branch lands second rebases, and the owner decides the order.
+  agreement `release-bump-docs-vs-788-readme-1`: the hunks were in different regions, #788
+  merged first, and the release branch was rebased onto `dev` with both hunks intact.
 - `.github/workflows/shared-runtime.yml` triggers on `tests/test_workmap_*.py`, but its
   explicit selection names four work-map files without `tests/test_workmap_ui.py`, so the
   Work map tab's reads run only in the full suite. Adjacent to this pass, and not a
@@ -233,6 +234,45 @@ environment, since this repository's `.venv` is a dangling symbolic link. The fu
 and the native CI jobs were not run; this pass changed documentation and the two version
 files only.
 
+## Delta for #788 and #781
+
+`origin/dev` is at `e1c55e6dd00996bac0967a04b22d9f8e83aa2cd8`, the merge of
+[#781](https://github.com/IEZhu/Agents/pull/781) (`git fetch origin` on 2026-12-01). The
+owner merged [#788](https://github.com/IEZhu/Agents/pull/788) at 09:07:29Z and #781 at
+09:07:52Z, the two the third delta left open, and this pass reads each one's documentation
+against the merged source from the release branch rebased onto that head. One prepared
+worker read both and reported with its evidence; the integrator checked every citation
+against the files before applying it.
+
+| Surface (pull requests) | Change in this pass | Source checked |
+|---|---|---|
+| [User sync](../user-sync.md) (#781) | Corrected: the kept-refs paragraph gated the reflog scan on "a cycle that finds the histories equal" and closed with a sentence that is false for a branch behind the remote. `_keep_dropped_commits` returns early only when the branch holds commits made outside sync, and `_outside_commits` answers none for a branch behind the remote, so such a cycle scans and keeps as well. Verified unchanged: the retained-ref sentence, the 5 MiB limit, all four relation rows, the portable-ref refusal, "never pushed", the 200 bound on both reflog reads, the staging advice and the Tests paragraph | `src/user_sync/engine.py` (`_keep_dropped_commits`, `_outside_commits`, `DROPPED_TIPS`, `_push`), `src/user_sync/scope.py`, `tests/test_user_sync_ahead.py` |
+| [Documentation map](../README.md) (#788) | Corrected: the context-size bullet said the audit reports what "activation puts into a client's context", while #788 widened it to each resource's payload and the whole `tools/list` entry, neither of which an activation sends; the script's own first line says "what Agents-Core puts into a client's context" | `evals/scripts/context_size_audit.py` |
+| [Context-size audit](../../evals/scripts/context_size_audit.py) (#788), as released `--help` text | Corrected: #788 inserted a closing paragraph between two bullets of the module docstring that `argparse` renders, so `--help` printed a bullet after it. The paragraph now follows the list and says "the tool numbers", because `ProxyToolsMixin` overrides `list_tools` and `call_tool` and appends no resource | `evals/scripts/context_size_audit.py`, `src/daemon/mcp_proxy/exposure.py` |
+| [Cooperation schemas](../agent-cooperation/schemas.json), [their README](../agent-cooperation/README.md), [tool index](../mcp-tools.md) (#788) | Verified unchanged, and both figures of that pull request's own description hold: the export is 424,374 bytes at `b5c975a6` and 131,667 at `cdd4ee7c`, all 120 `$ref` values are `#/schemas/<Name>` as `SCHEMA_REF_TEMPLATE` spells it, and re-exporting `json_schemas()` reproduces the committed file exactly, 76 entries with no `$defs` against 38 roots that copied `CheckpointSpec` into nine. The README's wrap-and-rewrite recipe was executed against the merged export and validates | `src/cooperation/models.py`, `docs/agent-cooperation/schemas.json`, a Draft 2020-12 validator over the merged export |
+| [Test guide](../../tests/README.md), [cooperation protocol](../agent-cooperation/protocol.md), [runtime](../agent-cooperation/runtime.md), [daemon guide](../shared-mcp-daemon.md), [documentation refresh](../../flows/documentation-refresh.md) (#788, #781) | Verified unchanged: the cooperation row's glob and its schema item, the sync row #781 edited, the evals row, the two flow ownership rows, and the Sync page, which documents the preview API and an illustrative confirmation list rather than the interface labels #781 changed | `tests/test_user_sync_ahead.py`, `src/user_sync/wizard.py`, `src/daemon/flows_ui.html` |
+
+Open at this head:
+
+- The Repository Memory block of `CLAUDE.md` still drifts, now in three numbers against
+  this head: 14 workflows against 15, `37 @mcp.tool and 3 @protocol_tool` against 36 and 4,
+  and 273 tracked `tests/test_*.py` files against 277. The third delta states why this pass
+  leaves it to a regeneration from the main checkout.
+- `.github/workflows/shared-runtime.yml` still triggers on `tests/test_workmap_*.py` without
+  naming `tests/test_workmap_ui.py` in its selection, as the third delta recorded.
+
+This delta stops at `e1c55e6d`, and the pull request that carries it is the only one open
+into `dev` at that head.
+
+Checks of the fourth delta: `scripts/check_docs.py` reported "Checked 199 Markdown files; 0
+navigation/tool-index errors." before and after the edits, `python -m
+src.engine.protocol_text --check` listed nothing and `git diff --check` printed nothing. The
+release checks of [step 3](../releases.md#prepare-a-promotion) reported 227 passed and 1
+skipped on the rebased tree, and `scripts/bump_plugin_version.py --check --base origin/main`
+answers `changed` false against `19e7e28b`. The repository's pytest suite was not run for
+the two merged pull requests, each of which ran its own on its branch, and the worker could
+not run it either, because the worktree holds no `.venv`.
+
 ## Before the promotion
 
 - `VERSION` was `26.11.14.1328`, the version `main` was released at, so the
@@ -245,12 +285,12 @@ files only.
 - [#756](https://github.com/IEZhu/Agents/pull/756) was open when the review ran;
   it merged first, and the [first delta](#delta-for-756-and-762) re-checked the
   guides against the integrated tree.
-- The [second delta](#delta-for-759-760-763-764-765-769-and-770) stops at `10e1e6a1`
-  and the [third](#delta-for-773-776-777-778-779-780-and-785) at `b5c975a6`, which
-  covered both items the second left open. What merges after that head, the third
-  delta's own pull request and [#781](https://github.com/IEZhu/Agents/pull/781)
-  among it, needs one last read before the promotion head is frozen, and the three
-  items the third delta leaves open are still open.
+- The deltas reach the promotion head: the second stops at `10e1e6a1`, the
+  [third](#delta-for-773-776-777-778-779-780-and-785) at `b5c975a6` and the
+  [fourth](#delta-for-788-and-781) at `e1c55e6d`, which is `origin/dev`. Only the pull
+  request carrying this record is open into `dev` at that head, so freezing the
+  promotion head after it merges needs no further delta. Two items the third delta left
+  open are still open, and the fourth repeats them.
 - Still owed at the frozen promotion head: the release checks, current-head CI,
   the bot reviews and the owner's decision. After the merge: the tag and GitHub
   Release at the exact merge commit, the release run's own scan and the raw

@@ -16,11 +16,11 @@ Agents-Core) without a model. It reports characters (Python ``len``) of:
   ``outputSchema``, the whole compact ``tools/list`` entry, and the sum for
   route_and_load, get_agent_context and log_interaction;
 * per resource, the compact ``resources/list`` entry and the payload one read returns;
-
-The tool and resource numbers are this server's own: ``list_tools`` runs outside a daemon
-request, so the app-scoped proxy tools ``ProxyToolsMixin`` would append are not in them.
 * for every persona result above, its length and backslashes as the server returns
   it and as the client receives it.
+
+The tool numbers are this server's own: ``list_tools`` runs outside a daemon request, so
+the app-scoped proxy tools ``ProxyToolsMixin`` would append are not in them.
 
 Each ``AGENTS_CLIENT_PROFILE`` value is measured in its own child process, with the
 variable set before anything is imported, so a change bound at import time (a tool

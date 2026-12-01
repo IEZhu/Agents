@@ -183,7 +183,7 @@ Protocol 2 is the only protocol; protocol 1 was removed on 2026-09-29. See
   [`measure_cold_ranker.py`](../evals/scripts/measure_cold_ranker.py)).
 - Context size: `python evals/scripts/context_size_audit.py` (`--json`,
   `--profile`, `--embedder`) reports, without a model, how many characters
-  activation puts into a client's context for each `AGENTS_CLIENT_PROFILE`: the
+  Agents-Core puts into a client's context for each `AGENTS_CLIENT_PROFILE`: the
   managed template, the server instructions and their first 4,096 characters, the
   `SUCCESS` instruction and its pointer, a `ROUTE_REQUIRED` answer, each block of a
   first activation, each tool's description, input and output schema and whole
