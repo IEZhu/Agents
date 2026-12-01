@@ -4,7 +4,9 @@
 promotion. Its review covered `origin/dev` at `43a1d121`; a
 [first delta](#delta-for-756-and-762) covered #756 and #762 at `3a8c624a`, and a
 [second](#delta-for-759-760-763-764-765-769-and-770) covers #759, #760, #763, #764,
-#765, #769 and #770 at `10e1e6a1`, where this record stops. It is evidence for the
+#765, #769 and #770 at `10e1e6a1`; a
+[third](#delta-for-773-776-777-778-779-780-and-785) covers #773, #776, #777, #778, #779,
+#780 and #785 at `b5c975a6`, where this record stops. It is evidence for the
 revisions named below; repeat the
 [documentation refresh](../../flows/documentation-refresh.md) for a later one. The
 [documentation map](../README.md) lists the current reader entry points.
@@ -160,19 +162,86 @@ printed nothing. Tests: `tests/test_check_docs.py` and `tests/test_flows.py` 51 
 skipped. The full suite and the native CI jobs were not run; this pass changed
 documentation only.
 
+## Delta for #773, #776, #777, #778, #779, #780 and #785
+
+`origin/dev` is at `b5c975a6543483c2b8d5dfa5b234a54acf1a80d0`, the merge of
+[#785](https://github.com/IEZhu/Agents/pull/785) (`git fetch origin` on 2026-12-01;
+`main` is still `19e7e28b`, tagged `v26.11.14.1328`). Eight pull requests merged between
+`10e1e6a1` and it; [#775](https://github.com/IEZhu/Agents/pull/775) carried the second
+delta itself, so this pass covers the other seven, each read against source and tests at
+that head, in a linked worktree on branch `claude/release-bump-docs`. Two prepared workers
+read disjoint halves and reported corrections with their evidence; the integrator applied
+them after checking every citation against the files, and no worker edited anything. A row
+that says verified unchanged rests on a worker's reading of the sources named beside it. A
+pull request description was read as a claim, never copied as evidence.
+
+| Surface (pull requests) | Change in this pass | Source checked |
+|---|---|---|
+| [Architecture](../architecture.md), [configuration](../configuration.md) (#773) | Corrected: the module tree called `src/memory/` the headless Stop-hook turn logger, while the same hook logs interactive sessions too, registered with `--interactive`; the `AGENTS_TURN_LOG_HOOK` row said the server tells the model not to call `log_interaction`, which overstates an instruction that asks for no per-turn call and keeps the ones a flow or the user asks for | `src/memory/turn_log_hook.py`, `src/engine/config.py`, `src/engine/protocol/finish.md` (the `hook` and `hook-calls` variants) |
+| [Memory guide](../memory.md), [memory acceptance](../memory-acceptance.md) (#773) | Corrected: both described the journal write with no exception, while `journal=false` writes nothing and answers `history.status` `withheld` with `state` `not_written`; the results table now carries that row. Verified unchanged: the turn-logging section, the notice composition, the `--interactive` registration, the entry's fields and the transcript wait | `src/server.py` (`log_interaction`, the `journal` parameter and its early return) |
+| [Routing flow](../routing_flow.md) (#778) | Corrected: `get_agent_context` for a flow activation's own agent was said to return a new activation without the `flow-` mark, while a `refresh_persona_context` or a `force_reload` restore of that activation keeps the mark. Verified unchanged: `previous_persona` only with a flow persona, null without a descriptor, absent under a flow activation | `src/engine/persona.py` (`keeps_flow`, `leaving_flow`), `tests/test_server_flows.py`, [flows/README.md](../../flows/README.md) |
+| [Test guide](../../tests/README.md) (#773, #785 and the second delta's first open item) | Corrected: the Workspace bindings paragraph listed one job's suites, while the `turn-log-hook` job runs three more on the same three platforms with Python 3.11 only; no row covered the Work map tab, although the History, Memory and Autodev tabs each have one; the Verifier accuracy workflow, open since the second delta, now has its paragraph | `.github/workflows/workspace-bindings.yml`, `.github/workflows/verifier-accuracy.yml`, `tests/test_workmap_ui.py`, `tests/flows_ui_page_harness.mjs` |
+| [Documentation map](../README.md), [architecture](../architecture.md) (#785) | Corrected: the work-map row named neither `src/daemon/workmap_ui.py` nor `tests/test_workmap_ui.py` and linked no web view, and the `workmap/` line of the module tree left out `web.py`, so the read-only Work map tab was reachable from the map only through the daemon guide | `src/daemon/workmap_ui.py`, `src/workmap/web.py` |
+| [Shared memory](../shared-memory.md) (#780) | Corrected: the project name was said to replace every character but letters and digits, while `SANITIZE` keeps only ASCII letters and digits, so a non-ASCII letter goes too. Verified unchanged: the chunk budget, the fingerprint order and the ASCII case rule | `src/memory/shared.py` (`CHUNK_CHARS`, `TITLE_CHARS`, `SANITIZE`, the index pass), `src/memory/native.py` |
+| [Autodev sequence](../autodev-sequence.md), [plan](../autodev-plan.md), [guards](../autodev-guards.md) (#776) | Corrected: a blocked submit stage read as taking the paragraph's branch move with it, while the stage exports and leaves the branch at `refs/heads/<branch>`. Verified unchanged: the plan's protected- and control-path blocks, entry for entry against the two `.github` list files, and the guards' allowlist paragraph | `src/schedules/sequence.py`, `.github/autodev-protected-paths`, `.github/autodev-control-paths`, `tests/test_schedules_paths.py`, `tests/test_schedules_scan.py` |
+| [Cooperation runtime](../agent-cooperation/runtime.md), [protocol](../agent-cooperation/protocol.md) and [`schemas.json`](../agent-cooperation/schemas.json) (#779) | Verified unchanged: `_live_until`, the subject-only `last_seen`, the 300-second interval and the error schema, and no maintained document states the 120-second rule; `participant_id` was already exported and test-pinned | `src/cooperation/service.py`, `src/cooperation/models.py`, `tests/test_cooperation_models.py` |
+| [Work map plan](../workmap-plan.md), [daemon guide](../shared-mcp-daemon.md), [tool index](../mcp-tools.md) (#785) | Verified unchanged: the four GET routes and their parameters, the five-second poll, 2 MiB, 2,000,000 characters, 20 maps, the page header, the two threads, and the footer rule that `workmap_view`'s description carries. Unverified: the plan's `+175 characters` for the two tool descriptions was not re-measured in this pass | `src/daemon/workmap_ui.py`, `src/workmap/web.py`, `src/workmap/store.py`, `src/daemon/flows_ui.py`, `src/engine/protocol/delegation.md`, `python -m src.engine.protocol_text --check` |
+| [Calendar releases](../releases.md#prepare-a-promotion), steps 1 to 3 | Run, not changed: no commit is unique to `main`, so no hotfix goes back to `dev` first; the version bump is in this branch and its check passes | `git log --left-right --no-merges origin/main...origin/dev`, `git tag --points-at origin/main`, `scripts/bump_plugin_version.py --check --base origin/main` |
+
+Open at this head:
+
+- The Repository Memory block of `CLAUDE.md`, the second delta's other open item, now
+  drifts in three numbers: 14 workflows against 15, `37 @mcp.tool and 3 @protocol_tool`
+  against 36 and 4, because #785 made `workmap_view` a protocol tool, and 273 tracked
+  `tests/test_*.py` files against 276. This pass left the block to a regeneration from the
+  main checkout instead of editing the managed section by hand, because
+  `write_repo_summary` titles the block after the basename of its `repo_path`
+  (`src/memory/describer.py`), so the run from a linked worktree that
+  [step 2](../releases.md#prepare-a-promotion) prescribes would name it after that
+  worktree. The mismatch between the step and the writer is unfixed.
+- [#781](https://github.com/IEZhu/Agents/pull/781) is open at this head. Its own branch
+  carries the `docs/user-sync.md` change its review covered, so that pair needs one read
+  against the merged source once it lands, before the promotion head is frozen.
+- `.github/workflows/shared-runtime.yml` triggers on `tests/test_workmap_*.py`, but its
+  explicit selection names four work-map files without `tests/test_workmap_ui.py`, so the
+  Work map tab's reads run only in the full suite. Adjacent to this pass, and not a
+  document.
+
+This delta stops at `b5c975a6`. What merges after it, its own pull request and #781 among
+it, is outside it.
+
+Checks of the third delta, run from the worktree root with `src` resolving to the
+worktree: `scripts/check_docs.py` reported "Checked 199 Markdown files; 0
+navigation/tool-index errors." at the base and after the edits, so no document was added
+or orphaned; `python -m src.engine.protocol_text --check` listed nothing, so every
+generated protocol surface is current; `git diff --check` printed nothing. The release
+checks of [step 3](../releases.md#prepare-a-promotion) —
+`tests/test_release_version.py`, `tests/test_bump_plugin_version.py`,
+`tests/test_version.py`, `tests/test_workflow_permissions.py` and
+`tests/test_vulnerability_gate.py` — reported 227 passed and 1 skipped, with pytest from
+the shared installation's Python 3.14 and the documentation checker in an ephemeral `uv`
+environment, since this repository's `.venv` is a dangling symbolic link. The full suite
+and the native CI jobs were not run; this pass changed documentation and the two version
+files only.
+
 ## Before the promotion
 
-- `VERSION` is `26.11.14.1328`, the version `main` was released at, and
-  `python scripts/bump_plugin_version.py --check --base origin/main` answers
-  that it must be greater than `main`'s (rechecked at `10e1e6a1`); the promotion
-  needs the bump of [step 3](../releases.md#prepare-a-promotion).
+- `VERSION` was `26.11.14.1328`, the version `main` was released at, so the
+  promotion needed the bump of [step 3](../releases.md#prepare-a-promotion). The
+  branch `claude/release-bump-docs` carries it: `26.12.01.0745` in `VERSION` and
+  the plugin manifest, with
+  `python scripts/bump_plugin_version.py --check --base origin/main` against
+  `19e7e28b` reporting `changed` false. It reaches `dev` when that pull request
+  merges.
 - [#756](https://github.com/IEZhu/Agents/pull/756) was open when the review ran;
   it merged first, and the [first delta](#delta-for-756-and-762) re-checked the
   guides against the integrated tree.
-- The [second delta](#delta-for-759-760-763-764-765-769-and-770) stops at `10e1e6a1`;
-  what merges after it, [#773](https://github.com/IEZhu/Agents/pull/773) among it,
-  and the two open items it lists need a final delta before the promotion head is
-  frozen.
+- The [second delta](#delta-for-759-760-763-764-765-769-and-770) stops at `10e1e6a1`
+  and the [third](#delta-for-773-776-777-778-779-780-and-785) at `b5c975a6`, which
+  covered both items the second left open. What merges after that head, the third
+  delta's own pull request and [#781](https://github.com/IEZhu/Agents/pull/781)
+  among it, needs one last read before the promotion head is frozen, and the three
+  items the third delta leaves open are still open.
 - Still owed at the frozen promotion head: the release checks, current-head CI,
   the bot reviews and the owner's decision. After the merge: the tag and GitHub
   Release at the exact merge commit, the release run's own scan and the raw

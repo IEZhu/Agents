@@ -205,6 +205,12 @@ privilege fails the artifact-safety cases instead of skipping them. A second job
 `turn-log-hook`, runs `test_turn_log_hook.py`, `test_turn_redaction.py` and
 `test_turn_log_hook_sync.py` on the same three platforms with Python 3.11 only.
 
+The [Verifier accuracy workflow](../.github/workflows/verifier-accuracy.yml) adds macOS,
+the platform the measurement runs on, on a path filter: it runs
+`test_verifier_accuracy.py` with Python 3.11 on a pull request or a push to `main` or
+`dev` that touches `evals/verifier_accuracy/`, `evals/scripts/verifier_accuracy.py`, that
+test file or the workflow itself, and by hand through `workflow_dispatch`.
+
 These files cover durable identity and first-descriptor retention, workspace and
 safe-capture boundaries, byte quotas, complete integrity checks, bounded UTF-8
 reads, manifest expiry/release and immutable task-contract binding. Also run the
