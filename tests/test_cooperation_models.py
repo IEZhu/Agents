@@ -15,9 +15,10 @@ from src.cooperation.models import (ACTION_MODELS, PROTOCOL, SCHEMA_REF_TEMPLATE
                                     parse_receive, parse_ack)
 
 
-# A regression ceiling, not a client limit: one shared set of definitions exports 72,325
-# characters, and a figure near this one means the per-root copies came back (#787).
-SCHEMA_EXPORT_CEILING = 100_000
+# A regression ceiling, not a client limit: shared definitions and the four rewrites of
+# json_schemas() export 47,396 characters, the per-root copies with titles were 204,893, and a
+# figure near this one means some of that came back (#787).
+SCHEMA_EXPORT_CEILING = 60_000
 RESOURCE = {"resource_type": "physical_file", "resource_key": "checkout:src/a.py", "access": "write"}
 CHECKPOINT = {"trigger": "One file is validated", "max_interval_seconds": 300}
 CLAIM = {"claim_id": "claim-1", "expected_revision": 1}
@@ -75,6 +76,19 @@ def test_each_action_round_trips_and_is_closed(action):
         parse_apply(bad)
 
 
+def _schema_titles(node):
+    """Every ``title`` left in the export; Pydantic's are dropped on the way out (#787)."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "title":
+                yield value
+            else:
+                yield from _schema_titles(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_titles(value)
+
+
 def _schema_refs(node):
     """Every reference the export carries: ``$ref`` and discriminator mappings alike.
 
@@ -102,11 +116,15 @@ def test_exact_action_set_and_exported_schemas():
     assert len(ACTION_MODELS) == len(action_fixtures()) == 12
     stored = json.loads((Path(__file__).parents[1] / "docs/agent-cooperation/schemas.json").read_text())
     assert stored == json_schemas()
+    assert not list(_schema_titles(stored["schemas"])), "titles are not exported (#787)"
     for name, schema in stored["schemas"].items():
         # One shared set of definitions: a root carrying its own copies is the #787 regression.
         assert "$defs" not in schema, name
-        if "anyOf" not in schema and "enum" not in schema:
+        # Every object is closed. A shared scalar definition is not an object and has none.
+        if schema.get("type") == "object" and "anyOf" not in schema:
             assert schema["additionalProperties"] is False, name
+        if name in ("Identifier", "Text"):
+            assert schema["type"] == "string" and schema["minLength"] == 1, name
     prefix = SCHEMA_REF_TEMPLATE.removesuffix("{model}")
     for ref in _schema_refs(stored["schemas"]):
         assert isinstance(ref, str), ref

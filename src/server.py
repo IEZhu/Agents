@@ -736,7 +736,7 @@ def cooperation_schema() -> str:
 
 @mcp.resource("agents-core://cooperation/schema/{name}", name="cooperation-schema-model",
               title="One cooperation protocol schema", mime_type="application/json",
-              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 2,400 characters against the whole document's 72,325. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
+              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,502. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
 def cooperation_schema_model(name: str) -> str:
     from src.cooperation.models import json_schema_closure
     document = json_schema_closure(name)
