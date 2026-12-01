@@ -183,6 +183,33 @@ def _object_output_schema(name: str) -> dict:
                            "as {\"result\": <its JSON text>}."}
 
 
+# The cooperation tools' response models close over the whole protocol: ReadResponse alone
+# derives 39,048 characters and the nine together 108,838 of the 130,136 characters of output
+# schema this server lists, 45% of the whole listing (#787). The listing carries an open
+# object naming where the closed one is. Every response is still validated against its own
+# model in _cooperation_result before it leaves the server; what a client gives up is its own
+# check of the closed shape, so this is a listing decision and not a validation one.
+SCHEMA_IN_RESOURCE_TOOLS = {
+    "cooperation_register": "RegisterResponse",
+    "cooperation_read": "ReadResponse",
+    "cooperation_apply": "ApplyResponse",
+    "cooperation_send": "SendResponse",
+    "cooperation_receive": "ReceiveResponse",
+    "cooperation_ack": "AckResponse",
+    "cooperation_request_status": "RequestStatusResponse",
+    "cooperation_request_update": "RequestStatusResponse",
+    "cooperation_wait": "WaitResponse",
+}
+
+
+def _resource_output_schema(name: str) -> dict:
+    """The listed output schema of a cooperation tool: any object, plus its own address."""
+    model = SCHEMA_IN_RESOURCE_TOOLS[name]
+    return {"type": "object", "title": f"{name}Output",
+            "description": f"The agents-core/cooperation/1 {model} object, whose closed schema is "
+                           f"agents-core://cooperation/schema/{model}."}
+
+
 def _reject_constant(constant: str):
     raise ValueError(f"non-finite JSON number {constant}")
 
@@ -206,13 +233,20 @@ def _single_encoded(result):
     return (content, payload) if isinstance(payload, dict) else result
 
 
+def _listed(tool):
+    """One tools/list entry, with the output schema this server publishes for it."""
+    if tool.name in SINGLE_ENCODED_TOOLS:
+        return tool.model_copy(update={"outputSchema": _object_output_schema(tool.name)})
+    if tool.name in SCHEMA_IN_RESOURCE_TOOLS:
+        return tool.model_copy(update={"outputSchema": _resource_output_schema(tool.name)})
+    return tool
+
+
 class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
     """Preserve strict worker/local inference inputs before FastMCP conversion."""
 
     async def list_tools(self):
-        tools = await super().list_tools()
-        return [tool.model_copy(update={"outputSchema": _object_output_schema(tool.name)})
-                if tool.name in SINGLE_ENCODED_TOOLS else tool for tool in tools]
+        return [_listed(tool) for tool in await super().list_tools()]
 
     async def call_tool(self, name: str, arguments: dict):
         from src import stdio_workspace
@@ -698,6 +732,17 @@ def _cooperation_result(model, result):
 def cooperation_schema() -> str:
     from src.cooperation.models import json_schemas
     return json.dumps(json_schemas(), ensure_ascii=False, separators=(",", ":"))
+
+
+@mcp.resource("agents-core://cooperation/schema/{name}", name="cooperation-schema-model",
+              title="One cooperation protocol schema", mime_type="application/json",
+              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 2,400 characters against the whole document's 72,325. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
+def cooperation_schema_model(name: str) -> str:
+    from src.cooperation.models import json_schema_closure
+    document = json_schema_closure(name)
+    if document is None:
+        raise ValueError(f"agents-core/cooperation/1 has no schema named {name!r}")
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
 async def _cooperation_call(operation, request, ctx, workspace):

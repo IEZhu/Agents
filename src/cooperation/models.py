@@ -1021,6 +1021,56 @@ def parse_wait(value: dict[str, Any] | str) -> WaitRequest:
     return _parse(WaitRequest, value)
 
 
+_REFERENCE_PREFIX = SCHEMA_REF_TEMPLATE.removesuffix("{model}")
+
+
+def _references(node: Any) -> Any:
+    """Every exported model name the node points at, by ``$ref`` or discriminator mapping.
+
+    A target outside ``#/schemas/`` is not a model of this export, so it is not yielded;
+    the export test, not this resolver, is what refuses one.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "$ref":
+                targets = [value]
+            elif key == "mapping" and isinstance(value, dict):
+                targets = list(value.values())
+            else:
+                yield from _references(value)
+                continue
+            for target in targets:
+                if isinstance(target, str) and target.startswith(_REFERENCE_PREFIX):
+                    yield target.removeprefix(_REFERENCE_PREFIX)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _references(value)
+
+
+def json_schema_closure(name: str) -> dict[str, Any] | None:
+    """The export narrowed to one model and everything it reaches, in the same layout.
+
+    ``None`` for a name the export does not hold. A caller that needs one request's shape
+    reads about a thousand characters instead of the whole document (#787); the whole
+    document stays the right read for the responses, whose closures together are larger
+    than it.
+    """
+    document = json_schemas()
+    schemas = document["schemas"]
+    if name not in schemas:
+        return None
+    selected: set[str] = set()
+    pending = [name]
+    while pending:
+        current = pending.pop()
+        if current in selected or current not in schemas:
+            continue
+        selected.add(current)
+        pending.extend(_references(schemas[current]))
+    return {**{key: value for key, value in document.items() if key != "schemas"},
+            "schemas": {key: value for key, value in schemas.items() if key in selected}}
+
+
 def json_schemas() -> dict[str, Any]:
     """Export one closed definition per model, nested objects included (#787).
 

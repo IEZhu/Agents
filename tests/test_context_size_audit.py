@@ -125,6 +125,10 @@ def test_tool_and_resource_sizes_add_up(empty_router_cache, embedding_calls):
     resource_entries = sum(sizes["list_entry"] for sizes in resources["per_resource"].values())
     assert resources["list_chars"] == resource_entries + (resources["count"] - 1) + len(
         '{"resources":[]}')
+    # A template is a listing of its own and is counted, never read (#787).
+    templates = asyncio.run(server.mcp.list_resource_templates())
+    assert resources["template_count"] == len(templates) > 0
+    assert resources["template_list_chars"] > len('{"resourceTemplates":[]}')
     # The payload the resource hands a client, which the audit did not look at before #787.
     schema = resources["per_resource"]["agents-core://cooperation/schema"]
     assert schema["payload"] == len(

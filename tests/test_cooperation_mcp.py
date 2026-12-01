@@ -119,6 +119,9 @@ async def test_tool_schemas_and_stdio_unavailability(checkouts):
         assert tool.inputSchema["properties"]["request"]["type"] == "object"
         assert tool.inputSchema["properties"]["workspace"]["type"] == "string"
         assert tool.outputSchema["type"] == "object"
+        # The closed schema is not listed; the listing says where it is (#787).
+        assert f"agents-core://cooperation/schema/{server.SCHEMA_IN_RESOURCE_TOOLS[name]}" in (
+            tool.outputSchema["description"])
         assert tool.annotations.openWorldHint is False
     content, structured = await server.mcp.call_tool("cooperation_register", {"request": registration(main)})
     assert json.loads(content[0].text) == structured
@@ -267,15 +270,16 @@ def test_invalid_mailbox_response_cannot_leak_message_or_capability(model, caplo
 
 
 @pytest.mark.asyncio
-async def test_liveness_window_results_validate_against_the_listed_schemas(tmp_path):
-    """The window and the refusal that names its cause add no key to the closed listed objects (#628).
+async def test_liveness_window_results_validate_against_their_closed_schemas(tmp_path):
+    """The window and the refusal that names its cause add no key to the closed objects (#628).
 
-    A client validates each result against the output schema it listed at session start, and a
-    key the schema does not name fails every result that carries it, also a default null.
+    A key the response model does not name fails every result that carries it, also a default
+    null. Since #787 the listing carries an open object instead of the closed schema, so this
+    validates against the model's own schema: the guarantee is the model's, and checking the
+    listing would now pass whatever the result held.
     """
     from tests.test_cooperation_service import WINDOW, Harness, _release
 
-    listed = {tool.name: tool.outputSchema for tool in await server.mcp.list_tools() if tool.name in NAMES}
     h = Harness(tmp_path)
     try:
         holder = h.register("holder")
@@ -293,7 +297,7 @@ async def test_liveness_window_results_validate_against_the_listed_schemas(tmp_p
         for name, model, result in results:
             structured = server._cooperation_result(model, result).model_dump(mode="json", by_alias=True)
             assert structured.get("error") != "store_unavailable", structured
-            jsonschema.validate(structured, listed[name])
+            jsonschema.validate(structured, model.model_json_schema())
     finally:
         h.service.close()
 

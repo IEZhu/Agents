@@ -113,7 +113,10 @@ The owner must enable one shared daemon authority. Capabilities remain private.
 Declarations and resource claims coordinate participants; they do not fence
 filesystem writes or grant host permissions. Complete request/response schemas
 are available as `agents-core://cooperation/schema` from the connected server, each
-model defined once and referenced as `#/schemas/<Name>` within that one document.
+model defined once and referenced as `#/schemas/<Name>` within that one document, and one
+model with its references alone from `agents-core://cooperation/schema/{name}`. Each tool
+lists an open output schema naming its own closed one there rather than the closure itself,
+and validates every response against its model before sending it.
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|

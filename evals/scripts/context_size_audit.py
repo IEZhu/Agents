@@ -15,7 +15,8 @@ Agents-Core) without a model. It reports characters (Python ``len``) of:
 * per tool, the description, the compact ``inputSchema`` and the compact
   ``outputSchema``, the whole compact ``tools/list`` entry, and the sum for
   route_and_load, get_agent_context and log_interaction;
-* per resource, the compact ``resources/list`` entry and the payload one read returns;
+* per resource, the compact ``resources/list`` entry and the payload one read returns, and
+  the compact ``resources/templates/list`` result, which no read can stand in for;
 
 The tool and resource numbers are this server's own: ``list_tools`` runs outside a daemon
 request, so the app-scoped proxy tools ``ProxyToolsMixin`` would append are not in them.
@@ -197,7 +198,11 @@ async def _tools(server) -> dict:
 
 
 async def _resources(server) -> dict:
-    """Each resource's listing entry and the payload one read hands the client."""
+    """Each resource's listing entry and the payload one read hands the client.
+
+    A resource template is listed by ``resources/templates/list``, which is a listing of its
+    own, and nothing reads it without a parameter, so it is counted but not read (#787).
+    """
     per_resource, entries = {}, []
     for resource in await server.mcp.list_resources():
         uri = str(resource.uri)
@@ -207,9 +212,12 @@ async def _resources(server) -> dict:
         entries.append(entry)
         per_resource[uri] = {"description": len(resource.description or ""),
                              "list_entry": _compact(entry), "payload": len(payload)}
+    templates = [_wire_entry(template) for template in await server.mcp.list_resource_templates()]
     return {"count": len(per_resource),
             "list_chars": _compact({"resources": entries}),
             "payload_chars": sum(row["payload"] for row in per_resource.values()),
+            "template_count": len(templates),
+            "template_list_chars": _compact({"resourceTemplates": templates}),
             "per_resource": per_resource}
 
 
@@ -366,6 +374,8 @@ def _rows(measurement: dict) -> dict[str, int]:
     resources = measurement["resources"]
     rows["resources, count"] = resources["count"]
     rows["resources, whole compact resources/list result"] = resources["list_chars"]
+    rows["resource templates, count"] = resources["template_count"]
+    rows["resource templates, whole compact result"] = resources["template_list_chars"]
     for uri, sizes in sorted(resources["per_resource"].items()):
         rows[f"resource {uri}, one read"] = sizes["payload"]
     ranked = sorted(tools["per_tool"].items(), key=lambda item: (-item[1]["total"], item[0]))
