@@ -694,7 +694,7 @@ def _cooperation_result(model, result):
 
 @mcp.resource("agents-core://cooperation/schema", name="cooperation-schema",
               title="Cooperation protocol schemas", mime_type="application/json",
-              description="Read-only agents-core/cooperation/1 JSON Schemas for every request, typed action, event and response. Read this resource before constructing cooperation requests. No workspace or enabled coordinator is required.")
+              description="Read-only agents-core/cooperation/1 JSON Schemas for every request, typed action, event and response. Every model appears once under schemas, and a nested object is a sibling a #/schemas/<Name> reference points at, so resolve references against the whole document. Read this resource before constructing cooperation requests. No workspace or enabled coordinator is required.")
 def cooperation_schema() -> str:
     from src.cooperation.models import json_schemas
     return json.dumps(json_schemas(), ensure_ascii=False, separators=(",", ":"))

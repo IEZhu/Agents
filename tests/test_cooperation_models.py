@@ -6,14 +6,18 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from src.cooperation.models import (ACTION_MODELS, PROTOCOL, ApplyRequest, ApplyResponse,
-                                    Artifact, ErrorResponse, EventEnvelope, InvalidRequest,
-                                    ReadResponse, RegisterResponse, json_schemas,
+from src.cooperation.models import (ACTION_MODELS, PROTOCOL, SCHEMA_REF_TEMPLATE,
+                                    ApplyRequest, ApplyResponse, Artifact, ErrorResponse,
+                                    EventEnvelope, InvalidRequest, ReadResponse,
+                                    RegisterResponse, json_schemas,
                                     SnapshotCounts, SendResponse, ReceiveResponse, AckResponse,
                                     parse_apply, parse_read, parse_register, parse_send,
                                     parse_receive, parse_ack)
 
 
+# A regression ceiling, not a client limit: one shared set of definitions exports 72,325
+# characters, and a figure near this one means the per-root copies came back (#787).
+SCHEMA_EXPORT_CEILING = 100_000
 RESOURCE = {"resource_type": "physical_file", "resource_key": "checkout:src/a.py", "access": "write"}
 CHECKPOINT = {"trigger": "One file is validated", "max_interval_seconds": 300}
 CLAIM = {"claim_id": "claim-1", "expected_revision": 1}
@@ -71,6 +75,22 @@ def test_each_action_round_trips_and_is_closed(action):
         parse_apply(bad)
 
 
+def _schema_refs(node):
+    """Every reference the export carries: ``$ref`` and discriminator mappings alike."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "$ref" and isinstance(value, str):
+                yield value
+            elif key == "mapping" and isinstance(value, dict):
+                yield from (target for target in value.values()
+                            if isinstance(target, str) and target.startswith("#"))
+            else:
+                yield from _schema_refs(value)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _schema_refs(value)
+
+
 def test_exact_action_set_and_exported_schemas():
     assert set(ApplyRequest.model_json_schema()["properties"]["action"]["discriminator"]["mapping"]) == {
         "declare_intent", "propose", "acknowledge", "reject", "acquire", "heartbeat",
@@ -79,12 +99,16 @@ def test_exact_action_set_and_exported_schemas():
     assert len(ACTION_MODELS) == len(action_fixtures()) == 12
     stored = json.loads((Path(__file__).parents[1] / "docs/agent-cooperation/schemas.json").read_text())
     assert stored == json_schemas()
-    for schema in stored["schemas"].values():
-        if "anyOf" not in schema:
-            assert schema["additionalProperties"] is False
-        for nested in schema.get("$defs", {}).values():
-            if nested.get("type") == "object":
-                assert nested["additionalProperties"] is False
+    for name, schema in stored["schemas"].items():
+        # One shared set of definitions: a root carrying its own copies is the #787 regression.
+        assert "$defs" not in schema, name
+        if "anyOf" not in schema and "enum" not in schema:
+            assert schema["additionalProperties"] is False, name
+    prefix = SCHEMA_REF_TEMPLATE.removesuffix("{model}")
+    for ref in _schema_refs(stored["schemas"]):
+        assert ref.startswith(prefix), ref
+        assert ref.removeprefix(prefix) in stored["schemas"], ref
+    assert len(json.dumps(stored, ensure_ascii=False, separators=(",", ":"))) < SCHEMA_EXPORT_CEILING
 
 
 def test_register_and_read_defaults_and_parent_binding():

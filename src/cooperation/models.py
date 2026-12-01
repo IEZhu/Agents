@@ -11,10 +11,13 @@ from typing import Annotated, Any, ClassVar, Literal, TypeVar
 
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, RootModel,
                       StringConstraints, model_validator)
+from pydantic.json_schema import models_json_schema
 
 from .quota import MAX_WAIT_SECONDS, canonical_quota_key
 
 PROTOCOL = "agents-core/cooperation/1"
+# Where one exported schema points at another; the export is read as one document.
+SCHEMA_REF_TEMPLATE = "#/schemas/{model}"
 MAX_REQUEST_BYTES = 32 * 1024
 MAX_EVENT_BYTES = MAX_REQUEST_BYTES
 MAX_JSON_DEPTH = 8
@@ -1019,13 +1022,22 @@ def parse_wait(value: dict[str, Any] | str) -> WaitRequest:
 
 
 def json_schemas() -> dict[str, Any]:
-    """Export self-contained roots; every nested object is a closed model."""
+    """Export one closed definition per model, nested objects included (#787).
+
+    ``schemas`` holds every model once, and a nested object is a sibling entry a
+    ``#/schemas/<Name>`` reference points at, so the document as a whole is the unit a
+    reader resolves against. A self-contained root per model repeated each nested
+    definition in up to nine roots and cost the resource 204,893 characters against
+    72,325 here, enough for a client to spill the read to a file instead of handing it
+    to the model.
+    """
     models = (RegisterRequest, ReadRequest, ApplyRequest, EventEnvelope, Claim,
               Artifact, AgreementTerms, Agreement, ErrorResponse, RegisterResponse,
               ReadResponse, ApplyResponse, SendRequest, ReceiveRequest, AckRequest,
               Message, SendResponse, ReceiveResponse, AckResponse,
               RequestStatusRequest, RequestUpdateRequest, WaitRequest, TrackedRequest,
               MailboxNotification, RequestStatusResponse, WaitResponse, *ACTION_MODELS)
+    _, definitions = models_json_schema([(model, "validation") for model in models],
+                                        ref_template=SCHEMA_REF_TEMPLATE)
     return {"protocol": PROTOCOL, "max_request_bytes": MAX_REQUEST_BYTES,
-            "max_json_depth": MAX_JSON_DEPTH,
-            "schemas": {model.__name__: model.model_json_schema() for model in models}}
+            "max_json_depth": MAX_JSON_DEPTH, "schemas": definitions["$defs"]}

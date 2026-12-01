@@ -19,9 +19,9 @@ The service reserves metadata and stores addressed messages for authenticated re
 | `cooperation_wait` | Await private durable mailbox events with a separate resumable cursor and a bounded asynchronous wait |
 | `cooperation_request_status` | Read a sent or received request's delivery, processing state, revision, deadline and response reference |
 | `cooperation_request_update` | Record recipient processing or sender cancellation with a request revision and durable idempotency receipt |
-| `agents-core://cooperation/schema` | Read-only MCP resource containing the exact closed request, action, event and response JSON Schemas |
+| `agents-core://cooperation/schema` | Read-only MCP resource containing the exact closed request, action, event and response JSON Schemas, each model defined once |
 
-Every tool accepts `request` (an object or raw JSON string) and optional `workspace`. Read the schema resource before constructing actions; [schemas.json](schemas.json) is its reproducible source export. Raw JSON rejects duplicate keys, nonfinite values and unknown fields. Inputs/events are limited to 32 KiB, text fields to 4,000 characters, scope/dependency/evidence lists to 50 and agreements to eight parties.
+Every tool accepts `request` (an object or raw JSON string) and optional `workspace`. Read the schema resource before constructing actions; [schemas.json](schemas.json) is its reproducible source export. Every model appears once under `schemas`, and a nested object is a sibling entry a `#/schemas/<Name>` reference points at, so resolve references against the whole document rather than feeding one entry to a validator on its own. Raw JSON rejects duplicate keys, nonfinite values and unknown fields. Inputs/events are limited to 32 KiB, text fields to 4,000 characters, scope/dependency/evidence lists to 50 and agreements to eight parties.
 
 Successful responses expose their fields at the top level with `protocol` and `status="ok"`; failures use `status="error"`, a string `error` code and `message`. They do not use the artifact API's `data` envelope. The [registration example and error guidance](runtime.md#registration-and-responses) show the outer MCP arguments and how to retain returned identifiers.
 
