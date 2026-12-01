@@ -250,9 +250,9 @@ clipboard is read.
 The code-mode recipe above also runs verbatim in a Codex-like isolate whose
 shell tool reads the real adapter file. A string-valued Agents-Core tool
 answers with the `structuredContent.result` wrapper that FastMCP returns for it,
-the form the shared service keeps for the five single-encoded tools too; a tool
+the form the shared service keeps for the eight single-encoded tools too; a tool
 that returns an object, such as `artifact_publish`, `local_inference_status` or
-the five over stdio, answers with that object as structured content, and the
+the eight over stdio, answers with that object as structured content, and the
 adapter decodes both, so a client reads each tool's documented result shape
 rather than assuming a `result` key. Flow discovery emits only the bounded envelope
 and retains the whole result; a malformed result refuses with its source reference in the error text
