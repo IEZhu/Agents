@@ -199,9 +199,17 @@ Open at this head:
   (`src/memory/describer.py`), so the run from a linked worktree that
   [step 2](../releases.md#prepare-a-promotion) prescribes would name it after that
   worktree. The mismatch between the step and the writer is unfixed.
-- [#781](https://github.com/IEZhu/Agents/pull/781) is open at this head. Its own branch
-  carries the `docs/user-sync.md` change its review covered, so that pair needs one read
-  against the merged source once it lands, before the promotion head is frozen.
+- [#781](https://github.com/IEZhu/Agents/pull/781) and
+  [#788](https://github.com/IEZhu/Agents/pull/788) are open at this head, and each carries
+  its own documentation on its own branch: #781 the `docs/user-sync.md` change its review
+  covered, #788 the `docs/README.md`, `docs/mcp-tools.md` and
+  `docs/agent-cooperation/README.md` changes beside its schema export. Both pairs need one
+  read against the merged source once they land, before the promotion head is frozen. The
+  release ships whatever `dev` holds at that head, so neither waits on this delta; it is
+  the delta that stops at `b5c975a6`, not the release. The overlap with #788 on
+  `docs/README.md` and with #781 on `tests/README.md` is recorded as the cooperation
+  agreement `release-bump-docs-vs-788-readme-1`: the hunks are in different regions,
+  whichever branch lands second rebases, and the owner decides the order.
 - `.github/workflows/shared-runtime.yml` triggers on `tests/test_workmap_*.py`, but its
   explicit selection names four work-map files without `tests/test_workmap_ui.py`, so the
   Work map tab's reads run only in the full suite. Adjacent to this pass, and not a
