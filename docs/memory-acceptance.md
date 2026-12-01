@@ -32,8 +32,13 @@ described in [turn records](turn-records.md).
   it is ignored. A workspace outside the registered root is not followed: the root
   is used and the result's `workspace_note` says so
   ([workspace targeting](routing_flow.md)).
-- `idempotency_key` is a fresh UUID for each logical write, reused only for retries
-  of that exact payload; see [results and retries](#results-and-retries).
+- `idempotency_key` is a fresh UUID for each logical write, reused for retries of that
+  exact payload and, with `revises`, for a corrected answer of the same turn; see
+  [results and retries](#results-and-retries).
+- `revises=true` replaces what the earlier call under that key wrote, instead of refusing
+  the changed payload: a turn a Stop hook sends back keeps one entry, holding the text the
+  user finally read, and the result names the entry it `replaced`. Without a key the call
+  is refused and nothing is written.
 - `journal=false` keeps the turn out of the journal: nothing is validated, written or
   traced, and `history.status` is `withheld` with `state` `not_written`. It is the
   signal for a turn that is not to be journaled at all, which a
@@ -110,7 +115,8 @@ directory cannot be created. Over stdio the last two also carry `pid` and
 | Protocol `ERROR` for workspace/key validation | Nothing was accepted by this call. Correct the scope or key before retrying. |
 
 Generate a fresh UUID as `idempotency_key` for each new logical write, including
-across conversations, and reuse it only on retries of that write. The API accepts
+across conversations, and reuse it on retries of that write, or with `revises` on a
+corrected answer of the same turn. The API accepts
 any nonblank key of at most 256 characters; recurring labels such as `turn-1`
 are unsuitable because receipts never expire. `request_id` is only correlation. The server hashes
 the normalized caller content, including query, answer, curated fields, files,
