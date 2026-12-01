@@ -1971,11 +1971,11 @@ async def log_interaction(
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.LOG_WORKSPACE_DESC) = None,
     idempotency_key: Annotated[str | None, Field(min_length=1, max_length=256,
-        description="Fresh UUID per logical write; reuse it for retries and, with `revises`, for a corrected answer of the same turn."),
+        description="Fresh UUID per logical write; reuse it for retries and, with `revises`, a corrected answer."),
         WithJsonSchema({"type": "string", "minLength": 1, "maxLength": 256})] = None,
     revises: Annotated[bool, Field(description=(
-        "true replaces what the earlier call under that key wrote, so a turn a Stop hook sent "
-        "back keeps one entry. Needs the key."))] = False,
+        "true replaces what the earlier call under that key wrote, so a bounced turn keeps one "
+        "entry. Needs the key."))] = False,
     record: ta.record_arg(turn_record.describe()) = None,
     journal: Annotated[bool, Field(description=(
         "false keeps this turn out of the journal: nothing is written, and a Stop hook that "
