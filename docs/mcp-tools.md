@@ -40,21 +40,26 @@ session in a linked worktree of the registered repository is answered for that r
 and a path that resolves to one of those roots under another spelling is answered for it
 too, with the note instead of a refusal.
 `describe_repo`, `write_repo_summary`, `run_flow` and `list_flows` (`scope=repo`) refuse an
-argument outside all of them with `workspace_mismatch`; `get_flow`, `save_flow`,
-`delete_flow` and `set_flow_persona` keep answering for `builtin:` and `user:` flows and
-carry the same code and both roots when a `repo:` flow is wanted; `log_interaction` and
-`read_history` answer for the registered workspace and add `workspace_note`; the two
+argument outside all of them with `workspace_mismatch`, and so does `claim_record`, which
+then writes nothing; `get_flow`, `save_flow`, `delete_flow` and `set_flow_persona` keep
+answering for `builtin:` and `user:` flows and carry the same code and both roots when a
+`repo:` flow is wanted; `log_interaction`, `read_history`, `read_shared_memory` and
+`claim_lookup` answer for the registered workspace and add `workspace_note`; the two
 activation tools report it in `repo_context`, whose description is the checkout the
-session runs in and which is reported once per caller. The nine cooperation tools do follow the
-argument as the physical checkout, inside an owner-registered checkout grant. Stdio has its
-own root-selection rules. See [workspace targeting](routing_flow.md).
+session runs in and which is reported once per caller. The nine
+cooperation tools do follow the argument as the physical checkout, inside an
+owner-registered checkout grant. Stdio has its own root-selection rules. See
+[workspace targeting](routing_flow.md).
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|
-| `describe_repo` | Read context or return `needs_summary`; does not write project files | [Repository memory](../README.md#-repository-memory) |
-| `write_repo_summary` | Explicitly persist a description using its repository fingerprint; refuses installation/source roots | [Repository memory](../README.md#-repository-memory) |
-| `read_history` | Read recent, semantic or exact-entry history; inspect returned workspace and errors | [Memory operations](shared-mcp-daemon.md#memory-and-errors) |
-| `log_interaction` | Record the exact composed answer (without the time line) and the verbatim request, both with secrets and capability values replaced by safe references and prohibited personal details omitted, together with the retained persona attribution, before delivery | [Routing protocol](routing_flow.md) |
+| `describe_repo` | Read context or return `needs_summary`, or `not_a_repository` for a folder that is neither a git work tree nor marked by its own `CLAUDE.md` or `AGENTS.md`; does not write project files | [Repository memory](memory.md) |
+| `write_repo_summary` | Explicitly persist a description using its repository fingerprint; refuses installation/source roots and plain folders (`not_a_repository`) | [Repository memory](memory.md) |
+| `read_history` | Read recent, semantic or exact-entry history, optionally by exact `tag`; inspect returned workspace and errors. Recent and entry reads return `metadata` with any turn record; semantic reads do not | [Memory operations](shared-mcp-daemon.md#memory-and-errors), [turn records](turn-records.md) |
+| `read_shared_memory` | Read the AI clients' native memory on this machine (Claude Code, Codex), recent, searched or one fact with as much text as fits, with each fact's sources; read-only, skips files with a detected credential and counts them in `skipped` | [Shared memory](shared-memory.md) |
+| `claim_record` | Append one verdict (`confirmed` or `refuted`, level `V1`..`V4`) about a factual claim to the workspace's validated-claims store; returns the claim's filtered state and whether the verdict contradicts what the store believed. Append-only; never overwrites | [Validated claims](validated-claims.md) |
+| `claim_lookup` | Read one claim with its newest verdicts, or list claims by text and state (`supported`, `stale`, `contested`, `uncertain`, `refuted`) with the probability it holds now, its due date and the importance levels it can be reused for; read-only | [Validated claims](validated-claims.md) |
+| `log_interaction` | Record the exact composed answer (without the time line) and the verbatim request, both with secrets and capability values replaced by safe references and prohibited personal details omitted, together with the retained persona attribution, before delivery; the caller reads `history.state` for `durably_accepted`, because a failed write or a key conflict returns an error instead. An optional closed `record` keeps the turn's numbers; an invalid one is refused and nothing is written; `journal=false` keeps the turn out of the journal, also for a Stop hook that logs turns, on a server that knows the parameter: only a `history.status` of `withheld` says nothing was written, and an older server writes the turn | [Call and results](memory-acceptance.md#the-log_interaction-call), [routing protocol](routing_flow.md), [turn records](turn-records.md) |
 
 ## Reusable flows and user rules
 
@@ -68,7 +73,7 @@ that require optimistic concurrency.
 |---|---|---|
 | `list_flows` | Discover built-in, personal and repository procedures and overrides | [Workflow catalog](../flows/README.md) |
 | `get_flow` | Read current text, upstream text or a saved version before an edit | [Workflow library](../flows/README.md) |
-| `run_flow` | Return a user-requested procedure bound to its target; `needs_execution` requires the current model to execute it | [Workflow execution](../flows/README.md) |
+| `run_flow` | Return a user-requested procedure bound to its target; `needs_execution` requires the current model to execute it. A flow persona's `persona_activation` comes with `previous_persona`, the caller's `current_persona` (null without one), the role to switch back to once the flow is done; it is absent when that descriptor is already a flow's activation (`activation_id` starting with `flow-`) | [Workflow execution](../flows/README.md) |
 | `save_flow` | Save complete Markdown to a personal or repository flow with the expected revision | [Workflow library](../flows/README.md) |
 | `delete_flow` | Remove a requested local flow; saved history remains | [Workflow library](../flows/README.md) |
 | `set_flow_persona` | Set or reset the user's agent/component overlay without copying built-in text | [Flow personas](../flows/README.md) |
@@ -91,7 +96,10 @@ proves that a worker's conclusions are correct.
 | Tool | Purpose and boundary | Reference |
 |---|---|---|
 | `get_subagent_context` | Prepare one scoped assignment and its contract; by default store the package in a private file and return a receipt with the worker's `launch` text; plain-text or JSON result format; optional model-tier selection | [Worker contract](subagent-contract.md), [model tiers](subagent-model-tiers.md) |
-| `validate_subagent_result` | Validate every returned/revised result (text or JSON, or a `result_ref` to a result file or worker transcript) against the contract stored at preparation (`contract_revision`) or retained from an inline package | [Worker contract](subagent-contract.md) |
+| `validate_subagent_result` | Validate every returned/revised result (text or JSON, or a `result_ref` to a result file or worker transcript) against the contract stored at preparation (`contract_revision`) or retained from an inline package; read-only | [Worker contract](subagent-contract.md) |
+| `workmap_update` | Write a task's work map: add nodes and edges, set the parent's own statuses, close it; up to 50 operations applied together, refused on a stale `expected_revision`; append-only, and server-owned statuses are refused | [Work map plan](workmap-plan.md) |
+| `workmap_view` | Read a work map top-down within a character budget, only the nodes changed after a revision, one node's record, or a node's stored result; read-only; its description carries the rule that a thread working on an open map links it in its answer footer | [Work map plan](workmap-plan.md#web-view-and-footer-link) |
+| `workmap_submit` | Submit the result of a package bound to a work-map node by its `contract_revision`: validate it as `validate_subagent_result` does and record it on the node, the first valid result once; a refusal keeps `valid: true` and names its code | [Work-map binding](subagent-contract.md#work-map-binding) |
 | `artifact_publish` | Publish immutable UTF-8 task data in the workspace store | [Shared artifacts](shared-artifacts.md) |
 | `artifact_manifest_create` | Pin selected artifacts, hashes and purposes for a task | [Shared artifacts](shared-artifacts.md) |
 | `artifact_manifest_get` | Read the exact active pinned manifest | [Shared artifacts](shared-artifacts.md) |
@@ -104,7 +112,11 @@ proves that a worker's conclusions are correct.
 The owner must enable one shared daemon authority. Capabilities remain private.
 Declarations and resource claims coordinate participants; they do not fence
 filesystem writes or grant host permissions. Complete request/response schemas
-are available as `agents-core://cooperation/schema` from the connected server.
+are available as `agents-core://cooperation/schema` from the connected server, each
+model defined once and referenced as `#/schemas/<Name>` within that one document, and one
+model with its references alone from `agents-core://cooperation/schema/{name}`. Each tool
+lists an open output schema naming its own closed one there rather than the closure itself,
+and validates every response against its model before sending it.
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|

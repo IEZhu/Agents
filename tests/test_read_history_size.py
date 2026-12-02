@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 import pytest
 
 from src.engine import config as engine_config
+from src.memory import record as turn_record
 from src.memory.history import HistoryReader, HistoryStore, HistoryWriter, MachineHistory, set_sync
 from src.memory.history_results import LIST_ITEMS, RESULT_BUDGET, TEXTS, listing, preview, to_json
 from src.result_size import INLINE_LIMIT, shown_size
@@ -126,19 +128,31 @@ def test_an_entry_archived_by_rotation_is_still_found(tmp_path):
 
 
 @pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="chmod 0 does not block reads here")
-def test_an_unreadable_archive_does_not_fail_a_lookup(tmp_path, caplog):
-    history = tmp_path / "history.md"
-    writer = HistoryWriter(str(history), str(tmp_path / "history"), rotation_kb=1)
-    archived = writer.append_entry("archived", "action", "o" * 2_000)
+def test_an_unreadable_archive_fails_only_a_lookup_that_reads_it(tmp_path):
+    """A lookup that needs an archive it cannot read raises; one that ends before it does not.
+
+    ``find`` used to skip such an archive and answer "no such entry", which is the one answer
+    a fail-closed read must never give (see test_history_artifact_safety). The archive here is
+    from an old month, so the current entry's lookup ends at ``history.md`` without opening it.
+    An archive of the current month can still hold a later copy of the current entry, so that
+    lookup would open it and raise too.
+    """
+    history, archive_dir = tmp_path / "history.md", tmp_path / "history"
+    writer = HistoryWriter(str(history), str(archive_dir), rotation_kb=100_000)
     current = writer.append_entry("current", "action", "outcome")["entry_id"]
-    os.chmod(archived["rotated_to"], 0)
+    archived = "abcdef012345"
+    archive_dir.mkdir(exist_ok=True)
+    archive = archive_dir / "2020-01.md"
+    archive.write_text(block(archived, "2020-01-10T10:00:00+00:00"), encoding="utf-8")
+    reader = HistoryReader(str(history), str(archive_dir))
+    assert reader.find(archived).intent == "same intent"  # readable, the archive answers
+    os.chmod(archive, 0)
     try:
-        reader = HistoryReader(str(history), str(tmp_path / "history"))
         assert reader.find(current).intent == "current"
-        assert reader.find(archived["entry_id"]) is None
+        with pytest.raises(PermissionError):
+            reader.find(archived)
     finally:
-        os.chmod(archived["rotated_to"], 0o644)
-    assert "could not read history archive" in caplog.text
+        os.chmod(archive, 0o644)
 
 
 def block(entry_id: str, timestamp: str, machine: str | None = None) -> str:
@@ -267,6 +281,63 @@ def test_a_preview_with_its_ellipsis_stays_within_its_limit():
     assert len(worded) <= 300 and worded.endswith("word…")
 
 
+def biggest_record() -> dict:
+    """A valid record as close to the byte cap as whole findings get it (#584)."""
+    findings = []
+    value = {"v": 1, "kind": "report", "session": "s" * 64, "findings": findings}
+    for n in range(32):
+        findings.append({"slug": f"tool-{n:02d}-" + "x" * 52, "status": "missed", "cause": "not-in-context",
+                         "miss_at": "2026-11-19T13:24:14+00:00", "level": "V2"})
+        if turn_record.size(value) > turn_record.MAX_BYTES:
+            findings.pop()
+            break
+    stored, problems = turn_record.validate(value)
+    assert problems == [] and turn_record.size(stored) > turn_record.MAX_BYTES - 200
+    return stored
+
+
+def test_a_record_at_its_cap_never_makes_an_entry_a_stub():
+    record = biggest_record()
+    rows = entries(40, files=LIST_ITEMS)
+    for row in rows:
+        row["metadata"] = {"answer_timestamp": "2026.11.19 13:00:00", "record": record}
+    payload = listing("recency", rows, {"pid": 1})
+    assert shown_size(to_json(payload)) <= RESULT_BUDGET
+    shown = payload["entries"]
+    assert len(shown) >= 5 and payload["total"] + payload.get("omitted", 0) == 40
+    assert all("metadata" not in entry.get("truncated", {}) for entry in shown)
+    assert all(entry["metadata"]["record"] == record for entry in shown)
+    # One entry at the shortest previews leaves most of the budget: the record alone cannot stub it.
+    alone = listing("recency", rows[:1], {"pid": 1})
+    assert shown_size(to_json(alone)) < RESULT_BUDGET // 4
+
+
+@pytest.mark.asyncio
+async def test_records_rotated_and_squeezed_are_paged_back_whole_by_tag(client_root):
+    import src.server as server
+
+    record = biggest_record()
+    writer = HistoryWriter(str(client_root / "history.md"), str(client_root / "history"), rotation_kb=40)
+    tagged = []
+    for index in range(30):
+        tagged.append(writer.append_entry(long_text(index, 1_200), "Flow: thread-close (apply)",
+                                          long_text(index, 4_000), tags=["thread-close"],
+                                          metadata={"record": record})["entry_id"])
+    for index in range(30, 60):
+        writer.append_entry(long_text(index, 1_200), "Agent: software_engineer", long_text(index, 4_000))
+    assert list((client_root / "history").glob("*.md"))  # most of the closes were rotated away
+    seen, offset = [], 0
+    while True:
+        page = json.loads(await server.read_history(tag="#thread-close", limit=30 - offset, offset=offset))
+        assert page["mode"] == "recency" and page["total"] > 0
+        seen += page["entries"]
+        offset += page["total"]
+        if not page.get("omitted"):
+            break
+    assert sorted(entry["id"] for entry in seen) == sorted(tagged)
+    assert all(entry["metadata"]["record"] == record and "truncated" in entry for entry in seen)
+
+
 def test_an_entry_too_large_even_alone_comes_as_a_stub_and_paging_moves_on():
     rows = entries(5)
     rows[0]["metadata"] = {"_raw": "x" * 60_000}  # a hand-edited Meta line that is not JSON
@@ -296,6 +367,9 @@ async def test_the_tool_description_fits_claude_codes_limit():
     import src.server as server
 
     # Claude Code cuts a tool description at 2,048 characters. Python before 3.13 keeps the
-    # docstring's four-space indent, which this bound adds back.
+    # docstring's four-space indent, so there the description is measured as served. From 3.13
+    # the compiler strips that indent, and the bound adds it back to hold a server on an older
+    # interpreter to the same limit. Adding it on 3.11 as well counted the indent twice.
     description = {tool.name: tool for tool in await server.mcp.list_tools()}["read_history"].description
-    assert len(description) + 4 * description.count("\n") < 2_048
+    stripped_indent = 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
+    assert len(description) + stripped_indent < 2_048

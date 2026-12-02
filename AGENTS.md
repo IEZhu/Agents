@@ -16,7 +16,9 @@ still take precedence.
   persistence instructions only within the authorized scope; preserve
   `workspace_id`, `repo_path` and `repo_hash` unchanged when writing. Never
   persist a summary into the live installation or deployed runtime source.
-- [README.md](README.md): installation, configuration and user-facing behavior.
+- [README.md](README.md): the overview of what Agents-Core does and the first call;
+  [install and connect](docs/install.md) and
+  [configuration](docs/configuration.md) hold setup and settings.
 - [Documentation map](docs/README.md): maintained references and historical plans.
 - [Model workflows](flows/README.md): reusable task instructions to execute on request.
 - [Routing reference](docs/routing_flow.md): protocol 2, client compatibility and migration.
@@ -60,15 +62,16 @@ plans and catalogs out of tracked repository files.
   user instead of repairing it.
 - Make every change in a linked worktree on its own branch, cut from `origin/dev`
   with `--no-track`, for example
-  `git worktree add --no-track -b codex/<slug> .worktrees/<slug> origin/dev`.
+  `git worktree add --no-track -b agent/<slug> .worktrees/<slug> origin/dev`.
   Keep worktrees out of temporary directories and session scratchpads, which get
   cleaned with any unpushed work. Open the PR against `dev`, the integration
   branch; `main` takes release PRs from `dev`
   ([release procedure](docs/releases.md#procedure)). Remove your worktree once its work
   is pushed or merged and it is clean.
-- Use a `codex/` branch for new work unless the user or the invoked flow specifies
-  another name; for example, [issue implementation](flows/issue-implementation.md)
-  requires `claude/issue-<number>-<short-slug>`.
+- Use an `agent/` branch for new work, whichever client or model does it, unless
+  the user or the invoked flow specifies another name; for example,
+  [issue implementation](flows/issue-implementation.md) requires
+  `claude/issue-<number>-<short-slug>`, the name the autodev runner looks for.
 - Put reusable task instructions for models in `flows/<descriptive-name>.md`
   and add them to [flows/README.md](flows/README.md). Follow the selected flow
   when the user invokes it by path.
@@ -96,9 +99,13 @@ plans and catalogs out of tracked repository files.
   [routing-protocol-core.md](scripts/templates/routing-protocol-core.md) (the
   managed section of `CLAUDE.md` and `AGENTS.md`), the MCP initialization
   instructions, the `instruction` of a `SUCCESS`, the pointers sent instead of
-  a text the client already holds (#433) and the installer's
-  [memory-routing.md](scripts/templates/memory-routing.md). Edit the section
-  that states the rule, never a generated surface, then run
+  a text the client already holds (#433; #734 adds the section pointer of a
+  `SUCCESS`) and the installer's
+  [memory-routing.md](scripts/templates/memory-routing.md). The procedures of
+  delegation, artifacts, cooperation and local inference are not in those
+  always-on surfaces but in the descriptions of the tools they name
+  (`TOOL_PARTS` in `src/engine/protocol_text.py`); the surfaces only trigger them.
+  Edit the section that states the rule, never a generated surface, then run
   `.venv/bin/python -m src.engine.protocol_text --write`, which regenerates the
   template, the reminder and this checkout's managed section. On every run, not
   only when the reminder changes, the command keeps the released reminder (the
@@ -110,8 +117,9 @@ plans and catalogs out of tracked repository files.
   server instruction that leaves Claude Code's windows, and
   `tests/test_instruction_pointers.py` when a pointer of the `pointer` section
   does not name a rule of the full text it replaces, or when
-  `src/client_instructions.py` sends the initialization pointer although a
-  checkout's instruction file is not current.
+  `src/client_instructions.py` sends the initialization pointer or, outside the
+  headless profile, the section pointer of a `SUCCESS` although a checkout's
+  instruction file is not current.
   Keep repository notes and Repository Memory outside the routing markers.
 - The separator rule of the plain-text worker result has one source too:
   `SEPARATORS` in [subagent_text.py](src/engine/subagent_text.py), from which

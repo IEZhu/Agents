@@ -1,6 +1,6 @@
 # Self-development: flow pipelines with contracts, execution profiles and local scheduled runs
 
-Date: 2026-10-12. Status: proposal, version 5, with the owner's answers to all questions ([section 13](#13-questions-for-the-owner)). Phase 0 is done and the phase 1a code is implemented (#338 to #348), the phase 1b code too (#350, the automatic mode); the acceptance runs of both wait for the owner, and the later phases are not implemented. The checklist plan is in [section 14](#14-implementation-plan); the owner's guide to what exists is [autodev.md](autodev.md).
+**Status:** proposal of 2026-10-12, version 5, partially implemented, with the owner's answers to all questions ([section 13](#13-questions-for-the-owner)). Phase 0 is done and the phase 1a code is implemented (#338 to #348), the phase 1b code too (#350, the automatic mode); the acceptance runs of both wait for the owner, and the later phases are not implemented. The checklist plan is in [section 14](#14-implementation-plan); the owner's guide to what exists is [autodev.md](autodev.md).
 
 Document history:
 
@@ -12,7 +12,7 @@ Document history:
 - **Version 4** applied the owner's answer "no" to Q6: there will be no dedicated macOS user or GitHub account. The automatic mode runs under the owner's account. Instead of a separate identity it uses the Claude Code sandbox for model commands, a runner socket instead of direct network and token access, and the owner's explicit acceptance of the residual risk.
 - **Version 5** applied the third check, by a dedicated security reviewer, 15 findings. It corrects an error of version 4: the sandbox allows reads by default, and the home directory is closed only by an explicit deny rule. Each session gets a one-off repository, and the runner accepts its commits as a bundle. The broker is bound to one issue and one PR. The broker's credentials are split: a deploy key for pushes and a token that cannot merge. The task pool is limited to the owner's label, with no exceptions.
 
-Details are in [section 15](#15-design-review) and in [autodev-plan-review.md](autodev-plan-review.md), which records a decision for every finding.
+Details are in [section 15](#15-design-review) and in [autodev-plan-review.md](records/autodev-plan-review.md), which records a decision for every finding.
 
 The design was first written in Russian at the owner's request. Repository policy requires English for committed documents ([documentation-refresh](../flows/documentation-refresh.md#documentation-language)), so this file is the English translation (Q9).
 
@@ -163,6 +163,8 @@ src/utils/langfuse_compat.py
 src/utils/prompt_loader.py
 src/calendar_version.py
 src/version.py
+src/estimation/__init__.py
+src/estimation/kalman.py
 install.sh
 requirements*.txt
 pyproject.toml
@@ -170,8 +172,8 @@ uv.lock
 docs/cloud-runs.md
 ```
 
-- **Control paths** (`flows/autodev*`, `.github/**`, `.coderabbit*`, `src/schedules/**`, `src/engine/**`, `src/flow_execution.py`, `src/__init__.py`, `src/component_toggles.py`, `src/daemon/__init__.py`, `src/daemon/acl.py`, `src/daemon/execution.py`, `src/daemon/state.py`, `src/executables.py`, `src/file_lock.py`, `src/model_migration.py`, `src/runtime_paths.py`, `src/schemas/__init__.py`, `src/schemas/artifacts.py`, `src/schemas/subagent.py`, `src/user_library.py`, `src/user_rules.py`, `src/rule_sources.py`, `src/utils/__init__.py`, `src/utils/langfuse_compat.py`, `src/utils/prompt_loader.py`, `src/calendar_version.py`, `src/version.py`, `agents/**`, `rules/**`, `skills/**`, `implants/**`; with them both list files) are not opened by any label. If a task needs them, the runner stops the run with `autodev:blocked` and leaves a local patch that the owner reviews and pushes.
-  Amended by #347: `src/flow_execution.py` (the capability table the runner imports) joined both lists. After the #347 review the rest of the runner's import closure joined them too, from `src/__init__.py` to `src/version.py` (`src/daemon/state.py` sets the modes of the run records, for example); `tests/test_schedules_paths.py` computes the closure, including imports inside functions, and fails on a module outside the control paths. `src/calendar_version.py` joined both lists when `src/version.py` began to import it (#451, #508). After the implementation stage the runner runs the change check itself on the imported head; a control-path refusal there, a blocked stage output whose commits touch one, or a push the broker refused for one writes `<run_dir>/export/<run-id>.patch` (`git format-patch`) and a verified `<run-id>.bundle` (`repos.TrustedRepository.export_commits`), moves the branch to `refs/autodev/quarantine/<run-id>/final`, and names both files in the run report and the owner's notification ([autodev-sequence.md](autodev-sequence.md)).
+- **Control paths** (`flows/autodev*`, `.github/**`, `.coderabbit*`, `src/schedules/**`, `src/engine/**`, `src/flow_execution.py`, `src/__init__.py`, `src/component_toggles.py`, `src/daemon/__init__.py`, `src/daemon/acl.py`, `src/daemon/execution.py`, `src/daemon/state.py`, `src/executables.py`, `src/file_lock.py`, `src/model_migration.py`, `src/runtime_paths.py`, `src/schemas/__init__.py`, `src/schemas/artifacts.py`, `src/schemas/subagent.py`, `src/user_library.py`, `src/user_rules.py`, `src/rule_sources.py`, `src/utils/__init__.py`, `src/utils/langfuse_compat.py`, `src/utils/prompt_loader.py`, `src/calendar_version.py`, `src/version.py`, `src/estimation/__init__.py`, `src/estimation/kalman.py`, `agents/**`, `rules/**`, `skills/**`, `implants/**`; with them both list files) are not opened by any label. If a task needs them, the runner stops the run with `autodev:blocked` and leaves a local patch that the owner reviews and pushes.
+  Amended by #347: `src/flow_execution.py` (the capability table the runner imports) joined both lists. After the #347 review the rest of the runner's import closure joined them too, from `src/__init__.py` to `src/version.py` (`src/daemon/state.py` sets the modes of the run records, for example); `tests/test_schedules_paths.py` computes the closure, including imports inside functions, and fails on a module outside the control paths. `src/calendar_version.py` joined both lists when `src/version.py` began to import it (#451, #508). `src/estimation/__init__.py` and `src/estimation/kalman.py` joined both lists when `src/engine/warmup_estimate.py` began to import the Kalman filter (#726). After the implementation stage the runner runs the change check itself on the imported head; a control-path refusal there, or a blocked stage output whose commits touch one, writes `<run_dir>/export/<run-id>.patch` (`git format-patch`) and a verified `<run-id>.bundle` (`repos.TrustedRepository.export_commits`) and moves the branch to `refs/autodev/quarantine/<run-id>/final`. A submit stage that ends blocked because the broker refused its push for one writes the same two files but leaves the branch at `refs/heads/<branch>`. The run report and the owner's notification name both files ([autodev-sequence.md](autodev-sequence.md)).
   Amended on 2026-10-15: `.coderabbit*` joined both lists. CodeRabbit reads `.coderabbit.yaml` from the branch under review, so a run's branch could otherwise change how its own pull request is reviewed.
 - **The other protected paths** are opened by the `autodev:next` label (9.3, rule 6).
 - **The broker performs the check, not the model:** before each push it compares the changed paths with the list. It rejects:
@@ -1230,7 +1232,7 @@ The reviewer assessed the version with these fixes as acceptable for the automat
 
 **The owner's decision after the second round.** The owner answered "no" to Q6. In that case the security reviewer recommended limiting the system to `dry-run` and manual runs. Version 4 departs from that recommendation by the owner's decision. Instead of a dedicated user it relies on the Claude Code sandbox, the runner socket and token isolation. The residual risk is recorded in section 11 and is accepted by the owner's explicit consent when enabling the automatic mode.
 
-The full list of findings of all three rounds, with a decision for each, is in [autodev-plan-review.md](autodev-plan-review.md).
+The full list of findings of all three rounds, with a decision for each, is in [autodev-plan-review.md](records/autodev-plan-review.md).
 
 ## 16. Out of scope
 

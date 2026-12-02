@@ -1,6 +1,6 @@
 # Model tiers for delegated workers
 
-Status: implemented 2026-10-17. Extends the
+Model tiers have been implemented since 2026-10-17. They extend the
 [task-scoped subagent contract](subagent-contract.md).
 
 ## Problem and goal
@@ -205,36 +205,55 @@ validation of a contract with `execution` to `data/subagent-tiers/ledger.jsonl` 
 the installation (directory mode 0700, file mode 0600, size-capped at 5 MiB with
 one rotated copy). A line holds a timestamp, event, the task ID's SHA-256 prefix,
 the attempt ID, client, complexity, tier, model, effort, source and floor reason
-codes, plus `valid`, result status, failed check count and the escalation tier and
-reason for validations. It never holds task text, context, paths, results or
-workspace names. A write failure is logged and never fails the tool call.
+codes, plus the first 16 characters of the contract revision, `valid`, result status,
+failed check count and the escalation tier and reason for validations. It never holds
+task text, context, paths, results or workspace names. A write failure is logged and
+never fails the tool call.
 
 The ledger is off by default, like the `AGENTS_DEBUG` logs, so that
 `validate_subagent_result` keeps its read-only tool annotation, which clients such
 as Codex use to decide whether a call needs approval. `get_subagent_context` is
 annotated as not read-only because it writes the exchange files
-([compact exchange](subagent-contract.md#compact-exchange)).
+([compact exchange](subagent-contract.md#compact-exchange)), and `workmap_submit`
+because it records the submissions for a contract bound to a work-map node on that
+node ([work-map binding](subagent-contract.md#work-map-binding)).
 
 `scripts/subagent_tiers_report.py` summarizes the ledger per client, tier and
-model: prepared packages, validations, the share accepted without escalation, and
-escalations by target tier. Token counts are not visible to the server; an A/B
+model, counting each contract once, by its last validation, so a worker's checks of
+its own draft before the parent validates it do not count again: prepared packages,
+validations, the share accepted without escalation, and
+escalations by target tier. Next to those all-time counts, the `recent` column
+(`recent_acceptance` in `--json`) is the acceptance rate with old outcomes fading
+at a 14-day half-life, with a 95 % band, so a model or client change shows up
+instead of being averaged away; see [validated claims](validated-claims.md#other-uses-of-the-filter).
+It only reports: floors and escalation do not read it. Token counts are not visible to the server; an A/B
 evaluation that runs the same assignments per tier is separate work.
 
 ## Protocol text
 
-The delegation section, `src/engine/protocol/delegation.md`, gains one step in
-Delegated worker mode, and `python -m src.engine.protocol_text --write` renders it
-into every surface: the template `scripts/templates/routing-protocol-core.md`, the
-MCP initialization instructions, `APPLY_INSTRUCTION` and the memory reminder:
+The delegation section, `src/engine/protocol/delegation.md`, holds the steps that
+tiering adds. They no longer render into every surface: since #734 the always-on
+surfaces (the template `scripts/templates/routing-protocol-core.md`, the MCP
+initialization instructions, `APPLY_INSTRUCTION` and the memory reminder) state
+only the trigger, and the steps live in the descriptions of the two worker tools,
+which `protocol_text.tool_description` composes from `protocol_text.TOOL_PARTS`
+and which a client that defers tool definitions loads when it selects the tool.
+`python -m src.engine.protocol_text --write` regenerates the committed surfaces;
+the descriptions are built at import.
 
-- rate the assignment `complexity` (the three-line rubric) when preparing;
-- launch the worker with the `execution.spawn` arguments of the receipt (or of an
-  inline package); for Codex this
-  is the user's explicit request to set `model` and `reasoning_effort`;
-- on a returned `escalation`, prepare a new attempt at that complexity.
+- `get_subagent_context` (its `tool-prepare` variant): rate the assignment
+  `complexity` (low, standard or high, each with a one-line rubric) and pass `client`
+  when preparing, and launch the worker with the `execution.spawn` arguments of the
+  receipt (or of an inline package); for Codex this is the user's explicit request
+  to set `model` and `reasoning_effort`;
+- `validate_subagent_result` (its `tool-validate` variant): on a returned
+  `escalation`, prepare a new attempt at that complexity.
 
-The details live in the tool descriptions and the response, so sessions that never
-delegate do not pay for them.
+Sessions that never delegate do not pay for any of it, and a deferring client
+reads it only when it first selects the tool. A rule that must hold while MCP is
+unavailable, or for a worker that never loads these tools, stays on the always-on
+surfaces: the fallback when either endpoint is unavailable. The resolved tier,
+model, `spawn` arguments and escalation target are in the response.
 
 ## Tests
 

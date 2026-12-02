@@ -141,6 +141,69 @@ class TestRecency:
         assert [e.intent for e in entries] == ["new"]
 
 
+def _block(entry_id: str, timestamp: str, tags: tuple = (), metadata: dict | None = None) -> str:
+    lines = ["", f"## {timestamp} | {entry_id}", f"**Intent:** {entry_id}", "**Action:** a", "**Outcome:** o"]
+    if tags:
+        lines.append("**Tags:** " + " ".join(tags))
+    if metadata:
+        lines.append("**Meta:** " + json.dumps(metadata))
+    return "\n".join(lines) + "\n"
+
+
+@pytest.fixture
+def months(tmp_path, history_path):
+    """A journal over three months without sync: two archives and history.md (#584)."""
+    archive = tmp_path / "history"
+    archive.mkdir()
+    (archive / "2026-08.md").write_text(
+        _block("aaaaaaaaaaa1", "2026-08-10T10:00:00+00:00", ("#thread-close",), {"record": {"v": 1, "kind": "report"}}))
+    (archive / "2026-09.md").write_text(
+        _block("bbbbbbbbbbb2", "2026-09-10T10:00:00+00:00", ("#thread-closed",))
+        + _block("ccccccccccc3", "2026-09-11T10:00:00+00:00", ("#thread-close-x", "#other")))
+    Path(history_path).write_text("---\nrepo: r\n---\n"
+                                  + _block("ddddddddddd4", "2026-10-05T10:00:00+00:00", ("#thread-close",)))
+    return HistoryReader(history_path)
+
+
+class TestArchivesAndTags:
+    def test_recency_reads_the_archives_without_sync_newest_month_first(self, months):
+        assert [e.id for e in months.read_recent(limit=10)] == [
+            "ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(limit=2)] == ["ddddddddddd4", "ccccccccccc3"]
+        assert [e.id for e in months.read_recent(limit=10, since="2026-09-11")] == ["ddddddddddd4", "ccccccccccc3"]
+
+    def test_newer_entries_that_fill_the_limit_leave_the_archives_unread(self, months, tmp_path):
+        (tmp_path / "history" / "2026-08.md").chmod(0)
+        try:
+            assert [e.id for e in months.read_recent(limit=1)] == ["ddddddddddd4"]
+        finally:
+            (tmp_path / "history" / "2026-08.md").chmod(0o644)
+
+    @pytest.mark.parametrize("tag", ["thread-close", "#thread-close", "  #thread-close "])
+    def test_a_tag_matches_exactly_and_reads_older_months_until_filled(self, months, tag):
+        found = months.read_recent(limit=5, tag=tag)
+        assert [e.id for e in found] == ["ddddddddddd4", "aaaaaaaaaaa1"]
+        assert found[1].metadata == {"record": {"v": 1, "kind": "report"}}
+        assert [e.id for e in months.read_recent(limit=1, tag=tag)] == ["ddddddddddd4"]
+
+    def test_a_tag_is_not_a_prefix_or_a_substring(self, months):
+        assert [e.id for e in months.read_recent(tag="thread-close-x")] == ["ccccccccccc3"]
+        assert months.read_recent(tag="thread") == [] and months.read_recent(tag="close") == []
+        assert len(months.read_recent(tag="  ")) == 4 and len(months.read_recent(tag="#")) == 4
+
+    def test_a_record_survives_rotation_whole(self, tmp_path, history_path):
+        record = {"v": 1, "kind": "report", "findings": [{"slug": "delegation", "status": "missed",
+                                                          "miss_at": "2026-11-19T13:00:00+00:00"}]}
+        w = HistoryWriter(history_path, str(tmp_path / "history"), rotation_kb=1)
+        archived = w.append_entry("close", "a", "o" * 2_000, tags=["thread-close"], metadata={"record": record})
+        w.append_entry("next", "a", "b")
+        assert archived["rotated_to"].endswith(".md") and "close" not in Path(history_path).read_text()
+        reader = HistoryReader(history_path)
+        found, = reader.read_recent(tag="thread-close")
+        assert found.id == archived["entry_id"] and found.metadata["record"] == record
+        assert reader.find(archived["entry_id"]).metadata["record"] == record
+
+
 class TestRotation:
     def test_triggers_when_threshold_exceeded(self, tmp_path, history_path):
         archive_dir = str(tmp_path / "history")
@@ -277,6 +340,19 @@ class TestSemanticStore:
         # Its action and outcome come back from the stored document, which stays internal (#212).
         assert (results[0]["action"], results[0]["outcome"]) == ("wired NumpyVectorStore", "search returns relevant entries")
         assert "document" not in results[0]
+
+    def test_a_tag_keeps_only_the_nearest_entries_carrying_it(self, tmp_path, writer):
+        writer.append_entry("semantic recall one", "a", "b", tags=["thread-close"])
+        writer.append_entry("semantic recall two", "a", "c", tags=["other"])
+        writer.append_entry("bake bread", "a", "d", tags=["thread-close"])
+        store = HistoryStore(history_path=writer.history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["semantic recall", "bake bread"])
+        results = store.search("semantic recall", limit=1, embed_query=embedder.embed_query,
+                               embed_texts=embedder.embed_texts, tag="#thread-close")
+        assert [r["intent"] for r in results] == ["semantic recall one"]
+        both = store.search("semantic recall", limit=5, embed_query=embedder.embed_query,
+                            embed_texts=embedder.embed_texts, tag="thread-close")
+        assert sorted(r["intent"] for r in both) == ["bake bread", "semantic recall one"]
 
     def test_index_rebuilds_on_file_change(self, tmp_path, writer):
         writer.append_entry("seed", "a", "b")
@@ -521,20 +597,31 @@ class TestRotationWithOpenHandle:
         writer = HistoryWriter(history_path, str(tmp_path / "history"), rotation_kb=1)
         opened = []
         real_open = builtins.open
+        real_fdopen = os.fdopen
+
+        def tracking_fdopen(*args, **kwargs):
+            handle = real_fdopen(*args, **kwargs)
+            opened.append(handle)
+            return handle
 
         def tracking_open(path, *args, **kwargs):
             handle = real_open(path, *args, **kwargs)
-            if os.path.abspath(str(path)) == os.path.abspath(history_path) and "a" in (args[0] if args else kwargs.get("mode", "r")):
+            if os.path.abspath(str(path)) in (os.path.abspath(history_path), os.path.abspath(history_path + ".tmp")):
                 opened.append(handle)
             return handle
 
         real_rotate = writer._maybe_rotate_locked
 
-        def rotate_checking_handle():
-            assert opened and all(handle.closed for handle in opened)
-            return real_rotate()
+        observed = []
+
+        def rotate_checking_handle(directory_info):
+            # Recorded, not asserted: append_entry logs a rotation's exception
+            # and still reports the entry, so an assertion here would vanish.
+            observed.append(bool(opened) and all(handle.closed for handle in opened))
+            return real_rotate(directory_info)
 
         monkeypatch.setattr(builtins, "open", tracking_open)
+        monkeypatch.setattr(os, "fdopen", tracking_fdopen)
         monkeypatch.setattr(writer, "_maybe_rotate_locked", rotate_checking_handle)
         statuses = [
             writer.append_entry(f"q{i} " + "x" * 600, "a", "o" * 600)["status"]
@@ -542,20 +629,22 @@ class TestRotationWithOpenHandle:
         ]
         monkeypatch.undo()
         assert statuses == ["recorded"] * 4
+        assert observed and all(observed), observed
         archives = list((tmp_path / "history").glob("*"))
         assert len(archives) >= 1
 
     def test_rotation_failure_still_reports_recorded(self, tmp_path, history_path, monkeypatch, caplog):
         writer = HistoryWriter(history_path, str(tmp_path / "history"), rotation_kb=1)
 
-        def boom():
+        def boom(directory_info):
             raise PermissionError(32, "in use")
 
         monkeypatch.setattr(writer, "_maybe_rotate_locked", boom)
         with caplog.at_level("WARNING"):
             result = writer.append_entry("q " + "x" * 2000, "a", "o")
         assert result["status"] == "recorded"
-        assert "history rotation failed" in caplog.text
+        # The injected error itself, not a TypeError from a stub of the wrong shape.
+        assert "history rotation failed" in caplog.text and "in use" in caplog.text
 
 
 def test_failed_merge_rotation_does_not_duplicate_archive(tmp_path, history_path, monkeypatch):
@@ -567,34 +656,58 @@ def test_failed_merge_rotation_does_not_duplicate_archive(tmp_path, history_path
     assert archives
     before = archives[0].read_text(encoding="utf-8")
 
-    def locked(src, dst):
-        raise PermissionError(32, "in use")
+    from src.memory import history
 
-    monkeypatch.setattr("src.memory.history.os.replace", locked)
+    real_move = history._move_onto
+
+    def locked(directory, temporary, name, dir_fd):
+        # The rotation moves the live journal aside through `_move_onto`, by its
+        # directory descriptor where there is one, so that is where Windows'
+        # "in use" refusal is simulated.
+        if temporary == os.path.basename(history_path):
+            raise PermissionError(32, "in use")
+        return real_move(directory, temporary, name, dir_fd)
+
+    monkeypatch.setattr("src.memory.history._move_onto", locked)
     for i in range(3, 6):
         assert writer.append_entry(f"q{i} " + "y" * 600, "a", "o" * 600)["status"] == "recorded"
     assert archives[0].read_text(encoding="utf-8") == before
 
 
-def test_failed_archive_append_restores_entries(tmp_path, history_path, monkeypatch):
+def test_failed_archive_append_keeps_recoverable_entries(tmp_path, history_path, monkeypatch):
     archive_dir = tmp_path / "history"
     writer = HistoryWriter(history_path, str(archive_dir), rotation_kb=1)
     for i in range(3):
         writer.append_entry(f"q{i} " + "x" * 600, "a", "o" * 600)
     assert list(archive_dir.glob("*.md"))
-    real_open = open
+    real_fdopen = os.fdopen
 
-    def refuse_archive(path, mode="r", *args, **kwargs):
-        if str(path).startswith(str(archive_dir) + os.sep) and "w" in mode:
+    def refuse_archive(fd, mode="r", *args, **kwargs):
+        if mode == "wb":
             raise OSError(28, "no space")
-        return real_open(path, mode, *args, **kwargs)
+        return real_fdopen(fd, mode, *args, **kwargs)
 
-    monkeypatch.setattr("src.memory.history.open", refuse_archive, raising=False)
+    monkeypatch.setattr("src.memory.history.os.fdopen", refuse_archive)
     result = writer.append_entry("last " + "z" * 2000, "a", "o")
     monkeypatch.undo()
     assert result["status"] == "recorded"
-    assert not os.path.exists(history_path + ".rotating")
-    assert "last " in Path(history_path).read_text(encoding="utf-8")
+    assert os.path.exists(history_path + ".rotating")
+    assert any(entry.intent.startswith("last ") for entry in HistoryReader(history_path).journal_entries())
+
+
+def test_recent_history_includes_pending_rotation_without_sync(history_path, monkeypatch):
+    monkeypatch.setattr("src.memory.history._machine_history", lambda _: None)
+    writer = HistoryWriter(history_path, rotation_kb=0)
+
+    def fail_merge(_pending):
+        raise OSError("archive temporarily unavailable")
+
+    monkeypatch.setattr(writer, "_merge_pending_locked", fail_merge)
+    receipt = writer.append_entry("accepted", "action", "outcome")
+    assert os.path.exists(history_path + ".rotating")
+    reader = HistoryReader(history_path)
+    assert [entry.id for entry in reader.read_recent()] == [receipt["entry_id"]]
+    assert reader.read_recent(since="9999") == []
 
 
 def test_interrupted_rotation_is_recovered_not_overwritten(tmp_path, history_path):
@@ -615,11 +728,11 @@ def test_partial_archive_write_never_reaches_the_archive(tmp_path, history_path,
         writer.append_entry(f"q{i} " + "x" * 600, "a", "o" * 600)
     archive = next(archive_dir.glob("*.md"))
     before = archive.read_bytes()
-    real_open = open
+    real_fdopen = os.fdopen
 
-    def partial(path, mode="r", *args, **kwargs):
-        handle = real_open(path, mode, *args, **kwargs)
-        if str(path) == str(archive) + ".tmp" and "w" in mode:
+    def partial(fd, mode="r", *args, **kwargs):
+        handle = real_fdopen(fd, mode, *args, **kwargs)
+        if mode == "wb":
             class Boom:
                 def __enter__(self):
                     return self
@@ -634,12 +747,12 @@ def test_partial_archive_write_never_reaches_the_archive(tmp_path, history_path,
             return Boom()
         return handle
 
-    monkeypatch.setattr("src.memory.history.open", partial, raising=False)
+    monkeypatch.setattr("src.memory.history.os.fdopen", partial)
     assert writer.append_entry("last " + "z" * 2000, "a", "o")["status"] == "recorded"
     monkeypatch.undo()
     assert archive.read_bytes() == before
     assert not list(archive_dir.glob("*.tmp"))
-    assert "last " in Path(history_path).read_text(encoding="utf-8")
+    assert any(entry.intent.startswith("last ") for entry in HistoryReader(history_path).journal_entries())
 
 
 def test_pending_file_is_recovered_before_size_check(tmp_path, history_path):
@@ -694,7 +807,7 @@ def test_cleanup_failure_after_archive_commit_does_not_restore_pending(tmp_path,
         return real_unlink(path, *args, **kwargs)
 
     def locked_open(path, mode="r", *args, **kwargs):
-        if str(path).endswith(".rotating") and "w" in mode:
+        if str(path).endswith(".rotating") and ("w" in mode or "+" in mode):
             raise PermissionError(32, "in use")
         return real_open(path, mode, *args, **kwargs)
 
@@ -705,7 +818,8 @@ def test_cleanup_failure_after_archive_commit_does_not_restore_pending(tmp_path,
         writer.append_entry("again", "a", "o")
         writer.append_entry("and again", "a", "o")
     monkeypatch.undo()
-    assert len([r for r in caplog.records if "could not clear archived pending" in r.getMessage()]) <= 1
+    assert len([r for r in caplog.records if "could not clear archived pending" in r.getMessage()]) == 1
+    assert "tail " in Path(history_path + ".rotating").read_text(encoding="utf-8")
     live = Path(history_path).read_text(encoding="utf-8")
     archived = "".join(p.read_text(encoding="utf-8") for p in archive_dir.glob("*.md"))
     assert "tail " in archived

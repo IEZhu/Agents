@@ -10,7 +10,9 @@ These links describe the published main branch. For an installed version or a de
 
 - [Agent guide](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/agent-guide.md): Task-to-tool map, concrete first calls, expected responses, prerequisites and limits.
 - [MCP client installation](https://raw.githubusercontent.com/IEZhu/Agents/main/llms-install.md): Standalone stdio setup, absolute-path configuration, connection verification and removal.
-- [Project README](https://raw.githubusercontent.com/IEZhu/Agents/main/README.md): Supported client setup, configuration, updates and feature overview.
+- [Install and connect](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/install.md): The installer, per-client MCP configuration, the shared service, updates and removal.
+- [Configuration](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/configuration.md): Environment variables, optional integrations and tracing.
+- [Project README](https://raw.githubusercontent.com/IEZhu/Agents/main/README.md): What Agents-Core is, which clients it supports and the first call.
 - [Claude Code plugin](https://raw.githubusercontent.com/IEZhu/Agents/main/plugins/agents-core/README.md): Launcher prerequisites, setup and privacy policy.
 
 ## Use the tools
@@ -23,6 +25,8 @@ These links describe the published main branch. For an installed version or a de
 - [Worker contracts](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/subagent-contract.md): Prepare a bounded assignment, launch with native host tools and validate the returned result (plain text by default, or JSON).
 - [Worker model tiers](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/subagent-model-tiers.md): Complexity ratings, host launch arguments, conservative floors and escalation to a new attempt.
 - [Shared artifacts](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/shared-artifacts.md): Persistent exact inputs, pinned manifests and integrity checks.
+- [Shared memory](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/shared-memory.md): Read what Claude Code and Codex keep in their native memory, with sources, scopes and the background index.
+- [Validated claims](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/validated-claims.md): Verdicts about factual claims kept per workspace and filtered into the probability that each holds now, which goes stale and flags contradictions.
 - [Agent cooperation](https://raw.githubusercontent.com/IEZhu/Agents/main/docs/agent-cooperation/README.md): Optional shared-daemon coordination, claims, private messages and processing notifications.
 
 ## Operations and evidence

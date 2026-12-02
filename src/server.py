@@ -16,8 +16,10 @@ import uuid
 import re
 import json
 import asyncio
+import hashlib
 import datetime
 import queue
+from concurrent.futures import Future
 from pathlib import Path
 import threading
 import time
@@ -39,7 +41,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Context
 from mcp.types import TextContent, ToolAnnotations
 from typing import Annotated, Optional, List
-from pydantic import Field
+from pydantic import Field, ValidationError, WithJsonSchema
 
 # Setup logging
 logging.basicConfig(
@@ -62,11 +64,18 @@ from src.engine.config import SESSION_CACHE_MAX_SIZE, SESSION_CACHE_TTL_SECONDS,
 from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
-from src.memory.describer import RepoDescriber
+from src.memory.describer import RepoDescriber, describable_project
 from src.memory import fallback
-from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter
+from src.memory import record as turn_record
+from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
 from src.memory.history_results import listing, to_json
-from src.result_size import RESULT_SIZE_CEILING
+from src.memory import shared as shared_memory
+from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
+                               view as claim_view)
+from src.workmap import binding as workmap_binding
+from src.workmap import view as workmap_text
+from src.workmap.store import WorkmapError, WorkmapStore
+from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
                                    WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
 from src import flow_persona
@@ -77,7 +86,7 @@ from src.rule_sources import RuleSourceError
 from src.schemas.protocol import PersonaDescriptor, PersonaAction
 from src.engine.persona import (
     load_persona, route_persona, parse_persona, error_response,
-    parse_persona_for_logging, persona_history_line,
+    parse_persona_for_logging, persona_history_line, is_flow_activation,
 )
 from src.schemas import tool_args as ta
 from src.local_inference import tools as local_inference_tools
@@ -115,6 +124,17 @@ WARMING_UP_HINT = (
 )
 
 
+def _warming_up_hint() -> str:
+    """The plain hint plus, once this installation has started before, how long starts take."""
+    try:
+        from src.engine import warmup_estimate
+        sentence = warmup_estimate.retry_hint(readiness.elapsed())
+    except Exception as error:  # the estimate is advice; the plain hint always works
+        logger.warning("Warmup estimate unavailable: %s", error)
+        sentence = None
+    return f"{WARMING_UP_HINT} {sentence}" if sentence else WARMING_UP_HINT
+
+
 async def _readiness_problem(tool: str) -> Optional[str]:
     """None when retrieval is ready, else ``warming_up`` or the init failure text.
 
@@ -130,7 +150,8 @@ async def _readiness_problem(tool: str) -> Optional[str]:
 def _persona_not_ready(problem: str) -> str:
     """Structured ERROR for persona tools; the bundle was not applied."""
     if problem == "warming_up":
-        return error_response(f"warming_up: {WARMING_UP_HINT}", instruction=WARMING_UP_HINT)
+        hint = _warming_up_hint()
+        return error_response(f"warming_up: {hint}", instruction=hint)
     return error_response(problem)
 
 
@@ -141,16 +162,100 @@ _history_stores = HistoryStores()
 
 from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
 
+# Tools whose handlers return one JSON object as text (#734). FastMCP gives a str-returning
+# tool the output schema {"result": string} and the structured content {"result": <text>},
+# and Claude Code shows the model JSON.stringify(structuredContent) (src/result_size.py):
+# the object escaped twice. Over stdio these tools answer with the object itself as
+# structured content and the same JSON text, unchanged, as text content, so the model
+# reads it encoded once. The shared service keeps the {"result": <text>} form: its
+# clients reach a restarted process without listing the tools again (stateless HTTP),
+# and one still holding the former schema would reject anything without "result".
+SINGLE_ENCODED_TOOLS = frozenset({
+    "route_and_load", "get_agent_context", "refresh_persona_context", "log_interaction", "describe_repo",
+    "workmap_view", "workmap_update", "workmap_submit",
+})
+
+
+def _object_output_schema(name: str) -> dict:
+    """The listed output schema of a single-encoded tool: any object, so both forms validate."""
+    return {"type": "object", "title": f"{name}Output",
+            "description": "The tool's JSON response object; the shared service may still return it "
+                           "as {\"result\": <its JSON text>}."}
+
+
+# The cooperation tools' response models close over the whole protocol: ReadResponse alone
+# derives 39,048 characters and the nine together 108,838 of the 130,136 characters of output
+# schema this server lists, 45% of the whole listing (#787). The listing carries an open
+# object naming where the closed one is. Every response is still validated against its own
+# model in _cooperation_result before it leaves the server; what a client gives up is its own
+# check of the closed shape, so this is a listing decision and not a validation one.
+SCHEMA_IN_RESOURCE_TOOLS = {
+    "cooperation_register": "RegisterResponse",
+    "cooperation_read": "ReadResponse",
+    "cooperation_apply": "ApplyResponse",
+    "cooperation_send": "SendResponse",
+    "cooperation_receive": "ReceiveResponse",
+    "cooperation_ack": "AckResponse",
+    "cooperation_request_status": "RequestStatusResponse",
+    "cooperation_request_update": "RequestStatusResponse",
+    "cooperation_wait": "WaitResponse",
+}
+
+
+def _resource_output_schema(name: str) -> dict:
+    """The listed output schema of a cooperation tool: any object, plus its own address."""
+    model = SCHEMA_IN_RESOURCE_TOOLS[name]
+    return {"type": "object", "title": f"{name}Output",
+            "description": f"The agents-core/cooperation/1 {model} object, whose closed schema is "
+                           f"agents-core://cooperation/schema/{model}."}
+
+
+def _reject_constant(constant: str):
+    raise ValueError(f"non-finite JSON number {constant}")
+
+
+def _single_encoded(result):
+    """FastMCP's (content, {"result": text}) as (content, the object the text holds).
+
+    Anything else (a text that is not one JSON object, a non-finite number, another
+    result shape) is returned unchanged; the listed schema accepts that form too.
+    """
+    if not (isinstance(result, tuple) and len(result) == 2):
+        return result
+    content, structured = result
+    if not (isinstance(structured, dict) and set(structured) == {"result"}
+            and isinstance(structured["result"], str)):
+        return result
+    try:
+        payload = json.loads(structured["result"], parse_constant=_reject_constant)
+    except (ValueError, RecursionError):
+        return result
+    return (content, payload) if isinstance(payload, dict) else result
+
+
+def _listed(tool):
+    """One tools/list entry, with the output schema this server publishes for it."""
+    if tool.name in SINGLE_ENCODED_TOOLS:
+        return tool.model_copy(update={"outputSchema": _object_output_schema(tool.name)})
+    if tool.name in SCHEMA_IN_RESOURCE_TOOLS:
+        return tool.model_copy(update={"outputSchema": _resource_output_schema(tool.name)})
+    return tool
+
 
 class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
     """Preserve strict worker/local inference inputs before FastMCP conversion."""
 
+    async def list_tools(self):
+        return [_listed(tool) for tool in await super().list_tools()]
+
     async def call_tool(self, name: str, arguments: dict):
         from src import stdio_workspace
         from src.daemon.workspaces import _http_request
-        enabled = os.environ.get("AGENTS_TRANSPORT") != "http" and _http_request(self.get_context()) is None
-        with stdio_workspace.bind(arguments, enabled=enabled) as sanitized:
-            return await self._call_tool_bound(name, sanitized)
+        stdio = os.environ.get("AGENTS_TRANSPORT") != "http" and _http_request(self.get_context()) is None
+        with stdio_workspace.bind(arguments, enabled=stdio) as sanitized:
+            result = await self._call_tool_bound(name, sanitized)
+        # A stdio client listed the tools from this very process: it holds the object schema.
+        return _single_encoded(result) if stdio and name in SINGLE_ENCODED_TOOLS else result
 
     async def _call_tool_bound(self, name: str, arguments: dict):
         if name in artifact_tools.TOOL_NAMES:
@@ -179,20 +284,22 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
                 response = _cooperation_error("invalid_request", "Invalid cooperation request.")
                 return [TextContent(type="text", text=json.dumps(response))], response
             return await super().call_tool(name, arguments)
-        if name not in ("get_subagent_context", "validate_subagent_result"):
+        if name not in ("get_subagent_context", "validate_subagent_result", "workmap_submit"):
             return await super().call_tool(name, arguments)
         try:
             if name == "get_subagent_context":
                 bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
-                fields = {*PreparationRequest.model_fields, "delivery"}
+                fields = {*PreparationRequest.model_fields, "delivery", "workspace"}
                 wrapped = wrapped_arguments(arguments, {
                     **{field_name: field.is_required() for field_name, field in PreparationRequest.model_fields.items()},
-                    "delivery": False})
+                    "delivery": False, "workspace": False})
                 if wrapped is not None:
                     response = PreparationError(errors=wrapped).model_dump(mode="json")
                     return [TextContent(type="text", text=json.dumps(response))], response
-            else:
+            elif name == "validate_subagent_result":
                 fields = ("contract", "contract_revision", "result", "result_ref")
+            else:
+                fields = ("contract_revision", "result", "result_ref")
             for key in arguments:
                 if key not in fields:
                     raise ContractError("extra_forbidden", "Unknown tool arguments are forbidden.",
@@ -237,22 +344,27 @@ class _LazyLangfuse:
 
 langfuse = _LazyLangfuse()
 
-# log_interaction writes its sinks (history.md, Langfuse) on these workers after
-# it has answered. The workers are daemon threads, so a permanently blocked sink
+# log_interaction awaits its history worker's durable result. Langfuse remains
+# best effort. The workers are daemon threads, so a permanently blocked sink
 # can never keep the process from exiting (a ThreadPoolExecutor is joined at
 # interpreter exit). The queues are bounded: when a sink is stuck and its queue
-# is full, new writes are dropped with an error in the server log.
+# is full, memory is explicitly rejected before acceptance.
 LOG_DRAIN_TIMEOUT_SECONDS = 10.0
 HISTORY_SYNC_DRAIN_SECONDS = 2.0
 # One deadline for every exit drain (the server's finally and atexit both drain):
 # the history sync worker gets HISTORY_SYNC_DRAIN_SECONDS in total, not per call.
 _history_sync_drain_deadline: Optional[float] = None
 LOG_QUEUE_MAX = 256
+# At most one running + seven queued memory writes, below the daemon's 32
+# request slots. Keep real jobs tracked so drain never mistakes a timeout for
+# completed storage, while leaving other tools available if the disk stalls.
+HISTORY_QUEUE_MAX = 7
+HISTORY_WAIT_SECONDS = 10.0
 
 
 class _SinkWorker:
-    def __init__(self, name: str):
-        self._queue: "queue.Queue" = queue.Queue(maxsize=LOG_QUEUE_MAX)
+    def __init__(self, name: str, capacity: int | None = None):
+        self._queue: "queue.Queue" = queue.Queue(maxsize=LOG_QUEUE_MAX if capacity is None else capacity)
         self._idle = threading.Condition()
         self._unfinished = 0
         self.name = name
@@ -277,13 +389,38 @@ class _SinkWorker:
             return True
         except queue.Full:
             self._finished()
-            logger.error("Log queue %s is full (%d); dropping a write", self.name, LOG_QUEUE_MAX)
+            logger.error("Log queue %s is full (%d); dropping a write", self.name, self._queue.maxsize)
             return False
 
     def _finished(self) -> None:
         with self._idle:
             self._unfinished -= 1
             self._idle.notify_all()
+
+    async def result(self, fn):
+        """Await an admitted write, retaining real work across client cancellation."""
+        from src.daemon.execution import request_jobs
+
+        future = Future()
+
+        def run():
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                future.set_result(fn())
+            except BaseException as error:
+                future.set_exception(error)
+
+        if not self.submit(run):
+            return {"status": "error", "state": "rejected", "error": "history_busy", "retryable": True}
+        jobs = request_jobs.get()
+        if jobs is not None:
+            jobs.append(future)
+        try:
+            return await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(future)), HISTORY_WAIT_SECONDS)
+        except TimeoutError:
+            # The worker can still commit. Never tell the caller this was rejected.
+            return {"status": "error", "state": "unknown", "error": "history_timeout", "retryable": True}
 
     def _run(self) -> None:
         while True:
@@ -306,7 +443,7 @@ class _SinkWorker:
 
 
 # Separate workers so a hanging Langfuse call can never delay the history write.
-_history_worker = _SinkWorker("history")
+_history_worker = _SinkWorker("history", HISTORY_QUEUE_MAX)
 _langfuse_worker = _SinkWorker("langfuse")
 
 
@@ -444,6 +581,10 @@ FLOW_RESULT_META = {"anthropic/maxResultSizeChars": flow_result_size()}
 # 2 KB preview it has to read back in parts before it can apply it: the persona tools declare
 # the ceiling (#520).
 PERSONA_RESULT_META = {"anthropic/maxResultSizeChars": RESULT_SIZE_CEILING}
+# workmap_view with detail="result" returns a whole stored worker result, up to 128,000
+# characters before JSON escaping: it declares the ceiling too, so the result stays inline, and
+# answers result_too_large for one whose escaped text would exceed it (control characters).
+WORKMAP_VIEW_META = {"anthropic/maxResultSizeChars": RESULT_SIZE_CEILING}
 
 
 def tool_hints(title: str, *, read_only: bool, destructive: bool | None = None,
@@ -489,10 +630,13 @@ TOOL_HINTS = {
     "set_flow_persona": tool_hints("Choose a flow's persona", read_only=False, destructive=True, idempotent=True,
                                    open_world=True),
     "clear_session_cache": tool_hints("Clear session caches", read_only=False, destructive=True, idempotent=True),
-    # Writes the package and contract to the installation's private exchange directory.
+    # Writes the package and contract to the installation's private exchange directory, and marks a
+    # bound work-map node prepared: a repeat is a new package, or refused.
     "get_subagent_context": tool_hints("Prepare a subagent package", read_only=False, destructive=False,
-                                       idempotent=True),
-    "validate_subagent_result": tool_hints("Validate a subagent result", read_only=True),
+                                       idempotent=False),
+    # Writes nothing: clients such as Codex skip an approval for a read-only call. A bound
+    # contract's submissions are recorded by workmap_submit instead.
+    "validate_subagent_result": tool_hints("Validate a subagent result", read_only=True, idempotent=True),
     "cooperation_register": tool_hints("Register cooperation scope", read_only=False, destructive=False,
                                       idempotent=False),
     "cooperation_read": tool_hints("Read cooperation state", read_only=True),
@@ -523,6 +667,17 @@ TOOL_HINTS = {
     "write_repo_summary": tool_hints("Write the repository summary", read_only=False, destructive=True,
                                      idempotent=False),
     "read_history": tool_hints("Read history", read_only=True),
+    "read_shared_memory": tool_hints("Read the AI clients' shared memory", read_only=True),
+    # Appends a verdict to the workspace's claims store; nothing is overwritten or deleted.
+    "claim_record": tool_hints("Record a claim verdict", read_only=False, destructive=False, idempotent=False),
+    "claim_lookup": tool_hints("Look up validated claims", read_only=True),
+    # Appends events to the workspace's work map of one task; nothing is overwritten or deleted.
+    "workmap_update": tool_hints("Update a work map", read_only=False, destructive=False, idempotent=False),
+    "workmap_view": tool_hints("View a work map", read_only=True),
+    # Records a bound contract's submissions on its work-map node: a valid result once, an
+    # invalid one counted toward the limit while the node still takes one.
+    "workmap_submit": tool_hints("Submit a work-map result", read_only=False, destructive=False,
+                                 idempotent=False),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
     "local_context_grant": tool_hints("Grant local context access", read_only=False, destructive=False, idempotent=False),
@@ -539,7 +694,21 @@ TOOL_HINTS = {
     "artifact_manifest_release": tool_hints("Release artifact manifest", read_only=False, destructive=True, idempotent=True),
 }
 
-local_inference_tools.register_tools(mcp, TOOL_HINTS)
+
+def protocol_tool(name: str, **options):
+    """``mcp.tool`` with the tool's hints, for a tool whose description carries a protocol procedure.
+
+    protocol_text.tool_description puts the procedure that the always-on surfaces only trigger
+    (protocol_text.TOOL_PARTS, #734) after the docstring's summary. ``options`` go to
+    ``mcp.tool`` as they are, such as a tool's ``meta``.
+    """
+    def register(function):
+        description = protocol_text.tool_description(name, function.__doc__)
+        return mcp.tool(**TOOL_HINTS[name], description=description, **options)(function)
+    return register
+
+
+local_inference_tools.register_tools(mcp, TOOL_HINTS, describe=protocol_text.tool_description)
 artifact_tools.register_tools(mcp, TOOL_HINTS)
 
 
@@ -559,10 +728,21 @@ def _cooperation_result(model, result):
 
 @mcp.resource("agents-core://cooperation/schema", name="cooperation-schema",
               title="Cooperation protocol schemas", mime_type="application/json",
-              description="Read-only agents-core/cooperation/1 JSON Schemas for every request, typed action, event and response. Read this resource before constructing cooperation requests. No workspace or enabled coordinator is required.")
+              description="Read-only agents-core/cooperation/1 JSON Schemas for every request, typed action, event and response. Every model appears once under schemas, and a nested object is a sibling entry that a #/schemas/<Name> reference points at, so resolve references against the whole document. Read this resource before constructing cooperation requests. No workspace or enabled coordinator is required.")
 def cooperation_schema() -> str:
     from src.cooperation.models import json_schemas
     return json.dumps(json_schemas(), ensure_ascii=False, separators=(",", ":"))
+
+
+@mcp.resource("agents-core://cooperation/schema/{name}", name="cooperation-schema-model",
+              title="One cooperation protocol schema", mime_type="application/json",
+              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,558. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
+def cooperation_schema_model(name: str) -> str:
+    from src.cooperation.models import json_schema_closure
+    document = json_schema_closure(name)
+    if document is None:
+        raise ValueError(f"agents-core/cooperation/1 has no schema named {name!r}")
+    return json.dumps(document, ensure_ascii=False, separators=(",", ":"))
 
 
 async def _cooperation_call(operation, request, ctx, workspace):
@@ -607,7 +787,7 @@ async def _cooperation_call(operation, request, ctx, workspace):
         return _cooperation_error("store_unavailable", "Cooperation operation is unavailable.")
 
 
-@mcp.tool(**TOOL_HINTS["cooperation_register"])
+@protocol_tool("cooperation_register")
 async def cooperation_register(
     request: ta.unparsed_arg("object", "Closed agents-core/cooperation/1 registration object or raw JSON. Required: protocol, checkout_path (absolute physical checkout), root_task_id, task_id, attempt_id, scope (1..50 resources with resource_type, resource_key, access). Optional contract_revision, parent_id and parent_capability, role, communication_mode (mcp/native/parent_relay/checkpoint; default mcp), artifact_access, execution_mode (independent/parent_relay). Maximum 32768 UTF-8 bytes, depth 8; no unknown fields or duplicate keys."),
     workspace: ta.unparsed_arg("string", ta.WORKSPACE_DESC) = None,
@@ -993,6 +1173,10 @@ async def run_flow(
     request and instruction. Continue executing that content using client tools.
     When the flow names a persona (flow.persona), persona_activation is a protocol 2
     response for it: pass current_persona and apply it as a switch before executing.
+    previous_persona comes with it: the current_persona received (null without one),
+    the role to switch back to once the flow is done. It is absent when current_persona
+    is itself a flow's activation (activation_id flow-...), so the last one returned
+    names the role from before the first flow.
     force_reload=True with current_persona returns that persona's full instruction again.
     This tool only reads instructions: it does not run commands, edit files,
     create a background task, sample a model or claim the workflow is complete.
@@ -1017,6 +1201,11 @@ async def run_flow(
             # instead of returning the flow with an ERROR activation.
             await asyncio.to_thread(flow_persona.check_known, spec)
             query = f"{loaded.title}\n{request}".strip()
+            # The role to switch back to once the flow is done (#456): the server keeps no
+            # activation state, so it returns the caller's descriptor as it arrived. Under a
+            # flow's activation the caller already holds the role from before that flow.
+            if not is_flow_activation(current_persona):
+                bundle["previous_persona"] = current_persona
             problem = await _readiness_problem("run_flow")
             if problem is not None:
                 bundle["persona_activation"] = json.loads(_persona_not_ready(problem))
@@ -1270,7 +1459,7 @@ async def _with_drift_warnings(response: str) -> str:
         return response
 
 
-@mcp.tool(**TOOL_HINTS["get_subagent_context"])
+@protocol_tool("get_subagent_context")
 async def get_subagent_context(
     agent_name: ta.unparsed_arg("string", "Required canonical existing persona name; at most 80 characters."),
     task: ta.unparsed_arg("string", "Required nonempty assignment; at most 4000 characters."),
@@ -1289,28 +1478,25 @@ async def get_subagent_context(
     client: ta.unparsed_arg("string", "Optional claude (Claude Code), codex or cursor: the host you run in, which launches the worker. Pass it with complexity: otherwise the server falls back to the X-Agents-Client header or, over stdio, MCP clientInfo, which often identify nothing.") = None,
     delivery: ta.unparsed_arg("string", "file (default): the server writes the worker package to a private file and keeps the contract, and returns a short receipt with the file's path and the worker's launch text. inline: return the whole package (worker_context, contract, result_schema), only for a worker that cannot read the server's files.") = "file",
     result_format: ta.unparsed_arg("string", "text (default): plain-text assignment and result. json: JSON contract, result schema and result, for structured-output runners.") = "text",
+    workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
+    workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
     ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
     """Prepare a stateless task-scoped worker package without switching your persona.
 
     Unknown arguments are rejected; a request sent as one unnamed field instead of named
-    arguments is reported as arguments_wrapped with the accepted fields. Total original request limit: 48000 canonical
-    JSON characters, including unknown fields. This tool does not spawn workers.
-    Require status: prepared before spawning. By default (delivery file) the result is a
-    receipt: launch a fresh native worker with its launch text (the worker reads the package
-    file itself) and keep contract_revision; the server keeps the contract. With delivery
-    inline, retain the returned contract and forward worker_context unchanged. The worker uses
-    this role without another activation or conversation footer/log and returns only its
-    result in the package's format. For every returned or revised output call
-    validate_subagent_result; require valid: true before accepting or integrating it, then
-    assess evidence/acceptance criteria yourself. Endpoint failure does not authorize an
-    unprepared worker or unvalidated result. Missing compact sources or an insufficient
-    mandatory-context budget return an error with no partial package; a receipt's omitted
-    names every component the budget dropped. With complexity, the
-    package carries execution: the tier after floors, the newest model of that tier for the
-    client, and spawn, the arguments for the host's launching tool (Agent, spawn_agent or
-    Task; a Claude Code Workflow agent takes the same model in agent() options). Floors may
-    raise a tier, never lower it.
+    arguments is reported as arguments_wrapped with the accepted fields. Total original request
+    limit: 48000 canonical JSON characters, including unknown fields. This tool does not spawn
+    workers. Missing compact sources or an insufficient mandatory-context budget return an
+    error with no partial package; a receipt's omitted names every component the budget
+    dropped. With complexity, the package carries execution: the tier after floors, the newest
+    model of that tier for the client, and spawn, the arguments for the host's launching tool.
+    Floors may raise a tier, never lower it.
+
+    workspace is used only with workmap_node, to find the map as workmap_update does: a
+    workspace outside the registered root is refused with workspace_mismatch, and nothing is
+    written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1322,29 +1508,65 @@ async def get_subagent_context(
                      non_goals=non_goals, result_type=result_type, max_skills=max_skills,
                      max_implants=max_implants, max_context_chars=max_context_chars,
                      complexity=complexity, client=client, result_format=result_format)
-    if artifact_manifest is not None:
+    workmap_root = None
+    inputs_manifest = None
+    pinned_inputs = None
+    if workmap_node is not None or workmap_inputs is not None:
+        try:
+            workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
+                ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace)
+        except (WorkmapError, ArtifactError) as error:
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, getattr(error, "message", None) or str(error), "$.workmap_node"))))
+        except ValidationError as error:
+            return PreparationResponse(PreparationError(errors=diagnostics(error)))
+        except WorkspaceError as error:
+            code = "workspace_mismatch" if isinstance(error, WorkspaceMismatch) else "workspace"
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                code, str(error), "$.workspace"))))
+        arguments["workmap_node"] = workmap_node
+        if inputs_manifest is not None:
+            arguments["artifact_manifest"] = inputs_manifest
+    if inputs_manifest is None and artifact_manifest is not None:
         try:
             arguments["artifact_manifest"] = await artifact_tools.verify_preparation(ctx, artifact_manifest)
         except ArtifactError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(
                 ContractError(error.code, error.message, "$.artifact_manifest"))))
-    result = await asyncio.to_thread(prepare_subagent, arguments)
+    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)
     try:
         receipt = await asyncio.to_thread(subagent_exchange.store, result)
     except (OSError, ContractError) as error:
+        if workmap_root is not None:
+            # A bound package is submitted by contract_revision, which needs the stored contract:
+            # an inline package could only be checked, never recorded, so neither delivery falls back.
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                "exchange_unwritable", f"The package could not be stored ({type(error).__name__}); a package "
+                "bound to a work-map node needs its stored contract, so retry later.", "$.delivery"))))
         if delivery == "file":
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 "exchange_unwritable", f"The package could not be stored ({type(error).__name__}); "
                 "retry with delivery inline.", "$.delivery"))))
         logger.warning("Subagent exchange store failed; inline package only: %s", error)
-        return PreparationResponse(result)
-    return PreparationResponse(receipt if delivery == "file" else result)
+        receipt = None
+    if workmap_root is not None:
+        try:
+            await asyncio.to_thread(WorkmapStore(workmap_root).record_prepared, task_id, workmap_node,
+                                    contract_revision=result.contract_revision, attempt_id=result.attempt_id,
+                                    complexity=complexity, inputs=pinned_inputs)
+        except WorkmapError as error:
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, str(error), "$.workmap_node"))))
+        except OSError:
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                "workmap_unavailable", "The work map could not be written; try again.", "$.workmap_node"))))
+    return PreparationResponse(receipt if delivery == "file" and receipt is not None else result)
 
 
-@mcp.tool(**TOOL_HINTS["validate_subagent_result"])
+@protocol_tool("validate_subagent_result")
 async def validate_subagent_result(
     contract: ta.unparsed_arg("object", "The contract object retained from an inline package. Give this or contract_revision, never a worker replacement.") = None,
     contract_revision: ta.unparsed_arg("string", "The receipt's contract_revision: the server validates against the contract it stored at preparation. Give this or contract.") = None,
@@ -1353,9 +1575,6 @@ async def validate_subagent_result(
 ) -> ValidationResponse:
     """Validate worker output structurally against the retained or server-stored contract.
 
-    Required for every returned or revised worker output before acceptance or
-    integration. Require valid: true, then independently assess its evidence.
-    Correct and revalidate invalid output; never rewrite its original contract.
     Prefer contract_revision and result_ref: nothing is retyped, and the server checks the
     exact bytes the worker produced; result_sha256 identifies them. Rejects unknown tool
     arguments. Checks fixed built-in payloads, closed shapes, task/attempt/revision identity,
@@ -1365,27 +1584,79 @@ async def validate_subagent_result(
     128000 characters, nesting 12, 10000 JSON nodes, 100 items per result array (50 for text
     lists), strings 4000 characters, and at most 20 diagnostics, with identity and status ones
     reported first and truncated.produced counting the diagnostics that stage produced, not
-    distinct problems. Reads only the stored contract and result_ref, reruns no checks, writes no memory and never
-    establishes truth, authorization or issue completion. For a contract prepared with
+    distinct problems. Reads only the stored contract and result_ref, reruns no checks, writes no memory and
+    never establishes truth, authorization or issue completion; a contract bound to a work-map node is
+    checked here as any other and recorded only by workmap_submit. For a contract prepared with
     complexity, escalation names the next tier when the result is invalid, failed, partial or
-    has a failed check. Prepare a new attempt with that complexity and a new attempt_id; for
-    an invalid result, only after one correction failed.
+    has a failed check.
     """
     try:
         if (contract is None) == (contract_revision is None):
             raise ContractError("contract_required", "Give exactly one of contract and contract_revision.",
                                 "$.contract")
-        if (result is None) == (result_ref is None):
-            raise ContractError("result_required", "Give exactly one of result and result_ref.", "$.result")
-        if contract_revision is not None:
-            contract = await asyncio.to_thread(subagent_exchange.load_contract, contract_revision)
-        if result_ref is not None:
-            result = await asyncio.to_thread(subagent_exchange.read_result, result_ref)
+        contract, result = await _stored_contract_and_result(contract, contract_revision, result, result_ref)
     except ContractError as error:
         return ValidationResponse(valid=False, errors=diagnostics(error))
     response, outcome = assess_result(contract, result)
     await asyncio.to_thread(subagent_ledger.record_validation, outcome)
     return response
+
+
+async def _stored_contract_and_result(contract, contract_revision, result, result_ref):
+    """The contract stored under ``contract_revision`` (else ``contract``) and the result, read from
+    ``result_ref`` when one is given; ContractError names what is missing or unreadable."""
+    if (result is None) == (result_ref is None):
+        raise ContractError("result_required", "Give exactly one of result and result_ref.", "$.result")
+    if contract_revision is not None:
+        contract = await asyncio.to_thread(subagent_exchange.load_contract, contract_revision)
+    if result_ref is not None:
+        result = await asyncio.to_thread(subagent_exchange.read_result, result_ref)
+    return contract, result
+
+
+@mcp.tool(**TOOL_HINTS["workmap_submit"])
+async def workmap_submit(
+    contract_revision: ta.unparsed_arg("string", "The contract_revision a package bound with workmap_node states: the server loads the contract it stored at preparation, which names the node."),
+    result: ta.unparsed_arg("string", "The worker's complete text result, unchanged (at most 128000 characters). Give this or result_ref.") = None,
+    result_ref: ta.unparsed_arg("string", "Absolute path the server reads the result from instead, as validate_subagent_result reads it: a result file or a worker transcript. Give this or result.") = None,
+) -> str:
+    """Submit the result of a package bound to a work-map node: validate it and record it on the node.
+
+    The worker of a package prepared with workmap_node calls it with the contract_revision its
+    package states; the parent calls it with result_ref for a full result such a worker handed
+    back, which the node then records as hand-back: full. It validates exactly as
+    validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
+    errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
+    status, level, revision, duplicate, refused}. The first valid submission for a contract is
+    final: the same result again answers duplicate: true and writes nothing new. A valid result
+    the map does not take keeps valid: true, and workmap.refused names the code:
+    already_submitted, stale_contract or node_not_open, which no resubmission changes, or
+    workmap_unavailable, store_full, unsafe_store, unknown_map, unknown_node or key_collision. An
+    invalid submission is counted on the node toward the limit of five while the node still takes
+    one, and refused without a write once the contract has its result.
+
+    Only a contract the server stored records anything, so there is no inline contract argument;
+    a contract not bound to a node answers valid: false with workmap_unbound and is checked with
+    validate_subagent_result instead. The map is the one the contract names, in the workspace the
+    server resolved at preparation.
+
+    Returns JSON: the validation response with workmap set for a bound contract.
+    """
+    try:
+        contract, result = await _stored_contract_and_result(None, contract_revision, result, result_ref)
+    except ContractError as error:
+        return to_json(ValidationResponse(valid=False, errors=diagnostics(error)).model_dump(mode="json"))
+    if not isinstance(contract, dict) or not isinstance(contract.get("workmap"), dict):
+        return to_json(ValidationResponse(valid=False, errors=diagnostics(ContractError(
+            "workmap_unbound", "This contract is not bound to a work-map node; check its result with "
+            "validate_subagent_result.", "$.contract_revision"))).model_dump(mode="json"))
+    response, outcome = assess_result(contract, result)
+    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    response = await asyncio.to_thread(workmap_binding.record_submission, contract, result, response,
+                                       handback="full" if result_ref is not None else "line")
+    debug_log("workmap_submit", "res", {"valid": response.valid,
+                                        "refused": response.workmap.refused if response.workmap else None})
+    return to_json(response.model_dump(mode="json"))
 
 
 @mcp.tool(**TOOL_HINTS["route_and_load"], meta=PERSONA_RESULT_META)
@@ -1439,8 +1710,10 @@ async def get_agent_context(
     """
     Load an explicitly chosen agent or a ROUTE_REQUIRED selection.
     Pass protocol_version=2 and current_persona. The same active agent
-    returns NO_CHANGE without enrichment. Use force_reload=True to restore lost
-    instructions; use refresh_persona_context to refresh the same role's skills.
+    returns NO_CHANGE without enrichment, unless the active activation is a flow's
+    (activation_id flow-...): then its agent's bundle is rebuilt as a new activation without that mark.
+    Use force_reload=True to restore lost instructions; use refresh_persona_context to
+    refresh the same role's skills.
     SUCCESS contains separate blocks and a descriptor; apply only when its
     replaces_activation_id matches your current activation. Preserve the dialogue.
     Pass workspace, your working directory: the first SUCCESS or NO_CHANGE of this
@@ -1524,7 +1797,7 @@ async def load_implants(
     }
 
     if (problem := await _readiness_problem("load_implants")) is not None:
-        return f"warming_up: {WARMING_UP_HINT}" if problem == "warming_up" else f"Error loading implants: {problem}"
+        return f"warming_up: {_warming_up_hint()}" if problem == "warming_up" else f"Error loading implants: {problem}"
 
     loop = asyncio.get_running_loop()
     debug_log("load_implants", "req", {"query": query, "task_type": task_type, "limit": limit})
@@ -1684,73 +1957,82 @@ def _short_action(value: str) -> str:
 @mcp.tool(**TOOL_HINTS["log_interaction"])
 async def log_interaction(
     agent_name: Annotated[str, Field(description="Canonical name of the active agent.")],
-    query: Annotated[str, Field(description="The current user request verbatim, except that secrets and capability values become safe references and prohibited personal details are omitted.")],
-    response_content: Annotated[str, Field(description="The exact final answer text, without any time line, with secrets and capability values replaced by safe references and prohibited personal details omitted.")],
-    request_id: ta.opt_str("Optional request id for correlation.") = None,
-    reasoning: ta.opt_str("Optional short reason for the selection.") = None,
-    intent: ta.opt_str("Optional curated intent; defaults to query.") = None,
-    action: ta.opt_str("Optional curated action; defaults to the agent name.") = None,
-    outcome: ta.opt_str("Optional curated outcome; defaults to response_content.") = None,
+    query: Annotated[str, Field(description="The current user request verbatim, redacted as described.")],
+    response_content: Annotated[str, Field(description="The exact final answer with its footer, redacted, no time line.")],
+    request_id: ta.opt_str("Correlation id.") = None,
+    reasoning: ta.opt_str("Why this agent.") = None,
+    intent: ta.opt_str("Curated intent; default query.") = None,
+    action: ta.opt_str("Curated action; default the agent name.") = None,
+    outcome: ta.opt_str("Curated outcome; default response_content.") = None,
     files: ta.str_list(ta.LOG_FILES_DESC) = None,
     tags: ta.str_list(ta.LOG_TAGS_DESC, separators=r"[,\s]+") = None,
     persona: ta.persona_arg(ta.LOG_PERSONA_DESC) = None,
     persona_action: ta.opt_str(ta.LOG_PERSONA_ACTION_DESC) = None,
     ctx: Context | None = None,
-    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    workspace: ta.opt_str(ta.LOG_WORKSPACE_DESC) = None,
+    idempotency_key: Annotated[str | None, Field(min_length=1, max_length=256,
+        description="Fresh UUID per logical write; reuse it for retries and, with `revises`, a corrected answer."),
+        WithJsonSchema({"type": "string", "minLength": 1, "maxLength": 256})] = None,
+    revises: Annotated[bool, Field(description=(
+        "true replaces what the earlier call under that key wrote, so a bounced turn keeps one "
+        "entry. Needs the key."))] = False,
+    record: ta.record_arg(turn_record.describe()) = None,
+    journal: Annotated[bool, Field(description=(
+        "false keeps this turn out of the journal: nothing is written, and a Stop hook that "
+        "logs turns leaves it alone. With false pass placeholders, not the turn's text, as query "
+        "and response_content: a server older than this parameter ignores it and writes them."))] = True,
 ) -> str:
-    """End-of-turn logger. Compose the answer including its footer, call this tool
-    with that exact response_content (redacted as below), then deliver the final
-    answer. Pass the current user request verbatim as query, except for the
-    redactions below; do not paraphrase or substitute a different request or summary. Before this
-    call, replace secrets and capability values in every field with safe references
-    and omit prohibited personal details. Pass workspace, your working directory.
-
-    persona: the `persona` object of the last SUCCESS/NO_CHANGE, copied verbatim
-    with all 7 keys (agent, activation_id, bundle_revision, scope, skills_loaded,
-    implants_loaded, rules_loaded); persona_action (keep/switch/refresh/restore)
-    only together with it. Compact subagents return their data envelope without
-    calling this tool. Other callers without a retained descriptor omit both and
-    add no footer; this does not waive initial activation. files/tags are JSON arrays.
-    Persona and persona_action are client-reported attribution, not proof of
-    instruction compliance. A partial, malformed or mismatching persona never
-    costs the turn: it is written marked ``unverified`` or ``mismatch`` and the
-    response carries ``warnings``. Do not retry such a call.
-
-    Two sinks, independent of each other:
-
-    * **history.md** — written via ``HistoryWriter`` (append-only, content-hash
-      deduped; the persona line is not part of the hash). Defaults:
-      ``intent=query``, ``action="Agent: {agent_name}"``, ``outcome=response_content``.
-      Pass ``intent``/``action``/``outcome``/``files``/``tags`` to curate the entry.
-
-    * **Langfuse** — generation trace recorded only when ``LANGFUSE_PUBLIC_KEY`` /
-      ``LANGFUSE_SECRET_KEY`` are configured; otherwise the call is a no-op via
-      ``langfuse_compat``.
-
-    Returns at once, before either sink is written:
-    ``{request_id, timestamp, langfuse: {status: "queued"}, history: {status: "queued"}}``
-    plus ``workspace`` (``root``, ``source``), ``workspace_note`` (only when the call named a
-    workspace outside the registered root: that argument was ignored and the root was used), ``pid``, ``history_last_error``
-    (``code``, ``errno``, ``path``, ``at``; only after an earlier history write
-    failed) and the attribution (with ``warnings`` and an ``instruction`` when it
-    was incomplete). While retrieval is still warming up, ``langfuse`` is
-    ``{status: "skipped", reason: "warming_up"}`` and no trace is recorded. ``timestamp`` is the server's local time
-    (``YYYY.MM.DD HH:MM:SS``); the final answer starts with it on its own line,
-    and it is not part of ``response_content``. The sinks are written in the
-    background with that timestamp and do not prevent each other; a full queue
-    or failed worker start can drop a write. A failed history write is logged once per path and
-    errno (WARNING, ``code=history_unwritable``) and reported on the next result
-    as ``history_last_error``; Langfuse failures are only logged. When no project
-    resolves, the turn goes to the installation's fallback journal (#292):
-    ``workspace`` is ``{root: null, source: "fallback", claimed, reason, journal}``,
-    ``claimed`` the directory the client named (recorded, never written), and the
-    ``instruction`` says to mention it once. The only request-level rejection left
-    is a stdio client with MCP roots that named no workspace, asked to retry once
-    with it, or a fallback journal directory that cannot be created (a later write
-    failure shows as ``history_last_error``): a protocol ERROR without
-    ``timestamp``, over stdio with ``pid`` and ``workspace_inputs`` (``cwd``,
-    ``claude_project_dir``, ``agents_client_repo_root``, ``client``, ``roots``).
+    """End-of-turn logger: log the composed final answer, footer included, as
+    response_content, then deliver it. query: the current user request verbatim. In
+    every field replace secrets and capability values with safe references and omit
+    prohibited personal details. persona: the last SUCCESS/NO_CHANGE descriptor
+    verbatim, all 7 keys, plus persona_action; without one omit both and add no
+    footer. Pass workspace; outside the grant it is ignored (workspace_note).
+    files/tags: JSON arrays. The returned timestamp starts the delivered answer on
+    its own line. Mention history_last_error once; never retry in a loop.
+    Details: docs/memory-acceptance.md#the-log_interaction-call
     """
+    if journal is False:
+        # The turn is not to be journaled (#701): nothing is validated, written or traced.
+        return json.dumps({
+            "request_id": request_id or str(uuid.uuid4()),
+            "timestamp": datetime.datetime.now().strftime("%Y.%m.%d %H:%M:%S"),
+            "history": {"status": "withheld", "state": "not_written"},
+        }, ensure_ascii=False)
+    if idempotency_key is not None and (not isinstance(idempotency_key, str)
+                                       or not 1 <= len(idempotency_key) <= 256
+                                       or not idempotency_key.strip()):
+        return error_response(ValueError("invalid_idempotency_key"), request_id,
+                              instruction="Nothing was accepted. Use a non-blank idempotency_key of at most 256 characters, or omit it.")
+    if revises and idempotency_key is None:
+        return error_response(ValueError("revises_needs_idempotency_key"), request_id,
+                              instruction="Nothing was accepted. Pass the idempotency_key of this turn's earlier call, or omit revises.")
+    stored_record = None
+    if record is not None:
+        # Strict, unlike attribution: a record is for machines, and an entry written without it
+        # could not get it later, since a corrected retry of the same text is a duplicate.
+        stored_record, problems = turn_record.validate(record)
+        if problems:
+            payload = json.loads(error_response(ValueError("invalid_record"), request_id, instruction=(
+                "Nothing was logged. Correct the record as record_errors says, or omit it, and call "
+                "log_interaction once more with the same other arguments.")))
+            payload["record_errors"] = problems
+            payload["record"] = {"status": "not_written"}
+            return json.dumps(payload, ensure_ascii=False)
+    # Include all caller-controlled content, not the generated correlation id,
+    # server timestamp or transport label. Ownership is never a tool argument.
+    fingerprinted = {
+        "agent_name": agent_name, "query": query, "response_content": response_content,
+        "reasoning": reasoning, "intent": intent, "action": action, "outcome": outcome,
+        "files": files, "tags": tags,
+        "persona": persona.model_dump(mode="json") if isinstance(persona, PersonaDescriptor) else persona,
+        "persona_action": persona_action,
+    }
+    if stored_record is not None:
+        # Only when present, so a keyed receipt written before #584 keeps its hash.
+        fingerprinted["record"] = stored_record
+    payload_fingerprint = None if idempotency_key is None else hashlib.sha256(json.dumps(
+        fingerprinted, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     if not request_id:
         request_id = str(uuid.uuid4())
     logged = parse_persona_for_logging(persona, agent_name)
@@ -1771,6 +2053,7 @@ async def log_interaction(
         "tags": tags or [],
         "persona_status": logged.status,
         "persona_action": persona_action,
+        "record": stored_record is not None,
         "warnings": warnings,
     })
     client, unresolved = None, None
@@ -1779,6 +2062,10 @@ async def log_interaction(
         root = client.require_root()
     except ValueError as error:
         inputs = workspace_inputs(ctx)
+        if idempotency_key is not None:
+            # A claimed path is not an authorized scope. Keyed writes never
+            # silently move to the shared fallback journal.
+            return error_response(error, request_id, instruction="Nothing was accepted. Resolve the workspace before retrying this keyed write.")
         # A stdio client with MCP roots resolves its project on a retry that names it.
         retry = inputs and inputs["roots"] and not inputs["agents_client_repo_root"] and not workspace
         if not retry:
@@ -1847,7 +2134,7 @@ async def log_interaction(
             logger.error("Langfuse logging failed: %s", e, exc_info=True)
 
     # --- History append (defaults to raw query/response) ---
-    def _send_history() -> None:
+    def _send_history() -> dict:
         history_path = str(root / "history.md")
         try:
             writer = HistoryWriter(history_path, str(root / "history"))
@@ -1867,45 +2154,82 @@ async def log_interaction(
                 metadata["client"] = client_app
             if unresolved is not None:
                 metadata.update(unresolved.metadata())
+            if stored_record is not None:
+                # Its own key, never merged: the server's keys beside it are trusted on read.
+                metadata[turn_record.RECORD_KEY] = stored_record
             result = writer.append_entry(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
+                idempotency_key=idempotency_key, payload_fingerprint=payload_fingerprint,
+                # The caller declared the revision, so every entry under the key gives way to it.
+                supersede=(lambda earlier: True) if revises else None,
             )
             if result.get("status") == "error":
                 logger.error("History append failed: %s", result.get("error"))
             else:
                 _clear_history_failure(root)
+            return result
+        except MemoryWriteRejected as e:
+            return {"status": "error", "state": "rejected", "error": str(e)}
         except Exception as e:
             _record_history_failure(root, history_path, e)
+            # A failure after replace has an uncertain outcome. A keyed retry
+            # resolves it without duplicating the committed entry.
+            return {"status": "error", "state": "unknown", "error": "history_unwritable"}
 
-    # Snapshot before the workers run: a failure of this very write must show
-    # up on the next call, not nondeterministically on this one.
+    history_result = await _history_worker.result(_send_history)
+    # Keyed retries reuse the originally committed answer timestamp.
+    timestamp = history_result.get("answer_timestamp", timestamp)
     workspace_report = (_workspace_report(client, root) if unresolved is None
                         else _fallback_report(unresolved, workspace_inputs(ctx)))
 
-    # Both sinks are independent; the response does not wait for either.
+    # Telemetry remains best effort; memory waits for its worker's commit and
+    # rejects a full queue explicitly. Neither waits for Git.
     # While startup runs, importing Langfuse would compete with it: skip the trace.
     langfuse_skipped = readiness.is_warming()
-    if not langfuse_skipped:
-        _langfuse_worker.submit(_send_langfuse)
-    _history_worker.submit(_send_history)
+    langfuse_queued = not langfuse_skipped and _langfuse_worker.submit(_send_langfuse)
 
     payload = {
         "request_id": request_id,
         "timestamp": timestamp,
-        "langfuse": {"status": "skipped", "reason": "warming_up"} if langfuse_skipped else {"status": "queued"},
-        "history": {"status": "queued"},
+        "langfuse": ({"status": "skipped", "reason": "warming_up"} if langfuse_skipped
+                     else {"status": "queued"} if langfuse_queued
+                     else {"status": "skipped", "reason": "queue_unavailable"}),
+        "history": history_result,
         **workspace_report,
         **attribution,
     }
     instructions = []
+    if stored_record is not None:
+        written = history_result.get("status")
+        payload["record"] = {
+            # An uncertain write is uncertain for its record too; a keyed retry settles both.
+            "status": ("written" if written == "recorded" else "duplicate" if written == "duplicate"
+                       else "unknown" if history_result.get("state") == "unknown" else "not_written"),
+            "bytes": turn_record.size(stored_record),
+        }
+        if written == "duplicate":
+            instructions.append(
+                "This text was already logged, so this call's record was not stored: the earlier entry "
+                "keeps its own record, if it has one. Do not retry to attach it.")
     if unresolved is not None:
         instructions.append(_fallback_instruction(unresolved))
-    if warnings:
+    if warnings and history_result.get("status") != "error":
         instructions.append(
             "The turn was logged with unverified attribution. Do not retry logging. "
             "Next time pass the full `persona` object from the last SUCCESS/NO_CHANGE "
             "verbatim, and persona_action only together with it."
+        )
+    if history_result.get("status") == "error":
+        instructions.append(
+            "Memory acceptance was not confirmed. Retry later with the same idempotency_key and identical payload."
+            if history_result.get("retryable") and idempotency_key is not None else
+            "Memory acceptance was not confirmed. Retry later with the identical payload; unkeyed calls have only legacy deduplication."
+            if history_result.get("retryable") else
+            "Memory acceptance was not confirmed. Retry the identical payload with the same idempotency_key "
+            "after resolving the storage failure; do not change its key or payload."
+            if history_result.get("state") == "unknown" and idempotency_key is not None else
+            "Memory acceptance was not confirmed. Inspect history.error; do not claim the turn was saved."
         )
     if instructions:
         payload["instruction"] = " ".join(instructions)
@@ -1934,6 +2258,7 @@ async def describe_repo(
       up-to-date: {status, path, hash, word_count, in_word_budget, summary_preview}
       needs_summary (refresh required; nothing written):
         {status, workspace_id, repo_hash, repo_path, prompt, instruction}
+      not_a_repository (no .git at or above repo_path): {status, repo_path, instruction}
       error: {status, error}; over stdio a workspace error adds pid, workspace_inputs
         and, from a server the Claude desktop app started, hint; a workspace outside
         the registered root adds code=workspace_mismatch, registered_workspace,
@@ -1950,6 +2275,17 @@ async def describe_repo(
             "repo_path": repo_path,
             "force_refresh": force_refresh,
         })
+        if not describable_project(repo_path):
+            payload = {
+                "status": "not_a_repository",
+                "repo_path": repo_path,
+                "instruction": (
+                    "This folder is not inside a git repository, so no repository description "
+                    "applies; continue your task without one."
+                ),
+            }
+            debug_log("describe_repo", "res", payload)
+            return json.dumps(payload, ensure_ascii=False)
         loop = asyncio.get_running_loop()
         describer = RepoDescriber(repo_path=repo_path)
 
@@ -2019,6 +2355,7 @@ async def write_repo_summary(
 
     Returns JSON whose fields depend on status:
       refreshed: {status, action, path, hash, word_count, in_word_budget, summary_preview}
+      error, no .git at or above repo_path: {status, code=not_a_repository, error}; writes nothing
       rejected, protected installation/source root or stale repo_hash: {status, reason}
       rejected, summary failed the sanity check:
         {status, reason, word_count, has_heading, summary_preview}
@@ -2040,6 +2377,15 @@ async def write_repo_summary(
             "repo_hash": repo_hash,
             "summary_len": len(summary),
         })
+        if not describable_project(repo_path):
+            payload = {
+                "status": "error",
+                "code": "not_a_repository",
+                "error": (f"not_a_repository: {repo_path} is not inside a git repository, "
+                          "so no summary was written"),
+            }
+            debug_log("write_repo_summary", "error", payload)
+            return json.dumps(payload, ensure_ascii=False)
         loop = asyncio.get_running_loop()
         describer = RepoDescriber(repo_path=repo_path)
         payload = await loop.run_in_executor(
@@ -2070,14 +2416,16 @@ async def read_history(
     entry_id: ta.opt_str("Optional id of one entry to return whole; the other arguments are then ignored.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    tag: ta.opt_str("Optional tag; only entries carrying exactly this tag, with or without its leading #.") = None,
 ) -> str:
     """Read recent history entries, search them, or read one entry whole.
 
-    - Without ``query``: up to ``limit`` newest entries; ``since`` (ISO8601
-      prefix) keeps entries at or after it.
+    - Without ``query``: up to ``limit`` newest entries, archives included;
+      ``since`` (ISO8601 prefix) keeps entries at or after it.
     - With ``query``: the semantically nearest entries with cosine distance;
       the index is built on first use and rebuilt when history.md or the
       embedding configuration changes.
+    - ``tag`` keeps entries with exactly that tag, ``#`` optional.
     - ``offset`` skips that many of the newest (or nearest) entries first.
     - With ``entry_id``: that entry with its full text, also an archived one;
       the other arguments are ignored.
@@ -2099,8 +2447,9 @@ async def read_history(
     workspace_note? (a workspace argument outside the registered root was ignored),
     pid, history_last_error?}; mode is recency, semantic or entry. Entries
     (machine: null for this checkout's own):
-    - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine}.
-    - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine}.
+    - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
+      metadata.record is a turn's structured record (#584), whole.
+    - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine}, no metadata.
     """
     client, unresolved = None, None
     try:
@@ -2125,8 +2474,9 @@ async def read_history(
         query = (query or "").strip() or None
         machine = (machine or "").strip() or None
         entry_id = (entry_id or "").strip().lower() or None
+        tag = (tag or "").strip() or None
         debug_log("read_history", "req", {"limit": limit, "since": since, "query": query, "machine": machine,
-                                           "offset": offset, "entry_id": entry_id})
+                                           "offset": offset, "entry_id": entry_id, "tag": tag})
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
 
@@ -2142,7 +2492,7 @@ async def read_history(
                         needle is None or needle in f"{entry.intent}\n{entry.action}\n{entry.outcome}".lower())
                 scan = FALLBACK_READ_LIMIT
                 while True:
-                    batch = reader.read_recent(limit=scan, since=since, machine=machine)
+                    batch = reader.read_recent(limit=scan, since=since, machine=machine, tag=tag)
                     entries = [entry.to_dict() for entry in batch if wanted(entry)]
                     if len(entries) >= offset + limit or len(batch) < scan:
                         break
@@ -2165,17 +2515,17 @@ async def read_history(
         elif query:
             if (problem := await _readiness_problem("read_history")) is not None:
                 status = "warming_up" if problem == "warming_up" else "error"
-                return json.dumps({"status": status, "error": problem if status == "error" else WARMING_UP_HINT,
+                return json.dumps({"status": status, "error": problem if status == "error" else _warming_up_hint(),
                                    **workspace_report}, ensure_ascii=False)
 
             def search():
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=offset + limit, machine=machine)
+                    results = store.search(query, limit=offset + limit, machine=machine, tag=tag)
                 return listing("semantic", results[offset:], workspace_report, offset)
             payload = await loop.run_in_executor(None, search)
         else:
             def recent():
-                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine)
+                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag)
                 return listing("recency", [e.to_dict() for e in entries[offset:]], workspace_report, offset)
             payload = await loop.run_in_executor(None, recent)
         debug_log("read_history", "res", {"mode": payload["mode"], "total": payload["total"],
@@ -2191,6 +2541,439 @@ async def read_history(
         payload = {"status": "error", "error": str(e)}
         debug_log("read_history", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
+
+
+# Not traced (no @observe): its result is the text of every client's memory, which must not leave
+# the machine through the optional Langfuse traces.
+@mcp.tool(**TOOL_HINTS["read_shared_memory"])
+async def read_shared_memory(
+    query: ta.opt_str("Optional text to search the facts for.") = None,
+    scope: ta.opt_str("project (default): this workspace's facts and the user-level ones; user: only the "
+                      "user-level ones; all: every project's.") = None,
+    client: ta.opt_str("Optional client whose memory to keep: claude or codex.") = None,
+    memory_type: ta.opt_str("Optional memory type to keep, such as user, feedback, project or reference.") = None,
+    limit: Annotated[int, Field(description="Facts to return, 1 to 100.")] = 10,
+    offset: Annotated[int, Field(description="Facts to skip first, newest or best first.")] = 0,
+    fact_id: ta.opt_str("Optional id of one fact to return with as much of its text as fits the result "
+                         "limit; query, limit and offset are then ignored.") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Read what the AI clients keep in their native memory on this machine, with each fact's source.
+
+    Claude Code's memory files and Codex's memories (when its memories feature is on) are read,
+    never written; a file in which a credential or key material is detected, a non-text or an
+    oversized file is skipped and only counted in ``skipped``. Detection is by pattern: a credential
+    in an unusual form can pass. A fact is one distinct file content: the same text in
+    two places is one fact with two ``sources`` ({client, store, project, file, path}).
+
+    - Without ``query``: the newest facts, each with a preview of its text.
+    - With ``query``: lexical (BM25) and semantic matches fused per fact; ``match`` gives each
+      kind's rank. The semantic index builds in the background on first use and after changes;
+      ``index`` reports {state, covered, total} and until it is ready the search is partly or
+      wholly lexical (``mode``: lexical or hybrid). ``similar`` lists facts of another client or
+      project that say much the same, so disagreements surface instead of being merged.
+    - With ``fact_id``: that fact with as much of its text as fits the result limit; its source
+      file holds the rest.
+
+    ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's
+    project (and, for a git worktree, its main checkout's) plus user-level facts; without a
+    resolved project only the user-level ones. ``client`` and ``memory_type`` narrow further.
+
+    Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, omitted?, instruction?,
+    scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
+    the registered root was ignored; that root was read)}. A fact: {id, name, description, type,
+    modified, scope, sources, text, truncated?, score?, match?, similar?}. The listing stays under
+    Claude Code's 50,000-character result limit: previews shrink, then the last facts are left out.
+    """
+    try:
+        root, workspace_report, unresolved = None, {}, None
+        try:
+            client_context = await resolve_client_context(ctx, workspace)
+            root = client_context.require_root()
+            workspace_report = _workspace_report(client_context, root)
+        except WorkspaceError as error:
+            unresolved = str(error)  # no project: the user-level facts only, and the caller learns why
+        scope = (scope or "project").strip().lower()
+        client = (client or "").strip().lower() or None
+        memory_type = (memory_type or "").strip() or None
+        query = (query or "").strip() or None
+        fact_id = (fact_id or "").strip().lower() or None
+        problem = None
+        if scope not in shared_memory.SCOPES:
+            problem = f"scope is one of {', '.join(shared_memory.SCOPES)}"
+        elif client is not None and client not in shared_memory.CLIENTS:
+            problem = f"client is one of {', '.join(shared_memory.CLIENTS)}"
+        elif fact_id is not None and not shared_memory.FACT_ID.fullmatch(fact_id):
+            problem = "fact_id is a fact's id: 12 hexadecimal characters"
+        if problem:
+            payload = {"status": "error", "error": problem, **workspace_report}
+            debug_log("read_shared_memory", "error", payload)
+            return to_json(payload)
+        limit = max(1, min(limit, 100))
+        offset = max(0, offset)
+        debug_log("read_shared_memory", "req", {"scope": scope, "client": client, "memory_type": memory_type,
+                                                "query": query, "limit": limit, "offset": offset,
+                                                "fact_id": fact_id})
+        # The lexical search needs no model: while retrieval warms up, the answer stays lexical.
+        semantic = readiness.is_ready()
+        payload = await asyncio.get_running_loop().run_in_executor(None, lambda: shared_memory.read(
+            root=root, scope=scope, client=client, memory_type=memory_type, query=query, limit=limit,
+            offset=offset, fact_id=fact_id, semantic=semantic))
+        if query and fact_id is None and not semantic:
+            payload["index"] = {"state": readiness.state()}  # warming_up, or failed: lexical only
+        if unresolved is not None:
+            payload["note"] = f"{payload.get('note', '')} The workspace did not resolve: {unresolved}".strip()
+        payload.update(workspace_report)
+        debug_log("read_shared_memory", "res", {"mode": payload["mode"], "total": payload["total"],
+                                                "omitted": payload.get("omitted", 0)})
+        return to_json(payload)
+    except Exception as e:
+        logger.error("read_shared_memory failed: %s", e, exc_info=True)
+        payload = {"status": "error", "error": str(e)}
+        debug_log("read_shared_memory", "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+
+# Claim text is project content: like read_shared_memory these are not traced (no @observe), so it
+# never leaves the machine through the optional Langfuse traces.
+CLAIM_LOOKUP_MAX = 20
+CLAIM_HISTORY_MAX = 10
+# Results stay well under Claude Code's inline limit; entries past it are dropped and counted.
+CLAIM_RESULT_BUDGET = INLINE_LIMIT - 5_000
+
+
+def _fit_claims(payload: dict, field: str) -> dict:
+    """Drop the last entries of ``payload[field]`` until the JSON fits the result budget."""
+    omitted = 0
+    while payload[field] and shown_size(to_json(payload)) > CLAIM_RESULT_BUDGET:
+        payload[field].pop()
+        omitted += 1
+    if omitted:
+        payload["omitted"] = omitted
+    return payload
+
+
+async def _claim_store(ctx: Context | None, workspace: Optional[str], *,
+                       writing: bool = False) -> tuple[ClaimStore, dict]:
+    client = await resolve_client_context(ctx, workspace)
+    root = client.require_root()
+    if writing:
+        # A verdict checked in another repository must not land in this one's store (#576):
+        # the writer refuses where the reader only notes.
+        client.require_workspace_match()
+    return ClaimStore(root), _workspace_report(client, root)
+
+
+@mcp.tool(**TOOL_HINTS["claim_record"])
+async def claim_record(
+    subject: Annotated[str, Field(description="What the claim is about, at most 200 characters: a file, "
+                                              "an API, a tool, a service, e.g. 'src/result_size.py'.")],
+    claim: Annotated[str, Field(description="The statement, at most 1000 characters, e.g. 'INLINE_LIMIT "
+                                            "is 50000'. The same subject and statement always land on "
+                                            "the same claim.")],
+    verdict: Annotated[str, Field(description="confirmed or refuted: what this check found.")],
+    level: Annotated[str, Field(description="The check's verification level: V1 a source was read, V2 a "
+                                            "command, test or call produced it, V3 an independent "
+                                            "fresh-context reviewer checked it, V4 the owner accepted it "
+                                            "and it held. V0 is refused.")],
+    importance: ta.opt_str("What the claim is used for: routine, load_bearing (default) or critical. "
+                           "Reuse needs a confirming V1, V2 or V3 respectively and a confidence of "
+                           "0.75, 0.85 or 0.95.") = None,
+    volatility: ta.opt_str("How fast it can change: stable (a year), normal (weeks, the default) or "
+                           "volatile (days).") = None,
+    evidence: ta.whole_str_list("Optional references the check rests on, at most 10, each at most 500 "
+                                "characters: a file:line, a command and its output, a URL. A plain string "
+                                "is one item.") = None,
+    contract_revision: ta.opt_str("Optional contract_revision of the validated worker result the "
+                                  "verdict comes from.") = None,
+    result_sha256: ta.opt_str("Optional result_sha256 that validate_subagent_result returned for it.") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Record one verdict about a factual claim in this workspace's validated-claims store.
+
+    Record what a check actually established, after the check. The store filters every
+    verdict of a claim into the probability that it holds now (the exact Bayes filter of
+    a claim that is true or false and can change): agreeing checks raise it, time relaxes
+    it towards 1/2 at the claim's volatility, and agreeing checks of one family of
+    routes (V1 and V3 are both a language model's judgement) cannot raise it past what
+    that family supports, because such verifiers fail together.
+
+    A verdict the store found unlikely (predictive probability below about 0.13) is a
+    contradiction: the result says ``contradiction: true`` and the claim is
+    ``contested`` until a later verdict is not surprising. That is a reason to validate
+    again, not a ruling on which verdict is right.
+
+    The store is append-only and local to the workspace (``data/claims/claims.jsonl``).
+    It is for the parent session: give a worker a stored fact only as a pinned artifact.
+    A ``workspace`` argument outside the registered root is refused with
+    ``workspace_mismatch`` and both roots, and nothing is written: a verdict checked in one
+    repository never lands in another's store.
+
+    Returns JSON: {status: recorded, event_id, contradiction, predictive (the verdict's
+    probability before it arrived), previous: {state, confidence} | null, claim,
+    workspace}. ``claim`` is the state claim_lookup returns.
+    Errors: {status: error, code (invalid_request, store_full, unsafe_store, workspace,
+    workspace_mismatch), error}.
+    """
+    try:
+        store, workspace_report = await _claim_store(ctx, workspace, writing=True)
+        debug_log("claim_record", "req", {"verdict": verdict, "level": level, "importance": importance,
+                                          "volatility": volatility})
+        result = await asyncio.get_running_loop().run_in_executor(None, lambda: store.record(
+            subject=subject, claim=claim, verdict=verdict, level=level,
+            importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
+            evidence=evidence, contract_revision=(contract_revision or "").strip() or None,
+            result_sha256=(result_sha256 or "").strip() or None))
+        result.update(workspace_report)
+        debug_log("claim_record", "res", {"key": result["claim"]["key"], "state": result["claim"]["state"],
+                                          "contradiction": result["contradiction"]})
+        return to_json(result)
+    except ClaimError as error:
+        payload = {"status": "error", "code": error.code, "error": str(error)}
+        debug_log("claim_record", "error", payload)
+        return to_json(payload)
+    except WorkspaceError as error:
+        payload = {"status": "error", "code": "workspace", "error": str(error),
+                   **_workspace_error_details(workspace_inputs(ctx), error)}
+        debug_log("claim_record", "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+    except Exception as error:
+        logger.error("claim_record failed: %s", error, exc_info=True)
+        payload = {"status": "error", "code": "internal", "error": str(error)}
+        debug_log("claim_record", "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+@mcp.tool(**TOOL_HINTS["claim_lookup"])
+async def claim_lookup(
+    subject: Annotated[str, Field(description="With claim: the subject of one claim to read.")] = "",
+    claim: Annotated[str, Field(description="With subject: the statement of one claim to read.")] = "",
+    key: ta.opt_str("Optional key of one claim, 16 hexadecimal characters, as claim_record returned it.") = None,
+    query: Annotated[str, Field(description="Optional text that the subject or statement contains, "
+                                            "case-insensitively.")] = "",
+    state: ta.opt_str("Optional state to keep: supported, stale, contested, uncertain or refuted. "
+                      "Sorted by revalidation time, so state=stale reads as a work queue.") = None,
+    limit: Annotated[int, Field(description="Claims to return in a listing, 1 to 20.")] = 10,
+    offset: Annotated[int, Field(description="Claims to skip first.")] = 0,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Read the validated-claims store: one claim with its verdicts, or a filtered listing.
+
+    Look a claim up before checking it again: a ``supported`` claim whose ``usable_for``
+    includes the importance you need can be reused as it stands; anything else needs a
+    fresh check, recorded with claim_record. Confidence is computed at read time, so a
+    claim nobody re-checks drifts to ``stale`` on its own.
+
+    - ``key``, or ``subject`` with ``claim``: that claim plus its newest verdicts.
+    - Otherwise a listing, newest verdict first, narrowed by ``query`` and ``state``.
+
+    It reads the workspace this session is registered for; a ``workspace`` argument
+    outside it is not followed, and ``workspace_note`` says so.
+
+    A claim: {key, subject, claim, state, confidence (probability it holds now),
+    confidence_at_last_check, level (the strongest confirming level since the last
+    refutation), families (of those confirmations), importance (the highest it was
+    recorded for), usable_for, revalidate_at, checks, confirmed, refuted, last_verdict,
+    last_checked, last_surprise (the last verdict's predictive probability)}. States:
+    supported (confidence at least 0.75), refuted (at most 0.25), stale (decided at
+    its last check, and time alone moved it back), contested (the last verdict was a
+    contradiction), uncertain.
+
+    Returns JSON: {mode (claim or listing), total, claims, verdicts? (claim mode, newest
+    first), omitted?, workspace}. Errors: {status: error, code (invalid_request, unsafe_store,
+    workspace), error}.
+    """
+    try:
+        store, workspace_report = await _claim_store(ctx, workspace)
+        key = (key or "").strip().lower() or None
+        state = (state or "").strip().lower() or None
+        query = (query or "").strip() or None
+        subject = (subject or "").strip() or None
+        claim = (claim or "").strip() or None
+        if (subject is None) != (claim is None):
+            raise ClaimError("invalid_request", "subject and claim name one claim together; pass both or neither")
+        limit = max(1, min(limit, CLAIM_LOOKUP_MAX))
+        offset = max(0, offset)
+        debug_log("claim_lookup", "req", {"key": key, "state": state, "query": query, "limit": limit,
+                                          "offset": offset, "by_text": subject is not None})
+        loop = asyncio.get_running_loop()
+        if key is not None or subject is not None:
+            wanted = key or claim_key(subject, claim)
+            found = await loop.run_in_executor(None, store.get, wanted)
+            if found is None:
+                payload = {"mode": "claim", "total": 0, "claims": [], "verdicts": [], **workspace_report}
+            else:
+                assessment = await loop.run_in_executor(None, found.assess, store.clock())
+                payload = _fit_claims({"mode": "claim", "total": 1, "claims": [claim_view(found, assessment)],
+                                       "verdicts": claim_history_view(found, CLAIM_HISTORY_MAX),
+                                       **workspace_report}, "verdicts")
+        else:
+            matches = await loop.run_in_executor(None, lambda: store.search(query=query, state=state))
+            page = [claim_view(found, assessment) for found, assessment in matches[offset:offset + limit]]
+            payload = _fit_claims({"mode": "listing", "total": len(matches), "claims": page,
+                                   **workspace_report}, "claims")
+        debug_log("claim_lookup", "res", {"mode": payload["mode"], "total": payload["total"]})
+        return to_json(payload)
+    except ClaimError as error:
+        payload = {"status": "error", "code": error.code, "error": str(error)}
+        debug_log("claim_lookup", "error", payload)
+        return to_json(payload)
+    except WorkspaceError as error:
+        payload = {"status": "error", "code": "workspace", "error": str(error),
+                   **_workspace_error_details(workspace_inputs(ctx), error)}
+        debug_log("claim_lookup", "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+    except Exception as error:
+        logger.error("claim_lookup failed: %s", error, exc_info=True)
+        payload = {"status": "error", "code": "internal", "error": str(error)}
+        debug_log("claim_lookup", "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+
+async def _workmap_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
+                        work) -> str:
+    """Run ``work(store)`` in the registered workspace's work-map store and answer as JSON."""
+    try:
+        client = await resolve_client_context(ctx, workspace)
+        root = client.require_root()
+        if writing:
+            # A map of another repository must not land in this one's store (#576).
+            client.require_workspace_match()
+        result = await asyncio.get_running_loop().run_in_executor(None, work, WorkmapStore(root))
+        result.update(_workspace_report(client, root))
+        debug_log(tool, "res", {key: result[key] for key in ("status", "mode", "revision") if key in result})
+        return to_json(result)
+    except WorkmapError as error:
+        payload = {"status": "error", "code": error.code, "error": str(error)}
+        debug_log(tool, "error", payload)
+        return to_json(payload)
+    except WorkspaceError as error:
+        payload = {"status": "error", "code": "workspace", "error": str(error),
+                   **_workspace_error_details(workspace_inputs(ctx), error)}
+        debug_log(tool, "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+    except Exception as error:
+        logger.error("%s failed: %s", tool, error, exc_info=True)
+        payload = {"status": "error", "code": "internal", "error": str(error)}
+        debug_log(tool, "error", payload)
+        return json.dumps(payload, ensure_ascii=False)
+
+
+@mcp.tool(**TOOL_HINTS["workmap_update"])
+async def workmap_update(
+    task_id: Annotated[str, Field(description="The map's task ID, the one its packages use.")],
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+                         items={"type": "object"}),
+    expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Write the work map of one task: the parent's top-down view of staged, delegated work.
+
+    Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
+    (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
+    reason?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
+    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, refuted,
+    superseded and blocked (the last three with a reason), and level V4 only with accepted,
+    when the user accepted the node; a critical node below V3 is accepted only with that V4.
+    prepared, validated, needs_attention, verified and
+    disputed come from get_subagent_context and workmap_submit and are refused here
+    with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
+    goal, which never settles. The first call creates the map.
+
+    The map is append-only in data/workmap/ of this workspace. A workspace argument outside
+    the registered root is refused with workspace_mismatch, and nothing is written.
+
+    Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
+    error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
+    revision_conflict, map_closed, key_collision, store_full, unsafe_store, workspace), error}.
+    """
+    debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
+    return await _workmap_call("workmap_update", ctx, workspace, writing=True,
+                               work=lambda store: store.apply(task_id, ops, expected_revision))
+
+
+# What _workmap_call adds to a result after _workmap_read measured it: the workspace report,
+# whose root, note (two paths) and history error path are each far shorter than this.
+_WORKSPACE_REPORT_ROOM = 16 * 1024
+
+
+def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> dict:
+    if task_id is None:
+        if node is not None or detail is not None:
+            raise WorkmapError("invalid_request", "node and detail need task_id")
+        maps, total = store.list_maps()
+        return {"status": "ok", "mode": "list", "total": total,
+                "view": workmap_text.render_list(maps, total=total)}
+    current = store.load(task_id)
+    if current is None:
+        raise WorkmapError("unknown_map", f"no work map for task {task_id}")
+    if detail is not None:
+        if detail != "result" or node is None:
+            raise WorkmapError("invalid_request", 'detail is "result", together with node')
+        text = store.result_text(task_id, node)
+        if text is None:
+            raise WorkmapError("no_result", f"node {node} has no stored result")
+        payload = {"status": "ok", "mode": "result", "revision": current.revision, "node": node, "result": text}
+        shown = shown_size(to_json(payload)) + _WORKSPACE_REPORT_ROOM
+        if shown > RESULT_SIZE_CEILING:
+            # Claude Code would save a larger result to a file and hand the model a preview of it.
+            return {"status": "error", "code": "result_too_large", "revision": current.revision, "node": node,
+                    "result_sha256": hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(),
+                    "result_chars": len(text),
+                    "error": f"node {node}'s stored result shows as about {shown} characters once escaped, "
+                             f"above the {RESULT_SIZE_CEILING} a tool result may take; result_sha256 "
+                             "identifies it"}
+        return payload
+    if node is not None:
+        return {"status": "ok", "mode": "node", "revision": current.revision,
+                "view": workmap_text.render_node(current, node)}
+    for name, value in (("since", since), ("budget", budget)):
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
+            raise WorkmapError("invalid_request", f"{name} is an integer")
+    return {"status": "ok", "mode": "map", "revision": current.revision,
+            "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since)}
+
+
+@protocol_tool("workmap_view", meta=WORKMAP_VIEW_META)
+async def workmap_view(
+    task_id: ta.opt_str("Optional task ID of one map; without it, the workspace's maps, one line each.") = None,
+    node: ta.opt_str("Optional node ID: that node's record instead of the map.") = None,
+    since: ta.unparsed_arg("integer", "Optional revision: only the nodes changed after it.") = None,
+    detail: ta.opt_str('Optional "result", with node: the stored result in full.') = None,
+    budget: ta.unparsed_arg("integer", "Characters for the map, 500 to 8000; default 3000.") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Read work maps without their stage results: the parent's top-down view.
+
+    - No task_id: the workspace's maps, one line each, the most recently changed first, as
+      many as fit 3000 characters, then how many more there are; total counts them all.
+    - task_id: the map within budget characters, one line per node in dependency order,
+      [status level] id: title (after ...) — summary, then the ready nodes and those that
+      need the parent. Summaries go first when the budget runs short.
+    - since: only the nodes changed after that revision; read the map this way after each
+      worker's one-line hand-back.
+    - node: that node's record: relations, references, check and finding counts.
+    - node with detail="result": the node's stored result in full, the one call that brings
+      a stage's work into your context.
+
+    It reads the workspace this session is registered for; a workspace argument outside it
+    is not followed, and workspace_note says so.
+
+    Returns JSON: {status: ok, mode (list, map, node or result), revision?, view or result,
+    workspace}. Errors: {status: error, code (invalid_request, unknown_map, unknown_node,
+    no_result, result_too_large, unsafe_store, workspace), error}. result_too_large is a stored
+    result whose escaped text would exceed the 500,000 characters a result may take; it carries
+    result_sha256 and result_chars instead of the text.
+    """
+    debug_log("workmap_view", "req", {"task": task_id is not None, "node": node is not None,
+                                      "since": since, "detail": detail})
+    return await _workmap_call("workmap_view", ctx, workspace, writing=False,
+                               work=lambda store: _workmap_read(store, task_id, node, since, detail, budget))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

@@ -104,14 +104,14 @@ limits-of-verification record.
 
 | Skill | Description |
 |-------|-------------|
-| `skill-dev-clean-code` | SOLID, DRY as one source of knowledge, KISS, YAGNI, orthogonality, crash early |
+| `skill-dev-clean-code` | SOLID, DRY as one source of knowledge, KISS, YAGNI, orthogonality, crash early, lean-versus-protection review findings |
 | `skill-dev-debugging` | Scientific debugging, root cause analysis, binary search |
 | `skill-dev-security` | Secure coding, OWASP, input validation |
 | `skill-mcp-development` | MCP server development best practices |
 | `skill-blender-scripting` | Blender Python (bpy) scripting, manifold geometry, 3D printing |
 | `skill-roblox-development` | Roblox Luau patterns, DataStore, anti-exploit, performance |
 | `skill-flipper-zero-development` | Flipper Zero FAP and firmware development: Furi/FuriHal API, peripherals, ufbt/fbt builds, responsible use |
-| `skill-code-generation` | Code generation with tests, documentation, error handling and validation |
+| `skill-code-generation` | Smallest complete change: option ladder with a check per rung, reach ranked by irreversibility, what minimal code never drops, tests by risk |
 | `skill-dev-api-design` | REST, GraphQL and gRPC API design: schemas, versioning, errors, pagination |
 | `skill-dev-performance` | Profiling, bottleneck identification, optimization patterns, benchmarking |
 | `skill-dev-testing` | Unit, integration, E2E and property-based testing; TDD/BDD workflow |
@@ -138,6 +138,7 @@ limits-of-verification record.
 | `skill-confidence-markers` | Calibrated confidence markers (HIGH/MEDIUM/LOW + domain variants) on findings/recommendations/solutions — deliberate, not per-sentence |
 | `skill-epistemic-method` | Epistemic gap analysis: semantic voids, time-slicing, cui bono |
 | `skill-forensic-process` | Forensic data processing: timeline reconstruction, deduplication, fact extraction, triangulation |
+| `skill-data-intake-audit` | Input audit before computing on tables: expected counts from the task, whole used range of every sheet, gaps as symptoms (displaced rows, stray columns, merged cells), duplicates, summary rows, types and units |
 | `skill-source-trust-tiers` | Source credibility tiers and triangulation |
 | `skill-web-search` | When to search, tool-selection ladder, query formulation and search operators |
 | `skill-mathematical-reasoning` | Step-by-step proofs, dimensional analysis, estimation, formal notation, verification |
@@ -221,6 +222,21 @@ holds an order of analysis rather than a figure that can go stale.
 | `skill-3d-print-search` | 3D model search strategies |
 | `skill-fitness-programming` | Exercise programming, periodization, spine-safe biomechanics |
 | `skill-engineering-management` | 1:1s, feedback, delegation by task-relevant maturity, underperformance, psychological safety, structured hiring |
+| `skill-clinical-lab-units` | Clinical lab units: conventional to SI factors for chemistry, renal, lipid, glucose and protein analytes, analyte identity traps, plausible-value windows that catch values left in the wrong unit |
+| `skill-statistical-geography` | ASGS, US Census/FIPS and NUTS classifications; residual, non-geographic and aggregate categories, and how to treat them when aggregating by state or region |
+| `skill-sec-13f-holdings` | SEC Form 13F data sets: the seven tables and their join, an information-table row versus a holding, option and principal-amount rows, VALUE in thousands before 2023 and dollars after, amendments, filer matching by CIK, quarter-over-quarter changes by CUSIP |
+
+`skill-data-intake-audit` is a core skill of `data_analyst` and a preferred one of
+`data_forensic`; it is unrelated to `skill-data-consistency`, which covers database
+isolation. `skill-clinical-lab-units` sits in the capable pools of both
+`medical_expert` and `data_analyst`, so a lab dataset that routing hands to
+`data_analyst` as a data task still reaches it; its keywords (lab values, units such
+as mg/dL and mmol/L, creatinine) bring it in, and it stays out of clinical questions
+that are not about units. `skill-statistical-geography` sits in `data_analyst`'s
+capable pool, and so does `skill-sec-13f-holdings`, which is about filing data, not
+the securities law `skill-investment-us` covers. Measured against a built index, a
+13F question ranks it first among `data_analyst`'s skills without the preferred
+boost, and with that boost it entered pivot-table and regression questions.
 
 ### Prompt Engineering & System
 
@@ -353,7 +369,7 @@ flow persona's exact list), without semantic retrieval. See the [rules reference
    tracked files, including an agent's skill lists in step 3, or committing
    locally makes the standalone updater, the daemon's `update` and `auto-update`,
    and `install.sh` skip or refuse updates until the change is removed or
-   upstreamed; see [Updates](../README.md#updates).
+   upstreamed; see [Updates](../docs/install.md#updates).
 
 ## Best Practices
 

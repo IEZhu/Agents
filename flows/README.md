@@ -22,6 +22,7 @@ When a flow is task material for a prepared worker, as [code-review-pass](code-r
 | [Shared local inference and KV cache](shared-kv-inference.md) | Reconcile the existing Agents-Core implementation, then implement requested local-inference or Redis snapshot gaps in an authorized worktree | Reviewable implementation, focused tests and a capability/evaluation report |
 | [Environment auto-configuration](environment-autoconfigure.md) | Audit installed AI clients and reconcile their environment with the current RTK, TokenSave and CodeGraph stack | Verified configuration changes, private backups, rollback steps and explicit compatibility limits |
 | [Documentation refresh](documentation-refresh.md) | Inventory public surfaces and review documentation for people and AI against current source | Reviewed changes on a separate branch, a coverage record, navigation/tool-index checks and explicit validation limits |
+| [Consistency audit](consistency-audit.md) | Find what the instructions and documentation of the current branch say wrongly about themselves: contradictions, gaps, ambiguity, broken or empty references and terminology drift, by a mechanical pass and a subject-indexed reading pass, each candidate verified against the recorded state | A findings report with quotes, severity, confidence, a proposed resolution or an owner decision, and a coverage record; in `fix` mode, the authority-settled fixes on a branch the target's contributor rules allow |
 | [PR/MR review](pr-review.md) | Review the diff, handle bot findings one push per round until they converge, and keep the description current | A merged request or a precise blocker, with a report in the invocation language |
 | [PR/MR queue](pr-queue.md) | Order several open requests, prove the order merges on a throwaway branch, check the integrated tree, then run `pr-review` per item | One merge chain for the owner, each item with its head, checks and remaining blocker |
 | [Issue agent](issue-agent.md) | Verify an owner's `/agent` comment, keep trusted state in the issue, and dispatch; bot reviews never trigger a session | The command's result and an updated state comment |
@@ -29,6 +30,7 @@ When a flow is task material for a prepared worker, as [code-review-pass](code-r
 | [Issue implementation](issue-implementation.md) | `/agent run_plan` / `run`: implement, self-review, independent review, pre-mortem, PR and the full bot review cycle in the same session | A pull request with review results or a precise blocker, left unmerged |
 | [Thread close](thread-close.md) | Close a conversation: inventory what it produced, verify each result against the current state with evidence levels (V0 claimed to V4 accepted), audit the thread for its own errors and for how it used every installed tool, with a patch for each miss, check disclosure boundaries before external lookup, writes and patch proposals, and secure unsaved work | A report with per-artifact levels and a patch list; in apply mode memory updates at V2 or above, plus one `#thread-close` history entry only when safe logging is authorized (otherwise the logging step remains incomplete) |
 | [A/B eval](ab-eval.md) | Evaluate a change (rule, skill, implant, prompt, setting or embedding model) on hosted models and Opus with blind judging and statistics | A recorded result, a recommendation and an unmerged pull request |
+| [Verifier accuracy](verifier-accuracy.md) | Build a known-answer control set, run verifiers on it through the worker exchange with the answers sandboxed out of their reach, and fit `c` and `b` per family; the pilot first, the full run only on the owner's go-ahead | A report of cost, blinding, statuses and bands, with nothing applied to the claim filter |
 | [Autodev](autodev.md) | The self-development pipeline: gate, selection, implementation with reviews and a pre-mortem, then a pull request in `pr-review`'s autodev mode; describes the runner's stages and an interactive run | One pull request left for the owner, `autodev:blocked`, or a dry-run decision |
 | [Autodev gate](autodev-gate.md) | The gate rules of the runner's code in words: select, resume or wait | A decision with its reason |
 | [Autodev selection](autodev-select.md) | Pick the most useful issue the owner labelled `autodev:ready` or `autodev:next`: admission filters, readiness and WSJF, read-only | The stage's structured output: decision, issue, slice and the top-five scores |
@@ -37,13 +39,15 @@ When a flow is task material for a prepared worker, as [code-review-pass](code-r
 | [Change pre-mortem](change-premortem.md) | Name the three to five likeliest reasons a merged change breaks, as a delegated worker or directly | A `ReviewPayload` with one finding per risk |
 | [Autodev retrospective](autodev-retro.md) | Measure the autodev pipeline from its run records and pull requests (design 12 metrics, lead time, rework, cost), find where runs stall and propose changes, read-only and started by the owner | A report with the metrics, the diagnosis and at most five proposals; one issue only on request |
 | [Review config rollout](review-config-rollout.md) | Install the shared CodeRabbit configuration and the review-discipline section in one repository, with its real base branches, then prove a review arrives | A pull request left for the owner, with the stacks installed and the first review's outcome |
-| [Open-source tuning](open-source-tuning.md) | Tune a skill, implant or agent, or create one, from free and legally available sources: probe the gap, extract only the delta, verify facts, wire it to its owners and hand probe cases to A/B eval | A tuned component with its `sources`, a probe case set and a pull request against `dev` |
+| [Open-source tuning](open-source-tuning.md) | Tune a skill, implant or agent, or create one, from free and legally available sources, or from a defect this installation's own run produced: probe the gap, extract only the delta, verify facts, wire it to its owners and hand probe cases to A/B eval | A tuned component with its `sources`, a probe case set and a pull request against `dev` |
+| [Orchestrate staged work](orchestrate.md) | Split a task into stages on a work map, delegate each stage to a prepared worker bound to its node, and keep only the map in the parent's context | A closed map whose nodes are validated, verified or accepted, and a report from its view |
 | [Legal reference refresh](legal-reference-refresh.md) | Re-verify a jurisdiction, labour or investment skill whose freshness test came due: one research line per skill from primary sources only, a separate line instructed to refute each claim, a gap critic, then new `as_of` and `review_on` dates | Refreshed skills with a per-claim record, an explicit limits-of-verification section and a pull request against `dev` |
 
-Built-in flows declare their persona: `documentation-refresh` runs as
-`tech_writer`, `issue-plan` as `system_architect`, `issue-implementation` as
+Built-in flows declare their persona: `documentation-refresh` and
+`consistency-audit` run as `tech_writer`, `issue-plan` as `system_architect`, `issue-implementation` as
 `software_engineer`, `pr-review` as `code_reviewer`, `thread-close` as
-`investigative_analyst`, `ab-eval` as `ai_senior_engineer`, `autodev-select`
+`investigative_analyst`, `ab-eval` as `ai_senior_engineer`, `verifier-accuracy`
+as `data_analyst`, `autodev-select`
 as `product_manager`, `autodev-implement` as `software_engineer`,
 `code-review-pass` as `code_reviewer`, `change-premortem` as `sysadmin`,
 `autodev-retro` as `engineering_manager`, `review-config-rollout` as
@@ -90,7 +94,7 @@ Add optional scope, a starting revision, or a branch when needed:
 
 ```text
 Run flows/documentation-refresh.md for routing documentation and AI instructions.
-Use origin/dev as the base and codex/docs-routing-refresh as the branch.
+Use origin/dev as the base and agent/docs-routing-refresh as the branch.
 ```
 
 Use an absolute file path and identify the target repository when the file is in
@@ -151,7 +155,10 @@ items also carry `qualified_id` (`builtin:<id>`). See
 sources and fields. A flow that cannot be loaded is left out of `flows` and
 reported in an `issues` array of `{id, error}` entries. `run_flow` returns
 `status="needs_execution"`, the flow's metadata under `flow`, the full `content`,
-`repo_path`, `workspace_id` (null on stdio), `request`, and execution `instruction`.
+`repo_path`, `workspace_id` (null on stdio), `request`, and execution `instruction`;
+a flow with a persona adds `persona_activation` and, unless `current_persona`
+is already a flow's activation, `previous_persona`
+([flow personas](#choose-a-flows-agent-and-components)).
 Its `flow` has the listing's fields, except that `flow.id` is always
 scope-qualified (`builtin:<id>` for a built-in) and the listing-only
 `qualified_id` and `overridden_by` are absent.
@@ -262,7 +269,22 @@ components is a new activation. A flow's choice never trains the router cache
 that `route_and_load` shares between users. A flow without a persona returns no
 activation. A later `refresh_persona_context`, or a restore with
 `get_agent_context(force_reload=True)`, rebuilds the agent's default bundle, not
-the flow's exact lists.
+the flow's exact lists; it stays a flow's activation (see below).
+
+Beside the activation, `previous_persona` returns the `current_persona` that
+`run_flow` received (null without one): the role to go back to. A flow's
+activation has an `activation_id` starting with `flow-`, kept by a refresh or a
+`force_reload` restore of it, and `run_flow` called with such a descriptor, for
+another flow or for the same one again (a `NO_CHANGE` or a `force_reload`
+restore), returns no `previous_persona`, so the last one returned names the role
+from before the first flow. Once a flow whose `persona_activation` you applied is
+done, assess the next request that does not continue it against the last
+`previous_persona` that `run_flow` returned, never keep the flow's persona:
+switch back to that role with `get_agent_context` (the flow's descriptor as
+`current_persona`) when it fits, else call `route_and_load`. Loading the flow
+persona's own agent from a flow's activation never answers `NO_CHANGE`: it is a
+new activation without the `flow-` mark, so switching back to that agent replaces
+the flow's lists with the agent's own bundle, even when the two are the same.
 
 ### Without Agents-Core MCP
 

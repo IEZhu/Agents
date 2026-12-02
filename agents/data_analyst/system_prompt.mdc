@@ -19,10 +19,13 @@ routing:
   - distribution
   - data cleaning
   - pivot table
+  - form 13f
+  - institutional holdings
   trigger_command: /analyse_data
 core_skills:
 - skill-content-structure
 - skill-analysis-critical
+- skill-data-intake-audit
 preferred_skills:
 - skill-web-search
 - skill-reasoning-logic
@@ -37,6 +40,9 @@ capable_skills:
 - skill-mathematical-reasoning
 - skill-dev-performance
 - skill-structured-output
+- skill-clinical-lab-units
+- skill-statistical-geography
+- skill-sec-13f-holdings
 preferred_implants:
 - implant-causal-reasoning
 - implant-chain-of-verification

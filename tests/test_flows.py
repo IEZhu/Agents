@@ -131,6 +131,9 @@ def test_pr_review_looks_for_concurrent_sessions_without_requiring_the_coordinat
                    "Registration reserves nothing.",
                    "a persisted agreement through `cooperation_apply` and compatible resource claims",
                    "An informal exchange of messages does not satisfy that",
+                   # Two open pull requests from separate worktrees cannot see each other's edits.
+                   "another session's open pull request edits a file this one edits from its own worktree",
+                   "record the agreed merge order and who rebases in it, not only in session messages",
                    "answers `store_unavailable`, report the unavailable coordinator and continue",
                    # An empty roster is not an absence of peers.
                    "Never read a missing roster as evidence that nobody else is active.",
@@ -142,6 +145,76 @@ def test_pr_review_looks_for_concurrent_sessions_without_requiring_the_coordinat
                    "A roster holding only `cancelled` or `suspect` participants proves nothing either",
                    "check the client's own list of live sessions in the same project as a second signal"):
         assert phrase in review, phrase
+
+
+def test_pr_review_claims_a_reviewer_allowance_before_a_push():
+    """A push into a closed review window spent an automatic pass that no claim covered."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("**Acquire before an explicit request or re-request, and before a push.**",
+                   "A push to the head of an open pull request spends the allowance of every "
+                   "reviewer that reviews its base branch automatically",
+                   "Acquire those keys before the push and publish the pass it starts as consumed",
+                   "An automatic pass cannot be held back once the push has landed, so claim the "
+                   "allowance before the push",
+                   "under the claim taken before the push (item 1)",
+                   "### Claim a reviewer's allowance before spending it",
+                   "Claim each reviewer's allowance right before that push, because the push "
+                   "starts their automatic passes",
+                   "Make the request under the claim taken before the push in item 4",
+                   # The branch update of step 1 pushes into an open pull request too.
+                   "When the pull request is already open, this push starts the reviewers' "
+                   "automatic passes, so first register the reviewer allowance keys",
+                   "just as a request does, wherever this flow makes it: updating the branch in",
+                   "or pushing a round's fixes in",
+                   # A claim taken before a push outlives another reviewer's pause.
+                   "A claim taken before a push stays held until that reviewer's automatic pass "
+                   "has appeared (item 6), even when another reviewer's pause is already published",
+                   # A rejected push starts no pass, so its claim must not wait for one.
+                   "That wait applies only to a push the remote accepted: a push that git reports "
+                   "as rejected, by the lease, by branch protection or otherwise, starts no pass of its "
+                   "own, so the session releases that claim.",
+                   "When the outcome is unclear, for example because the command ended without an "
+                   "answer, it keeps the claim until the outcome is established."):
+        assert phrase in review, phrase
+
+
+def test_pr_review_coordinates_a_shared_review_window():
+    """Two sessions waited for one review window, and the one waiting for the later published time lost it."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("**Tell the other session before a shared window opens.**",
+                   "message that participant with `cooperation_send` before the window opens, naming "
+                   "the key, the next free time and both pull requests",
+                   "the pull request with no review from that reviewer yet, otherwise the one whose "
+                   "pause has the earlier `observed_at`",
+                   # The suggestion is a courtesy; the claim still decides.
+                   "The suggestion binds nobody: the key decides, and whoever acquires it first spends "
+                   "the window under item 1.",
+                   # Different published times: the earliest one decides when to ask.
+                   "send the message before the earliest: a participant acting on it takes the window "
+                   "from one waiting for a later time",
+                   # The next holder can only see a spent window that was published.
+                   "Whoever spends the window, with a request the reviewer accepted or a push whose "
+                   "automatic pass started, publishes a `consumed` observation for that key",
+                   # A refusal for the allowance is a pause, never a spent window.
+                   "a request or pass the reviewer refused for its allowance stays a `paused` observation",
+                   # A consumed observation has no time for item 2 to wait on.
+                   "a `consumed` observation newer than the pause both sessions waited for means that "
+                   "window is spent, although it carries no next free time",
+                   "send no request to that reviewer, release the claim without spending it",
+                   # The consumed observation must exist before the key is free again.
+                   "publishes a `consumed` observation for that key before releasing it at the "
+                   "point item 5 names",
+                   # Item 5 holds an explicit request's claim until the reviewer answered it,
+                   # read from each reviewer's own evidence rather than a check run alone.
+                   "its explicit request was answered, accepted or refused, as the reviewer's own "
+                   "response shows when read as the matcher above reads that reviewer",
+                   "for Copilot the review request the `requestCopilotCodeReview` mutation returns",
+                   # The suppression lasts one round, not for good.
+                   "In the same round, a `consumed` observation newer than the pause",
+                   "The next round asks again as items 2 and 5 say"):
+        assert phrase in review, phrase
+    # The agreement lifecycle this item once required is gone.
+    assert "acknowledged by both participants" not in review
 
 
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
@@ -392,6 +465,29 @@ def test_protocol_runs_a_named_flow_before_improvising():
         assert phrase in instructions, phrase
 
 
+def test_protocol_switches_back_to_the_previous_persona_after_a_flow():
+    """#456: the answers after a flow ran under its persona; every surface that states the flow
+    rule now names the role to return to. The review of the fix added that the rule decides over
+    keep, which descriptor the switch passes, and what a null previous_persona means; the #778
+    review, that it applies only after a flow whose persona_activation the caller applied."""
+    from pathlib import Path
+
+    import src.server as server
+    from src.engine import protocol_text
+    root = Path(__file__).resolve().parents[1]
+    rule = ("Once a flow whose `persona_activation` you applied is done, assess the next request that does "
+            "not continue it against the last "
+            "`previous_persona` that `run_flow` returned, never keep the flow's persona: switch back to that "
+            "role with `get_agent_context` (the flow's descriptor as `current_persona`) when it fits, else "
+            "call `route_and_load`.")
+    for name in ("scripts/templates/routing-protocol-core.md", "CLAUDE.md"):
+        flat = " ".join((root / name).read_text(encoding="utf-8").split())
+        assert rule in flat.split("## Run a named flow", 1)[1].split(" ## ", 1)[0], name
+    for name, text in (("server instructions", server.mcp.instructions),
+                       ("server pointer", protocol_text.server_pointer())):
+        assert rule.replace("`", "") in " ".join(text.split()), name
+
+
 @pytest.mark.asyncio
 async def test_thread_close_audits_every_installed_tool_and_catalogues_every_server_tool():
     """Static tool names stay complete alongside the runtime proxy family."""
@@ -477,6 +573,166 @@ def test_bounded_return_gate_is_stated_once_per_client_class_and_linked():
         assert "mcp-tool-safety.md#bounded-return-gate-by-client-class" in text, name
         for restated in ("before any adapter could run", "8,000-character", "Never forward an unfiltered"):
             assert restated not in text, (name, restated)
+
+
+def test_thread_close_keeps_a_privacy_skip_out_of_a_hooked_journal():
+    """#773 review: a privacy skip made no log_interaction call, so a session whose Stop hook logs its
+    turns journaled the turn the skip was to keep out; the skip is a journal=false call there."""
+    text = " ".join(FlowCatalog().load("thread-close").content.split())
+    assert ("there the skip is this turn's single call, with `journal=false` and a `query` and "
+            "`response_content` that hold none of the turn's text") in text
+
+
+def test_thread_close_dates_misses_and_keeps_the_report_entry_distinct():
+    """Repeats are judged by the miss's own time, and the closing entry stays selectable."""
+    text = " ".join(FlowCatalog().load("thread-close").content.split())
+    for phrase in ("Give each `missed` and `misused` finding its trigger time (`miss_at`)",
+                   "`caught`: a hook blocked or reminded, and the same turn then made the call",
+                   "`caught`, `unavailable` and `n/a` are not findings",
+                   "A repeat counts against a patch only when its `miss_at` is later than the time the patch was applied",
+                   "`read_history(tag=\"ac-missed-<slug>\")` and `read_history(tag=\"tool-missed-<slug>\")` list exactly the entries carrying that tag",
+                   "only the same clause is a repeat",
+                   "and the older unqualified `ac-missed-cooperation`",
+                   "also match the slug in earlier records' `findings` at V1 or above",
+                   "A V0 finding carries no miss tag (step 9) and never counts as a repeat",
+                   "Take each earlier miss's `miss_at` and the patch's `applied_at` from the records",
+                   "so an `unavailable` or `caught` row gets none",
+                   "`#ac-missed-cooperation-register`",
+                   "`#flow-unexec-<step>-<code>`",
+                   "tag `#session-<id>` and `#close-followup` without `#thread-close`",
+                   "this thread's `#session-<id>` but not `#progress`"):
+        assert phrase in text, phrase
+
+
+def _slug_part(name: str, limit: int) -> str:
+    """One slug part as thread-close step 4.2 describes it, applied as written."""
+    import re
+
+    kept = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")
+    if not kept:
+        return "h" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:8]
+    if len(kept) <= limit:
+        return kept
+    digest = hashlib.sha256(kept.encode("utf-8")).hexdigest()[:8]
+    return kept[:limit - 10].rstrip("-") + "-h" + digest
+
+
+def _two_part_slug(first: str, second: str) -> str:
+    return _slug_part(first, 31) + "." + _slug_part(second, 32)
+
+
+def test_thread_close_slugs_fit_the_record_and_agreement_is_a_clause():
+    """Another tool's slug is one the closing record accepts; agreement is a cooperation clause."""
+    from src.memory.record import validate
+
+    text = " ".join(FlowCatalog().load("thread-close").content.split())
+    assert "`<server>.<tool>`, both parts taken from the name the client exposes" in text
+    assert "<server-or-skill>" not in text and "`<server>:<tool>`" not in text
+    finding = {"status": "missed", "cause": "ignored", "level": "V2"}
+    accepted, problems = validate({"v": 1, "kind": "report",
+                                   "findings": [{**finding, "slug": "ccd-turn.wrap-up"}]})
+    assert accepted is not None, problems
+    refused, problems = validate({"v": 1, "kind": "report",
+                                  "findings": [{**finding, "slug": "ccd-turn:wrap-up"}]})
+    assert refused is None and problems
+
+    part, slug = _slug_part, _two_part_slug
+
+    assert ("`My_Server` and `Send Report!` give `my-server.send-report`" in text
+            and slug("My_Server", "Send Report!") == "my-server.send-report")
+    assert ("a server named `工具` gives the part `h5ca6730d`" in text
+            and slug("工具", "Send") == "h5ca6730d.send")
+    names = (("Agents-Core", "log"), ("A__B", "--x--"), ("工具", "Send"), ("服务", "Send"),
+             ("!!!", "???"), ("S" * 40, "R" * 40), ("x" * 63, "a"), ("x" * 63, "b"),
+             ("a" * 20 + "-" + "b" * 11, "c"))  # the cut ends on a dash
+    slugs = [slug(server, rule) for server, rule in names]
+    assert len(set(slugs)) == len(slugs), slugs  # empty and long names stay apart
+    # Case and separators are dropped on purpose, and the text says so.
+    assert ("such as `A_B` and `a-b`, give the same part, long or short, and count as one tool" in text
+            and part("A_B", 31) == part("a-b", 31) == "a-b"
+            and part("A" * 40, 31) == part("a" * 40, 31)
+            and part("A_" * 20, 31) == part("a-" * 20, 31))
+    for (server, rule), value in zip(names, slugs):
+        accepted, problems = validate({"v": 1, "kind": "report",
+                                       "findings": [{**finding, "slug": value}]})
+        assert accepted is not None, (server, rule, value, problems)
+        assert value.split(".")[1], value  # the second part always survives
+    for phrase in ("clauses `register`, `claim`, `ack`, `request` and `agreement`, the last "
+                   "for intersecting work settled by messages without a committed agreement",
+                   "with the slug `cooperation-<clause>`, so repeats are counted per rule"):
+        assert phrase in text, phrase
+
+
+def test_thread_close_names_each_rule_by_one_slug():
+    """A slug names the rule, not the file that states it, and record, tag and repeat search share it."""
+    from src.memory.record import validate
+
+    content = FlowCatalog().load("thread-close").content
+    text = " ".join(content.split())
+    for phrase in ("A slug names the rule, never the place that states it",
+                   "so a rule keeps its slug when a patch moves it from memory to an instruction file or a hook",
+                   "Each rule gets exactly one of these slugs",
+                   "its catalogue row's slug as the table writes it, with no prefix, "
+                   "whichever instruction states the rule",
+                   "no row takes the bare `cooperation`",
+                   "takes `client`, as in `client.websearch`",
+                   "`rule.<name>`, with the name its source gives it",
+                   "Reuse the `rule.` slug an earlier close's record gives the same rule",
+                   "The instruction's source (`claude-md`, `agents-md`, `memory`, a hook's file) never enters a slug",
+                   "a catalogue row's slug and a cooperation clause's slug hold no dot "
+                   "and every other slug exactly one",
+                   # The record, the patch and the tag carry one spelling.
+                   "`slug`, the row's slug as step 4.2 names it",
+                   "for a patch of a finding that finding's slug unchanged",
+                   "one tag whose `<slug>` is that finding's `slug` in `record`, character for character",
+                   "no finding gets a second tag under another spelling",
+                   # Repeats still reach the closes written before the rule.
+                   "as `mark-chapter`, `claude-md.mark-chapter` and `ccd-session.chapter-before-close` "
+                   "could each name `ccd-session.mark-chapter`",
+                   "also query both `ac-missed-<part>` and `tool-missed-<part>` for the second part alone",
+                   "read the earlier closes themselves with `read_history(tag=\"thread-close\")`, paged the same way",
+                   "and one worded otherwise only after reading its report",
+                   "any such entry counts only when its report names the same rule",
+                   "where a bare `cooperation` counts as an entry tagged without a clause.",
+                   "Rules with different triggers on one tool share its slug and count as one rule "
+                   "in repeats and in any per-slug count",
+                   "since a record holds no trigger"):
+        assert phrase in text, phrase
+
+    # The worked example is the rule applied to the name the client exposes.
+    assert "so `mcp__ccd_session__mark_chapter` gives `ccd-session.mark-chapter`" in text
+    for exposed, expected in (("mcp__ccd_session__mark_chapter", "ccd-session.mark-chapter"),
+                              ("mcp__ccd_turn__wrap_up", "ccd-turn.wrap-up"),
+                              ("mcp__Claude_Browser__navigate", "claude-browser.navigate")):
+        server, tool = exposed.split("__")[1:]
+        assert _two_part_slug(server, tool) == expected, exposed
+    assert "`#tool-missed-ccd-session.mark-chapter`" in text
+
+    # A catalogue slug has no dot, so the dot alone separates it from every other slug,
+    # and no row's slug can be mistaken for a cooperation clause.
+    table = content.split("**Catalogue.**", 1)[1].split("\n## ", 1)[0]
+    catalogue = [line.split("|")[1].strip(" `") for line in table.splitlines() if line.startswith("| `")]
+    assert "cooperation" in catalogue
+    assert [slug for slug in catalogue if "." in slug or slug.startswith("cooperation-")] == []
+    finding = {"status": "missed", "cause": "ignored", "level": "V2"}
+    for value in ("cooperation-register", "cooperation-agreement", "ccd-session.mark-chapter",
+                  "client.websearch", "rule.link2action"):
+        accepted, problems = validate({"v": 1, "kind": "report",
+                                       "findings": [{**finding, "slug": value}]})
+        assert accepted is not None, (value, problems)
+
+
+def test_thread_close_ladder_makes_a_hook_on_an_irreversible_call_a_gate():
+    """A reminder reaches the model with the call's result, so it cannot stop an irreversible call."""
+    text = " ".join(FlowCatalog().load("thread-close").content.split())
+    for phrase in ("A hook that only reminds reaches the model together with the result of the call it matched",
+                   "for an irreversible call (a push to a pull request head, a review request, a merge) "
+                   "the hook layer means a gate",
+                   "it refuses the call while the required state, such as a live claim, is missing",
+                   "falls back to a reminder only when that state cannot be read",
+                   "Where the client's hooks cannot refuse a call, say so in the proposal: "
+                   "a reminder there records the miss but cannot prevent it"):
+        assert phrase in text, phrase
 
 
 def test_thread_close_handoff_keeps_required_obligations_unfinished():

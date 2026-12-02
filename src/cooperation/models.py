@@ -10,15 +10,20 @@ import math
 from typing import Annotated, Any, ClassVar, Literal, TypeVar
 
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, RootModel,
-                      StringConstraints, model_validator)
+                      StringConstraints, TypeAdapter, model_validator)
+from pydantic.json_schema import models_json_schema
 
 from .quota import MAX_WAIT_SECONDS, canonical_quota_key
 
 PROTOCOL = "agents-core/cooperation/1"
+# Where one exported schema points at another; the export is read as one document.
+SCHEMA_REF_TEMPLATE = "#/schemas/{model}"
 MAX_REQUEST_BYTES = 32 * 1024
 MAX_EVENT_BYTES = MAX_REQUEST_BYTES
 MAX_JSON_DEPTH = 8
 MAX_ITEMS = 50
+ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 3600
+MAX_ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 86400
 
 
 def _nonblank(value: str) -> str:
@@ -169,7 +174,14 @@ class AgreementTerms(StrictModel):
     priority: Priority = Field(default_factory=Priority)
     checkpoint: CheckpointSpec
     completion_conditions: Annotated[list[Text], Field(min_length=1, max_length=MAX_ITEMS)]
-    acknowledgement_timeout_seconds: int = Field(default=120, ge=1, le=120)
+    # A peer that acts only at its turn boundaries answers minutes or hours
+    # later, past its heartbeat deadline (at most 300 seconds after its last
+    # call, when a work unit's window keeps it live that long), so the window
+    # has to span a turn gap. A pending proposal reserves nothing, and the
+    # proposer can cancel it; the bound still lets an unanswered one expire.
+    acknowledgement_timeout_seconds: int = Field(
+        default=ACKNOWLEDGEMENT_TIMEOUT_SECONDS, ge=1, le=MAX_ACKNOWLEDGEMENT_TIMEOUT_SECONDS,
+        description="Seconds every required participant has to acknowledge; cover the peer's gap between turns.")
 
 
 class DeclareIntent(StrictModel):
@@ -243,9 +255,10 @@ class ExternalQuotaObservation(StrictModel):
     """A published observation about a shared external allowance.
 
     ``paused`` is a limit response with the next free time derived from its own
-    evidence; ``consumed`` is allowance spent by a run nobody requested, which
-    cannot be queued and is therefore recorded after the fact. The key is
-    canonicalized so sessions reading different platform surfaces agree.
+    evidence; ``consumed`` is allowance a review has already spent: an automatic
+    run, which cannot be queued and is therefore recorded after the fact, or a
+    request the reviewer accepted. The key is canonicalized so sessions reading
+    different platform surfaces agree.
     """
 
     resource_key: QuotaKey
@@ -1008,14 +1021,160 @@ def parse_wait(value: dict[str, Any] | str) -> WaitRequest:
     return _parse(WaitRequest, value)
 
 
+_REFERENCE_PREFIX = SCHEMA_REF_TEMPLATE.removesuffix("{model}")
+
+# Four rewrites a validator cannot tell apart, measured on this export (#787). Pydantic
+# titles every field and model after its own name, so resource_key carries
+# "title":"Resource Key" beside the key that already says it: 12,988 of 72,325 characters of
+# an annotation JSON Schema says a validator ignores. Identifier's body stands at 147 nodes,
+# 145 of them exact copies a reference replaces and two carrying a sibling key, and
+# Text at 64, each copy longer than a reference, while the numeric aliases are shorter inline
+# and stay as they are. An anyOf of one typed branch and null says what a type array says,
+# unless that branch fixes its values. A type beside const or enum says what they already
+# fix. Together: 72,325 to 47,558.
+# Each is a transform of the exported document and never of a model, so what the service
+# accepts is untouched.
+SHARED_SCALARS = ("Identifier", "Text")
+
+
+def _drop_titles(node: Any) -> Any:
+    """Every ``title``, which Pydantic derives from the name the key already carries."""
+    if isinstance(node, dict):
+        return {key: _drop_titles(value) for key, value in node.items() if key != "title"}
+    if isinstance(node, list):
+        return [_drop_titles(value) for value in node]
+    return node
+
+
+def _hoist_shared_scalars(schemas: dict[str, Any]) -> dict[str, Any]:
+    """Each alias of ``SHARED_SCALARS`` as one definition that its copies reference.
+
+    A copy is recognised by equality with what the alias itself produces, so a changed
+    constraint keeps the two in step; a node carrying anything besides that body, a default
+    for instance, is left inline.
+    """
+    bodies = {}
+    for name in SHARED_SCALARS:
+        body = TypeAdapter(globals()[name]).json_schema()
+        body.pop("title", None)
+        bodies[name] = body
+
+    def rewrite(node: Any) -> Any:
+        if isinstance(node, dict):
+            for name, body in bodies.items():
+                if node == body:
+                    return {"$ref": SCHEMA_REF_TEMPLATE.format(model=name)}
+            return {key: rewrite(value) for key, value in node.items()}
+        if isinstance(node, list):
+            return [rewrite(value) for value in node]
+        return node
+
+    return {**{name: rewrite(schema) for name, schema in schemas.items()}, **bodies}
+
+
+def _merge_null_branches(node: Any) -> Any:
+    """``anyOf`` of one typed branch and null, written as that branch with a type array.
+
+    Only where the branch carries a plain ``type`` and no fixed value: the length, pattern
+    and bound keywords beside it ignore null, but ``enum`` and ``const`` list the accepted
+    values and null is not among them, so merging a nullable enum into a type array would
+    reject the null its model allows. A branch that is a reference has no type to extend.
+    """
+    if isinstance(node, dict):
+        rewritten = {key: _merge_null_branches(value) for key, value in node.items()}
+        branches = rewritten.get("anyOf")
+        if isinstance(branches, list) and len(branches) == 2 and {"type": "null"} in branches:
+            branch = next(item for item in branches if item != {"type": "null"})
+            if (isinstance(branch, dict) and isinstance(branch.get("type"), str)
+                    and not ("enum" in branch or "const" in branch)):
+                del rewritten["anyOf"]
+                return {**branch, **rewritten, "type": [branch["type"], "null"]}
+        return rewritten
+    if isinstance(node, list):
+        return [_merge_null_branches(value) for value in node]
+    return node
+
+
+def _drop_type_beside_a_fixed_value(node: Any) -> Any:
+    """``type`` beside ``const`` or ``enum``, which fix the value and with it the type."""
+    if isinstance(node, dict):
+        rewritten = {key: _drop_type_beside_a_fixed_value(value) for key, value in node.items()}
+        if "type" in rewritten and ("const" in rewritten or "enum" in rewritten):
+            del rewritten["type"]
+        return rewritten
+    if isinstance(node, list):
+        return [_drop_type_beside_a_fixed_value(value) for value in node]
+    return node
+
+
+def _references(node: Any) -> Any:
+    """Every exported model name the node points at, by ``$ref`` or discriminator mapping.
+
+    A target outside ``#/schemas/`` is not a model of this export, so it is not yielded;
+    the export test, not this resolver, is what refuses one.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "$ref":
+                targets = [value]
+            elif key == "mapping" and isinstance(value, dict):
+                targets = list(value.values())
+            else:
+                yield from _references(value)
+                continue
+            for target in targets:
+                if isinstance(target, str) and target.startswith(_REFERENCE_PREFIX):
+                    yield target.removeprefix(_REFERENCE_PREFIX)
+    elif isinstance(node, list):
+        for value in node:
+            yield from _references(value)
+
+
+def json_schema_closure(name: str) -> dict[str, Any] | None:
+    """The export narrowed to one model and everything it reaches, in the same layout.
+
+    ``None`` for a name the export does not hold. A caller that needs one request's shape
+    reads 742 to 1,713 characters instead of the whole document's 47,558 (#787), and
+    ApplyRequest with its twelve actions 14,197; the whole document stays the right read
+    for the responses, whose closures together are larger than it.
+    """
+    document = json_schemas()
+    schemas = document["schemas"]
+    if name not in schemas:
+        return None
+    selected: set[str] = set()
+    pending = [name]
+    while pending:
+        current = pending.pop()
+        if current in selected or current not in schemas:
+            continue
+        selected.add(current)
+        pending.extend(_references(schemas[current]))
+    return {**{key: value for key, value in document.items() if key != "schemas"},
+            "schemas": {key: value for key, value in schemas.items() if key in selected}}
+
+
 def json_schemas() -> dict[str, Any]:
-    """Export self-contained roots; every nested object is a closed model."""
+    """Export one closed definition per model, nested objects included (#787).
+
+    ``schemas`` holds every model once, and a nested object is a sibling entry a
+    ``#/schemas/<Name>`` reference points at, so the document as a whole is the unit a
+    reader resolves against. A self-contained root per model repeated each nested
+    definition in up to nine roots and cost the resource 204,893 characters against
+    47,558 here, enough for a client to spill the read to a file instead of handing it
+    to the model. The four rewrites above carry it from 72,325 to that figure without
+    changing what validates; ``Identifier`` and ``Text`` are definitions of their own
+    here, which the models do not have.
+    """
     models = (RegisterRequest, ReadRequest, ApplyRequest, EventEnvelope, Claim,
               Artifact, AgreementTerms, Agreement, ErrorResponse, RegisterResponse,
               ReadResponse, ApplyResponse, SendRequest, ReceiveRequest, AckRequest,
               Message, SendResponse, ReceiveResponse, AckResponse,
               RequestStatusRequest, RequestUpdateRequest, WaitRequest, TrackedRequest,
               MailboxNotification, RequestStatusResponse, WaitResponse, *ACTION_MODELS)
+    _, definitions = models_json_schema([(model, "validation") for model in models],
+                                        ref_template=SCHEMA_REF_TEMPLATE)
+    schemas = _hoist_shared_scalars(_drop_titles(definitions["$defs"]))
+    schemas = _drop_type_beside_a_fixed_value(_merge_null_branches(schemas))
     return {"protocol": PROTOCOL, "max_request_bytes": MAX_REQUEST_BYTES,
-            "max_json_depth": MAX_JSON_DEPTH,
-            "schemas": {model.__name__: model.model_json_schema() for model in models}}
+            "max_json_depth": MAX_JSON_DEPTH, "schemas": schemas}

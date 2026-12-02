@@ -14,6 +14,17 @@ three-way merge of the last integrated tree, the working tree and the remote tre
 merged exclusions, and pushes that. Text that another machine excluded therefore never reaches the
 remote, not even in an intermediate commit.
 
+Someone may still run ``git commit`` (or merge, rebase, amend) in the library (#754). Such commits
+never leave the machine: their files count as edits of the working tree since a commit the remote
+held, which stays the merge base and the source of every version a cycle keeps, and a cycle's own
+commit, with the configured identity, takes only what the scanner and the scope allow. Without a
+commit the remote held, as at the first upload of a library with commits of its own, the cycle
+stands on nothing and uploads a root commit.
+``refs/agents-core/local-commits/<commit>``, never pushed, keeps each commit the branch leaves
+behind that no remote head this machine knows of contains, and, when a cycle finds the histories
+equal, each tip the reflog still names that the remote never held and that was dropped in the
+library by hand before any cycle saw it on the branch.
+
 One cycle:
 
 1. ``git fetch`` without any lock.
@@ -32,10 +43,11 @@ runner reports ``lock_held``. Git lock files that a killed run left behind are r
 are older than a few seconds, because no other syncer can hold them.
 
 The first upload, joining a remote that has flows without common history, a remote whose history
-was rewritten, a commit that would delete most of the library, and including again what another
-machine excluded all wait for the owner's confirmation of the exact preview, identified by its
-hash. Network failures retry after 1, 2, 5, 10 and 30 minutes; access and safety failures stop with
-a reason until the owner acts.
+was rewritten, commits made outside sync on a branch that does not hold the remote head or that
+would undo what the remote changed since the last cycle, a commit that would delete most of the
+library, and including again what another machine excluded all wait for the owner's confirmation
+of the exact preview, identified by its hash. Network failures retry after 1, 2, 5, 10 and 30
+minutes; access and safety failures stop with a reason until the owner acts.
 
 Settings, state, this machine's key, ``known_hosts``, the isolated ``gitconfig`` and the log live
 in a private per-installation directory (``default_state_dir``), never in the library.
@@ -94,6 +106,13 @@ TRAILER = "Agents-Sync-Machine"
 # more than half of them, waits for confirmation: a broken script or a wrong ``rm`` must not empty
 # every machine.
 MASS_DELETION_FILES = 10
+# Commits made in the library outside sync that the branch leaves behind, kept here and never pushed.
+LOCAL_COMMITS_REFS = "refs/agents-core/local-commits/"
+# The paths a confirmation names when commits made outside sync would undo the remote's changes.
+UNDONE_SHOWN = 5
+# The newest branch tips a cycle reads from the reflog, looking for a commit made in the library and
+# dropped there by hand. The reflog grows by an entry per cycle that moves the branch.
+DROPPED_TIPS = 200
 
 _LABEL = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 _EMAIL = re.compile(r"[^@\s<>]+@[^@\s<>]+")
@@ -577,10 +596,11 @@ def changed_paths(old: dict, new: dict) -> list[str]:
 class _Plan:
     """What a cycle would do; computed under the library lock, without changing anything."""
 
-    head: str | None                        # the last integrated remote commit (local branch)
+    head: str | None                        # the local branch: the last integrated remote commit,
+                                            # or commits made outside sync on top of it
     remote_head: str | None
     snapshot: Snapshot
-    current: dict                           # the tree of ``head``
+    current: dict                           # the tree of ``base_commit``
     desired: dict                           # the working tree as sync would commit it
     remote_tree: dict
     remote_other: dict                      # non-file entries of the remote tree, kept as they are
@@ -609,6 +629,8 @@ class _Plan:
     accepted_tips: dict[str, str] = field(default_factory=dict)
     replacement: dict[str, str | bytes | None] = field(default_factory=dict)
     shape_holds: dict[str, str] = field(default_factory=dict)
+    outside: list[str] = field(default_factory=list)   # commits made on the branch outside sync
+    base_commit: str | None = None          # a commit the remote held: ``head``, unless ``outside``
 
 
 class Syncer:
@@ -827,11 +849,15 @@ class Syncer:
         events after its first-upload preview is confirmed. Existing snapshot
         ancestry and excluded contents never travel to the new remote.
         """
+        # One lock over all of it: a session committing in the library between the scan and the
+        # deletions would lose its commit, which the scan did not see and the deletion unrefs (#781 review).
         with self._library_lock():
             self._preserve_connected_history(git)
-        for ref in git.text("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes",
-                            versions.PORTABLE_REFS, versions.INCOMING_REFS).split():
-            git.run("update-ref", "-d", ref)
+            for head in git.text("for-each-ref", "--format=%(objectname)", "refs/heads").split():
+                self._keep_branch_commits(git, head)
+            for ref in git.text("for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes",
+                                versions.PORTABLE_REFS, versions.INCOMING_REFS).split():
+                git.run("update-ref", "-d", ref)
 
     def _preserve_connected_history(self, git: Git, *, archive_received: bool = True) -> None:
         """Freeze received versions as local history before detaching. Caller holds ``.lock``.
@@ -956,8 +982,12 @@ class Syncer:
 
     def _commit(self, git: Git, settings: Settings, tree: dict[str, str], parents, summary: str,
                 other: dict[str, tuple] | None = None, executable: set[str] = frozenset()) -> str:
+        return self._commit_written(git, settings, self._write_tree(git, tree, other, executable), parents, summary)
+
+    def _commit_written(self, git: Git, settings: Settings, tree: str, parents, summary: str) -> str:
+        """A sync commit of the tree object ``tree``."""
         message = f"sync({settings.label}): {summary}\n\n{TRAILER}: {settings.label}\n"
-        arguments = ["commit-tree", self._write_tree(git, tree, other, executable)]
+        arguments = ["commit-tree", tree]
         for parent in parents:
             arguments += ["-p", parent]
         return git.text(*arguments, input=message.encode("utf-8"))
@@ -970,11 +1000,11 @@ class Syncer:
 
     # --- reading the library ----------------------------------------------------------
 
-    def _prepare_library(self, git: Git, head: str | None) -> None:
+    def _prepare_library(self, git: Git, head: str | None, *, started: bool = True) -> None:
         """Bring the working tree into a shape sync can commit. Call under the library lock.
 
         Creates missing root files, restores a missing ``.agents-sync/scopes.json`` from the last
-        commit (losing it must not lift every exclusion on every machine) and moves a clone path
+        commit that holds it (losing it must not lift every exclusion on every machine) and moves a clone path
         that a ``.repo.json`` from before #169 still holds into ``.repo.local.json``.
         """
         user_library.ensure_root_files(self.library)
@@ -984,6 +1014,13 @@ class Syncer:
         scopes_file = self.library / SCOPES_PATH
         if not scopes_file.exists() and not scopes_file.is_symlink():
             committed = self._tree(git, head).get(SCOPES_PATH)
+            if committed is None and head is not None and not started:
+                # Before the first start no commit is the remote's, so a commit made by hand that deleted it
+                # must not lift the exclusions: the newest branch commit that still set it holds them. A
+                # started cycle reads them from the commit it stands on instead (#781 review).
+                newest = git.text("log", "-1", "--format=%H", "--diff-filter=AM", head, "--", SCOPES_PATH,
+                                  check=False)
+                committed = self._tree(git, newest).get(SCOPES_PATH) if newest else None
             if committed is not None:
                 target = self._safe_target(SCOPES_PATH)
                 if target is not None:
@@ -2025,13 +2062,28 @@ class Syncer:
                     *, joining: bool) -> _Plan:
         """Read the library and work out the cycle. Call under the library lock; changes nothing."""
         head = self._rev(git, f"refs/heads/{settings.branch}")
-        current, _, _ = self._tree_entries(git, head)
-        remote_tree, remote_other, remote_executable = self._tree_entries(git, remote_head)
         last_seen = state.get("remote_head")
         rewritten = bool(remote_head and last_seen and settings.started and remote_head != last_seen
                          and not self._is_ancestor(git, last_seen, remote_head))
-        integrated = remote_head is None or (head is not None and (
-            head == remote_head or self._is_ancestor(git, head, remote_head)))
+        known_last = self._rev(git, last_seen) if settings.started and last_seen else None
+        outside = self._outside_commits(git, settings, head, remote_head, known_last)
+        relation, base_commit = self._relation(git, head, remote_head, known_last, outside)
+        if base_commit is not None and not any(base_commit == known or self._is_ancestor(git, base_commit, known)
+                                               for known in (remote_head, known_last) if known):
+            # No commit the remote held to stand on, as at the first upload of a library with
+            # commits of its own: the cycle stands on nothing, so the upload is a root commit of what
+            # may go up, and no commit made in the library, its message or an earlier version (a
+            # credential committed and removed again) reaches the remote with it (#781 review).
+            base_commit = None
+        # Commits made outside sync never give a version to the target: the cycle stands on a commit
+        # the remote held, and their files count as edits of the working tree since then (#754).
+        current, _, _ = self._tree_entries(git, base_commit)
+        remote_tree, remote_other, remote_executable = self._tree_entries(git, remote_head)
+        if relation == "own":
+            integrated = remote_head is None or (head is not None and (
+                head == remote_head or self._is_ancestor(git, head, remote_head)))
+        else:
+            integrated = relation in ("ahead", "diverged", "gone")
         # A normal cycle merges against what this machine integrated last. A join, a rewritten or an
         # unrelated remote has no trustworthy base: every file from either side survives (S4).
         base = current if integrated and not rewritten else {}
@@ -2050,31 +2102,66 @@ class Syncer:
             return cache[blob]
 
         local_files: dict[str, str] = {}
-        working = self._working_scopes()
         committed = self._scopes_in(current, read)
-        effective = scope.merge_scopes(self._scopes_in(base, read), working, self._scopes_in(remote_tree, read))
+        scopes_file = self.library / SCOPES_PATH
+        # A working tree that lost the file (a commit made by hand deleted it) keeps the exclusions of
+        # the commit the cycle stands on, as the merge does: losing it must not lift every exclusion.
+        working = self._working_scopes() if scopes_file.exists() or scopes_file.is_symlink() else committed
+        base_scopes = self._scopes_in(base, read)
+        # A side without the file counts as unchanged, as in the merge itself: a remote that lost it,
+        # or is gone, must not lift every exclusion.
+        remote_scopes = self._scopes_in(remote_tree, read) if SCOPES_PATH in remote_tree else base_scopes
+        effective = scope.merge_scopes(base_scopes, working, remote_scopes)
         held_groups, held_files = self._held(settings, state, effective, committed, current, remote_tree)
         snap = scope.snapshot(self.library, effective, held_groups=held_groups, held_files=held_files)
         local_files.update({blob: path for path, blob in snap.files.items()})
         desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files)
+        if SCOPES_PATH not in desired and SCOPES_PATH in current:
+            desired[SCOPES_PATH] = current[SCOPES_PATH]  # the same: an upload never deletes the exclusions
         plan = _Plan(head, remote_head, snap, current, desired, remote_tree, remote_other, base,
                      remote_executable=remote_executable,
                      target=desired, rewritten=rewritten, held_groups=held_groups, held_files=held_files,
-                     scopes=effective, rules=Rules(effective, snap.portable, held_groups, held_files))
+                     scopes=effective, rules=Rules(effective, snap.portable, held_groups, held_files),
+                     outside=outside, base_commit=base_commit)
         if remote_head is None:
             plan.kind = "push" if desired and (desired != current or head is None) else "none"
+            return plan
+        if relation == "ahead":
+            undone = [] if joining or remote_head == known_last else [
+                path for path in changed_paths(self._tree(git, known_last), remote_tree)
+                if desired.get(path) != remote_tree.get(path)]
+            if undone:  # a hand merge -s ours or reset --soft onto the remote head drops what it brought
+                shown = ", ".join(undone[:UNDONE_SHOWN]) + (f" and {len(undone) - UNDONE_SHOWN} more"
+                                                            if len(undone) > UNDONE_SHOWN else "")
+                raise SyncError("confirmation_needed", f"{self._outside_count(plan)} that would undo what the "
+                                                       f"remote changed since the last cycle ({shown}); review the "
+                                                       "preview and confirm it")
+            # Always a push, even of nothing new: the branch must move off the commits made outside
+            # sync, or it would diverge from the next commit another machine pushes.
+            plan.kind = "push"
             return plan
         if integrated and not rewritten and head == remote_head:
             plan.kind = "push" if desired != current else "none"
             return plan
+        if relation == "diverged" and not joining:
+            if known_last and self._is_ancestor(git, known_last, head):
+                raise SyncError("confirmation_needed", f"{self._outside_count(plan)} that the remote does not "
+                                                       "have, and the remote has changed since; review the "
+                                                       "preview and confirm it")
+            raise SyncError("confirmation_needed", "the library's branch was rewritten outside sync and no longer "
+                                                   "holds the remote head integrated last; review the preview "
+                                                   "and confirm it")
         if not integrated or rewritten:
             if not joining:
                 raise SyncError("confirmation_needed",
                                 "the remote history was rewritten or is unrelated to this library; "
                                 "review the preview and confirm it" if settings.started else
                                 "review the preview and start sync")
+        # A conflict record goes up with the merge: it names the commit the cycle stands on, never a
+        # commit made in the library by hand, whose id the remote has no business holding (#781 review).
         merged = merging.merge(base, desired, remote_tree, read, label=settings.label, now=self._clock(),
-                               local_commit=head, remote_commit=remote_head)
+                               local_commit=head if settings.started and not outside else base_commit,
+                               remote_commit=remote_head)
         marker = merged.tree.get(MARKER)
         if marker is not None:
             value = json.loads(marker if isinstance(marker, bytes) else read(marker))
@@ -2099,6 +2186,131 @@ class Syncer:
         else:
             plan.kind = "join" if not integrated or rewritten else "merge"
         return plan
+
+    def _outside_commits(self, git: Git, settings: Settings, head: str | None, remote_head: str | None,
+                         last_seen: str | None) -> list[str]:
+        """The commits only the local branch holds: neither remote head this machine knows of contains them.
+
+        Sync moves the branch only to a remote head or to a commit the remote accepted, so such commits
+        were made in the library outside sync: someone ran ``git commit``, merge, rebase or amend there.
+        ``last_seen`` is the remote head the last cycle integrated. Empty before sync starts.
+        """
+        known = [commit for commit in (remote_head, last_seen) if commit]
+        if not (settings.started and head and known) \
+                or any(head == commit or self._is_ancestor(git, head, commit) for commit in known):
+            return []
+        return git.text("rev-list", head, "--not", *known, "--").split()
+
+    def _relation(self, git: Git, head: str | None, remote_head: str | None, last_seen: str | None,
+                  outside: list[str]) -> tuple[str, str | None]:
+        """How the branch relates to the remote, and the commit the remote held that the cycle stands on.
+
+        ``own``: no commits made outside sync, so the branch itself. Otherwise, while the remote kept
+        ``last_seen``, the remote head integrated last: ``ahead`` when the branch holds the remote head
+        (commits on top of it, or a merge or rebase onto it by hand), standing on the remote head;
+        ``diverged`` when it does not (the remote moved on, or the branch was reset, amended or
+        rebased by hand), standing on the last commit both hold; ``gone`` when the remote branch is
+        gone, standing on ``last_seen``; ``rewritten`` when neither is trustworthy (a rewritten
+        remote, no recorded head, no common commit), standing on ``last_seen`` or the remote head.
+        """
+        if not outside:
+            return "own", head
+        if remote_head is None:
+            return ("gone" if last_seen else "rewritten"), last_seen
+        if not (last_seen and (remote_head == last_seen or self._is_ancestor(git, last_seen, remote_head))):
+            return "rewritten", last_seen or remote_head
+        if self._is_ancestor(git, remote_head, head):
+            return "ahead", remote_head
+        common = git.run("merge-base", head, remote_head, check=False).stdout.decode().strip()
+        return ("diverged", common) if common else ("rewritten", last_seen)
+
+    @staticmethod
+    def _outside_count(plan: _Plan) -> str:
+        count = len(plan.outside)
+        return f"the library's branch has {count} commit{'s' if count != 1 else ''} made outside sync"
+
+    def _keep(self, git: Git, commit: str) -> None:
+        """Keep ``commit`` on this machine under its own ref, which never enters a push refspec."""
+        git.run("update-ref", LOCAL_COMMITS_REFS + commit, commit)
+        self._log(f"kept commits made outside sync at {LOCAL_COMMITS_REFS}{commit}")
+
+    def _keep_local_commits(self, git: Git, state: dict, plan: _Plan, new: str | None) -> None:
+        """Before the branch moves from ``plan.head`` to ``new``, keep the commits only it holds.
+
+        Commits made in the library outside sync that neither ``new`` nor a remote head this machine
+        knows of (the one fetched, the one integrated last) contains would be reachable from no ref:
+        ``LOCAL_COMMITS_REFS<commit>`` keeps them on this machine. It is never pushed.
+        """
+        head = plan.head
+        if head is None or new is None or self._is_ancestor(git, head, new):
+            return
+        known = (plan.remote_head, state.get("remote_head"))
+        if any(commit and self._is_ancestor(git, head, commit) for commit in known):
+            return
+        self._keep(git, head)
+
+    def _keep_branch_commits(self, git: Git, head: str | None, new: str | None = None) -> None:
+        """Keep ``head`` under ``LOCAL_COMMITS_REFS`` before a branch leaves it outside a cycle, unless
+        ``new`` or a remote-tracking ref holds it: a Replace moves the branch to the adopted remote head,
+        and a setup for another repository deletes it, so the commits made in the library by hand on it
+        would end on no ref (#781 review)."""
+        if head is None or (new is not None and (head == new or self._is_ancestor(git, head, new))):
+            return
+        for tracked in git.text("for-each-ref", "--format=%(objectname)", "refs/remotes").split():
+            if head == tracked or self._is_ancestor(git, head, tracked):
+                return
+        self._keep(git, head)
+
+    def _keep_dropped_commits(self, git: Git, settings: Settings, state: dict, plan: _Plan) -> None:
+        """Keep a commit made outside sync that the branch dropped before this cycle saw it.
+
+        A ``git reset`` in the library takes the branch back to the commit a cycle left it at, so the
+        next cycle finds the histories equal, ``plan.outside`` is empty, and ``_keep_local_commits``
+        never sees the commit made in between: only the reflog holds it, until its entry expires. Each
+        tip it still names that no commit this machine knows of contains, and that sync did not write,
+        is kept like a commit a cycle leaves behind (#781 review).
+
+        Only an equal history is scanned. A branch that does hold commits made outside sync keeps its
+        own tip when it moves, and a rebase or an amend by hand put what it dropped on that tip, so a
+        tip it left before this cycle is reachable from the ref that cycle writes. Call under the
+        library lock.
+        """
+        if plan.outside or not (settings.started and plan.head):
+            return
+        last_seen = state.get("remote_head")
+        known = [commit for commit in (plan.head, plan.remote_head,
+                                       self._rev(git, last_seen) if last_seen else None) if commit]
+        for tip in self._dropped_tips(git, settings, known):
+            self._keep(git, tip)
+
+    def _dropped_tips(self, git: Git, settings: Settings, known: list[str]) -> list[str]:
+        """The branch tips in the reflog that no commit in ``known`` contains and the remote never held.
+
+        A reflog entry whose commit is already gone leaves nothing to keep, so a git failure over the
+        branch reflog keeps nothing. Which commits were sync's own is read from the remote-tracking
+        branch and its reflog, never from a commit message: a commit the remote held once, which a
+        rewritten remote may have meant to drop, is not kept, while ``git commit --amend`` in the
+        library keeps the ``Agents-Sync-Machine`` trailer of the commit it rewrites, so the message
+        would call that commit made by hand one of sync's own (#781 review). A remote-tracking reflog
+        that is missing or already expired keeps more than needed rather than losing a commit.
+        """
+        try:
+            listing = git.text("reflog", "show", f"-n{DROPPED_TIPS}", "--format=%H",
+                               f"refs/heads/{settings.branch}")
+            tips = [tip for tip in dict.fromkeys(listing.split()) if tip not in known]
+            if not tips:
+                return []
+            # One call for every tip: those left over are reachable from no other commit named here.
+            standing = set(git.text("merge-base", "--independent", *known, *tips).split())
+            dropped = [tip for tip in tips if tip in standing]
+        except GitError:
+            return []
+        if not dropped:
+            return []
+        tracking = f"refs/remotes/origin/{settings.branch}"
+        sent = git.text("reflog", "show", f"-n{DROPPED_TIPS}", "--format=%H", tracking,
+                        check=False).split()
+        return [tip for tip in dropped if tip not in sent]
 
     @staticmethod
     def _history_publication(backend, rules: Rules) -> versions.Publication:
@@ -2166,6 +2378,8 @@ class Syncer:
             upload, removed = [], []
             download = [entry(p, remote_sizes) for p, value in plan.replacement.items() if value is not None]
             delete_local = [p for p, value in plan.replacement.items() if value is None]
+        # Commits made in the library outside sync stay here; only their files that sync go up.
+        local_commits = {"count": len(plan.outside)} if plan.outside else None
         identity = json.dumps({
             "remote": plan.remote_head, "head": plan.head,
             "desired": sorted(plan.desired.items()),
@@ -2188,9 +2402,11 @@ class Syncer:
             "generated_values": sorted((p, hashlib.sha256(v).hexdigest()) for p, v in target.items()
                                        if isinstance(v, bytes) and p not in plan.generated),
             "comparison": plan.comparison,
+            "local_commits": [plan.outside, plan.base_commit],
         }, sort_keys=True)
         return {
             "kind": plan.kind, "remote_head": plan.remote_head, "head": plan.head,
+            "local_commits": local_commits,
             "upload": upload, "remove_from_remote": removed, "download": download,
             "delete_local": delete_local, "conflicts": conflicts, "merged": merged, "blocked": blocked,
             "held": [{"path": p, **v} for p, v in sorted(plan.snapshot.held.items())],
@@ -2261,7 +2477,13 @@ class Syncer:
     # --- writing ----------------------------------------------------------------------
 
     def _commit_target(self, git: Git, settings: Settings, plan: _Plan) -> str:
-        """The commit to push: ``plan.target`` on top of the remote head (or ``head`` before the first push)."""
+        """The commit to push: ``plan.target`` on the remote head (or ``plan.base_commit`` without one).
+
+        Commits made in the library outside sync never go up: without a remote head the commit goes on
+        ``plan.base_commit``, a commit the remote held, and when it would not change its parent's tree
+        the parent itself is pushed, which moves the branch off those commits. Without such a commit,
+        as at the first upload of a library with commits of its own, it is a root commit.
+        """
         known = set(plan.remote_tree.values()) | set(plan.current.values()) | set(plan.base.values())
         stored = [path for path, value in plan.target.items() if isinstance(value, str)
                   and value not in known and plan.snapshot.files.get(path) == value]
@@ -2272,14 +2494,17 @@ class Syncer:
         if plan.remote_head:
             parents, old = [plan.remote_head], plan.remote_tree
         else:
-            parents, old = ([plan.head] if plan.head else []), plan.current
+            parents, old = ([plan.base_commit] if plan.base_commit else []), plan.current
+        executable = {path for path in plan.remote_executable if tree.get(path) == plan.remote_tree.get(path)}
+        written = self._write_tree(git, tree, plan.remote_other, executable)
+        if plan.outside and parents and written == git.text("rev-parse", f"{parents[0]}^{{tree}}"):
+            return parents[0]
         summary = describe(old, tree)
         if plan.merged:
             summary += f" (merged {len(plan.merged)} file{'s' if len(plan.merged) > 1 else ''} line by line)"
         if plan.conflicts:
             summary += f" ({len(plan.conflicts)} conflict{'s' if len(plan.conflicts) > 1 else ''})"
-        executable = {path for path in plan.remote_executable if tree.get(path) == plan.remote_tree.get(path)}
-        return self._commit(git, settings, tree, parents, summary, plan.remote_other, executable)
+        return self._commit_written(git, settings, written, parents, summary)
 
     def _publisher(self, git: Git) -> str:
         identifier = git.text("config", "--get", "agents-history.publisher", check=False)
@@ -2364,7 +2589,9 @@ class Syncer:
         backend.ensure()  # strict recovery rolls forward exactly the pinned proposal
         adopted = backend.adoption()
         remote_head = adopted["remote_head"]
-        self._set_head(git, settings, remote_head, self._rev(git, f"refs/heads/{settings.branch}"))
+        replaced = self._rev(git, f"refs/heads/{settings.branch}")
+        self._keep_branch_commits(git, replaced, remote_head)
+        self._set_head(git, settings, remote_head, replaced)
         git.run("update-ref", f"refs/remotes/origin/{settings.branch}", remote_head)
         retained = set(adopted.get("retained_paths", {}))
         pending = sorted(set(state.get("pending_included_files", [])) | retained)
@@ -2686,7 +2913,8 @@ class Syncer:
                                     "python -m src.user_sync run before another preview")
                 remote_head, _ = self._inspect_remote(git, settings)
                 with self._library_lock():
-                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"))
+                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"),
+                                          started=bool(settings.started))
                     plan = self._plan(git, settings, state, remote_head, joining=True,
                                       connection_mode=connection_mode)
                 plan.remote_sizes = self._blob_sizes(git, plan.remote_tree.values())
@@ -2766,7 +2994,8 @@ class Syncer:
                                     "python -m src.user_sync run before another preview")
                 remote_head, _ = self._inspect_remote(git, settings)
                 with self._library_lock():
-                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"))
+                    self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"),
+                                          started=bool(settings.started))
                     plan = self._plan(git, settings, self._state(), remote_head, joining=True,
                                       connection_mode=connection_mode)
                     preview = self._preview_of(plan)
@@ -2944,13 +3173,21 @@ class Syncer:
         elif state.get("remote_head") and settings.started and confirm is None:
             raise SyncError("confirmation_needed", "the remote branch is gone; review the preview and "
                                                    "confirm to upload this library again")
+        elif settings.started and confirm is None:
+            # Started, yet no remote head is known, as after a confirmed upload that had nothing to send
+            # or a lost state file: the upload stands on no commit and starts a new history, which every
+            # other machine would have to join (#781 review).
+            raise SyncError("confirmation_needed", "this library knows no head of the remote branch, so the "
+                                                   "upload starts a new history there; review the preview and "
+                                                   "confirm it")
         integrated = self._rev(git, f"refs/heads/{settings.branch}")
         # Who sent what may arrive, read before the library lock: writers wait for that lock.
         senders = self._senders(git, integrated, remote_head) if remote_head and remote_head != integrated else []
         with self._library_lock():
-            self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"))
+            self._prepare_library(git, self._rev(git, f"refs/heads/{settings.branch}"), started=bool(settings.started))
             plan = self._plan(git, settings, state, remote_head, joining=confirm is not None,
                               connection_mode=connection_mode, details=confirm is not None or not settings.started)
+            self._keep_dropped_commits(git, settings, state, plan)
             if plan.connection_choice_required:
                 raise SyncError("connection_choice_required", "choose merge or replace, then review its preview")
             if confirm is None and self._reconcile_held(git, settings, state, plan):
@@ -2985,6 +3222,8 @@ class Syncer:
                 # Objects only: the commit exists before the working tree changes, and stays
                 # unreferenced if anything below fails.
                 outcome["push"] = self._commit_target(git, settings, plan)
+            if plan.kind == "push":
+                self._keep_local_commits(git, state, plan, outcome["push"])  # the push moves the branch there
             if plan.kind in ("merge", "join", "fast_forward"):
                 outcome["received_from"] = senders
                 applied = self._apply(git, state, plan)
@@ -2993,6 +3232,7 @@ class Syncer:
                 held = set(state.get("held_remote", ()))
                 outcome["merged"] = [item for item in plan.merged if item["path"] not in held]
                 self._save_state(state)  # held_remote is on disk before the branch moves
+                self._keep_local_commits(git, state, plan, remote_head)
                 self._set_head(git, settings, remote_head, plan.head)
                 outcome["integrated"] = remote_head
                 outcome["received"] = sorted(applied["written"] + applied["deleted"])

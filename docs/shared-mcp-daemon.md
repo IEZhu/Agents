@@ -231,7 +231,7 @@ it selects the session workspace before signature verification, and signed calls
 do not register or change that binding.
 New projects, clones and worktrees get memory on their first call without a
 migration. A tool call's `workspace` argument (see
-[Repository Memory](../README.md#-repository-memory)) is registered the same way,
+[Repository Memory](memory.md)) is registered the same way,
 either verified via HMAC `workspace_signature` or inside the MCP roots the bridge's client declares;
 when the daemon refuses it, a session's bridge keeps using the session's project. A session that started
 while the daemon was unreachable registers on its next request. An existing
@@ -648,7 +648,7 @@ exclusively. Debug pruning leaves symlinked directories and JSON entries untouch
 
 The three persona tools record complete requests and exact returned responses,
 paired by `data.call_id`; successful responses include all instruction blocks and
-the footer. See [Debug Logging](../README.md#debug-logging) for the snapshot fields
+the footer. See [Debug Logging](development.md#debug-logging) for the snapshot fields
 and stored prompt/history content. The debug flag is read at process startup;
 restart the daemon after changing it in `.env`.
 
@@ -710,7 +710,8 @@ two triggers:
 `start` or at the next login. `start` turns the repetition on and runs the task.
 `stop` and `restore-clients` drain the service, turn the repetition off and ask
 the service to exit (`POST /admin/exit`): it shuts down as it does on launchd's
-SIGTERM, flushing queued `log_interaction` writes. Task Scheduler's `/End`
+SIGTERM, flushing queued `log_interaction` telemetry. Memory is committed before
+the tool acknowledges it. Task Scheduler's `/End`
 terminates the process without that, so it is only the fallback for a service
 that does not answer or does not exit within two minutes. As on macOS, the
 service stays stopped until `start` or the next login, and a start by the logon
@@ -776,9 +777,10 @@ with `Drain timed out; runtime resumed without killing active work` without
 applying its change. Retry after the work finishes. Two commands differ:
 `uninstall` has already disabled automatic updates, and `token rotate` rolls back
 by draining again and restarting the service; if that second drain also times
-out, run `recover`. `log_interaction` answers before its history and Langfuse
-writes, so the drain does not count those queued writes; the stopping service
-flushes them for up to 10 seconds before it exits.
+out, run `recover`. `log_interaction` waits for its local memory commit; Langfuse
+still uses a best-effort queue outside the request drain. The stopping service
+flushes that queue for up to 10 seconds before it exits. See
+[memory acceptance](memory-acceptance.md) for retry and crash guarantees.
 
 Commands that restart the service (`restart`, `update`, `recover`, or `stop`
 followed by `start`) do not require closing connected clients. Each client holds
@@ -820,7 +822,7 @@ the item, with no tab active:
 - **AI apps**: Claude Code, Claude Desktop, Codex and Cursor, each connected,
   configured or not set up, in words.
 - **Updates** ([#381](https://github.com/IEZhu/Agents/issues/381)): the version, the
-  branch the installation follows (its [update channel](../README.md#update-channel))
+  branch the installation follows (its [update channel](install.md#update-channel))
   and where that setting comes from, the checked-out branch, whether scheduled
   updates are on and the last scheduled run, and when a change applies: at the next
   scheduled run, or with the `update` command it names. A `main` / `dev` choice with
@@ -1000,6 +1002,37 @@ seconds while the browser tab is visible (see
     listed without their text, though their frontmatter still gives their name,
     type and time.
     `CLAUDE.md`, `AGENTS.md` and other instruction files are not edited here.
+- **Work map** shows the [work maps](workmap-plan.md#web-view-and-footer-link) of every
+  registered workspace, read-only, in the place of the list and the item: a summary of
+  the chosen map (progress by category, the critical path, and one row of slots for what
+  waits for you, what needs attention, what runs now and what can start next), its graph
+  top to bottom with the goal last, and the panel of the node selected in it. The stored
+  result is fetched only on **Show full result** and shown as text in a dialog.
+  **Present** hides the page header and the slots for a projector and keeps the graph at
+  a readable zoom, saying what a larger map leaves below the fold; a reload in the same
+  browser tab keeps it. Everything is drawn in the browser, so following a map costs no
+  model tokens. The open map is polled every
+  five seconds; the polls are not activity, so an open map never holds back an automatic
+  update. `/ui#workmap` opens the open map that changed last among each repository's 20
+  most recently written maps, and says so when another is open;
+  `/ui#workmap/<workspace id>/<task id>` opens one map. The reads
+  (`GET /ui/api/workmap/maps`, `/map`, `/node`, `/result`, `workmap_ui.py`) need the
+  page's `X-Agents-UI` header, as History's do, and none of them writes; they fold each
+  map file once per change, on two threads of their own, draw no log over 2 MiB, and
+  name no path in an answer. Signing out takes the map and a shown result off the page
+  and stops its polls. The header's **Auto**, **Light** and **Dark** switch sets the
+  theme of every tab; in Present, which hides the header, a **Dark** switch in the
+  summary stands in for it.
+
+  What a UI session can read here: the maps and the stored stage results of every
+  registered workspace, each result up to 2,000,000 characters and unredacted (a result
+  is whatever its worker wrote), with each node's history. This is the model of the
+  History and Memory tabs, by design: a UI session is the owner's, and any process of the
+  daemon's OS user can open one by automatic sign-in unless `flows-ui --auto off` turned
+  it off. A tool confined to one directory but allowed to reach loopback can therefore
+  read the results of other repositories through this tab; the MCP tools themselves read
+  only the store of the workspace a session is registered for. If that matters for such a
+  tool, turn automatic sign-in off.
 
 The **Autodev** chip under the version, and `/ui#autodev`, open the autodev
 schedule's settings ([#348](https://github.com/IEZhu/Agents/issues/348)) in the place
@@ -1567,6 +1600,26 @@ the Python dependencies gets an environment of its own inside the same
 transaction. Clients may stay connected (see [Drain and connected
 clients](#drain-and-connected-clients)).
 
+`update` and `recover` act on the service whose state directory they find: the one
+`--state` or `AGENTS_SERVICE_DIR` names, else the one of the checkout whose code runs
+them (`python -m src.daemon` imports `src` from the working directory). A directory
+without a `service.json` that names an installation, such as a checkout that is not the
+installation, ends as `{"state": "not_installed", "error": ...}` with exit code 1. The
+error names the directory it looked in and the command to run from the installation, and
+nothing is created there, no run lease and no lock. When the directory holds the journal of
+an interrupted update (`transaction.json`, `maintenance.json`), as `uninstall` leaves it, the
+error names those files too: only a service can recover them, so install the service again
+and run `recover`. Nothing is cleared.
+
+They also run only from the installation's own tree. The updater keeps its record and its
+prepared build in the `data/` of the tree whose code runs it, so a checkout that is not the
+installation, pointed at the installed service with `--state`, would update the installation
+and leave the update in its own `data/`. That ends as `{"state": "refused", "error": ...}`
+with exit code 1, before a lease is taken or anything starts, as `serve` refuses a service
+configuration for another source. Run `python -m src.daemon update` in the installation's own
+directory with its `.venv` interpreter, adding `--state <dir>` when the service was installed
+with one.
+
 The manual and scheduled controllers use the same dependency gate
 (`src/daemon/update_dependencies.py`), as does the standalone stdio updater. A
 `pyproject.toml` change may update metadata or package data and declare a new
@@ -1738,7 +1791,7 @@ without an execution time limit, and `IgnoreNew` skips a run while the previous
 one still updates. A run fetches `AGENTS_AUTO_UPDATE_REMOTE` /
 `AGENTS_AUTO_UPDATE_BRANCH` (defaults `origin` / `main`) and stops there when the installation is up to date
 and no [model switch](#embedding-model) is pending.
-These two are the installation's [update channel](../README.md#update-channel), which
+These two are the installation's [update channel](install.md#update-channel), which
 the stdio servers use as well: the controller (`update`, `auto-update run` and
 `status`, `channel`) reads them, `AGENTS_AUTO_UPDATE_PREVIOUS_BRANCH` and
 `AGENTS_AUTO_UPDATE_ALLOW_DOWNGRADE` from the installation's `.env` with
@@ -1752,7 +1805,8 @@ exported in its shell.
 
 `.venv/bin/python -m src.daemon channel show` prints the configured branch and
 its source, the checked-out branch, HEAD, the remote tip and the last update
-results; `channel set <branch> [--allow-downgrade]` saves another branch under
+results (`last_update`: [which entry is whose](install.md#update-channel));
+`channel set <branch> [--allow-downgrade]` saves another branch under
 `control.lock`, and the overview's Updates section of the [flow editor](#overview-and-statistics) saves
 `main` or `dev` through the same function (`PUT /ui/api/updates`, with the
 session, `X-Agents-UI`, same-origin and revision checks of the other UI writes).

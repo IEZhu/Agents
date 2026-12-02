@@ -224,13 +224,14 @@ def test_the_group_ends_at_the_divider_as_the_tab_of_the_items_pane():
     assert tab["padding"] == "8px 8px var(--edge)" and top["header > *"]["margin"] == "8px 0 var(--edge)"
     assert top["#item-actions"]["margin"] == "0" and top["main"]["padding"] == "0 var(--edge) var(--edge)"
     # Only the tab, its joints and the open item's pane are tinted: the version, the section tabs,
-    # New flow, the list, the welcome pane and the sign-in screen keep the normal colors.
+    # New flow, the list, the welcome pane and the sign-in screen keep the normal colors. On the Work
+    # map the open item is the selected node: its card and its panel take the same tint.
     tinted = {selector for media in css.values() for selector, rule in media.items()
               if any("var(--tint)" in value for value in rule.values())}
     assert tinted == {"#e-actions, #c-actions, #h-actions, #m-actions",
                       "#e-actions::before, #c-actions::before, #h-actions::before, #m-actions::before",
                       "#e-actions::after, #c-actions::after, #h-actions::after, #m-actions::after",
-                      "#editor, #component, #hist, #mem"}
+                      "#editor, #component, #hist, #mem", '.wm-node[aria-pressed="true"]', ".wm-detail"}
     # Forced colors replace the tint and the bars; an outline keeps the shapes.
     assert top["nav, main > section, #e-actions, #c-actions, #h-actions, #m-actions, .list-tabs button.active::after"] == {
         "outline": "1px solid transparent", "outline-offset": "-1px"}
@@ -267,9 +268,16 @@ def test_every_corner_radius_is_a_token_and_no_two_tokens_share_a_value():
     assert len(set(tokens.values())) == len(tokens), tokens
     declarations = re.findall(r"(border(?:-[a-z]+)*-radius): ([^;}]+)", style)
     assert len(declarations) >= 15
+    # The Work map scales its radii with the zoom: a token times --k, or less a space step where a
+    # control sits inside a rounded box; its card's own --r is such a product. Discs are circles.
+    scale = {"k", "s2", "r"}
+    assert re.search(r"--r: calc\(var\(--r-node\) \* var\(--k\)\)", style)
     for name, value in declarations:
-        for token, other in re.findall(r"var\(--([a-z-]+)\)|(\S+)", value):
-            assert token in tokens or other == "0", (name, value)  # 0 only where the tab joins its pane
+        value = value.replace("!important", "").strip()
+        if value in ("50%", "inherit"):
+            continue
+        for token, other in re.findall(r"var\(--([a-z0-9-]+)\)|([^\s*()+-]+)", value.replace("calc(", "(")):
+            assert token in tokens or token in scale or other == "0", (name, value)  # 0 where a tab joins its pane
 
 
 def _contrast(first, second):
@@ -281,10 +289,26 @@ def _contrast(first, second):
     return (light + 0.05) / (dark + 0.05)
 
 
+def _dark_blocks(style):
+    """The dark theme twice: for the system setting unless the page is set to light, and for the
+    page set to dark with the header's theme switch."""
+    system = re.search(r'@media \(prefers-color-scheme: dark\) \{\s*:root:not\(\[data-theme="light"\]\) \{([^}]*)\}', style)
+    chosen = re.search(r':root\[data-theme="dark"\] \{([^}]*)\}', style)
+    return system.group(1), chosen.group(1)
+
+
+def test_the_dark_theme_follows_the_system_or_the_switch_with_one_set_of_values():
+    html, script, style = page_parts()
+    system, chosen = _dark_blocks(style)
+    assert " ".join(system.split()) == " ".join(chosen.split())
+    assert "color-scheme: dark;" in system and "color-scheme: light;" in re.search(r":root \{([^}]*)\}", style).group(1)
+    assert re.search(r'<div class="seg" id="theme" role="group" aria-label="Theme">', html)
+    assert 'const WM_THEME_KEY = "agents-core.theme";' in script
+
+
 def test_text_on_the_tint_keeps_a_contrast_of_at_least_4_5_in_both_themes():
     _, _, style = page_parts()
-    themes = re.findall(r":root \{([^}]*)\}", style)
-    assert len(themes) == 2  # light, and dark under prefers-color-scheme
+    themes = [re.search(r":root \{([^}]*)\}", style).group(1), _dark_blocks(style)[0]]
     for theme in themes:
         colors = dict(re.findall(r"--([a-z-]+): (#[0-9a-f]{6})", theme))
         for name in ("text", "muted"):
@@ -1834,3 +1858,741 @@ def test_codex_memory_is_plain_text_and_a_new_file_starts_empty():
     method, path, body = codex["created"]
     assert (method, path, body["file"], body["text"], body["sha256"], body["index"]) == (
         "PUT", "/ui/api/memory/file", "facts.txt", "", None, False)
+
+
+# --- the Work map tab ---------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def workmap_layout():
+    return run_sync("workmap_layout")  # times in UTC
+
+
+def test_the_work_map_lays_out_top_down_with_the_goal_last(workmap_layout):
+    # Layers by dependency: a node sits below everything it follows; the goal is alone in the last layer.
+    assert workmap_layout["layers"] == [["build", "old", "triage"], ["audit", "decide", "fix", "port"], ["docs"], ["goal"]]
+    # A long edge passes an empty lane in each layer it crosses, so it never runs through a card; so does
+    # an edge that places nothing, such as docs superseding old two layers up.
+    assert workmap_layout["via"]["docs|build|depends_on"] == 1 and workmap_layout["lanes"] == [0, 3, 4, 0]
+    assert workmap_layout["via"]["docs|old|supersedes"] == 1
+    # The goal stores no edge: every live node nothing follows leads to it by a derived connector; old is
+    # set aside, so no connector leaves it and no lane is laid for one (the page never drew it).
+    assert workmap_layout["derived"] == [["check-fix", "goal"], ["triage-check", "goal"], ["audit", "goal"], ["docs", "goal"],
+                                         ["port", "goal"]]
+    assert workmap_layout["cycle"] == [["p", "r"]]  # a damaged map with a cycle still draws every node
+    assert workmap_layout["empty"] == {"layers": [], "layer": {}, "docked": {}, "via": {}, "derived": [], "crossings": 0,
+                                       "gaps": [], "tight": [], "least": [], "heads": [], "width": 0, "foot": 0,
+                                       "head": 0, "beside": {}}
+
+
+def test_a_lane_is_never_a_node_and_a_map_too_large_is_not_laid_out(workmap_layout):
+    # A lane's id has an underscore, which no node id may have: a node named like a lane is drawn as a node.
+    assert workmap_layout["lane_ids"] == ["wm_lane_"]
+    assert workmap_layout["lookalike"] == {"layers": [["a", "wm-lane-0"], ["b"], ["c"]], "lanes": ["wm_lane_0"]}
+    assert workmap_layout["omitted"] == {"nodes": 401, "lanes": 0}
+
+
+def test_a_verifier_docks_under_the_node_it_checks_unless_it_follows_a_node_beside_it(workmap_layout):
+    assert workmap_layout["docked"] == {"check-fix": "fix", "triage-check": "triage"}
+    assert workmap_layout["trays"] == {"fix": ["check-fix"], "triage": ["triage-check"]}
+    # v verifies a but also depends on b, in a's layer: docked, it would sit level with what it follows.
+    assert workmap_layout["own"] == {"layers": [["a", "b"], ["v"]], "docked": {}}
+    # A node named constructor is a node like any other: no lookup finds an inherited property.
+    assert workmap_layout["named"] == {"docked": False, "layer": ["a", "constructor"], "inherited": False}
+
+
+@pytest.fixture(scope="module")
+def workmap_routes():
+    return run_sync("workmap_routes")
+
+
+# The maps workmap_routes lays out and routes over synthetic boxes (tests/flows_ui_page_harness.mjs): the
+# shape of the reviewers' copy of the release map at 125 % and at 100 %, and with the gaps its edges want;
+# the harness's own map; synthetic maps of 20, 40 and 60 nodes (workmapSynth); a small map with an edge
+# that climbs, one between two nodes of a layer and one between two pills of a tray; three alternatives
+# joined side to side and a ring of three nodes of one layer, of which one edge runs below the layer, at
+# 50, 80, 100, 125 and 160 %; a tray of four verifiers feeding one card; a tray whose verifiers hold
+# edges of their own between two neighbours, and three goals in a ring of edges, at the same zooms; the
+# second verification's map of attempts, docked verifiers with edges to the cards beside their group, a
+# ring of three nodes in the top layer, a card fed by a tray that is not above it, and three goals in a
+# ring with nothing entering the middle one, at the same zooms; and thirteen maps at 50 % with every gap
+# at its least (`_least`), the live release map among them.
+ZOOMS = [50, 80, 100, 125, 160]
+LEAST_MAPS = [f"{name}_least" for name in ("release", "fixture", "synth_40", "synth_60", "beside", "tray", "goals", "attempts", "pill",
+                                           "over", "live", "tall", "goals_over", "over_past", "pills_side", "pills_apart",
+                                           "pills_trayed", "pill_cross")]
+ROUTED_MAPS = (["release", "release_100", "release_wide", "fixture", "synth_20", "synth_40", "synth_60", "odd", "comb", "comb_wide"]
+               + [f"{name}_{zoom}" for name in ("alt", "beside", "tray", "goals", "attempts", "pill", "over", "far", "goals_over",
+                                                "over_past", "pills_side", "pills_apart", "pills_trayed", "pill_cross")
+                  for zoom in ZOOMS]
+               + LEAST_MAPS)
+
+
+def test_the_release_map_is_drawn_without_a_crossing(workmap_routes):
+    # The shape the owner judged on the projector: the layering allows an order without crossings, and
+    # the drawing follows it, at the presentation's zoom and at 100 %.
+    for name in ("release", "release_100", "release_wide"):
+        assert workmap_routes[name]["crossings"] == 0 and workmap_routes[name]["drawn"] == 0, name
+
+
+def test_the_order_crosses_fewer_edges_than_the_previous_layout(workmap_routes):
+    # 2916138f's order crossed 13, 56 and 105 times on these maps, counting only the edges it ran through
+    # lanes (depends_on, verifies, derived); the new order's count includes the supersedes edges as well.
+    for name, before in (("synth_20", 13), ("synth_40", 56), ("synth_60", 105)):
+        assert workmap_routes[name]["crossings"] < before, name
+
+
+def test_the_order_reaches_the_fewest_crossings_the_verification_found(workmap_routes):
+    # The structures of four of the verification's maps: the exact minimum on the fan and the plan (by
+    # dynamic programming over the permutations of neighbouring layers), on the trays the best of 300
+    # random restarts; the median sweeps alone stopped at 19, 3 and 10. A layer re-sorted by its
+    # neighbours where that crosses no more, sifting, and shuffled first orders get there.
+    orders = workmap_routes["orders"]
+    assert orders["fan"]["crossings"] == orders["fan"]["fewest"] == 17 and orders["mixed"]["crossings"] == orders["mixed"]["fewest"] == 2
+    assert orders["trays"]["crossings"] <= orders["trays"]["fewest"] == 6
+    # The plan of nineteen nodes: twelve shuffled first orders find one crossing, eight stop at two.
+    assert orders["plan"]["crossings"] <= orders["plan"]["fewest"] == 1
+
+
+def test_the_drawing_crosses_exactly_where_the_order_does(workmap_routes):
+    # Between two layers every curve of a zone runs between the same heights with the same pull, staggered
+    # by levels that keep each pair crossing as its ends say: the curves add no crossing of their own.
+    # The order counts the edges between nodes of one layer as well, and the drawing matches it at every
+    # zoom: neighbours join side to side, where nothing runs, and an edge between two that are not
+    # neighbours runs below the layer, past the edges down from the nodes between, which it crosses.
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["drawn"] == workmap_routes[name]["crossings"], name
+    assert workmap_routes["odd"]["kinds"] == {"down": 5, "side": 1, "tray": 1}
+    # Two edges side to side between one pair of neighbours whose ends come in opposite orders on the two
+    # sides (the upper pill to the other's pill, the lower pill to the other's card) cross once, and the
+    # order counts that crossing.
+    for zoom in ZOOMS:
+        cross = workmap_routes[f"pill_cross_{zoom}"]
+        assert cross["kinds"] == {"down": 4, "side": 2} and cross["drawn"] == cross["crossings"] == 1, zoom
+    for zoom in ZOOMS:
+        assert workmap_routes[f"alt_{zoom}"]["kinds"] == {"down": 10, "side": 2}
+        assert workmap_routes[f"alt_{zoom}"]["crossings"] == 1  # two down edges; with both alternatives side by side, the fewest
+        beside = workmap_routes[f"beside_{zoom}"]
+        assert beside["kinds"] == {"down": 9, "side": 2, "dip": 1} and beside["dips"] == beside["crossings"] == 2
+
+
+def test_every_pill_shows_its_line_to_a_neighbour(workmap_routes):
+    # Three verifiers docked one under the other under one card all contradict its neighbour: one trunk
+    # leaves the top pill and a spur from each pill below joins it, so every pill shows its line (and
+    # lights it on hover). Where a trunk could cross another line (a pill between that supersedes the
+    # neighbour, a pill with a second edge side to side, the card's own edge of that type, a tray with an
+    # edge of its own), each pill keeps a line of its own, and the drawing crosses where the order does.
+    for zoom in ZOOMS:
+        side, apart, trayed = (workmap_routes[f"{name}_{zoom}"] for name in ("pills_side", "pills_apart", "pills_trayed"))
+        assert side["kinds"] == {"down": 4, "side": 1} and side["side_trunks"] == 1, zoom
+        assert apart["kinds"] == {"down": 10, "side": 10} and apart["side_trunks"] == 0, zoom
+        assert trayed["kinds"] == {"down": 4, "tray": 1, "side": 2} and trayed["side_trunks"] == 0, zoom
+        for result in (side, apart, trayed):
+            assert result["drawn"] == result["crossings"], zoom
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["side_off"] == workmap_routes[name]["side_top"] == 0, name
+
+
+def test_the_legend_says_one_arrow_can_stand_for_a_node_and_its_verifiers(workmap_page):
+    # A trunk is one line with one arrowhead for the edges of one type from a node and the verifiers
+    # docked under it into one card: the legend shows two lines joining into one hollow arrowhead.
+    trunk = [item for item in workmap_page["legend"] if item["text"].startswith("one arrow for a node and its verifiers")]
+    assert len(trunk) == 1 and "hollow while any is unsettled" in trunk[0]["text"]
+    [[path, marker]] = trunk[0]["paths"]
+    assert path.count("M") == 2 and path.endswith("H37") and marker == "url(#wm-mk-depends_on-open)"
+
+
+def test_a_dip_leaves_its_feet_at_their_facing_ends_and_the_gap_bends_below_it(workmap_routes):
+    # Laid out by hand: a dip from a to b past m, and an edge from a to a card beyond b. The dip leaves
+    # a's foot past that edge and every curve of the gap bends below the dip, so the edge runs under it;
+    # the crossings are the dip's over the edge down from m and that edge's with the one from a, as the
+    # order counts them. A gap that holds a dip, or the arrowhead of an edge that climbs, keeps two
+    # straight ends at every zoom.
+    assert workmap_routes["dip_under"] == [2, 2, 2]
+    assert workmap_routes["beside_100"]["heads"] == [1, 2, 1] and 2 in workmap_routes["fixture"]["heads"]
+    assert workmap_routes["release"]["heads"] == [1] * 5
+
+
+def test_curves_that_run_the_same_way_are_staggered_even_where_others_cross(workmap_routes):
+    # Two curves of one gap whose spans overlap, that run the same way and keep their order, never share
+    # a level, whether or not other curves cross there: their nearly flat middles would lie on one line.
+    # Staggered by the rule (the one whose top is further along runs higher) they never meet, and a pair
+    # that runs the same way and crosses meets once (the drawn counts above).
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["flat"] == 0, name
+
+
+def test_an_edge_below_the_last_layer_stays_in_the_room_kept_under_it(workmap_routes):
+    # Three goals in a ring: one edge between them is not between neighbours and dips below the last
+    # layer, which keeps room for it (data-foot), so nothing runs below the map's own height.
+    for zoom in ZOOMS:
+        goals = workmap_routes[f"goals_{zoom}"]
+        assert goals["kinds"]["dip"] == 1 and goals["foot_room"] == 1, zoom
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["below"] == 0, name
+
+
+def test_the_side_with_more_cards_comes_first(workmap_routes):
+    # A map wider than the canvas opens at its left edge, so the layout turns a picture whose cards lean
+    # right round (it crosses and runs straight just as much): on average the cards lie left of the
+    # middle or on it. The fan of the verification leaned right and lost two more cards off the canvas.
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["lean"] <= 0.5, name
+    assert all(order["lean"] <= 0.5 for order in workmap_routes["orders"].values())
+
+
+def test_no_edge_passes_through_a_card_a_pill_or_a_tray(workmap_routes):
+    # An edge inside one tray runs round its right edge with a reach and a bulge that scale with the zoom
+    # and give way before the next entry: the neighbours stay clear down to 50 %.
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["inside"] == [], name
+    assert all(workmap_routes[f"tray_{zoom}"]["kinds"]["tray"] == 2 for zoom in ZOOMS)
+
+
+def test_every_edge_is_one_smooth_curve_through_its_lanes(workmap_routes):
+    # Every cubic leaves the point before it and meets the step after it vertically (level inside a
+    # tray and between neighbours side to side): an edge from a docked verifier leaves its tray's foot
+    # straight down, without a curl, and a long edge passes each lane without a corner.
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["smooth"] <= 0.01, name
+
+
+def test_every_arrow_ends_in_a_straight_vertical_piece(workmap_routes):
+    # The last step of every edge is straight for at least 12 px at every zoom, vertical (an edge inside
+    # one tray or side to side ends level with the box it enters), so the arrowhead lies along the line:
+    # its angle and the angle where the curve meets the straight piece stay within 3 degrees, so no turn
+    # lies within the last 12 px. That holds at 50 % with every gap at its least, where a gap keeps its
+    # straight end, a px either side and the least bend apart from what scales.
+    for name in ROUTED_MAPS:
+        result = workmap_routes[name]
+        assert result["shortest"] >= 12 and result["steepest"] <= 3 and result["joint"] <= 3, name
+    assert all(workmap_routes[name]["shortest"] >= 12 for name in LEAST_MAPS)
+
+
+def test_ends_are_spread_along_a_side_in_the_order_of_their_other_ends(workmap_routes):
+    # Incoming ends spread along a card's top and outgoing ones along its group's foot, in the horizontal
+    # order of the nodes or lanes at their other ends, so no two cross at the card; distinct arrowheads.
+    # Ends sit WM_GEOM.portGap (28 px) apart where a side has room, scaled with the zoom (14 px at 50 %),
+    # closer only on a crowded side: at 50 % the live map's review card takes nine, 12 px apart, still the
+    # arrowhead's 10 px and a px either side.
+    for name in ROUTED_MAPS:
+        closest = workmap_routes[name]["closest"]  # none where no side holds two ends
+        least = 12 if name.endswith(("_50", "_least")) else 20
+        assert workmap_routes[name]["misordered"] == [] and (closest is None or closest >= least), name
+
+
+def test_edges_between_two_boxes_run_straight_side_by_side(workmap_routes):
+    # A tray of four verifiers whose node and verifiers one card follows: each foot end aims at the top
+    # end it runs to and that end back at it, so the five edges run straight down, not as five S-curves
+    # in lockstep; and no curve anywhere runs a few px across where its end could move onto the line.
+    for name in ("comb", "comb_wide"):
+        assert workmap_routes[name]["bent"] == 0, name
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["jogs"] == 0, name
+
+
+def test_edges_from_a_docked_verifier_leave_the_foot_of_its_tray(workmap_routes):
+    for name in ROUTED_MAPS:
+        assert workmap_routes[name]["foot"] == [], name
+    # A verifier that follows nothing but the node it checks docks; one with another input is a card of
+    # its own, a layer lower, so no edge has to enter a tray.
+    assert workmap_routes["docking"] == {"docked": {"w": "b"}, "layers": [["a"], ["b"], ["v"]]}
+
+
+def test_the_layout_places_within_the_widest_layer_with_gaps_the_stylesheet_draws(workmap_routes):
+    _, script, style = page_parts()
+    geom = re.search(r"const WM_GEOM = \{(.*?)\};", script, re.S).group(1)
+    low, high = (int(value) for value in re.search(r"gap: \{ min: (\d+), max: (\d+),", geom).groups())
+    for name in ROUTED_MAPS:
+        result = workmap_routes[name]
+        assert result["spacing"] >= 0 and result["width"] == result["packed"], name  # placing never widens the map
+        assert all(low <= gap <= high for gap in result["gaps"] + result["tight"]), name
+        assert all(least <= tight <= gap for least, tight, gap in zip(result["least"], result["tight"], result["gaps"])), name
+    # Each gap's tens and ones have a rule for the gaps the edges want and for those within the budget.
+    # The straight end's 12 px and a px either side (26 where the gap holds a second straight end) stay
+    # fixed at every zoom, and so do the least bend's 4 px below 100 % (they scale above it); the rest
+    # scales. Every digit of an entry's offset has its rule. The widths the layout places by are the
+    # stylesheet's.
+    for digits, prefix in (("g", ".wm-layer[data-gap]"), ("t", ".wm-stage[data-tight] .wm-layer[data-gap]")):
+        assert (f"{prefix} {{ margin-top: calc(14px + max(4px, 4px * var(--k))\n"
+                f"  + (var(--{digits}1, 0) * 10 + var(--{digits}0, 0) - 18) * 1px * var(--k)); }}") in style
+        assert (f'{prefix}[data-heads="2"] {{ margin-top: calc(26px + max(4px, 4px * var(--k))\n'
+                f"  + (var(--{digits}1, 0) * 10 + var(--{digits}0, 0) - 30) * 1px * var(--k)); }}") in style
+        for digit in range(1, 10):
+            assert f'[data-{digits}0="{digit}"] {{ --{digits}0: {digit}; }}' in style
+        for digit in range(1, high // 10 + 1):
+            assert f'[data-{digits}1="{digit}"] {{ --{digits}1: {digit}; }}' in style
+    for level in (1, 2, 3):  # room over the first layer for the edges over it, as under the last for dips
+        assert f'.wm-layer[data-head="{level}"] {{ margin-top: calc(15px + {1 + 5 * level}px * var(--k)); }}' in style
+    for place in range(5):
+        for digit in range(1, 10):
+            assert f'[data-x{place}="{digit}"] {{ --x{place}: {digit}; }}' in style
+    assert "card: 232, goal: 528" in geom
+    assert ".wm-group { --node-w: calc(232px * var(--k));" in style and '.wm-group[data-kind="goal"] { --node-w: calc(528px * var(--k)); }' in style
+
+
+def test_the_gaps_keep_a_tall_map_within_the_height_of_the_layout_before(workmap_routes):
+    # The gaps within the budget take at most 26 px each together, unless their least takes more: the
+    # straight end, a px either side, the least bend and 6 px for each level of curves that run the same
+    # way, so they never merge. Twelve rounds of a fan out and back in stack four such levels in every
+    # gap: there every gap is at its least, and the map is taller than with the uniform 28 px of the
+    # layout before by that excess, scaled; a map whose least fits keeps within the budget. Below 100 %
+    # a gap keeps its first 18 px (straight end and least bend) at every zoom, so at 50 % a gap at the
+    # budget's 26 px is 22 px tall where the layout before had 14. Fit uses the gaps the edges want only
+    # where the map shows whole with them too.
+    tall = workmap_routes["tall"]
+    assert tall["layers"] == 13 and tall["budget"] == 26 * 12 < tall["least"] == tall["tight"] < tall["wanted"]
+    excess, gaps = tall["least"] - tall["budget"], tall["layers"] - 1
+    (low, before_low), (at_100, before_100), (high, before_high) = tall["drawn"]
+    assert at_100 <= before_100 + excess and high <= before_high + 1.6 * excess
+    assert low <= before_low + (22 - 14) * gaps + 0.5 * excess
+    for name in ROUTED_MAPS:
+        result = workmap_routes[name]
+        assert sum(result["tight"]) <= max(26 * len(result["tight"]), sum(result["least"])), name
+
+
+def test_the_edges_of_one_group_into_one_card_are_one_trunk(workmap_routes):
+    # A review card that waits for a node and its four docked verifiers, under none of them: the five edges
+    # leave the tray's foot as one trunk with one arrowhead, hollow while one of them still holds the card
+    # back (the node is settled, its verifiers are not), instead of five bends side by side; the trunk
+    # names every start, so hovering a pill lights it, and it is on the critical path when any of its
+    # edges is (here a verifier's, not the node's).
+    assert workmap_routes["trunks"][0] == {"start": "h", "starts": ["h", "v1", "v2", "v3", "v4"], "keys": 5,
+                                           "marker": "depends_on-open", "path": True}
+    assert all(trunk["keys"] == 1 for trunk in workmap_routes["trunks"][1:])
+    # Placed as the one line it is drawn as, the trunk runs straight down: the card sits under the tray.
+    for zoom in ZOOMS:
+        far = workmap_routes[f"far_{zoom}"]
+        assert far["kinds"] == {"down": 11} and far["bent"] == 0 and far["drawn"] == far["crossings"] == 0, zoom
+    # The tray of four into one card: one trunk where there were five edges.
+    assert workmap_routes["comb"]["kinds"] == {"down": 3}
+
+
+def test_a_chain_of_attempts_and_a_docked_verifier_join_their_neighbours_side_to_side(workmap_routes):
+    # The second verification's map of attempts: a detour (an edge between two of a layer that are not
+    # neighbours) counts as two crossings in the order, so both chains of three attempts keep their order
+    # and every one of the seven edges between nodes of one layer joins neighbours side to side, the
+    # docked verifier's from its pill, at no more crossings than the order allowed before (9).
+    for zoom in ZOOMS:
+        attempts = workmap_routes[f"attempts_{zoom}"]
+        assert attempts["kinds"] == {"down": 26, "side": 7} and attempts["drawn"] == attempts["crossings"] == 9, zoom
+        # Docked verifiers with edges to the cards on either side of their group, two into one: side to
+        # side from the pill, out of its own tray only, turning in the room kept between the groups (at
+        # least 8 px wide at 50 %), the two into one card not crossing, the straight end level and 12 px
+        # long at every zoom.
+        pill = workmap_routes[f"pill_{zoom}"]
+        assert pill["kinds"] == {"down": 6, "side": 3} and pill["inside"] == [] and pill["shortest"] >= 12, zoom
+        assert pill["drawn"] == pill["crossings"] == 0 and pill["turn"] >= 8, zoom
+        assert pill["tray_run"] <= 7, zoom  # the tray's right padding only: none runs across its comb
+
+
+def test_an_edge_between_two_that_are_not_neighbours_runs_over_the_layer_where_nothing_enters(workmap_routes):
+    # Three nodes of the top layer in a ring: the edge between the two that are not neighbours runs over
+    # the layer, where it crosses nothing, with its arrowhead down, in the room kept over the first layer;
+    # a ring under a node runs under its layer instead, crossing the edges down, as the order counts.
+    for zoom in ZOOMS:
+        over = workmap_routes[f"over_{zoom}"]
+        assert over["kinds"] == {"side": 2, "over": 1, "down": 6} and over["head_room"] == 1, zoom
+        assert over["drawn"] == over["crossings"] == 0 and over["inside"] == [] and over["below"] == over["above"] == 0, zoom
+        assert workmap_routes[f"beside_{zoom}"]["kinds"]["dip"] == 1, zoom
+        # Three goals in a ring, nothing entering the middle one: over the last layer, past the curves into
+        # the other two, which end their bends above it.
+        goals = workmap_routes[f"goals_over_{zoom}"]
+        assert goals["kinds"] == {"down": 2, "side": 2, "over": 1} and goals["drawn"] == goals["crossings"] == 0, zoom
+        # The gap over the layer holds the arch: its straight end, its height and a clearance, so the arch
+        # stays 4 px and more under the row above at every zoom.
+        assert goals["arch_room"] >= 4, zoom
+        # Four nodes, wider together than the goal they feed: the curve from the one over the middle goal
+        # passes over the arch's end, in a gap planned for both, and ends its bend 3 px and more above
+        # the arch's highest point, so the two never touch.
+        past = workmap_routes[f"over_past_{zoom}"]
+        assert past["kinds"] == {"down": 5, "side": 2, "over": 1} and past["drawn"] == past["crossings"] == 0, zoom
+        assert past["over_clear"] >= 3 and past["arch_room"] >= 4, zoom
+
+
+def test_one_added_node_keeps_the_other_rows_their_order_and_their_side(workmap_routes):
+    # Maps grown by one node of each kind they grow by (on the live map a further attempt, one with two
+    # verifiers, a verifier, an attempt on another line, a stage after the docs; further attempts and
+    # verifiers on the map of attempts and on the release map of thirty-six nodes), laid out from the
+    # layout before them: every other row keeps its order, no card moves more than one place, none
+    # leaves the order of the others (`moved`) or turns round with them (`turned`), and the map crosses
+    # no more than the same map opened afresh. Each step of the search from the previous places decides
+    # one of them: the sweeps from there, upward as well as downward, and the fewest cards moved among
+    # equal crossings (a further decision); a new node guessed beside the node it supersedes (a further
+    # audit, a further readiness); the side kept (a verifier of a node set aside, a further launch); the
+    # orders from the other first orders, where they move no more cards (a launch on another line); and
+    # each order settled toward the previous places, the way round that moves fewer (a further design).
+    grow = workmap_routes["grow"]
+    for kind, grown in grow.items():
+        assert grown["slot"] <= 1, kind
+        if kind in ("review", "design", "review701"):
+            continue
+        assert grown["reordered"] == grown["moved"] == grown["turned"] == 0, kind
+        assert grown["crossings"] <= grown["fresh"], kind
+    # A further review on the map of attempts moves one card one place, at the crossings opened afresh.
+    assert grow["review"]["moved"] == 1 and grow["review"]["crossings"] <= grow["review"]["fresh"]
+    # Where moving no card costs one crossing more than the map opened afresh, no card moves: a further
+    # design, and a verifier of the #701 review, which another first order draws without the crossing by
+    # moving six cards.
+    for kind in ("design", "review701"):
+        assert grow[kind]["moved"] == 0 and grow[kind]["crossings"] == grow[kind]["fresh"] + 1, kind
+
+
+def test_curves_that_run_the_same_way_keep_six_px_a_level(workmap_routes):
+    # A zone of curves that run the same way gets at least WM_GEOM.levelLeast (6 px) of height for each
+    # level above the first, within the budget too, so at 50 % with every gap at its least two such
+    # curves still lie more than 1.5 px apart where they run nearly level; zones of more levels than a
+    # gap of 56 px holds (the 60-node map) are the limit.
+    for name in LEAST_MAPS:
+        step = workmap_routes[name]["level_step"]
+        assert step is None or step >= 1.5 or name == "synth_60_least", name
+    # Those zones take the whole gap of 56 px.
+    assert 56 in workmap_routes["synth_60_least"]["least"]
+    for name in ("release_100", "attempts_100", "far_100", *(f"over_past_{zoom}" for zoom in ZOOMS)):
+        assert workmap_routes[name]["level_step"] is None or workmap_routes[name]["level_step"] >= 0.4 * 6, name
+    # A gap wants WM_GEOM.level (8 px) for every level of its zones, however many: the first gap of the
+    # live map, under short cards, holds a zone of seven levels and wants 26 px (counting four, 22).
+    assert workmap_routes["live_least"]["levels"][0] == 7 and workmap_routes["live_least"]["gaps"][0] == 26
+
+
+def test_the_layout_reads_structure_only_and_lays_out_the_largest_map_in_time(workmap_routes):
+    # Statuses change on every poll; the layout, read from ids, kinds, which nodes are set aside and edges
+    # only, does not. A node set aside sends no derived connector to the goal (none is drawn from it, so
+    # none is laid out), so setting one aside is a change of structure and lays the map out again.
+    assert workmap_routes["stable"] is True
+    aside = workmap_routes["aside"]
+    assert "old" not in aside["derived"] and "old" in aside["awake"] and aside["structure"] is True
+    assert workmap_routes["large"]["drawn"] and workmap_routes["large"]["nodes"] == 400
+    assert workmap_routes["large"]["ms"] < 1000  # about 180 ms here; a few times that catches a regression
+
+
+def test_the_view_derives_categories_who_acts_and_the_critical_path(workmap_layout):
+    layout = workmap_layout
+    # The ready decision is the owner's: it waits for you, apart from what needs the orchestrator.
+    assert layout["counts"] == {"you": 1, "action": 2, "running": 2, "ready": 0, "waiting": 1, "done": 2, "blocked": 1,
+                                "aside": 1}
+    assert layout["categories"]["decide"] == "you" and layout["categories"]["port"] == "blocked"
+    assert layout["categories"]["old"] == "aside"  # stuck is not set aside
+    assert layout["who"] == {"decide": "you", "fix": "checking", "audit": "orchestrator"}
+    assert layout["reasons"] == {"decide": "decision ready to take", "fix": "V2 of V3 needed, checked by check-fix",
+                                 "audit": "partial result, 1 of 3 checks failed"}
+    # Two stages remain on the heaviest path; the goal waits on the decision, the running stage and,
+    # for the node being checked, the verifier that checks it.
+    chain = layout["chain"]
+    assert chain["length"] == 2 and chain["band"] == ["decide", "fix", "check-fix", "build", "docs"]
+    assert chain["frontier"] == ["decide", "check-fix", "build"]
+    assert "docs|goal|derived" in chain["edges"] and "port|triage|depends_on" not in chain["edges"]
+
+
+def test_a_verdict_is_the_one_the_store_recorded_on_the_result_the_target_holds(workmap_layout):
+    # pending: prepared or planned. clean and found: recorded on the target's current result. older: the
+    # verdict, or the pin, is about another result, a running verifier's pin included (no verdict on the
+    # current result is coming). none: nothing recorded, whatever the findings say.
+    assert workmap_layout["verdicts"] == ["pending", "pending", "clean", "found", "older", "older", "none", "none", "withdrawn",
+                                          "older"]
+
+
+def test_who_acts_counts_only_a_verifier_given_the_result_the_node_holds(workmap_layout):
+    scenes = workmap_layout["scenes"]
+    assert scenes["checking"] == ["checking", "V2 of V3 needed, checked by w"]
+    # A verifier running on an older result checks nothing the node holds; one that is only ready is the
+    # orchestrator's next step, and the reason names it.
+    assert scenes["older_pin"] == ["orchestrator", "V2 of V3 needed: w checks an older result"]
+    assert scenes["ready"] == ["orchestrator", "V2 of V3 needed: start its verifier w"]
+    assert scenes["disputed"] == ["checking", "disputed, checked by w"]
+    assert scenes["closed"] == 0  # a closed map asks nobody: the store takes nothing more on it
+
+
+def test_status_words_level_badges_and_links(workmap_layout):
+    layout = workmap_layout
+    assert layout["words"] == ["open", "running", "needs attention", "superseded"] and layout["closed_goal"] == "closed"
+    assert layout["closed_prepared"] == "prepared"  # nothing runs on a closed map
+    # A level reached is a filled box, one still needed an outlined "→V3"; with nothing reached one box says both.
+    assert layout["badges"] == [["met", [["met", "V2"]]], ["gap", [["met", "V2"], ["target", "→V3"]]],
+                                ["target", [["target", "V0→V2"]]], ["target", [["target", "V0→V2"]]], None, None]
+    assert layout["level_sentences"] == [
+        "nothing established yet (the result is partial)", "nothing established yet (the worker reported a failure)",
+        "nothing established yet (the worker asks a question)", "nothing established yet (1 check failed)",
+        "no result yet", "the worker's own checks passed (self-reported; the server reruns nothing)"]
+    assert layout["invalid"] == ["2/5 invalid", "5/5 invalid", "7 invalid"]  # past the limit, no limit
+    assert layout["ages"] == ["0m", "13m", "2h 5m", "3d"]
+    assert layout["when"] == ["09:05", "11-18 20:40", "2025-11-18 20:40"]  # a history row dated unless today's
+    assert layout["links"] == [{"workspace": "", "task": ""}, {"workspace": "", "task": "task:1"},
+                               {"workspace": "ws-1", "task": "task:1"}, {"workspace": "ws", "task": ""}, None, None]
+    assert layout["hashes"] == ["#workmap/ws-1/task%3A1", "#workmap/a%2Fb"]
+    assert layout["latest"] == {"workspace": "ws-1", "task": "task:1"}  # the open map, though a closed one changed later
+
+
+@pytest.fixture(scope="module")
+def workmap_page():
+    return run_sync("workmap")  # times in UTC
+
+
+def test_a_bare_work_map_link_opens_the_open_map_changed_last_and_says_so(workmap_page):
+    opened = workmap_page["opened"]
+    assert opened["tabs"][-1] == "true" and opened["main_hidden"] and not opened["page_hidden"]
+    assert opened["landing_hidden"] and opened["state"] == "ready"
+    assert opened["requests"] == ["/ui/api/workmap/maps", "/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"]
+    assert opened["url"] == "/ui#workmap/ws-1/task%3A1"  # the address bar keeps the map's own link
+    assert opened["picker"] == [["agents (1 older not listed)", [["task:old (closed)", False], ["task:1", True]]],
+                                ["other", [["task:2", False]]]]
+    # Two maps are open: the line beside the select says which one the link chose, and the select is rung.
+    assert opened["pick"] == ["Opened the map changed last, 1 of 2 open", False, True]
+    assert opened["polls"] == 1
+
+
+def test_the_summary_keeps_one_row_of_slots_with_waiting_for_you_first(workmap_page):
+    opened = workmap_page["opened"]
+    assert (opened["goal"], opened["flag"]) == ("Ship the demo", "open")
+    assert re.fullmatch(r"task:1 in agents · revision 9 · last change 10:00 \(.+ ago\): docs, old · updates every 5 s",
+                        opened["ids"])
+    assert opened["progress"] == "2 of 10 settled" and opened["path"] == "Critical path: 2 stages left"
+    assert opened["path_title"].startswith("The goal waits on decide, check-fix, build now: their cards are underlined.")
+    assert opened["bar"] == "1 waiting for you, 2 needs attention, 2 running, 0 ready, 1 waiting, 2 done, 1 blocked"
+    # A tile and its slot use one term and count the same nodes.
+    assert opened["tiles"] == [["you", "1 waiting for you"], ["action", "2 needs attention"], ["running", "2 running"],
+                               ["waiting", "1 waiting"], ["done", "2 done"], ["blocked", "1 blocked"], ["aside", "1 set aside"]]
+    slots = {slot["list"]: slot for slot in opened["slots"]}
+    assert [slot["list"] for slot in opened["slots"]] == ["you", "attn", "run", "next"]  # always all four
+    assert slots["you"]["label"] == "Waiting for you (1)" and slots["you"]["chips"] == ["decide   decision ready to take"]
+    # Needs attention names ids only, so a row holds several; each chip's tooltip says why.
+    assert slots["attn"]["label"] == "Needs attention (2)" and slots["attn"]["chips"] == ["audit", "fix"]
+    assert slots["attn"]["titles"] == ["Audit the release (needs attention): partial result, 1 of 3 checks failed",
+                                       "Fix the bug (validated): V2 of V3 needed, checked by check-fix"]
+    assert slots["run"]["label"] == "Running now (2)"
+    assert [re.sub(r"\d+m", "<m>", chip) for chip in slots["run"]["chips"]] == ["build   <m>", "check-fix   <m>"]  # oldest first
+    assert slots["next"]["label"] == "Next (0)" and slots["next"]["none"] == ["nothing ready"]  # an empty slot still shows
+    assert all(slot["more"] == [["", True]] for slot in opened["slots"])  # nothing left out: no "and N more"
+
+
+def test_cards_show_who_acts_level_forms_and_docked_verdicts(workmap_page):
+    cards = workmap_page["opened"]["cards"]
+    assert workmap_page["opened"]["captions"] == ["Step 1 of 3", "Step 2 of 3", "Step 3 of 3", "Goal"]
+    assert workmap_page["opened"]["layer_ids"] == [["build", "old", "triage"], ["audit", "decide", "fix", "port"], ["docs"], ["goal"]]
+    # The owner's decision has its own encoding: data-who, a "you" badge beside the status word.
+    assert cards["decide"]["who"] == "you" and cards["decide"]["text"][:3] == ["Pick the fixes", "planned", "you"]
+    assert cards["decide"]["cat"] == "you" and cards["decide"]["path"] == "frontier"
+    # The age has a box of its own (.wm-age); the attempt and the invalid count follow it.
+    assert cards["build"]["text"][:5] == ["Build the page", "running", "13m", "attempt 2 · 1/5 invalid", "V0→V2"]
+    assert cards["build"]["levels"] == [["target", "V0→V2"]] and cards["triage"]["levels"] == [["met", "V2"]]
+    assert cards["fix"]["levels"] == [["met", "V2"], ["target", "→V3"]] and cards["fix"]["cat"] == "action"
+    assert cards["audit"]["text"][:5] == ["Audit the release", "needs attention", "V0→V2", "1", "2"]  # failed first
+    # A docked verifier names its id and shows its verdict on the target's current result: a recorded
+    # clean verdict as a check, a running verifier with its turning ring and the word pending.
+    assert cards["triage-check"]["pill"] and cards["triage-check"]["text"][:2] == ["triage-check", "clean"]
+    assert cards["triage-check"]["discs"] == ["clean"] and cards["triage-check"]["verdict"] == "clean"
+    assert cards["check-fix"]["text"][:2] == ["check-fix", "pending"] and cards["check-fix"]["discs"] == ["status"]
+    assert cards["check-fix"]["text"][-1].endswith("verdict on fix's current result: pending.")
+    assert cards["goal"]["text"] == ["Ship the demo", "open", "2 of 10 settled", "goal, open."]  # a goal never settles
+    assert cards["old"]["text"][:2] == ["Old approach", "superseded"] and cards["old"]["cat"] == "aside"
+    assert cards["docs"]["text"][3] == "after Fix the bug, Build the page, Pick the fixes · supersedes Old approach"
+
+
+def test_a_chip_outlines_its_card_while_the_pointer_rests_on_it(workmap_page):
+    assert workmap_page["hover"] == [True, False]
+
+
+def test_the_panel_puts_the_ladder_first_and_the_full_result_in_a_dialog(workmap_page):
+    record = workmap_page["node"]
+    assert record["panel"] == "open" and record["hidden"] is False and record["pressed"] == "true"
+    assert record["sections"][:3] == ["Verification level", "Summary", "Result"]
+    assert record["fits"] == 0  # selecting a node keeps the zoom: the card stays where it was
+    text = record["text"]
+    for shown in ("Fix the bug", "critical risk", "Who acts: nobody yet. A clean review makes it verified; a critical or "
+                  "high finding makes it disputed.", "V2 of V3 needed, checked by check-fix.", "Fix bug 1", "Fixed it",
+                  "Needs V3 (critical)", "one line: submitted by the worker, not read by the orchestrator",
+                  "Show full result (31 characters)", "pending", "ffffffffffff…", "the report", "validated V2 (server)",
+                  "On the critical path: 2 stages to the goal.", "11-18 09:00",
+                  "No pinned inputs: given by the orchestrator, provenance not recorded."):
+        assert any(shown in item for item in text), shown
+    assert any(re.fullmatch(r"Being checked by check-fix\. Validated at V2 since \d\d:\d\d \(20m\); its dependants wait for V3\.",
+                            item) for item in text)
+    assert not record["result_requested"]  # the stored text is fetched only on the click
+    result = workmap_page["result"]
+    assert result["open"] and result["title"] == "fix: Fix the bug" and result["note"] == "31 characters"
+    assert result["text"] == "<script>alert(1)</script> <b>x</b>" and result["html_children"] == 0
+    assert result["requested"] == "/ui/api/workmap/result?workspace=ws-1&task_id=task%3A1&node=fix"
+    # A newer result replaced it while the answer was on its way: the text is kept under the hash of the
+    # result served, so the next Show full result fetches the new one, and the dialog says so.
+    assert workmap_page["stale"] == {"kept": "0" * 64,
+                                     "note": "A newer result replaced this one: close this and open the new one."}
+
+
+def test_a_tile_dims_the_other_categories_and_the_theme_switch_is_remembered(workmap_page):
+    # A filter whose category emptied went with its tile, the only control that cleared it.
+    assert workmap_page["filter"] == ["you", "true", None, None, None]
+    assert workmap_page["theme"] == ["dark", "dark", "true", None]  # Auto removes the override again
+
+
+def test_present_hides_the_header_and_refits_and_fit_may_go_below_the_automatic_floor(workmap_page):
+    present = workmap_page["present"]
+    # Present refits down to the readable floor, 110 % on a 1920-px viewport, never to the automatic 75 %.
+    assert present == {"page": True, "root": True, "pressed": "true", "fits": [110], "off": [False, False]}
+    assert workmap_page["fit"] == [50]
+
+
+def test_a_status_change_repaints_in_place_without_a_refit(workmap_page):
+    polled = workmap_page["polled"]
+    assert polled["requests"] == ["/ui/api/workmap/map?workspace=ws-1&task_id=task%3A1",
+                                  "/ui/api/workmap/node?workspace=ws-1&task_id=task%3A1&node=fix"]
+    assert polled["fits"] == []  # no refit: the graph keeps its scale while a status changes
+    assert polled["build"]["status"] == "validated" and polled["build"]["changed"] and polled["build"]["cat"] == "done"
+    assert polled["changed_cleared"] == 1  # the ring comes off after three seconds
+    # The open result keeps its text and the place it was read at.
+    assert polled["dialog"] == [True, "<script>alert(1)</script> <b>x</b>", 900] and polled["polls"] == 1
+    assert polled["ids"].endswith("): build · updates every 5 s")  # the last commit's nodes
+
+
+def test_a_new_node_refits_and_is_ringed_and_so_does_a_window_resize(workmap_page):
+    assert workmap_page["grown"]["fits"] == [50] and workmap_page["grown"]["extra"]["changed"]
+    assert workmap_page["resized"] == [50]
+
+
+def test_escape_closes_the_panel_and_leaving_the_tab_stops_the_polls(workmap_page):
+    assert workmap_page["escaped"] == {"panel": "closed", "hidden": True, "pressed": "false", "dialog": False}
+    assert workmap_page["left"] == {"page_hidden": True, "main_hidden": False, "polls": 0, "url": "/ui"}
+
+
+def test_signing_out_takes_the_map_off_the_page_and_stops_its_polls():
+    result = run_sync("workmap_signout")
+    assert result["before"] == {"hidden": False, "cards": 11, "polls": 1}
+    after = result["after"]
+    assert after["hidden"] and after["cards"] == 0 and after["polls"] == 0 and after["signin"]
+    assert after["requests_later"] == after["requests"]  # nothing more is asked once signed out
+    assert after["result_text"] == ""  # the closed dialog keeps no result it showed
+
+
+def test_the_map_select_names_the_open_map_even_when_the_list_leaves_it_out():
+    # The open map is older than the maps its repository lists, and the select behaves as a browser's:
+    # the first option reads selected right after it was set to false, so the page decides from the
+    # comparison and adds the open map's own option.
+    result = run_sync("workmap_picker")
+    assert result["options"] == [["agents (2 older not listed)", "task:old (closed)", False], ["other", "task:2", False],
+                                 [None, "task:1", True]]
+    assert json.loads(result["value"]) == ["ws-1", "task:1"] and result["url"] == "/ui#workmap/ws-1/task%3A1"
+
+
+def test_a_linked_map_whose_read_failed_for_a_while_is_asked_for_again_not_the_latest():
+    result = run_sync("workmap_retry")
+    assert result["failed"]["state"] == "error"
+    assert "/ui/api/workmap/map?task_id=task%3A2&workspace=ws-2" in result["failed"]["requests"]
+    assert result["retried"]["state"] == "ready" and result["retried"]["url"] == "/ui#workmap/ws-2/task%3A2"
+    assert "/ui/api/workmap/map?task_id=task%3A2&workspace=ws-2" in result["retried"]["requests"]
+    assert not any("task_id=task%3A1" in request for request in result["retried"]["requests"])
+
+
+def test_a_map_chosen_while_a_failed_one_is_still_wanted_is_the_one_that_opens():
+    # The reader follows a link to task:1 after task:2's read failed, and the next poll comes while
+    # task:1's read is on its way: the poll asks for task:1 again instead of task:2, the map that failed.
+    result = run_sync("workmap_choice")
+    assert result["state"] == "ready" and result["url"] == "/ui#workmap/ws-1/task%3A1"
+    assert result["reads"] == ["/ui/api/workmap/map?task_id=task%3A1&workspace=ws-1"] * 2
+
+
+def test_a_panel_the_window_narrows_measures_its_summaries_again():
+    # A summary that fit its three lines wraps past them in a narrower panel: the resize draws the panel
+    # again, so the summary gets its "more", and the reader's scroll in the panel stays. A resize that
+    # leaves the panel's width alone does not draw it again.
+    result = run_sync("workmap_resize")
+    assert result["wide"] == 0 and result["kept"] is True
+    assert result["narrow"] == 2 and result["scroll"] == 120
+    assert result["widened"] == 0
+
+
+def test_present_keeps_its_switch_while_the_map_loads_or_fails_and_on_a_narrow_screen():
+    # Present hides the header: a reader without Escape still needs the switch, which the tools row holds
+    # and which the not-ready states and the narrow layout would otherwise hide.
+    _, _, style = page_parts()
+    assert ('#workmap-page[data-present]:not([data-state="ready"]) :is(.wm-summary-stats, .wm-tools) '
+            '{ display: flex; }') in style
+    assert ('#workmap-page[data-present]:not([data-state="ready"]) .wm-tools > :not(#wm-present) '
+            '{ display: none; }') in style
+    blocks = re.findall(r"@media \(max-width: 760px\) \{\n(.*?)\n\}\n", style, re.S)
+    narrow = [block for block in blocks if ".wm-tools > :not([data-keep]), .wm-more { display: none; }" in block]
+    assert len(narrow) == 1  # the Work map's narrow layout, which hides the canvas tools
+    assert "#workmap-page[data-present] .wm-tools > #wm-present { display: inline-flex; }" in narrow[0]
+
+
+def test_a_reload_in_this_tab_keeps_presenting_and_escape_forgets_it():
+    result = run_sync("workmap_present")
+    assert result["opened"] == {"present": True, "pressed": "true", "root": True, "floor": 110, "stored": "1"}
+    assert result["escaped"] == {"present": False, "pressed": "false", "root": False, "floor": 75, "stored": None}
+
+
+@pytest.fixture(scope="module")
+def workmap_refit():
+    return run_sync("workmap_refit")
+
+
+def test_a_status_change_refits_only_a_fitted_map_it_left_larger_than_the_canvas(workmap_refit):
+    # A repaint that still fits keeps the zoom; one that left the layers taller than the canvas, as a card's
+    # second state row does, refits at once, so the goal never slips under the fold with Fit pressed.
+    assert workmap_refit["fits"] == [] and workmap_refit["outgrown"] == [75]
+    # The open panel keeps the zoom, and closing it refits; a zoom of the viewer's own stands.
+    assert workmap_refit["panel"] == [] and workmap_refit["panel_closed"] == [75] and workmap_refit["manual"] == []
+
+
+def test_fit_takes_the_gaps_the_edges_want_only_where_the_map_still_shows_whole(workmap_refit):
+    # 600 px tall at 100 % with the gaps within the height budget, so 125 % fits a 776-px canvas: 700 px
+    # with the wanted gaps would overflow it there and the budget's stay; 620 px still fits, so the
+    # edges bend at their ease at the same zoom. A map 4000 px wide stays at the floor, cut at the side
+    # either way, and takes the wanted gaps while its height fits.
+    assert workmap_refit["gaps"] == {"tight": [125, True], "wanted": [125, False], "wide": [75, False]}
+
+
+def test_fit_climbs_to_the_largest_step_that_fits_however_far_the_estimate_lands_below(workmap_refit):
+    # 200 px of the map's height do not scale, so from 50 % the estimate lands at 95 %: Fit climbs step
+    # by step until the next one no longer fits, not four steps and no further.
+    assert workmap_refit["climb"] == 140
+
+
+def test_every_card_is_watched_so_a_change_of_its_size_draws_the_edges_again(workmap_refit):
+    assert workmap_refit["observed"] == {"canvas": True, "cards": 11, "drawn": 11}
+    # A card that grew draws the edges again; one that made the fitted map too large refits as well.
+    assert workmap_refit["resized"] == {"draws": 1, "fits": []}
+    assert workmap_refit["resized_outgrown"] == {"draws": 1, "fits": [50]}  # after Fit, down to its floor
+
+
+def test_the_elapsed_time_of_a_running_card_keeps_one_width(workmap_layout, workmap_refit):
+    # One unit, four characters at most up to 999 days: the box the card keeps for it holds them all,
+    # so a refresh between polls never wraps or unwraps the state row.
+    ages = workmap_layout["card_ages"]
+    assert ages["longest"] == "100d" and ages["samples"] == ["0m", "59m", "1h", "1h", "10h", "23h", "1d", "999d"]
+    _, _, style = page_parts()
+    rule = re.search(r"\.wm-age \{([^}]*)\}", style).group(1)
+    assert "min-width: 4ch" in rule and "font-family: var(--font-mono)" in rule and "flex: none" in rule
+    # A refresh three hours on rewrites the age and leaves the attempt and the invalid count alone.
+    assert workmap_refit["age"] == {"before": ["running", "13m", "attempt 2 · 1/5 invalid"],
+                                    "after": ["running", "3h", "attempt 2 · 1/5 invalid"]}
+
+
+def test_present_keeps_a_readable_floor_for_the_viewport_and_a_theme_switch_of_its_own(workmap_refit):
+    # Present's floor is 110 % on a 1920-px viewport and scales with the width, never under 75 %.
+    assert workmap_refit["present"] == {"fits": [110], "stored": "1"} and workmap_refit["present_1280"] == [75]
+    # The header and its switch are hidden: the tools' Dark button switches the theme, remembered, with no refit.
+    assert workmap_refit["theme"] == ["dark", "true", "dark", "light", "false"] and workmap_refit["theme_fits"] == []
+    assert workmap_refit["present_off"] is False  # leaving Present, the tab forgets it
+    _, _, style = page_parts()
+    assert "#workmap-page:not([data-present]) #wm-theme { display: none; }" in style
+
+
+def test_every_card_the_tiles_count_as_needing_someone_has_the_attention_border(workmap_page):
+    _, _, style = page_parts()
+    assert re.search(r'\.wm-node\[data-who="you"\], \.wm-node\[data-cat="action"\] \{ border-style: solid; '
+                     r'border-color: var\(--st-attn\);', style)
+    cards = workmap_page["opened"]["cards"]
+    tiles = dict(workmap_page["opened"]["tiles"])
+    marked = [card for card in cards.values() if card["cat"] in ("you", "action")]
+    assert len(marked) == int(tiles["you"].split()[0]) + int(tiles["action"].split()[0])
+
+
+def test_the_work_map_script_never_writes_markup_or_style():
+    _, script, style = page_parts()
+    section = script[script.index("// --- Work map"):script.index("// --- tabs")]
+    assert "innerHTML" not in section and "insertAdjacentHTML" not in section and "outerHTML" not in section
+    assert ".style" not in section and "setAttribute(\"style" not in section
+    assert "/ui/api/" in section and not re.search(r"anthropic|openai|/v1/messages|completions", section)  # no model API
+    # Motion: the running disc turns and breathes unless the reader asked for less, and then nothing moves.
+    reduced = style[style.index("@media (prefers-reduced-motion: reduce) {\n  .wm-node"):]
+    reduced = reduced[:reduced.index("\n}\n")]
+    assert '.wm-node[data-status="prepared"] > .wm-disc, .wm-pulse::after, .wm-skel, .wm-node[data-changed] { animation: none; }' in reduced

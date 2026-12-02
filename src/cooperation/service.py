@@ -15,7 +15,8 @@ from .quota import ACCESS as EXTERNAL_QUOTA_ACCESS, RESOURCE_TYPE as EXTERNAL_QU
 from .store import AdministrationLock, CooperationError, Store, bodies, canonical
 from src.daemon.state import private_dir
 
-#: Soft-stale liveness threshold; a participant quiet for longer is suspected.
+#: Soft-stale liveness threshold after a participant's last successful call;
+#: the work unit it acquired can extend it, see ``_live_until``.
 HEARTBEAT_DEADLINE_SECONDS = 120
 #: A client reads an allowance response's own time, whose clock is not this
 #: coordinator's. Skew is tolerated; a date beyond it is refused, because a
@@ -35,7 +36,7 @@ def _task(participant):
     return participant["task_id"] + "/" + participant["attempt_id"]
 
 
-def _lapsed_allowance(holder, claim, now):
+def _lapsed_allowance(holder, claim, now, windows):
     """Whether a quarantined external-allowance claim no longer excludes others.
 
     Silence never transfers ownership of a file, because the dead holder's edits
@@ -45,7 +46,7 @@ def _lapsed_allowance(holder, claim, now):
     live heartbeat still excludes: that holder may have just spent the budget.
     """
     return (claim["resource"]["resource_type"] == EXTERNAL_QUOTA and claim["quarantined"]
-            and _lapsed_holder(holder, now))
+            and _lapsed_holder(holder, now, windows))
 
 
 def _published_next_free(holder, resource_key):
@@ -60,12 +61,32 @@ def _published_next_free(holder, resource_key):
     return max(published) if published else None
 
 
-def _lapsed_holder(holder, now):
-    """Whether this holder has gone quiet past the heartbeat deadline."""
-    return now - holder["last_seen"] > HEARTBEAT_DEADLINE_SECONDS
+def _live_until(participant, windows):
+    """The time after which a participant that has not called again is suspected.
+
+    Silence is tolerated for ``HEARTBEAT_DEADLINE_SECONDS`` after the last
+    successful call, and at least until the ``checkpoint_due`` of the work unit
+    the participant last acquired or was handed, which ``windows`` maps from
+    its participant ID: ``acquire`` advertises that time, so a checkpoint,
+    release or next acquire before it is never refused for silence (#628).
+    Releasing early keeps that time, so finishing sooner never shortens
+    liveness; recovery ends the unit and clears it. A unit's window is its
+    ``max_interval_seconds``, at most 300 seconds, counted from the
+    participant's own call (the acquire, or for a handoff its last call before
+    it), so a participant that stops calling is suspected at most 300 seconds
+    after its last successful call and never sooner than 120.
+    """
+    deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
+    due = windows.get(participant["participant_id"])
+    return deadline if due is None else max(deadline, due)
 
 
-def _stale_assignment(holder, resource, agreement, now):
+def _lapsed_holder(holder, now, windows):
+    """Whether this holder has gone quiet past its liveness deadline."""
+    return now > _live_until(holder, windows)
+
+
+def _stale_assignment(holder, resource, agreement, now, windows):
     """Whether an agreement's allowance assignment still excludes other sessions.
 
     The same rule as for its claim, in the places that read an agreement's
@@ -82,7 +103,7 @@ def _stale_assignment(holder, resource, agreement, now):
     """
     if resource["resource_type"] != EXTERNAL_QUOTA or holder is None:
         return False
-    if _lapsed_holder(holder, now):
+    if _lapsed_holder(holder, now, windows):
         return True
     bound = next((binding["generation"] for binding in agreement["task_bindings"]
                   if binding["participant_id"] == resource["owner"]), None)
@@ -188,6 +209,27 @@ class CooperationService:
     def _save_participant(self, db, participant):
         db.execute("UPDATE participants SET body=? WHERE id=?", (canonical(participant), participant["participant_id"]))
 
+    @staticmethod
+    def _windows(db, repo):
+        """Each participant's work-unit window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
+
+        A row written for another generation is ignored: an older coordinator
+        recovers or cleans up a participant without deleting it.
+        """
+        rows = db.execute("SELECT w.participant_id, w.generation, w.checkpoint_due, p.body FROM participant_windows w "
+                          "JOIN participants p ON p.id = w.participant_id WHERE p.repository_id=?", (repo,)).fetchall()
+        return {participant_id: due for participant_id, generation, due, body in rows
+                if json.loads(body)["generation"] == generation}
+
+    @staticmethod
+    def _set_window(db, participant, due):
+        if due is None:
+            db.execute("DELETE FROM participant_windows WHERE participant_id=?", (participant["participant_id"],))
+        else:
+            db.execute("INSERT INTO participant_windows VALUES (?,?,?) ON CONFLICT(participant_id) DO UPDATE SET "
+                       "generation=excluded.generation, checkpoint_due=excluded.checkpoint_due",
+                       (participant["participant_id"], participant["generation"], due))
+
     def _authenticate(self, db, repository, participant_id, capability, *, allow_terminal=False):
         row = db.execute("SELECT verifier FROM participants WHERE id=? AND repository_id=?", (participant_id, repository)).fetchone()
         if not row or not hmac.compare_digest(row[0], hashlib.sha256(capability.encode()).hexdigest()):
@@ -230,10 +272,21 @@ class CooperationService:
         if any(not self._within(resource, participant["scope"]) for resource in resources):
             raise CooperationError("scope_denied", "A new assignment requires a new prepared attempt")
 
+    def _is_live(self, participant):
+        return participant["status"] == "active" and participant["service_epoch"] == self.epoch
+
     def _live(self, participant):
-        if participant["status"] != "active" or participant["service_epoch"] != self.epoch:
-            raise CooperationError("stale_generation", "Explicit execution/checkpoint reconciliation required",
-                                   generation=participant["generation"], service_epoch=self.epoch)
+        if not self._is_live(participant):
+            # Whose liveness failed and why: the participant may be a peer bound
+            # by an agreement, and only its reason tells a lapsed heartbeat from
+            # a restart or a cycle without another read (#628). The reason goes
+            # in the message, because a new field would break clients holding
+            # the closed error schema they listed before an update.
+            message = "Explicit execution/checkpoint reconciliation required"
+            if participant.get("reason"):
+                message += f": participant suspected ({participant['reason']}); recover restores it"
+            raise CooperationError("stale_generation", message, generation=participant["generation"],
+                                   service_epoch=self.epoch, participant_id=participant["participant_id"])
 
     def _suspect(self, db, participant, reason):
         changed = participant["status"] != "suspect" or participant.get("reason") != reason
@@ -270,8 +323,9 @@ class CooperationService:
                    (repo, event["agreement_id"], canonical(event), now))
 
     def _reconcile(self, db, repo, now):
+        windows = self._windows(db, repo)
         for participant in bodies(db, "participants", repo):
-            if participant["status"] == "active" and now - participant["last_seen"] > HEARTBEAT_DEADLINE_SECONDS:
+            if participant["status"] == "active" and now > _live_until(participant, windows):
                 self._suspect(db, participant, "heartbeat_overdue")
                 self._reconciliation_event(db, participant, "heartbeat_overdue", now)
         for agreement in bodies(db, "agreements", repo):
@@ -577,13 +631,14 @@ class CooperationService:
 
     def _claim_conflicts(self, db, repo, participant, resources, now):
         holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
+        windows = self._windows(db, repo)
         for claim in bodies(db, "claims", repo):
             if claim["participant_id"] == participant["participant_id"]:
                 continue
             if not any(resources_conflict(resource, claim["resource"]) for resource in resources):
                 continue
             holder = holders[claim["participant_id"]]
-            if _lapsed_allowance(holder, claim, now):
+            if _lapsed_allowance(holder, claim, now, windows):
                 continue
             details = {"claim_ids": [claim["claim_id"]], "owner": claim["participant_id"]}
             if claim["resource"]["resource_type"] != EXTERNAL_QUOTA:
@@ -640,7 +695,49 @@ class CooperationService:
         return {"base_priority": rank, "priority_verified": bool(verified), "ready": ready[:100],
                 "ready_count": len(ready), "ready_truncated": len(ready) > 100}
 
-    def _validate_terms(self, db, subject, action):
+    def _check_bindings(self, db, subject, action, bindings, stage):
+        """Check each task binding against the participant it names.
+
+        A binding pins a task attempt: task, attempt, contract and parent never
+        change for a participant, so a difference is ``scope_denied``. Its
+        generation is the proposer's reading until that participant consents,
+        and from then on the generation that consented, because consent belongs
+        to the execution that gave it.
+
+        - ``propose``: every reading is current.
+        - ``acknowledge``: anyone may have recovered since the proposal or
+          since consenting. A session that acts only at its turn boundaries
+          recovers at the start of every turn; the subject consents from its
+          current generation, and renewing consent never waits on another
+          party's recovery, or two recovered consenters would block each other.
+        - ``commit``: every party is on the generation that consented, since a
+          recovery leaves earlier consent behind. Only the final
+          acknowledgement reaches it: a renewal by a party that has already
+          consented never completes the set.
+        - ``execute``: the same, and every party is live.
+
+        Only execution needs the other participants live. Consent is each
+        participant's own act, so a peer's quiet spell does not void it, and
+        two sessions that are never live at the same moment can still agree.
+        """
+        repo = subject["repository_id"]
+        for identifier, binding in bindings.items():
+            participant = self._participant(db, repo, identifier)
+            if stage == "execute" or participant["status"] == "cancelled":
+                self._live(participant)
+            for key in ("task_id", "attempt_id", "contract_revision", "parent_id"):
+                if binding.get(key) != participant.get(key):
+                    raise CooperationError("scope_denied", "Proposal task binding changed")
+            current = participant["generation"]
+            if stage == "acknowledge":
+                stale = binding["generation"] > current
+            else:
+                stale = binding["generation"] != current
+            if stale:
+                raise CooperationError("stale_generation", "A recovery left this participant's binding or consent behind",
+                                       participant_id=identifier, generation=current)
+
+    def _validate_terms(self, db, subject, action, *, stage):
         repo = subject["repository_id"]
         required = action["required_participants"]
         if subject["participant_id"] not in required or len(set(required)) != len(required):
@@ -648,12 +745,7 @@ class CooperationService:
         bindings = {binding["participant_id"]: binding for binding in action["task_bindings"]}
         if set(bindings) != set(required) or len(bindings) != len(action["task_bindings"]):
             raise CooperationError("scope_denied", "Bind every required task exactly once")
-        for identifier, binding in bindings.items():
-            participant = self._participant(db, repo, identifier)
-            self._live(participant)
-            for key in ("task_id", "attempt_id", "generation", "contract_revision", "parent_id"):
-                if binding.get(key) != participant.get(key):
-                    raise CooperationError("stale_generation" if key == "generation" else "scope_denied", "Proposal task binding changed")
+        self._check_bindings(db, subject, action, bindings, stage)
         terms = dict(action["terms"])
         if terms["integrator"] not in required:
             raise CooperationError("scope_denied", "Integrator must be a required participant")
@@ -689,7 +781,7 @@ class CooperationService:
 
     def _propose(self, db, subject, actor, action, now, revision):
         repo = subject["repository_id"]
-        terms = self._validate_terms(db, subject, action)
+        terms = self._validate_terms(db, subject, action, stage="propose")
         previous = db.execute("SELECT body FROM agreements WHERE repository_id=? AND id=?", (repo, action["agreement_id"])).fetchone()
         counters = []
         if previous:
@@ -736,12 +828,19 @@ class CooperationService:
             if agreement["pattern"] != "handoff" or len(checkpoints) != 1:
                 raise CooperationError("scope_denied", "Accept an existing unique release-ready checkpoint after inspection")
             acknowledgement.update(checkpoint_owner=checkpoints[0][0], checkpoint_digest=digest(checkpoints[0][1]))
-        # Revalidate generations and original attempts on every acknowledgement.
-        self._validate_terms(db, subject, agreement)
+        # Revalidate generations and original attempts on every acknowledgement,
+        # then bind the generation that consents.
+        self._validate_terms(db, subject, agreement, stage="acknowledge")
+        for binding in agreement["task_bindings"]:
+            if binding["participant_id"] == subject["participant_id"]:
+                binding["generation"] = subject["generation"]
         db.execute("INSERT INTO acknowledgements VALUES (?,?,?,?,?) ON CONFLICT DO UPDATE SET body=excluded.body", (repo, agreement["agreement_id"], agreement["proposal_revision"], subject["participant_id"], canonical(acknowledgement)))
         acknowledged = {row[0] for row in db.execute("SELECT participant_id FROM acknowledgements WHERE repository_id=? AND agreement_id=? AND proposal_revision=?", (repo, agreement["agreement_id"], agreement["proposal_revision"]))}
         if acknowledged == set(agreement["required_participants"]):
-            holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
+            self._check_bindings(db, subject, agreement,
+                                 {binding["participant_id"]: binding for binding in agreement["task_bindings"]}, "commit")
+            holders ={held["participant_id"]: held for held in bodies(db, "participants", repo)}
+            windows = self._windows(db, repo)
             for resource in agreement["terms"]["resources"]:
                 owner = self._participant(db, repo, resource["owner"])
                 if agreement["pattern"] == "handoff":
@@ -755,7 +854,7 @@ class CooperationService:
                         # The same exception as the acquire and agreement paths:
                         # a lapsed holder's allowance claim excludes nobody, or
                         # one crash would shut handoff coordination for it too.
-                        if _lapsed_allowance(holders[claim["participant_id"]], claim, now):
+                        if _lapsed_allowance(holders[claim["participant_id"]], claim, now, windows):
                             continue
                         raise CooperationError("claim_conflict")
                 else:
@@ -766,10 +865,18 @@ class CooperationService:
                 for resource in agreement["terms"]["resources"]:
                     competing = [prior for prior in other["terms"]["resources"]
                                  if resource["owner"] != prior["owner"] and resources_conflict(resource, prior)
-                                 and not _stale_assignment(holders.get(prior["owner"]), prior, other, now)]
+                                 and not _stale_assignment(holders.get(prior["owner"]), prior, other, now, windows)]
                     if competing:
                         raise CooperationError("claim_conflict", "Competing committed agreement")
-            agreement["state"] = "committed"
+            # A party that has gone quiet since consenting leaves the agreement
+            # suspended at once, exactly as _suspect would on its next
+            # reconciliation. Its consent stands until that party recovers.
+            quiet = [holders[identifier] for identifier in agreement["required_participants"]
+                     if not self._is_live(holders[identifier])]
+            if quiet:
+                agreement.update(state="suspended", reason=quiet[0].get("reason"))
+            else:
+                agreement["state"] = "committed"
             db.execute("DELETE FROM dependencies WHERE repository_id=? AND agreement_id=?", (repo, agreement["agreement_id"]))
             for dep in agreement["terms"]["dependencies"]:
                 db.execute("INSERT OR IGNORE INTO dependencies VALUES (?,?,?,?)", (digest([repo, agreement["agreement_id"], dep]), repo, agreement["agreement_id"], canonical(dep)))
@@ -811,8 +918,9 @@ class CooperationService:
             owned = [r for r in agreement["terms"]["resources"] if r["owner"] == subject["participant_id"]]
             if any(not self._within(resource, owned) for resource in resources):
                 raise CooperationError("scope_denied")
-            self._validate_terms(db, subject, agreement)
+            self._validate_terms(db, subject, agreement, stage="execute")
         holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
+        windows = self._windows(db, repo)
         for other in bodies(db, "agreements", repo):
             if other["state"] in ("committed", "active", "checkpointed", "suspended"):
                 for owned in other["terms"]["resources"]:
@@ -825,19 +933,21 @@ class CooperationService:
                     # nobody, exactly as its claim stops excluding in
                     # _claim_conflicts: otherwise one crash under an agreement
                     # would freeze that reviewer for every other session.
-                    if _stale_assignment(holders.get(owned["owner"]), owned, other, now):
+                    if _stale_assignment(holders.get(owned["owner"]), owned, other, now, windows):
                         continue
                     raise CooperationError("claim_conflict", "Resource assigned by a committed agreement")
         self._claim_conflicts(db, repo, subject, resources, now)
+        due = now + action["checkpoint"]["max_interval_seconds"]
         claims = []
         for resource in resources:
             claim = {"claim_id": str(uuid.uuid4()), "repository_id": repo, "participant_id": subject["participant_id"],
                      "generation": subject["generation"], "agreement_id": action["agreement_id"], "revision": revision,
                      "resource": resource, "work_unit_id": action["work_unit_id"], "quarantined": False,
-                     "acquired_at": now, "checkpoint_due": now + action["checkpoint"]["max_interval_seconds"]}
+                     "acquired_at": now, "checkpoint_due": due}
             db.execute("INSERT INTO claims VALUES (?,?,?,?)", (claim["claim_id"], repo, subject["participant_id"], canonical(claim)))
             claims.append(claim)
         subject.update(running=True, ready_since=None, eligible_wait_seconds=0, checkpoint=None)
+        self._set_window(db, subject, due)
         if agreement:
             agreement.update(state="active", revision=revision)
             self._save_agreement(db, repo, agreement)
@@ -975,8 +1085,8 @@ class CooperationService:
         if agreement["pattern"] != "handoff" or agreement["state"] not in ("committed", "active", "checkpointed"):
             raise CooperationError("scope_denied")
         # Recovery advances generations without rewriting old consent. Apply
-        # the same current task-binding checks used by acknowledgement/acquire.
-        self._validate_terms(db, subject, agreement)
+        # the same current task-binding checks used by acquire.
+        self._validate_terms(db, subject, agreement, stage="execute")
         acknowledgement = db.execute("SELECT body FROM acknowledgements WHERE repository_id=? AND agreement_id=? AND proposal_revision=? AND participant_id=?", (repo, agreement["agreement_id"], agreement["proposal_revision"], new["participant_id"])).fetchone()
         accepted = json.loads(acknowledgement[0]) if acknowledgement else {}
         if (accepted.get("accepted_checkpoint") != action["checkpoint_id"] or
@@ -987,13 +1097,21 @@ class CooperationService:
         owned = [r for r in agreement["terms"]["resources"] if r["owner"] == new["participant_id"]]
         if any(not self._within(c["resource"], owned) for c in claims):
             raise CooperationError("scope_denied")
+        # The new owner makes no call here, so its window counts from its own
+        # last call, not from the handoff: a new owner that went silent after
+        # acknowledging is suspected, and its allowance freed, as soon as it
+        # would be after an acquire of its own.
+        due = min(now, new["last_seen"]) + agreement["terms"]["checkpoint"]["max_interval_seconds"]
         for claim in claims:
             claim.update(participant_id=new["participant_id"], generation=new["generation"], revision=revision,
-                         agreement_id=agreement["agreement_id"], acquired_at=now,
-                         checkpoint_due=now + agreement["terms"]["checkpoint"]["max_interval_seconds"])
+                         agreement_id=agreement["agreement_id"], acquired_at=now, checkpoint_due=due)
             db.execute("UPDATE claims SET participant_id=?,body=? WHERE id=?", (new["participant_id"], canonical(claim), claim["claim_id"]))
         subject.update(running=False, ready_since=None, intent=[])
         new.update(running=True, ready_since=None, eligible_wait_seconds=0, checkpoint=None)
+        # A shorter handed interval must not cut a window the new owner already
+        # has: that window may be what keeps it live at this very moment. Both
+        # count from its own calls, so the longer one keeps the bound.
+        self._set_window(db, new, max(due, self._windows(db, repo).get(new["participant_id"], due)))
         self._save_participant(db, new)
         agreement.update(state="active", revision=revision)
         self._save_agreement(db, repo, agreement)
@@ -1055,8 +1173,9 @@ class CooperationService:
             db.execute("DELETE FROM claims WHERE id=?", (claim["claim_id"],))
         subject.update(generation=subject["generation"] + 1, service_epoch=self.epoch, status="active",
                        reason=None, running=False, ready_since=None, eligible_wait_seconds=0, intent=[], checkpoint=None)
+        self._set_window(db, subject, None)
         return {"released": [c["claim_id"] for c in claims], "reconciled": True,
-                "guidance": "Prior agreements retain old generations; create a fresh agreement before conflicting work"}
+                "guidance": "Recovery leaves earlier consent behind: acknowledge a still-proposed agreement again; a committed one needs a fresh agreement before conflicting work"}
 
     def collect_terminal(self):
         """Owner-configured retention; active receipts/events never expire.

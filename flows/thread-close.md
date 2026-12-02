@@ -213,7 +213,8 @@ Rules:
    the ones that changed anything, `sessions` and `bridge_sessions` give the
    session ids, `title` the chat's last title, `first` and `last` the span,
    `models`, `responses` and `tokens` the provenance that Verification levels
-   says is recorded and never scored, and `directories` every directory the
+   says is recorded and never scored, `record` the same numbers in the form the
+   closing log's record takes (step 9), and `directories` every directory the
    thread's calls worked in, from which `git_roots` below is derived.
 3. Work out which repositories to check: the helper's `git_roots` plus any named
    in the conversation. For each one, collect:
@@ -346,7 +347,8 @@ client's own tools. Calls from this close's own `run_flow` on are not audited.
    - the servers that failed to connect, which the client reports at session
      start;
    - Agents-Core's read-only state calls `local_inference_status()`,
-     `list_flows()` and `list_user_rules()`.
+     `list_flows()` and `list_user_rules()`. Make all three in this close before
+     giving their rows a status: without them `n/a` and `unavailable` look alike.
 
    A tool that was absent, disabled, not ready or on a failed server cannot be
    missed: it is `unavailable`. Without Agents-Core MCP in the session, say so,
@@ -364,21 +366,79 @@ client's own tools. Calls from this close's own `run_flow` on are not audited.
      the client's instruction files (`CLAUDE.md`, `AGENTS.md`, rules files), the
      MCP server's own instructions, a skill's or plugin's description ("use
      when…"), the active persona bundle, and the user's explicit requests in the
-     thread. Each becomes a row in the catalogue's form, with the slug
-     `<server-or-skill>:<rule>` and the instruction's source.
+     thread. Each rule they state becomes a row in the catalogue's form, with
+     its slug and its sources.
    - A tool that no instruction names is `no-rule`. List it with its call count;
      it is never a finding.
+   - **One rule, one slug.** A slug names the rule, never the place that states
+     it, so a rule keeps its slug when a patch moves it from memory to an
+     instruction file or a hook, and every close names it alike. Instructions
+     that restate one requirement (the tool's own description, the server's
+     instructions, an instruction file, memory, a hook's reminder) make one row
+     that lists each source. Each rule gets exactly one of these slugs, though
+     one slug may cover several rules, as a catalogue row does:
+     - **A rule on an Agents-Core tool:** its catalogue row's slug as the table
+       writes it, with no prefix, whichever instruction states the rule, such as
+       a client instruction to call `read_history` before answering about
+       earlier work (`history`). The `cooperation` row holds five rules, its
+       clauses `register`, `claim`, `ack`, `request` and `agreement`, the last
+       for intersecting work settled by messages without a committed agreement.
+       Give each clause whose trigger occurred a row of its own with the slug
+       `cooperation-<clause>`, so repeats are counted per rule; no row takes the
+       bare `cooperation`.
+     - **A rule on one other tool,** one that names the tool and requires,
+       forbids or shapes its calls: `<server>.<tool>`, both parts taken from the
+       name the client exposes, so `mcp__ccd_session__mark_chapter` gives
+       `ccd-session.mark-chapter`. A plugin's skill `<plugin>:<skill>` has the
+       plugin as its server. A tool whose name carries no server (the client's
+       own tools, an unscoped skill or slash command) takes `client`, as in
+       `client.websearch`. Rules with different triggers on one tool share its
+       slug and count as one rule in repeats and in any per-slug count, as a
+       catalogue row's triggers do; the report's trigger column only says which
+       one fired, since a record holds no trigger. A `no-rule` tool and an
+       `uncatalogued` Agents-Core tool take this form too.
+     - **Any other rule,** on the answer itself or on a choice among several
+       tools: `rule.<name>`, with the name its source gives it, such as
+       `link2action`, or else a short English name of what it requires. Reuse
+       the `rule.` slug an earlier close's record gives the same rule, and name
+       a new one only when none does.
+
+     The instruction's source (`claude-md`, `agents-md`, `memory`, a hook's
+     file) never enters a slug, and a two-part slug never loses its first part:
+     a catalogue row's slug and a cooperation clause's slug hold no dot and
+     every other slug exactly one, so a record, which has no `ac-` or `tool-`
+     prefix, still tells them apart. A dot
+     joins the two parts, never a colon: the closing log's `record` (step 9)
+     accepts only lowercase letters and digits joined by single dots, dashes or
+     underscores, at most 64 characters. So lowercase each part, turn every run
+     of characters other than ASCII letters and digits into one dash, and trim
+     dashes from its ends. The first part may hold 31 characters and the second
+     32, so the dot and the second part always survive. A part over its limit
+     keeps its first characters up to the limit less 10, without a dash at
+     their end, then a dash, `h` and the first 8 hex digits of the SHA-256 of
+     the whole normalized part. A part that comes out empty becomes `h` and the
+     first 8 hex digits of the SHA-256 of the original name in UTF-8, so such
+     names stay apart. Names that differ only in case or in the characters
+     between their letters and digits, such as `A_B` and `a-b`, give the same
+     part, long or short, and count as one tool. Join the parts with the dot:
+     `My_Server` and `Send Report!` give `my-server.send-report`, and a server
+     named `工具` gives the part `h5ca6730d`.
 3. **What was called.** List every call of an installed tool with its turn, time,
    tool and status, and for Agents-Core calls the persona descriptor. The helper
    lists no call of every tool: `logging_calls` counts the `log_interaction`
-   calls, `client_local_calls` counts by name the calls of the host's own servers
-   that the helper knows act on the client, and `unclassified_tools` counts other
-   unclassified tools by name, a host tool it does not know among them, while
-   `external_writes` and `scheduled` list only
-   write-classified and scheduling calls, with time, tool and actor but no
-   status; take the other calls and the statuses from a short script over the
-   transcript and do not reprint it. Count final answers apart from progress
-   messages, and note each context compaction.
+   calls, `client_local_calls` and `unclassified_tools` count by name (step 2),
+   and `external_writes` and
+   `scheduled` list write-classified and scheduling calls with time, tool and
+   actor but no status; take the other calls and the statuses from a short
+   script over the transcript and do not reprint it. Count final answers apart
+   from progress messages, and note each context compaction. In a session whose
+   Stop hook logs its turns (the Agents-Core turn-log notice beside its prompts),
+   also count the turns that hook logged: the `read_history` entries whose
+   metadata holds `logged_by` `stop_hook` and this session's `session_id`.
+   `logging_calls` counts every `log_interaction` call whatever its arguments and
+   result, so a call with `journal=false`, and one the server refused (an `ERROR`
+   result or `history.state` `rejected`), count among the calls but not among the
+   turns logged.
 4. **Where it applied.** Match the thread against every row: the catalogue and the
    rules from item 2. Every finding names its trigger: the turn, command or tool
    call where the tool applied. "It might have helped" without a trigger is not a
@@ -388,11 +448,17 @@ client's own tools. Calls from this close's own `run_flow` on are not audited.
    - `misused`: called, but its protocol broken, such as a worker result used
      without `valid: true`, or an error result the thread did not handle;
    - `missed`: a trigger occurred, the tool was available, and no call followed;
-   - `unavailable`: a trigger occurred, but the tool was not available;
+   - `unavailable`: a trigger occurred, but the tool was not available, or it
+     answered that it cannot act here, such as a pane for a session open in no
+     window;
+   - `caught`: a hook blocked or reminded, and the same turn then made the call;
    - `n/a`: no trigger.
 
-   Level each `missed` and `misused` finding on the scale above: V2 when a
-   script over the transcript shows the trigger and the absent or broken call,
+   `caught`, `unavailable` and `n/a` are not findings. Give each `missed` and
+   `misused` finding its trigger time (`miss_at`): the time of the turn or call
+   where the trigger occurred, not of this close. Level each `missed` and
+   `misused` finding on the scale above: V2 when a script over the transcript
+   shows the trigger and the absent or broken call,
    V1 when you read both in the transcript, V0 when only the compacted
    conversation supports it. An absent call needs a complete transcript from the
    trigger on: when the inventory's `unreadable_lines` or `skipped_entries` may
@@ -448,12 +514,66 @@ client's own tools. Calls from this close's own `run_flow` on are not audited.
    test that destination before applying it. When the tree is dirty, or the
    repository states no rule, propose the patch and leave it unapplied.
 
-   **Repeats escalate.** Search `read_history` for earlier closes tagged
-   `#ac-missed-<slug>` or `#tool-missed-<slug>`, or naming that slug in their tool
-   usage table. A repeat after an applied patch means the patch did not hold:
+   **Repeats escalate.** `read_history(tag="ac-missed-<slug>")` and
+   `read_history(tag="tool-missed-<slug>")` list exactly the entries carrying that
+   tag, archived ones included, where `<slug>` is the finding's slug from item 2.
+   For a `cooperation` clause, query both its own tag, such as
+   `ac-missed-cooperation-register`, and the older unqualified
+   `ac-missed-cooperation`: only the same
+   clause is a repeat, and an entry tagged without a clause counts only when its
+   report names that clause. Page with
+   `limit=500` and `offset` as step 9 describes, keep only closes (`#thread-close`
+   without `#progress`), and also match the slug in earlier records' `findings`
+   at V1 or above, where a bare `cooperation` counts as an entry tagged without
+   a clause. Closes written before item 2's **One rule, one slug** may name
+   a two-part slug's rule by its second part alone, after its instruction's
+   source or in other words, as `mark-chapter`, `claude-md.mark-chapter` and
+   `ccd-session.chapter-before-close` could each name
+   `ccd-session.mark-chapter`. So also query both `ac-missed-<part>` and
+   `tool-missed-<part>` for the second part alone, and read the earlier closes
+   themselves with `read_history(tag="thread-close")`, paged the same way,
+   because a close tagged only `#tool-missed-claude-md.mark-chapter` matches no
+   query above. In their records, match a slug that equals that part or ends in
+   a dot and that part, and one worded otherwise only after reading its report;
+   any such entry counts only when its report names the same rule. A V0 finding
+   carries no miss tag (step 9) and never counts as
+   a repeat: it rests only on the compacted conversation, too weak to escalate.
+   Take each earlier miss's `miss_at` and the patch's `applied_at` from the
+   records; for a close without a record, read it whole with
+   `read_history(entry_id=...)` and take the times from its report.
+   A repeat counts against a patch only when its `miss_at` is later
+   than the time the patch was applied: a close often audits work begun before
+   the last patch. A repeat after an applied patch means the patch did not hold:
    write the next layer toward automatic (memory lesson, then client
    instruction, then hook, flow step or flow persona, then Agents-Core itself),
-   and name the earlier close's time.
+   and name the earlier close's time and the patch's. The ladder starts at the
+   first layer that can fire at the trigger: when a hook can match it (a call, a
+   prompt, the end of a turn), skip memory and instructions, which record the
+   miss but do not fire at it. Before proposing a hook, read the client's hook
+   configuration and the scripts it names, and extend the hook that already
+   covers the trigger instead of adding another. A hook that only reminds
+   reaches the model together with the result of the call it matched, so for an
+   irreversible call (a push to a pull request head, a review request, a merge)
+   the hook layer means a gate: it refuses the call while the required state,
+   such as a live claim, is missing, and falls back to a reminder only when that
+   state cannot be read. Where the client's hooks cannot refuse a call, say so
+   in the proposal: a reminder there records the miss but cannot prevent it.
+   A rule's recent miss rate is context for the proposal, never a repeat. Run
+   `python "$AGENTS_CORE_ROOT/scripts/thread_close_miss_rate.py" --workspace "<root>"`
+   under Python 3.11 or later, such as the installation's own interpreter, with
+   `AGENTS_CORE_ROOT` derived as **Finding the helper from another repository**
+   describes and `<root>` the `workspace.root` that `read_history` answered
+   with. Per slug it prints the closes whose records gave an outcome,
+   the recent miss rate with its 95 % band and the all-time misses
+   ([turn records](../docs/turn-records.md#a-rules-recent-miss-rate)). Quote the
+   slug's row beside the proposal as evidence. When it prints no row for the
+   slug, because no earlier close in this checkout's journal recorded a
+   qualifying outcome for it (a miss at V1 or above, or a `used` or `caught`
+   row; synced segments from other machines are not read), or stops with
+   `no journal`, state that beside the proposal instead. The report decides nothing: a
+   repeat after an applied patch escalates however low the rate reads, a high
+   rate without such a repeat escalates nothing, and an escalation joins step
+   8's list like any other patch.
 8. **One list, one yes.** Check existing tracking within the confidentiality
    boundary before adding a patch, and for each proposal name its destination,
    verified visibility and whether its content is generic or private. Never
@@ -465,7 +585,8 @@ client's own tools. Calls from this close's own `run_flow` on are not audited.
    destination visibility. Verify each applied patch (the diff in place, the
    call's result) and report which were applied.
 
-**Catalogue.** The slug names the row in the report and in tags. The rows name
+**Catalogue.** The slug names the row in the report, in the closing record and
+in tags, bare as the table writes it (step 4.2). The rows name
 every statically registered Agents-Core tool; a test keeps those names complete.
 The `mcp-proxy` row covers the runtime family, whose installed names must come
 from the client's actual tool exposure.
@@ -483,15 +604,18 @@ policy change. Listing a write-capable tool does not authorize its calls or writ
 | Slug | Tools | Trigger | `missed` or `misused` when |
 |---|---|---|---|
 | `routing` | `route_and_load`, `get_agent_context`, `list_agents` | the first substantive request; a change of domain; the user asks which agents exist | an answer before any `SUCCESS` or `NO_CHANGE`; a new domain handled by the old persona; the agent catalogue described from memory |
-| `persona-restore` | `get_agent_context(force_reload=true)` | a context compaction; answers that lost the footer or the rules | no reload after the compaction, and later answers break the bundle or a `log_interaction` is stored `unverified` |
+| `persona-restore` | `get_agent_context(force_reload=true)` | a context compaction whose compact hook returned no restored bundle, or not all of its parts; answers that lost the footer or the rules | no reload after the compaction, and later answers break the bundle or a `log_interaction` is stored `unverified`; a compaction the hook restored in full needs no reload, and its next answer logs `keep` |
 | `persona-enrichment` | `refresh_persona_context`, `load_implants` | the task needed a skill or reasoning pattern the bundle lacked | the method was improvised while a matching skill or implant existed |
 | `session-cache` | `clear_session_cache` | the owner asks to reset the server's shared caches | called to switch personas, which needs no reset and affects other sessions |
-| `log` | `log_interaction` | every final answer eligible for safe, authorized logging | eligible final answers outnumber calls after excluding the privacy skips that step 9 allows; a `history_last_error` or workspace error went unmentioned |
+| `log` | `log_interaction`, and the Stop hook in a session that registers it | every final answer eligible for safe, authorized logging | eligible final answers outnumber the turns logged by a call or by the Stop hook (step 3) after excluding the privacy skips that step 9 allows, a call with `journal=false` among them; a `history_last_error`, workspace error or turn-log hook error went unmentioned |
 | `history` | `read_history` | the user refers to earlier work | earlier work reconstructed from memory or asked for again |
+| `shared-memory` | `read_shared_memory` | the user asks what another AI client (Claude Code, Codex) remembers, or a fact one of them keeps in its own memory matters to the task | that memory guessed, or asked of the user, without first calling the tool with an applicable scope; `scope=all` used for a question about one project |
+| `claims` | `claim_lookup`, `claim_record` | a load-bearing or critical fact that an earlier session may already have checked; a check of such a fact reached V1 or above | a fact re-checked, or reused without a check, before `claim_lookup`; a V1-or-above verdict on a durable load-bearing fact left unrecorded; a V0 statement recorded, or a `contested` claim reused |
 | `flows` | `list_flows`, `run_flow` | the user names a flow, or asks for a task that an existing flow covers | the task done ad hoc while the flow existed |
 | `new-flow` | `save_flow` | the same multi-step procedure done twice, or one the user wants to reuse | no flow proposed |
 | `flow-library` | `get_flow`, `delete_flow`, `set_flow_persona` | the user asks to inspect, restore or delete a flow, or to change a flow's persona | flow files or personas changed by hand instead of through the tools |
 | `delegation` | `get_subagent_context`, `validate_subagent_result` | any subagent, reviewer, verifier or parallel worker | a worker started without `status: prepared`, or its output used without `valid: true` |
+| `workmap` | `workmap_update`, `workmap_view`, `workmap_submit` | staged work delegated to several workers whose results should stay out of the parent's context | stage results read in full by the parent without a stated reason; a node accepted without `validated` or `verified` |
 | `artifacts` | `artifact_publish`, `artifact_manifest_create`, `artifact_manifest_get`, `artifact_read`, `artifact_manifest_verify`, `artifact_manifest_release` | several workers need the same large input, or input exceeds a worker's `max_context_chars` | large data pasted into worker prompts; a pinned artifact read incompletely; artifact-backed output accepted unverified; a manifest left active after its last consumer |
 | `cooperation` | `cooperation_register`, `cooperation_send`, `cooperation_receive`, `cooperation_ack`, `cooperation_read`, `cooperation_apply`, `cooperation_wait`, `cooperation_request_status`, `cooperation_request_update` | another session or worker on the same checkout, such as sessions in the helper's `notes`; a peer's request or agreement awaiting a reply | intersecting edits with no registration or agreement; a delivery left unacknowledged; a request's processing state never reported |
 | `local-inference` | `local_inference_status`, `local_context_create`, `local_context_grant`, `local_context_revoke`, `local_context_release`, `local_generate`, `local_generation_result`, `local_generation_cancel` | bulk routine completions: classification, extraction, short summaries | done by the main model while local inference was enabled and the task fit its limits; a context or grant left open after its last completion |
@@ -523,6 +647,7 @@ operation trigger, not just exposure to the client.
    - Unconfirmed claims keep their level, or become `?`.
    - A claim reaches V3 only if the verifier actually checked its sources.
    - Without a prepared worker and a validated result, re-check the most important claims yourself and say that no validated independent verification completed. Nothing then reaches V3 through this step.
+   - Load the tool schemas first when the client defers them, and size `max_context_chars` for the claim list and sources: a `context_budget_exceeded` error states the shortfall, so prepare again with at least that much more.
 4. **What the thread got wrong.** List each error, its effect, whether it was
    fixed, and the lesson.
 
@@ -550,10 +675,14 @@ operation trigger, not just exposure to the client.
   - Items below V2 go to a "to verify" list, each with the check that would
     verify it.
   - If the client has no durable memory, say so.
-- **Tool-usage patches.** A `missed` or `misused` finding at V2 may become a
-  memory lesson, phrased as its trigger and the call it requires. The other
-  patches from step 4 wait for the user's yes; a patch to Agents-Core itself
-  goes out as a pull request or issue.
+- **Validated claims.** A durable, load-bearing fact the thread checked at V1 or
+  above, one a later session would otherwise check again, goes to the store with
+  `claim_record`: its verdict, level, importance and volatility, and the evidence
+  the level rests on. Record a refutation too: it is what makes a later
+  contradiction visible. A V0 statement is not recorded. See
+  [validated claims](../docs/validated-claims.md).
+- **Tool-usage patches.** They follow step 4.8; a V2 memory lesson states its
+  trigger and the call it requires.
 - **Issues, tracker items and documentation.** Propose follow-up issues and
   tracker items, and create them only on a yes. Propose repository knowledge as a
   documentation change through the repository's pull request flow.
@@ -563,9 +692,7 @@ operation trigger, not just exposure to the client.
   secrets with safe references, including in private memory and closing logs.
   Sanitize
   references and link labels as well as prose; leave out medical, financial and
-  other personal details. In both modes, log the report only when a safe
-  payload and authorized destination are established. Otherwise, report the
-  privacy skip and incomplete closing-log step as required by step 9.
+  other personal details. Step 9 says when the report may be logged.
 
 ## 8. Clean up (`apply`)
 
@@ -578,7 +705,9 @@ Remove a worktree only when all of these hold:
   branch contains it.
 - It is not the current working directory, the MCP workspace root or the
   Agents-Core installation.
-- No other session, open task or monitor uses it.
+- No other session, open task or monitor uses it: the client's session listing
+  shows none working in that path, and this thread's `background_tasks` have all
+  ended. Without such a listing the condition is uncertain.
 
 Delete a local branch only under the same branch condition. When any condition is
 uncertain, list the item instead of removing it.
@@ -591,7 +720,12 @@ Compose the report in the user's language:
    supported overall.
 2. **Artifacts:** a table of artifact, location, made by, level and evidence.
 3. **What this thread got wrong**, and any instruction of this flow that this
-   close could not execute as written or found contradicted by another.
+   close could not execute as written or found contradicted by another. Name
+   each by its step and one code: `no-check` (no direct check exists),
+   `missing` (it needs a tool or state this host lacks), `conflict` (another
+   instruction contradicts it), `ambiguous` or `other`. These items are the
+   evidence on which this flow's text is repaired or retired
+   ([Author a flow](README.md#author-a-flow)).
 4. **Tool usage:** a table of slug, status, trigger, cause, level and patch for
    every row that is not `n/a`, catalogue rows and other tools' rules alike; then
    the `uncatalogued`, `no-rule` and `unavailable` tools, the earlier closes with
@@ -615,10 +749,17 @@ alone do not require `finishing`. `closed` requires explicit closure or confirme
 The status grants no additional authority; follow **Inputs and authority** for each action.
 
 Then, only when a safe payload and authorized destination are established, make
-this turn's single `log_interaction` call under the client protocol. For a
+this turn's single `log_interaction` call under the client protocol, also in a
+session whose Stop hook logs its turns: the flow asks for this call, and the hook
+leaves the turn to it. For a
 policy-authorized privacy skip, report the gap and leave this closing-log step
-incomplete; do not classify that skip as a missed or misused call. Do not make
-a second call:
+incomplete; do not classify that skip as a missed or misused call. In a session
+whose Stop hook logs its turns, the hook journals a turn that made no call, so
+there the skip is this turn's single call, with `journal=false` and a `query` and
+`response_content` that hold none of the turn's text: a server that knows the
+parameter writes nothing and answers `history.status` `withheld`, and the hook then
+keeps the turn out as well. Report any other answer as the gap it leaves. Do not
+make a second call:
 
 - `agent_name` and `persona`: the active persona;
 - `persona_action`: `switch` when the flow's `persona_activation` returned
@@ -629,7 +770,24 @@ a second call:
   it: report the conflict and leave this closing step incomplete;
 - `response_content`: the report exactly as it will be delivered, footer
   included, but without the time line that the `answer-timestamp` rule puts
-  first once this call returns.
+  first once this call returns;
+- `record`: what this close found and cost, in the closed schema of
+  [turn records](../docs/turn-records.md): `v` 1, `kind` `report`, `session`,
+  `close_ordinal` (1 for a thread's first close), one `findings` item for each
+  tool-usage row that is not `n/a` (`slug`, the row's slug as step 4.2 names
+  it, `status`, `cause`, `level`, and `miss_at`, the time of the trigger rather
+  than of this close), one `patches` item for each numbered patch (`id` its
+  number, `layer`, `slug`, for a patch of a finding that finding's slug
+  unchanged, `state`, and `applied_at` once applied), the step 5.3 verifier's
+  counts as `verifier`,
+  `prep_failures`, one `unexecutable` item for each instruction of this flow the
+  close could not execute as written, and the inventory's `record` numbers. An
+  answer `invalid_record` wrote nothing: correct what `record_errors` names and
+  make the call once more, which is not a second call. When it is refused for
+  its size or for a list over its limit (32 `findings`, 32 `patches`, 16
+  `unexecutable`), leave out the `used` and `caught` findings first, then what
+  still exceeds the limit, and say in the report which items the record left
+  out: the report keeps every row.
 
 In `apply` mode, also curate the call:
 
@@ -639,13 +797,30 @@ In `apply` mode, also curate the call:
   `response_content`, with its artifacts, errors, open loops and how to resume;
 - `files`: the artifact paths;
 - `tags`: `#thread-close`, `#session-<id>`, and for each `missed` or `misused`
-  finding at V1 or above `#ac-missed-<slug>` (a catalogue row) or
-  `#tool-missed-<slug>` (another tool's rule).
+  finding at V1 or above one tag whose `<slug>` is that finding's `slug` in
+  `record`, character for character: `#ac-missed-<slug>` for a slug without a
+  dot, a catalogue row's or a cooperation clause's
+  (`#ac-missed-cooperation-register`), and `#tool-missed-<slug>` for a two-part
+  slug (`#tool-missed-ccd-session.mark-chapter`), so an `unavailable` or
+  `caught` row gets none, two findings of one slug share one tag, and no finding
+  gets a second tag under another spelling. Add `#flow-unexec-<step>-<code>` for
+  each item of report section 3.
+
+A close that spans turns, for example while the verifier runs, logs each earlier
+turn's answer as progress, tagged `#thread-close`, `#session-<id>` and
+`#progress`. Later turns of the same close, such as applying approved patches,
+tag `#session-<id>` and `#close-followup` without `#thread-close`. The report is
+then the only entry carrying `#thread-close` without `#progress`.
 
 `history.md` is append-only. Before closing a thread again, look for its earlier
-close with `read_history`, which returns recent or similar entries without a
-session filter. Accept an entry only when its tags contain both `#thread-close`
-and this thread's `#session-<id>`, and name that entry's time in the report. If
+close with `read_history(tag="session-<id>", limit=500)`, which lists this
+thread's entries, archived ones included. Read every page before counting: while
+a page reports `omitted` or returns as many entries as asked, call again with
+`offset` advanced by the page's `total`. Accept an entry only when its tags contain both
+`#thread-close` and this thread's `#session-<id>` but not `#progress`, and name that entry's time in
+the report. This close's `close_ordinal` is one more than the number of earlier
+closes found, whether or not they carry a record: closes from before records
+existed have none. If
 none matches, the report says that no earlier close was found. Without
 Agents-Core MCP, or after a privacy skip under step 9, this close creates no
 history entry; say so in the report.

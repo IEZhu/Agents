@@ -25,7 +25,7 @@ for the run, an explicit limits section in the pull request, and a recorded audi
 document under `docs/` — the per-claim ledgers stay with the run as working
 evidence, and the document carries what a later reader cannot reconstruct. The
 2026-11 run is recorded in
-[docs/legal-reference-audit-2026-11-07.md](../docs/legal-reference-audit-2026-11-07.md).
+[docs/records/legal-reference-audit-2026-11-07.md](../docs/records/legal-reference-audit-2026-11-07.md).
 
 ## How to invoke
 
@@ -41,7 +41,7 @@ Run flows/legal-reference-refresh.md for skill-jurisdiction-cy and skill-jurisdi
 |---|---|
 | Skills | Required: the skill IDs, or "every failing skill" — then take them from `tests/test_skill_freshness.py` |
 | Scope per skill | Every figure, article number, deadline, threshold and institution name in the body, plus the layers in the completeness checklist below |
-| Branch | `claude/legal-refresh-<slug>` or `codex/legal-refresh-<slug>`, cut from `origin/dev` with `--no-track` in a worktree, never in the live installation checkout ([AGENTS.md](../AGENTS.md#make-changes)) |
+| Branch | `agent/legal-refresh-<slug>`, cut from `origin/dev` with `--no-track` in a worktree, never in the live installation checkout ([AGENTS.md](../AGENTS.md#make-changes)) |
 | Lines | One prepared worker per skill for research, one per skill for refutation, one gap critic across all of them |
 | Dates | `as_of` is the date the research ran. `review_on` is the next calendar reset; see "Dating the result" |
 
