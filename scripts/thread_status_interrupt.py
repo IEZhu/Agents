@@ -49,8 +49,11 @@ DESKTOP_ENTRYPOINT = "claude-desktop"
 MIN_CLAUDE_CODE = (2, 1, 287)
 _VERSION = re.compile(r"claude-code[\\/](\d+)\.(\d+)\.(\d+)(?:[\\/]|$)")
 # A transcript record's own "version" field: a semantic version such as "2.1.335", with an
-# optional prerelease or build suffix. Anything else names no version.
-_RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
+# optional prerelease or build suffix of nonempty dot-separated identifiers and no leading
+# zero in its numbers. Anything else names no version.
+_NUMBER = r"(0|[1-9][0-9]*)"
+_IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
+_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-{_IDENTIFIERS})?(?:\+{_IDENTIFIERS})?\Z")
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"

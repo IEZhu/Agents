@@ -158,6 +158,11 @@ def test_only_supported_desktop_clients_are_watched(environ, expected):
     (HOOK_ENV, "2.1", False),
     (HOOK_ENV, "2.1.287foo", False),
     (HOOK_ENV, "2.1.335 ", False),
+    (HOOK_ENV, "2.1.335-", False),
+    (HOOK_ENV, "2.1.335-.", False),
+    (HOOK_ENV, "2.1.335-foo..bar", False),
+    (HOOK_ENV, "2.1.335+build..7", False),
+    (HOOK_ENV, "02.1.335", False),
     (HOOK_ENV, "", False),
     (HOOK_ENV, None, False),
     (HOOK_ENV, 2, False),
@@ -166,6 +171,7 @@ def test_only_supported_desktop_clients_are_watched(environ, expected):
     (DESKTOP, "2.1.200", True),
     ({**DESKTOP, "CLAUDE_CODE_EXECPATH": "/x/claude-code/2.1.200/claude"}, RELEASE, False),
 ], ids=["hook", "minimum", "prerelease", "build", "older", "short", "malformed-suffix", "trailing-space",
+        "empty-prerelease", "dot-prerelease", "empty-identifier", "empty-build-identifier", "leading-zero",
         "empty", "none", "not-a-string", "terminal", "path-first", "older-path"])
 def test_a_hook_without_the_cli_path_reads_the_version_from_the_transcript(environ, release, expected):
     assert watcher.supported(environ, release) is expected
