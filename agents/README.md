@@ -234,6 +234,7 @@ does not demonstrate equal results or lower total token use including retries.
 |---|---|---|
 | `education_tutor` | `/tutor` | Pedagogy Expert — Socratic Teaching, Scaffolded Learning & Knowledge Building |
 | `math_scientist` | `/math` | Mathematical & Scientific Reasoning Specialist — Proofs, Computation, Modeling |
+| `cognitive_neuroscientist` | `/brain` | Human Brain & Mind Specialist — Perception, Attention, Memory, Evidence Strength, Neuromyths, Human-Agent Interaction |
 
 ## AI & Strategy
 
@@ -291,5 +292,5 @@ read or copy.
 
 ---
 
-**Total agents**: 46
-**Updated**: 2026-11-26
+**Total agents**: 47
+**Updated**: 2026-12-04
