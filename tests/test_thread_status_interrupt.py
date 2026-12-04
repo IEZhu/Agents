@@ -315,6 +315,21 @@ def test_a_first_turn_watcher_retires_once_a_record_names_an_older_version(tmp_p
     assert not thread.is_alive() and result["code"] == 0
 
 
+@pytest.mark.parametrize("release", ["", "garbage"])
+def test_an_unusable_followed_version_never_falls_back_to_an_earlier_one(tmp_path, capsys, release):
+    # The earlier record names a supported version, but the interrupt's own record names an
+    # unusable one: that newest version decides, so the watcher exits without waking.
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(versioned(typed()))
+    state = tmp_path / "state"
+    thread, result = start(transcript, state, environ=HOOK_ENV)
+    wait_started(state)
+    append(transcript, versioned(interrupt(), release))
+    thread.join(5)
+    assert not thread.is_alive() and result["code"] == 0 and capsys.readouterr().err == ""
+    assert not record(state).get("woken")
+
+
 def test_a_transcript_naming_an_older_version_is_never_watched(tmp_path):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(versioned(typed(), "2.1.286") + versioned(interrupt(), "2.1.286"))

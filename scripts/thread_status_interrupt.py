@@ -463,8 +463,11 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
             progressed = follower.read()
             if follower.newer:
                 return 0  # a newer prompt's records follow ours
+            # A version a followed record names, even an empty or invalid one, replaces the
+            # snapshot taken at the start; only a turn whose records name none falls back to it.
+            followed = release if follower.release is None else follower.release
             if _older(environ, follower.release) or (
-                    follower.interrupt is not None and not supported(environ, follower.release or release)):
+                    follower.interrupt is not None and not supported(environ, followed)):
                 return 0  # no record names a version whose asyncRewake may wake Claude
             claimed = wake = False
             stop = None
