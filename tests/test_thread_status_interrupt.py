@@ -365,6 +365,9 @@ def test_reminder_lets_a_user_message_in_the_woken_turn_be_handled_normally():
     assert "handle that message normally after the title call" in text
     # Without a user message the turn still ends silently.
     assert "Otherwise end the turn after the title call with no text at all" in text
+    # The one wake is spent: an unreadable title leaves the title alone, never a guessed body.
+    assert "If the title cannot be read, make no rename rather than guess it" in text
+    assert text.index("cannot be read") < text.index("If this turn also carries a user message")
     lowered = text.lower()
     assert not any(phrase in lowered for phrase in ("do not resume", "not resume", "do not continue", "or continue"))
 

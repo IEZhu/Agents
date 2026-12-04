@@ -146,6 +146,7 @@ before it started. It then waits one second so that a prompt typed right after
 stop can supersede it, and exits with code 2. That exit wakes Claude for one turn
 whose reminder first asks it to read the current title with `get_session` and then
 make one `set_session_title` call that puts the `stopped` prefix on that title's
+body; if the title cannot be read, the turn makes no rename rather than guess the
 body. A user message delivered into that turn, such as one sent right
 after stop, is then handled normally, including its own status; without one, the
 turn ends with no reply text. Every other path exits 0, including usage errors,
