@@ -192,12 +192,19 @@ lock. A watcher that starts late, after a newer prompt registered or after the
 transcript recorded one, neither replaces that prompt nor wakes into its turn, and
 its own prompt cannot become current again. It looks for its prompt's records in
 the transcript's last 64 KiB and in the 64 KiB before the newer prompt registered,
-however long that prompt's turn has run since. Before exiting with 2, a watcher claims
+however long that prompt's turn has run since. When neither window holds one and
+they do not reach back to the transcript's start, the order is unknown: a new
+prompt whose watcher starts before Claude Code writes its first record looks the
+same as a late watcher whose records lie further back. The watcher then leaves the
+current prompt, with any `Stop` recorded for it, in place, and registers only once
+a record of its own prompt reaches the transcript, which shows that prompt is the
+newer. It waits up to two minutes for that record and otherwise exits quietly, so a
+late watcher, which sees none, ends there. In a chat's first turn the hook can
+also start before Claude Code creates the transcript; the watcher then waits up to
+two minutes for the file in the same way. Before exiting with 2, a watcher claims
 its prompt's single wake in the record. Duplicate watchers of one prompt therefore
 wake Claude once, and the woken turn, which keeps the stopped prompt's ID, starts no
-second wake. In a chat's first turn the hook can start before Claude Code creates
-the transcript; the watcher then waits up to two minutes for the file and otherwise
-exits quietly.
+second wake.
 
 This is the one case where a thread-status hook starts a model turn: each stop
 costs a short model call over the conversation, and the woken turn appears in the
@@ -213,9 +220,10 @@ feedback reached the transcript before the `Stop` handler read the size and the
 continuation then wrote no tool result for ten minutes. A late watcher can still
 wake when neither the session record nor the transcript shows the newer prompt by
 the end of its one-second settle window, for example while that prompt's
-synchronous hooks are still running. A late watcher whose prompt's last user
-record lies more than 64 KiB before the newer prompt's registration can still
-replace that prompt. If a message sent right after stop is carried into the woken
+synchronous hooks are still running. Once the transcript has passed 64 KiB, a new
+prompt whose first record reaches it more than two minutes after its watcher
+started, for example behind slow synchronous hooks, keeps the previous title. If a
+message sent right after stop is carried into the woken
 turn and Claude Code stamps that turn's later records, including an interrupt
 record, with the stopped prompt's ID, a stop during that work keeps the previous
 title, and the message's own watcher can keep polling until the next prompt.
@@ -339,7 +347,9 @@ settle window, an interrupt written before the watcher started, a stop that
 another hook blocks (with its feedback recorded before or after the `Stop`
 handler), retirement after a normal stop, including one recorded before the
 session's first watcher, a normal end after an interrupt, a late watcher that
-must yield to a newer prompt, also when its records precede the lookback, a newer
+must yield to a newer prompt, also when its records precede the lookback, a late
+watcher whose records precede both windows, which leaves the current prompt and its
+`Stop` in place, a new prompt that registers once its first record follows, a newer
 prompt after a turn longer than the lookback, a superseded prompt's record after
 the current prompt's own, two watchers of one prompt waking once, the session
 lock, corrupt session records, the history and stop caps, a first-turn transcript
