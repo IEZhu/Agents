@@ -21,6 +21,10 @@ NEWER = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 DESKTOP = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop",
            "CLAUDE_CODE_EXECPATH": "/Users/me/Library/Application Support/Claude/claude-code/2.1.299/"
                                    "claude.app/Contents/MacOS/claude"}
+# What Claude Code 2.1.335 gives a hook: the entrypoint, but no CLAUDE_CODE_EXECPATH, which
+# only its Bash tool's shell receives. The transcript's records then name the version.
+HOOK_ENV = {"CLAUDE_CODE_ENTRYPOINT": "claude-desktop"}
+RELEASE = "2.1.335"
 
 
 def interrupt(prompt=PROMPT, text="[Request interrupted by user]", **extra):
@@ -145,8 +149,44 @@ def test_only_supported_desktop_clients_are_watched(environ, expected):
     assert watcher.supported(environ) is expected
 
 
+@pytest.mark.parametrize("environ,release,expected", [
+    (HOOK_ENV, RELEASE, True),
+    (HOOK_ENV, "2.1.287", True),
+    (HOOK_ENV, "3.0.0-beta.1", True),
+    (HOOK_ENV, "2.1.286", False),
+    (HOOK_ENV, "2.1", False),
+    (HOOK_ENV, "", False),
+    (HOOK_ENV, None, False),
+    (HOOK_ENV, 2, False),
+    ({"CLAUDE_CODE_ENTRYPOINT": "cli"}, RELEASE, False),
+    # The bundled CLI path, when a client passes it, names the version first.
+    (DESKTOP, "2.1.200", True),
+    ({**DESKTOP, "CLAUDE_CODE_EXECPATH": "/x/claude-code/2.1.200/claude"}, RELEASE, False),
+], ids=["hook", "minimum", "prerelease", "older", "short", "empty", "none", "not-a-string", "terminal",
+        "path-first", "older-path"])
+def test_a_hook_without_the_cli_path_reads_the_version_from_the_transcript(environ, release, expected):
+    assert watcher.supported(environ, release) is expected
+
+
+def test_the_release_is_the_newest_transcript_record_that_names_one(tmp_path):
+    transcript = tmp_path / "session.jsonl"
+    assert watcher._release(transcript) is None  # not created yet
+    transcript.write_text(versioned(typed(), "2.1.300") + reply() + entry(type="custom-title", title="t")
+                          + versioned(reply(), RELEASE) + "not json\n" + '{"version": 7}\n')
+    assert watcher._release(transcript) == RELEASE
+    # A record cut by the start of the window is never parsed.
+    head = versioned(typed(text="x" * watcher.LOOKBACK_BYTES), "1.0.0")
+    transcript.write_text(head + reply())
+    assert watcher._release(transcript) is None
+
+
 def entry(**fields):
     return json.dumps(fields) + "\n"
+
+
+def versioned(line, release=RELEASE):
+    """The record as Claude Code writes it, with the version that wrote it."""
+    return json.dumps({**json.loads(line), "version": release}) + "\n"
 
 
 def compact(text):
@@ -208,12 +248,56 @@ def test_interrupt_wakes_claude_once_with_the_stopped_title_reminder(transcript,
     assert result["code"] == watcher.WAKE == 2
     reminder = capsys.readouterr().err
     assert reminder.count("set_session_title") == 1 and "🛑" in reminder and "no text at all" in reminder
+    assert reminder.index("get_session") < reminder.index("set_session_title")
     assert record(state)["woken"] is True  # the claim is persisted before the wake
+
+
+def test_the_hook_environment_wakes_on_a_transcript_that_names_a_supported_version(tmp_path, capsys):
+    # Claude Code 2.1.335 gives hooks no CLAUDE_CODE_EXECPATH: before this, every watcher
+    # and every Stop record exited at once, and no stop ever reached the title.
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(versioned(typed()))
+    state = tmp_path / "state"
+    assert watcher.done(event(transcript, hook_event_name="Stop"), state, environ=HOOK_ENV) == 0
+    assert record(state)["stops"] == {PROMPT: transcript.stat().st_size}
+    append(transcript, versioned(tool_result()))
+    thread, result = start(transcript, state, environ=HOOK_ENV, linger=5)
+    wait_started(state)
+    append(transcript, versioned(interrupt()))
+    thread.join(5)
+    assert result["code"] == watcher.WAKE
+    assert "🛑" in capsys.readouterr().err and record(state)["woken"] is True
+
+
+@pytest.mark.parametrize("release", ["2.1.286", None], ids=["older", "unnamed"])
+def test_an_interrupt_without_a_supported_version_keeps_claude_asleep(tmp_path, capsys, release):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed())  # the first turn's watcher cannot tell the version yet
+    state = tmp_path / "state"
+    thread, result = start(transcript, state, environ=HOOK_ENV)
+    wait_started(state)
+    line = interrupt() if release is None else versioned(interrupt(), release)
+    append(transcript, line)
+    thread.join(5)
+    assert not thread.is_alive() and result["code"] == 0 and capsys.readouterr().err == ""
+    assert not record(state).get("woken")
+
+
+def test_a_transcript_naming_an_older_version_is_never_watched(tmp_path):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(versioned(typed(), "2.1.286") + versioned(interrupt(), "2.1.286"))
+    state = tmp_path / "state"
+    assert watcher.watch(event(transcript), state, environ=HOOK_ENV, poll=0.01, settle=0.01, seconds=1) == 0
+    assert watcher.done(event(transcript, hook_event_name="Stop"), state, environ=HOOK_ENV) == 0
+    assert not state.exists()
 
 
 def test_reminder_lets_a_user_message_in_the_woken_turn_be_handled_normally():
     text = watcher.REMINDER
-    assert "exactly one call" in text and "set_session_title" in text and "🛑" in text
+    # The title body is kept, so the current title is read before the one rename.
+    assert text.count("get_session") == 1 and text.count("set_session_title") == 1 and "🛑" in text
+    assert text.index("get_session") < text.index("set_session_title")
+    assert "replacing only a recognized status emoji" in text
     assert "handle that message normally after the title call" in text
     # Without a user message the turn still ends silently.
     assert "Otherwise end the turn after the title call with no text at all" in text

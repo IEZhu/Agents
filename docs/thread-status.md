@@ -132,7 +132,9 @@ interrupt or a failed metadata operation cannot produce a success message. The h
 turn. It does not prove that an already open desktop sidebar refreshed.
 
 Claude's documented `Stop` event excludes user interruption, and cancelling a
-running tool does not fire `PostToolUseFailure`. In the desktop Code tab, where
+running tool does not fire `PostToolUseFailure`. Claude Code 2.1.335 also has an
+`Interrupt` event, but it ignores the hook's output and exit code, so it cannot
+start a model turn. In the desktop Code tab, where
 only the model can rename the chat, the Claude profile therefore gets a separate
 interrupt watcher, `hooks/agents-core-thread-status-interrupt.py`. Its
 `UserPromptSubmit` handler runs with `asyncRewake: true` and a six-hour timeout
@@ -142,16 +144,22 @@ whose content is one text block starting with `[Request interrupted by user`. Th
 watcher matches only that record for its own prompt, including one written just
 before it started. It then waits one second so that a prompt typed right after
 stop can supersede it, and exits with code 2. That exit wakes Claude for one turn
-whose reminder first asks for exactly one `set_session_title` call with the
-`stopped` prefix. A user message delivered into that turn, such as one sent right
+whose reminder first asks it to read the current title with `get_session` and then
+make one `set_session_title` call that puts the `stopped` prefix on that title's
+body. A user message delivered into that turn, such as one sent right
 after stop, is then handled normally, including its own status; without one, the
 turn ends with no reply text. Every other path exits 0, including usage errors,
 malformed input and unsupported environments, because exit 2 is the wake-up
 signal. A separate runtime file keeps an older installer that replaces the main
 runtime from leaving these handlers calling a mode it lacks. The watcher acts only
-with `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and a bundled CLI path naming Claude
-Code 2.1.287 or later, the release that stops a missing `asyncRewake` script from
-waking Claude repeatedly, and it ignores subagent and sidechain events.
+with `CLAUDE_CODE_ENTRYPOINT=claude-desktop` on Claude Code 2.1.287 or later, the
+release that stops a missing `asyncRewake` script from waking Claude repeatedly,
+and it ignores subagent and sidechain events. The version comes from the bundled
+CLI path in `CLAUDE_CODE_EXECPATH` when a hook has it. Claude Code 2.1.335 sets
+that variable only for its Bash tool's shell, not for hooks, so the watcher
+otherwise reads the `version` field of the transcript's newest records. In a
+chat's first turn the transcript may not name a version yet; the watcher then
+follows the turn and wakes only when a record names a supported one.
 
 The `Stop` handler only records where the turn stopped, as the transcript size. A
 short turn can stop before its watcher registers, even in a session's first
@@ -186,8 +194,9 @@ exits quietly.
 This is the one case where a thread-status hook starts a model turn: each stop
 costs a short model call over the conversation, and the woken turn appears in the
 chat. The transcript record is Claude Code's internal format rather than a
-documented contract. If it changes, the watcher stops matching and no title
-changes, instead of a false `stopped`. Each watcher also stays alive, polling twice
+documented contract, and so is the records' `version` field. If either changes,
+the watcher stops matching or stops waking and no title changes, instead of a
+false `stopped`. Each watcher also stays alive, polling twice
 a second, for up to ten minutes after every stop. Turns longer than six hours,
 turns that no `UserPromptSubmit` starts, terminal and IDE sessions, and a model
 that disregards the reminder keep the previous title. So does an interrupt in a
