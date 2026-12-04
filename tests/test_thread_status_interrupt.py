@@ -285,6 +285,17 @@ def test_a_first_turn_wakes_only_when_a_followed_record_names_a_supported_versio
     assert bool(record(state).get("woken")) is wakes
 
 
+def test_a_first_turn_watcher_retires_once_a_record_names_an_older_version(tmp_path):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed())
+    state = tmp_path / "state"
+    thread, result = start(transcript, state, environ=HOOK_ENV, seconds=30)
+    wait_started(state)
+    append(transcript, versioned(tool_result(), "2.1.286"))  # no interrupt: nothing left to wait for
+    thread.join(3)
+    assert not thread.is_alive() and result["code"] == 0
+
+
 def test_a_transcript_naming_an_older_version_is_never_watched(tmp_path):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(versioned(typed(), "2.1.286") + versioned(interrupt(), "2.1.286"))
