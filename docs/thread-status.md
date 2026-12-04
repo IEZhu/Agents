@@ -161,7 +161,11 @@ otherwise reads the `version` field of the transcript's newest records. In a
 chat's first turn the transcript may not name a version yet; the watcher then
 follows the turn and wakes only when a record names a supported one.
 
-The `Stop` handler only records where the turn stopped, as the transcript size. A
+The `Stop` handler only records where the turn stopped, as the transcript size. It
+records that even when the transcript's newest records name no version, such as in
+a first turn or after a final record longer than the 64 KiB it reads, and skips
+only a version known to be older: the record wakes nothing, and without it the
+watcher could take a turn that ended normally for an interrupted one. A
 short turn can stop before its watcher registers, even in a session's first
 watched turn; the handler then creates the session record, and the watcher keeps
 that stop when it registers. Another `Stop` hook in the profile can block a stop,
