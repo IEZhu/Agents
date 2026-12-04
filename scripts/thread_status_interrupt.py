@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Stopped status for Claude desktop Code tabs after the user presses stop.
 
-Claude Code runs no hook for a user interrupt (its Stop event skips it), and only the
-model can rename a desktop chat. The UserPromptSubmit handler ``--watch`` therefore
+Only the model can rename a desktop chat, and no hook on a user interrupt can start a
+model turn: Claude Code's Stop event skips the interrupt, and its Interrupt event ignores
+the hook's output and exit code. The UserPromptSubmit handler ``--watch`` therefore
 runs as an ``asyncRewake`` background hook. It follows the turn's transcript and exits 2
 when Claude Code records the interrupt of this prompt. That exit wakes Claude for a
 turn whose first job is setting the stopped title.
@@ -18,7 +19,11 @@ replaces it nor wakes, and each prompt wakes at most once, however many watchers
 
 Every other path exits 0, because exit 2 is the wake-up signal. The watcher acts only
 in the desktop app, from the Claude Code version whose asyncRewake handling is
-verified, and never for subagents. It reads only the transcript's user records.
+verified, and never for subagents. Claude Code gives the bundled CLI path that names
+its version, ``CLAUDE_CODE_EXECPATH``, to its Bash tool's shell but not to hooks, so
+the version is otherwise read from the ``version`` field of the watched prompt's own
+records, which the Claude Code serving that prompt writes. It reads only the
+transcript's user records.
 """
 from __future__ import annotations
 
@@ -44,6 +49,17 @@ DESKTOP_ENTRYPOINT = "claude-desktop"
 # waking Claude repeatedly. Older or unrecognized clients are skipped.
 MIN_CLAUDE_CODE = (2, 1, 287)
 _VERSION = re.compile(r"claude-code[\\/](\d+)\.(\d+)\.(\d+)(?:[\\/]|$)")
+# A transcript record's own "version" field: a semantic version such as "2.1.335", in the
+# grammar of semver.org 2.0.0 (numeric identifiers without a leading zero, nonempty
+# prerelease and build identifiers). Anything else names no version.
+_NUMBER = r"(0|[1-9][0-9]*)"
+_PRERELEASE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_BUILD_ID = r"[0-9A-Za-z-]+"
+_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(-{_PRERELEASE_ID}(?:\.{_PRERELEASE_ID})*)?"
+                      rf"(?:\+{_BUILD_ID}(?:\.{_BUILD_ID})*)?\Z")
+# A version is (major, minor, patch, final), and a prerelease (final 0) sorts below its
+# release: no prerelease of MIN_CLAUDE_CODE is known to carry its fix.
+_MINIMUM = (*MIN_CLAUDE_CODE, 1)
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"
@@ -72,9 +88,12 @@ MAX_PARTIAL_BYTES = 4 << 20
 WAKE = 2
 REMINDER = (
     "Agents-Core thread status: the user stopped the previous turn (a confirmed interrupt). "
-    "The interrupt hook started this turn; it is not a user request. First make exactly one "
-    "call: mcp__ccd_session_mgmt__set_session_title with session_id \"self\" and the current title "
-    "body prefixed by 🛑 (load the tool with ToolSearch first only if it is deferred). If this turn "
+    "The interrupt hook started this turn; it is not a user request. First set the stopped title: "
+    "read the current title with mcp__ccd_session_mgmt__get_session (session_id \"self\"), then make "
+    "one mcp__ccd_session_mgmt__set_session_title call with session_id \"self\" and that title's body "
+    "prefixed by 🛑, replacing only a recognized status emoji (load the tools with ToolSearch first "
+    "only if they are deferred). If the title cannot be read, make no rename rather than guess it, "
+    "and go on. If this turn "
     "also carries a user message, for example one sent right after stop, handle that message "
     "normally after the title call, as you would any user request, including its thread status. "
     "Otherwise end the turn after the title call with no text at all: no reply, summary, footer or "
@@ -86,12 +105,33 @@ class _Busy(Exception):
     """Another hook held the session record for longer than this one waits."""
 
 
-def supported(environ) -> bool:
-    """The desktop Code tab's bundled CLI path carries its version."""
-    if environ.get("CLAUDE_CODE_ENTRYPOINT") != DESKTOP_ENTRYPOINT:
-        return False
+def _desktop(environ) -> bool:
+    return environ.get("CLAUDE_CODE_ENTRYPOINT") == DESKTOP_ENTRYPOINT
+
+
+def _claude_code(environ, release: object = None) -> tuple[int, ...] | None:
+    """The Claude Code version as (major, minor, patch, final): the bundled CLI path names
+    it, else a transcript record's ``release`` does; None when neither does."""
     match = _VERSION.search(environ.get("CLAUDE_CODE_EXECPATH", ""))
-    return match is not None and tuple(map(int, match.groups())) >= MIN_CLAUDE_CODE
+    if match is not None:
+        return (*map(int, match.groups()), 1)
+    match = _RELEASE.match(release) if isinstance(release, str) else None
+    if match is None:
+        return None
+    major, minor, patch, prerelease = match.groups()
+    return int(major), int(minor), int(patch), 0 if prerelease else 1
+
+
+def supported(environ, release: object = None) -> bool:
+    """The desktop Code tab, on a Claude Code version whose asyncRewake handling is verified."""
+    version = _claude_code(environ, release)
+    return _desktop(environ) and version is not None and version >= _MINIMUM
+
+
+def _older(environ, release: object = None) -> bool:
+    """Whether the path or the record names a Claude Code version before MIN_CLAUDE_CODE."""
+    version = _claude_code(environ, release)
+    return version is not None and version < _MINIMUM
 
 
 def _identities(event: object) -> tuple[str, str] | None:
@@ -137,6 +177,7 @@ class _Follower:
         self.activity = -1    # start of its latest user record other than an interrupt
         self.interrupt = None  # end of its latest interrupt record
         self.newer = False    # another prompt's user record followed one of ours
+        self.release = None   # the "version" field of this prompt's latest user record
 
     def read(self, until: int | None = None) -> bool:
         """Consume up to ``MAX_READ_BYTES`` of new records, none past the byte offset ``until``;
@@ -179,6 +220,10 @@ class _Follower:
             return
         prompt = record.get("promptId")
         if prompt == self.prompt:
+            if isinstance(record.get("version"), str):
+                # The Claude Code serving this prompt wrote it; another prompt's record may
+                # come from an earlier or later one, so it never decides.
+                self.release = record["version"]
             self.own_end = end
             if _interrupted(record):
                 self.interrupt = end
@@ -313,14 +358,20 @@ def _wake() -> int:
 
 
 def done(event: object, state_directory: Path, *, environ=os.environ) -> int:
-    """Record where the prompt's turn stopped; another Stop hook may still continue it."""
+    """Record where the prompt's turn stopped; another Stop hook may still continue it.
+
+    The record wakes nothing, so only a bundled CLI path naming an older Claude Code skips
+    it. The transcript's version is the watcher's to judge: the newest records may name
+    none (a first turn, a final record longer than the lookback) or another version than
+    the records the watcher follows, and a dropped Stop would let it wake on a turn that
+    ended normally."""
     identities = _identities(event)
-    if identities is None or not supported(environ):
-        return 0
     path = _transcript(event)
+    if identities is None or path is None or not _desktop(environ):
+        return 0
     session, prompt = identities
     try:
-        if path is None or not path.is_file():
+        if not path.is_file() or _older(environ):
             return 0
         size = path.stat().st_size
         # A short turn can end before its watcher registers, even the session's first
@@ -344,11 +395,15 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
           linger: float = STOP_LINGER_SECONDS, appear: float = TRANSCRIPT_WAIT_SECONDS,
           sleep=time.sleep, clock=time.monotonic) -> int:
     identities = _identities(event)
-    if identities is None or not supported(environ):
+    if identities is None or not _desktop(environ):
         return 0
     path = _transcript(event)
     if path is None or (path.exists() and not path.is_file()):
         return 0
+    if _older(environ):
+        return 0  # the bundled CLI path names a Claude Code older than the minimum
+    # Without that path, this prompt's own records name the version: the wake below waits
+    # for one that names a supported version, and an older one retires the watcher.
     session, prompt = identities
     started = clock()
     try:
@@ -388,6 +443,11 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
             progressed = follower.read()
             if follower.newer:
                 return 0  # a newer prompt's records follow ours
+            # A version a followed record names, even an empty or invalid one, replaces the
+            # snapshot taken at the start; only a turn whose records name none falls back to it.
+            if _older(environ, follower.release) or (
+                    follower.interrupt is not None and not supported(environ, follower.release)):
+                return 0  # no record of this prompt names a version whose asyncRewake may wake Claude
             claimed = wake = False
             stop = None
             try:
