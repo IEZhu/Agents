@@ -168,6 +168,8 @@ class _Follower:
     Claude Code stamps every main-thread user record with the current prompt's ID, so the
     transcript also orders prompts: another prompt's record after ours means a newer one.
     Prompts in ``older``, which the session record already superseded, never count as newer.
+    They are judged when ``newer`` is read, so widening ``older`` reconsiders the records
+    already consumed.
     """
 
     def __init__(self, path: Path, prompt: str, offset: int = 0, older=()):
@@ -179,8 +181,13 @@ class _Follower:
         self.own_end = None   # end of this prompt's latest user record
         self.activity = -1    # start of its latest user record other than an interrupt
         self.interrupt = None  # end of its latest interrupt record
-        self.newer = False    # another prompt's user record followed one of ours
+        self.after = set()    # other prompts whose user records followed one of ours
         self.release = None   # the "version" field of this prompt's latest user record
+
+    @property
+    def newer(self) -> bool:
+        """Whether a prompt outside ``older`` wrote a user record after one of ours."""
+        return any(prompt not in self.older for prompt in self.after)
 
     def read(self, until: int | None = None) -> bool:
         """Consume up to ``MAX_READ_BYTES`` of new records, none past the byte offset ``until``;
@@ -232,8 +239,8 @@ class _Follower:
                 self.interrupt = end
             else:
                 self.activity = start
-        elif isinstance(prompt, str) and prompt not in self.older and self.own_end is not None:
-            self.newer = True
+        elif isinstance(prompt, str) and self.own_end is not None:
+            self.after.add(prompt)
 
 
 def _state(directory: Path) -> Path | None:
@@ -303,6 +310,16 @@ def _current(record: dict) -> tuple[str | None, int]:
 def _history(record: dict) -> list[str]:
     history = record.get("history")
     return [item for item in history if isinstance(item, str)] if isinstance(history, list) else []
+
+
+def _superseded(record: dict) -> list[str]:
+    """Prompts whose records never count as newer than a registering one: the superseded
+    prompts, and the current prompt once it woke Claude, whose woken turn keeps its ID."""
+    older = _history(record)
+    current = _current(record)[0]
+    if record.get("woken") and current is not None:
+        older.append(current)
+    return older
 
 
 def _stops(record: dict) -> dict[str, int]:
@@ -427,12 +444,9 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
         # Register against a snapshot of the transcript's end, under the session lock.
         with _locked(state, session) as record:
             size = path.stat().st_size if path.is_file() else 0
-            older = _history(record)
+            # A woken current prompt's records can follow ours before this watcher registers.
+            older = _superseded(record)
             current = _current(record)[0]
-            if record.get("woken") and current is not None:
-                # The prompt this one replaces woke Claude, and its woken turn keeps that ID:
-                # its records can follow ours before this watcher registers.
-                older.append(current)
             follower = _Follower(path, prompt, max(0, size - LOOKBACK_BYTES), older)
             if size:
                 follower.read()
@@ -452,10 +466,15 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
                 sleep(poll)
             if follower.own_end is None:
                 continue
+            while follower.read():
+                pass  # catch up first, so that the lock covers only the newest bytes
             try:
                 with _locked(state, session) as record:
                     size = path.stat().st_size
-                    follower.read()
+                    while follower.read(until=size):
+                        pass  # every record before the size this registration saves decides it
+                    # Another prompt may have registered or woken while this watcher waited.
+                    follower.older = frozenset((*_superseded(record), current))
                     registered = _register(record, prompt, size, follower)
                     if registered:
                         follower.older = frozenset(_history(record))
