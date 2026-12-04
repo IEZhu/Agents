@@ -154,6 +154,10 @@ def test_only_supported_desktop_clients_are_watched(environ, expected):
     (HOOK_ENV, "2.1.287", True),
     (HOOK_ENV, "3.0.0-beta.1", True),
     (HOOK_ENV, "2.1.335+build.7", True),
+    (HOOK_ENV, "2.1.288-rc.1", True),
+    # A prerelease sorts below its release, so one of the minimum is older than it.
+    (HOOK_ENV, "2.1.287-rc.1", False),
+    (HOOK_ENV, "2.1.287+build.7", True),
     (HOOK_ENV, "2.1.286", False),
     (HOOK_ENV, "2.1", False),
     (HOOK_ENV, "2.1.287foo", False),
@@ -170,7 +174,8 @@ def test_only_supported_desktop_clients_are_watched(environ, expected):
     # The bundled CLI path, when a client passes it, names the version first.
     (DESKTOP, "2.1.200", True),
     ({**DESKTOP, "CLAUDE_CODE_EXECPATH": "/x/claude-code/2.1.200/claude"}, RELEASE, False),
-], ids=["hook", "minimum", "prerelease", "build", "older", "short", "malformed-suffix", "trailing-space",
+], ids=["hook", "minimum", "prerelease", "build", "prerelease-above-minimum", "prerelease-of-minimum",
+        "build-of-minimum", "older", "short", "malformed-suffix", "trailing-space",
         "empty-prerelease", "dot-prerelease", "empty-identifier", "empty-build-identifier", "leading-zero",
         "empty", "none", "not-a-string", "terminal", "path-first", "older-path"])
 def test_a_hook_without_the_cli_path_reads_the_version_from_the_transcript(environ, release, expected):

@@ -153,7 +153,8 @@ malformed input and unsupported environments, because exit 2 is the wake-up
 signal. A separate runtime file keeps an older installer that replaces the main
 runtime from leaving these handlers calling a mode it lacks. The watcher acts only
 with `CLAUDE_CODE_ENTRYPOINT=claude-desktop` on Claude Code 2.1.287 or later, the
-release that stops a missing `asyncRewake` script from waking Claude repeatedly,
+release that stops a missing `asyncRewake` script from waking Claude repeatedly
+(a prerelease of 2.1.287 counts as earlier, since none is known to carry the fix),
 and it ignores subagent and sidechain events. The version comes from the bundled
 CLI path in `CLAUDE_CODE_EXECPATH` when a hook has it. Claude Code 2.1.335 sets
 that variable only for its Bash tool's shell, not for hooks, so the watcher

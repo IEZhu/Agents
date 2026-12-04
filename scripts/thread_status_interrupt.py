@@ -53,7 +53,10 @@ _VERSION = re.compile(r"claude-code[\\/](\d+)\.(\d+)\.(\d+)(?:[\\/]|$)")
 # zero in its numbers. Anything else names no version.
 _NUMBER = r"(0|[1-9][0-9]*)"
 _IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
-_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-{_IDENTIFIERS})?(?:\+{_IDENTIFIERS})?\Z")
+_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(-{_IDENTIFIERS})?(?:\+{_IDENTIFIERS})?\Z")
+# A version is (major, minor, patch, final), and a prerelease (final 0) sorts below its
+# release: no prerelease of MIN_CLAUDE_CODE is known to carry its fix.
+_MINIMUM = (*MIN_CLAUDE_CODE, 1)
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"
@@ -103,24 +106,28 @@ def _desktop(environ) -> bool:
 
 
 def _claude_code(environ, release: object = None) -> tuple[int, ...] | None:
-    """The Claude Code version: the bundled CLI path names it, else a transcript record's
-    ``release`` does; None when neither does."""
+    """The Claude Code version as (major, minor, patch, final): the bundled CLI path names
+    it, else a transcript record's ``release`` does; None when neither does."""
     match = _VERSION.search(environ.get("CLAUDE_CODE_EXECPATH", ""))
-    if match is None and isinstance(release, str):
-        match = _RELEASE.match(release)
-    return None if match is None else tuple(map(int, match.groups()))
+    if match is not None:
+        return (*map(int, match.groups()), 1)
+    match = _RELEASE.match(release) if isinstance(release, str) else None
+    if match is None:
+        return None
+    major, minor, patch, prerelease = match.groups()
+    return int(major), int(minor), int(patch), 0 if prerelease else 1
 
 
 def supported(environ, release: object = None) -> bool:
     """The desktop Code tab, on a Claude Code version whose asyncRewake handling is verified."""
     version = _claude_code(environ, release)
-    return _desktop(environ) and version is not None and version >= MIN_CLAUDE_CODE
+    return _desktop(environ) and version is not None and version >= _MINIMUM
 
 
 def _older(environ, release: object = None) -> bool:
     """Whether the path or the record names a Claude Code version before MIN_CLAUDE_CODE."""
     version = _claude_code(environ, release)
-    return version is not None and version < MIN_CLAUDE_CODE
+    return version is not None and version < _MINIMUM
 
 
 def _release(path: Path) -> str | None:
