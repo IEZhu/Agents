@@ -48,8 +48,9 @@ DESKTOP_ENTRYPOINT = "claude-desktop"
 # waking Claude repeatedly. Older or unrecognized clients are skipped.
 MIN_CLAUDE_CODE = (2, 1, 287)
 _VERSION = re.compile(r"claude-code[\\/](\d+)\.(\d+)\.(\d+)(?:[\\/]|$)")
-# A transcript record's own "version" field, such as "2.1.335".
-_RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?!\d)")
+# A transcript record's own "version" field: a semantic version such as "2.1.335", with an
+# optional prerelease or build suffix. Anything else names no version.
+_RELEASE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"
