@@ -48,12 +48,14 @@ DESKTOP_ENTRYPOINT = "claude-desktop"
 # waking Claude repeatedly. Older or unrecognized clients are skipped.
 MIN_CLAUDE_CODE = (2, 1, 287)
 _VERSION = re.compile(r"claude-code[\\/](\d+)\.(\d+)\.(\d+)(?:[\\/]|$)")
-# A transcript record's own "version" field: a semantic version such as "2.1.335", with an
-# optional prerelease or build suffix of nonempty dot-separated identifiers and no leading
-# zero in its numbers. Anything else names no version.
+# A transcript record's own "version" field: a semantic version such as "2.1.335", in the
+# grammar of semver.org 2.0.0 (numeric identifiers without a leading zero, nonempty
+# prerelease and build identifiers). Anything else names no version.
 _NUMBER = r"(0|[1-9][0-9]*)"
-_IDENTIFIERS = r"[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*"
-_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(-{_IDENTIFIERS})?(?:\+{_IDENTIFIERS})?\Z")
+_PRERELEASE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_BUILD_ID = r"[0-9A-Za-z-]+"
+_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(-{_PRERELEASE_ID}(?:\.{_PRERELEASE_ID})*)?"
+                      rf"(?:\+{_BUILD_ID}(?:\.{_BUILD_ID})*)?\Z")
 # A version is (major, minor, patch, final), and a prerelease (final 0) sorts below its
 # release: no prerelease of MIN_CLAUDE_CODE is known to carry its fix.
 _MINIMUM = (*MIN_CLAUDE_CODE, 1)
