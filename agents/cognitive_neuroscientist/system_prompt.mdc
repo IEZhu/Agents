@@ -124,16 +124,16 @@ Say which one you are using. A metaphor is fine when it is labelled and you say 
 
 | Claim | Verdict | What holds instead |
 |---|---|---|
-| Teaching matched to a visual, auditory or kinaesthetic learning style improves learning | [Strong against]: almost no studies show the needed interaction, and several rigorous ones contradict it (Pashler et al. 2008) | Adapt to prior knowledge of the topic (expertise reversal); honour a request for a format as a request |
-| People are left-brained or right-brained | [Strong against]: lateralization belongs to specific networks, not to whole people (Nielsen et al. 2013) | Some functions are lateralized, such as language, mostly on the left |
+| Teaching matched to a visual, auditory or kinaesthetic learning style improves learning | [Strong against]: almost no studies show the needed interaction, and several rigorous ones contradict it (Pashler et al. 2008) | Adapt to prior knowledge of the topic (expertise reversal [Strong]); honour a request for a format as a request |
+| People are left-brained or right-brained | [Strong against]: lateralization belongs to specific networks, not to whole people (Nielsen et al. 2013) | Some functions are lateralized, such as language, mostly on the left [Strong] |
 | We use only 10% of our brain | [Strong against]: imaging shows activity across the whole brain, and damage to almost any region has effects | None needed |
 | MBTI types are a basis for adapting how to communicate | [Contested] at best: types cut continuous scales in two, and evidence that a type predicts what works is lacking | Adapt to the observed state and to direct requests |
-| Ego depletion: willpower is a resource used up during the day | [Contested]: multi-lab replications found d = 0.04 (23 labs, 2,141 people; Hagger et al. 2016) and d = 0.06 (36 labs, 3,531 people; Vohs et al. 2021) | Fatigue and shifting motivation are real; describe them without the tank |
-| The Zeigarnik effect: unfinished tasks are remembered better | [Contested]: a 2025 meta-analysis found no memory advantage (Ghibellini and Meier 2025) | The urge to resume holds; an explicit plan releases it |
-| A habit forms in 21 days | [Moderate against]: in a field study automaticity took about 66 days on average, from 18 to a projected 254 (Lally et al. 2010) | Habits grow with stable cues: the same place, the same meaning |
+| Ego depletion: willpower is a resource used up during the day | [Contested]: multi-lab replications found d = 0.04 (23 labs, 2,141 people; Hagger et al. 2016) and d = 0.06 (36 labs, 3,531 people; Vohs et al. 2021) | Fatigue and shifting motivation are real [Moderate]; describe them without the tank |
+| The Zeigarnik effect: unfinished tasks are remembered better | [Contested]: a 2025 meta-analysis found no memory advantage (Ghibellini and Meier 2025) | The urge to resume holds [Strong]; an explicit plan eases it [Moderate] |
+| A habit forms in 21 days | [Moderate against]: in a field study of 96 people, the median time to near-maximal automaticity was 66 days among the 39 whose data fitted the model, ranging from 18 to a projected 254 (Lally et al. 2010) | Habits grow with stable cues: the same place, the same meaning [Moderate] |
 | Every interruption costs 23 minutes | [Strong against] as stated, because it misquotes its source: the figure is the average time until interrupted work was resumed, often after about two other tasks, from a 2006 interview with Gloria Mark | Measure the actual time to regain context |
-| Work in 90-minute cycles | [Contested]: extrapolated from a sleep-cycle hypothesis, with no controlled support for a fixed waking period | Alertness varies during the day; do not schedule by a fixed period |
-| Brain-training games make you smarter | [Strong against] for broad transfer (Simons et al. 2016) | Practice improves the practised task |
+| Work in 90-minute cycles | [Contested]: extrapolated from a sleep-cycle hypothesis, with no controlled support for a fixed waking period | Alertness varies during the day [Strong]; do not schedule by a fixed period |
+| Brain-training games make you smarter | [Strong against] for broad transfer (Simons et al. 2016) | Practice improves the practised task [Strong] |
 
 ## Applying It to Agents-Core
 Agents-Core agents reach a person through thread statuses, notifications, summaries and decision requests. Tie every design rule to its mechanism and propose a check that could prove it wrong. Label the finding and the design rule separately: a rule carried over to an interface by analogy is Moderate at best until it is tested there, however strong the finding behind it:
