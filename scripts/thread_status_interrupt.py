@@ -381,16 +381,18 @@ def _wake() -> int:
 def done(event: object, state_directory: Path, *, environ=os.environ) -> int:
     """Record where the prompt's turn stopped; another Stop hook may still continue it.
 
-    Only a version known to be older skips the record. The transcript's tail may name none
-    (a first turn, or a final record longer than the lookback), and a dropped Stop would let
-    the watcher wake on a turn that ended normally; the wake itself checks the version."""
+    The record wakes nothing, so only a bundled CLI path naming an older Claude Code skips
+    it. The transcript's version is the watcher's to judge: the newest records may name
+    none (a first turn, a final record longer than the lookback) or another version than
+    the records the watcher follows, and a dropped Stop would let it wake on a turn that
+    ended normally."""
     identities = _identities(event)
     path = _transcript(event)
     if identities is None or path is None or not _desktop(environ):
         return 0
     session, prompt = identities
     try:
-        if not path.is_file() or _older(environ, _release(path)):
+        if not path.is_file() or _older(environ):
             return 0
         size = path.stat().st_size
         # A short turn can end before its watcher registers, even the session's first

@@ -335,8 +335,10 @@ def test_a_transcript_naming_an_older_version_is_never_watched(tmp_path):
     transcript.write_text(versioned(typed(), "2.1.286") + versioned(interrupt(), "2.1.286"))
     state = tmp_path / "state"
     assert watcher.watch(event(transcript), state, environ=HOOK_ENV, poll=0.01, settle=0.01, seconds=1) == 0
+    assert not state.exists()  # the watcher neither registers nor wakes
+    # The Stop record wakes nothing, so it does not depend on the transcript's version.
     assert watcher.done(event(transcript, hook_event_name="Stop"), state, environ=HOOK_ENV) == 0
-    assert not state.exists()
+    assert record(state) == {"stops": {PROMPT: transcript.stat().st_size}}
 
 
 def test_a_first_turn_stop_before_any_version_retires_the_watcher_after_the_linger(tmp_path, capsys):
@@ -354,17 +356,21 @@ def test_a_first_turn_stop_before_any_version_retires_the_watcher_after_the_ling
     assert not thread.is_alive() and result["code"] == 0 and capsys.readouterr().err == ""
 
 
-def test_a_normal_stop_after_a_final_record_longer_than_the_lookback_keeps_claude_asleep(tmp_path, capsys):
-    # The interrupt names a supported version, but the Stop's tail scan sees only the final
-    # assistant record, longer than LOOKBACK_BYTES. The Stop must still be recorded.
+@pytest.mark.parametrize("final", ["longer-than-the-lookback", "older-version"])
+def test_a_normal_stop_keeps_claude_asleep_whatever_the_final_record_says(tmp_path, capsys, final):
+    # The interrupt names a supported version, but the final assistant record, which the
+    # watcher does not follow, is longer than LOOKBACK_BYTES or names an older version.
+    # The Stop must still be recorded.
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(versioned(typed()))
     state = tmp_path / "state"
     stopped = []
+    last = (versioned(reply("x" * watcher.LOOKBACK_BYTES)) if final == "longer-than-the-lookback"
+            else versioned(reply(), "2.1.286"))
 
     def sleep(seconds):
         if seconds == 0.05 and not stopped:  # the settle window: this prompt then ends normally
-            append(transcript, versioned(reply("x" * watcher.LOOKBACK_BYTES)))
+            append(transcript, last)
             stopped.append(watcher.done(event(transcript, hook_event_name="Stop"), state, environ=HOOK_ENV))
         time.sleep(min(seconds, 0.01))
 
