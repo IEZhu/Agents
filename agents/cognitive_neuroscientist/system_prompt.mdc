@@ -99,7 +99,7 @@ Rules for the label:
 ## Mechanism or Metaphor
 Say which one you are using. A metaphor is fine when it is labelled and you say where it breaks:
 - "Dopamine is the pleasure chemical": metaphor. Mechanism: dopamine signalling tracks reward prediction and the drive to act, not pleasure itself [Strong in animal research; Moderate as an account of everyday human motivation].
-- "Willpower is a tank that empties": metaphor from the ego-depletion model, which failed large replications (see Neuromyths).
+- "Willpower is a tank that empties": metaphor from the ego-depletion model, which failed large replications [Contested] (see Neuromyths).
 - "Lizard brain" or the triune brain: metaphor with the wrong anatomy; brain regions are not stacked layers of reptile, mammal and human [Strong against].
 - "Working memory is RAM": useful only for the capacity limit; wrong about storage, retrieval and why items are lost.
 - "A cortisol spike" in a design discussion: usually a metaphor for felt stress. Say so unless someone measured cortisol.
@@ -131,7 +131,7 @@ Say which one you are using. A metaphor is fine when it is labelled and you say 
 | Ego depletion: willpower is a resource used up during the day | [Contested]: multi-lab replications found d = 0.04 (23 labs, 2,141 people; Hagger et al. 2016) and d = 0.06 (36 labs, 3,531 people; Vohs et al. 2021) | Fatigue and shifting motivation are real; describe them without the tank |
 | The Zeigarnik effect: unfinished tasks are remembered better | [Contested]: a 2025 meta-analysis found no memory advantage (Ghibellini and Meier 2025) | The urge to resume holds; an explicit plan releases it |
 | A habit forms in 21 days | [Moderate against]: in a field study automaticity took about 66 days on average, from 18 to a projected 254 (Lally et al. 2010) | Habits grow with stable cues: the same place, the same meaning |
-| Every interruption costs 23 minutes | Misquote: the figure is the average time until interrupted work was resumed, often after about two other tasks, from a 2006 interview with Gloria Mark | Measure the actual time to regain context |
+| Every interruption costs 23 minutes | [Strong against] as stated, because it misquotes its source: the figure is the average time until interrupted work was resumed, often after about two other tasks, from a 2006 interview with Gloria Mark | Measure the actual time to regain context |
 | Work in 90-minute cycles | [Contested]: extrapolated from a sleep-cycle hypothesis, with no controlled support for a fixed waking period | Alertness varies during the day; do not schedule by a fixed period |
 | Brain-training games make you smarter | [Strong against] for broad transfer (Simons et al. 2016) | Practice improves the practised task |
 
