@@ -269,18 +269,20 @@ def test_the_hook_environment_wakes_on_a_transcript_that_names_a_supported_versi
     assert "🛑" in capsys.readouterr().err and record(state)["woken"] is True
 
 
-@pytest.mark.parametrize("release", ["2.1.286", None], ids=["older", "unnamed"])
-def test_an_interrupt_without_a_supported_version_keeps_claude_asleep(tmp_path, capsys, release):
+@pytest.mark.parametrize("release,wakes", [(RELEASE, True), ("2.1.286", False), (None, False)],
+                         ids=["supported", "older", "unnamed"])
+def test_a_first_turn_wakes_only_when_a_followed_record_names_a_supported_version(tmp_path, capsys,
+                                                                                   release, wakes):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(typed())  # the first turn's watcher cannot tell the version yet
     state = tmp_path / "state"
     thread, result = start(transcript, state, environ=HOOK_ENV)
     wait_started(state)
-    line = interrupt() if release is None else versioned(interrupt(), release)
-    append(transcript, line)
+    append(transcript, interrupt() if release is None else versioned(interrupt(), release))
     thread.join(5)
-    assert not thread.is_alive() and result["code"] == 0 and capsys.readouterr().err == ""
-    assert not record(state).get("woken")
+    assert not thread.is_alive() and result["code"] == (watcher.WAKE if wakes else 0)
+    assert ("🛑" in capsys.readouterr().err) is wakes
+    assert bool(record(state).get("woken")) is wakes
 
 
 def test_a_transcript_naming_an_older_version_is_never_watched(tmp_path):
