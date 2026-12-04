@@ -21,8 +21,9 @@ Every other path exits 0, because exit 2 is the wake-up signal. The watcher acts
 in the desktop app, from the Claude Code version whose asyncRewake handling is
 verified, and never for subagents. Claude Code gives the bundled CLI path that names
 its version, ``CLAUDE_CODE_EXECPATH``, to its Bash tool's shell but not to hooks, so
-the version is otherwise read from the ``version`` field of the transcript's records.
-It reads only the transcript's user records, and the newest records for that version.
+the version is otherwise read from the ``version`` field of the watched prompt's own
+records, which the Claude Code serving that prompt writes. It reads only the
+transcript's user records.
 """
 from __future__ import annotations
 
@@ -133,30 +134,6 @@ def _older(environ, release: object = None) -> bool:
     return version is not None and version < _MINIMUM
 
 
-def _release(path: Path) -> str | None:
-    """The ``version`` of the newest record in the transcript's last ``LOOKBACK_BYTES``."""
-    try:
-        with path.open("rb") as stream:
-            size = stream.seek(0, os.SEEK_END)
-            stream.seek(max(0, size - LOOKBACK_BYTES))
-            lines = stream.read(LOOKBACK_BYTES).split(b"\n")
-    except OSError:
-        return None
-    if size > LOOKBACK_BYTES:
-        lines = lines[1:]  # the window began mid-record
-    for line in reversed(lines):
-        if b'"version"' not in line:
-            continue
-        try:
-            record = json.loads(line)
-        except ValueError:
-            continue
-        release = record.get("version") if isinstance(record, dict) else None
-        if isinstance(release, str):
-            return release
-    return None
-
-
 def _identities(event: object) -> tuple[str, str] | None:
     if not isinstance(event, dict) or event.get("agent_id") or event.get("is_sidechain"):
         return None
@@ -200,7 +177,7 @@ class _Follower:
         self.activity = -1    # start of its latest user record other than an interrupt
         self.interrupt = None  # end of its latest interrupt record
         self.newer = False    # another prompt's user record followed one of ours
-        self.release = None   # the "version" field of the latest main-thread user record
+        self.release = None   # the "version" field of this prompt's latest user record
 
     def read(self, until: int | None = None) -> bool:
         """Consume up to ``MAX_READ_BYTES`` of new records, none past the byte offset ``until``;
@@ -241,10 +218,12 @@ class _Follower:
             return
         if not isinstance(record, dict) or record.get("type") != "user" or record.get("isSidechain"):
             return
-        if isinstance(record.get("version"), str):
-            self.release = record["version"]
         prompt = record.get("promptId")
         if prompt == self.prompt:
+            if isinstance(record.get("version"), str):
+                # The Claude Code serving this prompt wrote it; another prompt's record may
+                # come from an earlier or later one, so it never decides.
+                self.release = record["version"]
             self.own_end = end
             if _interrupted(record):
                 self.interrupt = end
@@ -421,11 +400,10 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
     path = _transcript(event)
     if path is None or (path.exists() and not path.is_file()):
         return 0
-    # A chat's first turn can start before the transcript exists, and its version with it:
-    # the wake below waits for a record that names a supported version.
-    release = _release(path)
-    if _older(environ, release):
-        return 0
+    if _older(environ):
+        return 0  # the bundled CLI path names a Claude Code older than the minimum
+    # Without that path, this prompt's own records name the version: the wake below waits
+    # for one that names a supported version, and an older one retires the watcher.
     session, prompt = identities
     started = clock()
     try:
@@ -467,10 +445,9 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
                 return 0  # a newer prompt's records follow ours
             # A version a followed record names, even an empty or invalid one, replaces the
             # snapshot taken at the start; only a turn whose records name none falls back to it.
-            followed = release if follower.release is None else follower.release
             if _older(environ, follower.release) or (
-                    follower.interrupt is not None and not supported(environ, followed)):
-                return 0  # no record names a version whose asyncRewake may wake Claude
+                    follower.interrupt is not None and not supported(environ, follower.release)):
+                return 0  # no record of this prompt names a version whose asyncRewake may wake Claude
             claimed = wake = False
             stop = None
             try:

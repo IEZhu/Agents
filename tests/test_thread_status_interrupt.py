@@ -187,16 +187,26 @@ def test_a_hook_without_the_cli_path_reads_the_version_from_the_transcript(envir
     assert watcher.supported(environ, release) is expected
 
 
-def test_the_release_is_the_newest_transcript_record_that_names_one(tmp_path):
+EARLIER = "3b241101-e2bb-4255-8caf-4136c566a962"
+
+
+@pytest.mark.parametrize("earlier,own,wakes", [
+    # Another prompt's supported version does not clear this prompt's unversioned interrupt,
+    (RELEASE, None, False),
+    # and another prompt's older version does not retire this prompt's watcher.
+    ("2.1.286", RELEASE, True),
+], ids=["earlier-supported", "earlier-older"])
+def test_only_the_watched_prompts_own_records_name_its_version(tmp_path, capsys, earlier, own, wakes):
+    # An earlier prompt that another Claude Code wrote, then this prompt's record with no version.
     transcript = tmp_path / "session.jsonl"
-    assert watcher._release(transcript) is None  # not created yet
-    transcript.write_text(versioned(typed(), "2.1.300") + reply() + entry(type="custom-title", title="t")
-                          + versioned(reply(), RELEASE) + "not json\n" + '{"version": 7}\n')
-    assert watcher._release(transcript) == RELEASE
-    # A record cut by the start of the window is never parsed.
-    head = versioned(typed(text="x" * watcher.LOOKBACK_BYTES), "1.0.0")
-    transcript.write_text(head + reply())
-    assert watcher._release(transcript) is None
+    transcript.write_text(versioned(typed(EARLIER), earlier) + reply() + typed())
+    state = tmp_path / "state"
+    thread, result = start(transcript, state, environ=HOOK_ENV)
+    wait_started(state)
+    append(transcript, interrupt() if own is None else versioned(interrupt(), own))
+    thread.join(5)
+    assert not thread.is_alive() and result["code"] == (watcher.WAKE if wakes else 0)
+    assert ("🛑" in capsys.readouterr().err) is wakes
 
 
 def entry(**fields):
@@ -330,15 +340,15 @@ def test_an_unusable_followed_version_never_falls_back_to_an_earlier_one(tmp_pat
     assert not record(state).get("woken")
 
 
-def test_a_transcript_naming_an_older_version_is_never_watched(tmp_path):
+def test_a_prompt_whose_records_name_an_older_version_never_wakes(tmp_path, capsys):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(versioned(typed(), "2.1.286") + versioned(interrupt(), "2.1.286"))
     state = tmp_path / "state"
     assert watcher.watch(event(transcript), state, environ=HOOK_ENV, poll=0.01, settle=0.01, seconds=1) == 0
-    assert not state.exists()  # the watcher neither registers nor wakes
+    assert capsys.readouterr().err == "" and not record(state).get("woken")
     # The Stop record wakes nothing, so it does not depend on the transcript's version.
     assert watcher.done(event(transcript, hook_event_name="Stop"), state, environ=HOOK_ENV) == 0
-    assert record(state) == {"stops": {PROMPT: transcript.stat().st_size}}
+    assert record(state)["stops"] == {PROMPT: transcript.stat().st_size}
 
 
 def test_a_first_turn_stop_before_any_version_retires_the_watcher_after_the_linger(tmp_path, capsys):

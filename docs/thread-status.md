@@ -159,14 +159,16 @@ release that stops a missing `asyncRewake` script from waking Claude repeatedly
 and it ignores subagent and sidechain events. The version comes from the bundled
 CLI path in `CLAUDE_CODE_EXECPATH` when a hook has it. Claude Code 2.1.335 sets
 that variable only for its Bash tool's shell, not for hooks, so the watcher
-otherwise reads the `version` field of the transcript's newest records. In a
-chat's first turn the transcript may not name a version yet; the watcher then
-follows the turn and wakes only when a record names a supported one.
+otherwise reads the `version` field of the watched prompt's own records, which the
+Claude Code serving that prompt writes; a record of another prompt, which an
+earlier or later Claude Code may have written after an update, never decides. The
+watcher wakes only once one of its prompt's records names a supported version,
+and retires as soon as one names an older version.
 
 The `Stop` handler only records where the turn stopped, as the transcript size. It
 records that whatever version the transcript names, or none, and skips only a
 bundled CLI path naming an older Claude Code: the record wakes nothing, the
-watcher judges the version of the records it follows, and without the record it
+watcher judges the version of its prompt's records, and without the record it
 could take a turn that ended normally for an interrupted one. A
 short turn can stop before its watcher registers, even in a session's first
 watched turn; the handler then creates the session record, and the watcher keeps
