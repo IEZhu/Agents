@@ -191,6 +191,21 @@ Lead issues:
 
 An issue's wave is its theme's wave, with one exception: the eight issues W0 names take W0 whatever their theme (#640, #620, #539, #790, #796, #666, #180, #410). The theme sections below name every number, so any open issue can be looked up here. Which issues of a theme slip past its wave's cap into W6 is deliberately not fixed: that depends on what the wave actually closes. Every open issue belongs to exactly one theme; a script checked that 263 numbers are assigned, 263 are open, none twice and none missing, and that the ten waves' scopes also sum to 263.
 
+That check is reproducible from this document, because the theme sections below carry the
+numbers it used:
+
+```bash
+sed -n '/^## Themes and coverage/,/^## Why this map may fail/p' docs/roadmap.md \
+  | grep -oE '#[0-9]+' | tr -d '#' | sort -un > /tmp/mapped
+gh issue list --repo IEZhu/Agents --state open --limit 500 --json number -q '.[].number' \
+  | sort -un > /tmp/open
+diff /tmp/mapped /tmp/open
+```
+
+On the snapshot date the two sets are identical. Run later, the difference is exactly what
+was filed or closed since, which is also the signal that the map needs a fresh run rather
+than an edit.
+
 | Theme | Issues | Level | Wave |
 |---|---|---|---|
 | Cooperation between sessions | 18 | High | W1 |
