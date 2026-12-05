@@ -9,8 +9,8 @@ Every open issue of this repository has a theme, a wave and a priority level. No
 | Measurement | Value | How it was taken |
 |---|---|---|
 | Open issues | 263 | `gh issue list --state open --limit 500`, 2026-12-04 |
-| Closed per week | 5 to 12 | 14 in November and 10 in the first four days of December give about 5; October's 87 gives the upper bound |
-| Filed per week | 30 to 38 | 209 in October, 132 in November, 17 in the first four days of December |
+| Closed per week | 5 to 12 | 24 closed in the 4.9 weeks from 2026-11-01 to 2026-12-04 give about 5; over the whole two months, 111 closed in 9 weeks, 87 of them in October's one-off cleanup, give about 12 |
+| Filed per week | 30 to 38 | 341 filed in the 9 weeks of October and November give about 38; the 17 of the first four days of December give about 30 |
 | Release cadence | 2 to 3 weeks | promotion pull requests 792 (2026-12-02, 26.12.01.0745), 670, 635, 619, 538 |
 | Planned rate of this map | 3.6 per week | 101 issues in waves W0 to W5 over 28 weeks, leaving about 25% of the lower bound as reserve |
 
@@ -131,7 +131,7 @@ Lead issues:
 - #564 — pr-review: show that a regression test fails without its fix
 - #570 — Review: a context-cost lens for changes to always-on text
 
-### W6 — Remainders of waves A and B (level medium)
+### W6 — Remainders of levels A and B (level medium)
 
 2027-06-22 to 2027-09-13, 45 issues planned.
 
@@ -189,7 +189,7 @@ Lead issues:
 
 ## Themes and coverage
 
-Every open issue belongs to exactly one theme; a script checked that 263 numbers are assigned, 263 are open, none twice and none missing, and that the ten waves' scopes also sum to 263.
+An issue's wave is its theme's wave, and the theme sections below name every number, so any open issue can be looked up here. Which issues of a theme slip past its wave's cap into W6 is deliberately not fixed: that depends on what the wave actually closes. Every open issue belongs to exactly one theme; a script checked that 263 numbers are assigned, 263 are open, none twice and none missing, and that the ten waves' scopes also sum to 263.
 
 | Theme | Issues | Level | Wave |
 |---|---|---|---|
@@ -207,7 +207,7 @@ Every open issue belongs to exactly one theme; a script checked that 263 numbers
 
 ### Cooperation between sessions
 
-Two sessions work on one repository without losing each other's claims or needing a recover after every pause. Level high, wave W1, 18 issues, effort M (judgement, not measurement).
+Two sessions work on one repository without losing each other's claims or needing a `recover` call after every pause. Level high, wave W1, 18 issues, effort M (judgement, not measurement).
 
 #493, #505, #539, #548, #549, #599, #620, #627, #633, #697, #702, #721, #782, #790, #796, #797, #802, #808.
 
@@ -276,20 +276,20 @@ Native packages, the daemon on Windows and Linux, scheduled flows, instruction s
 | Cause | What it looks like | Early signal | Prevention |
 |---|---|---|---|
 | Intake keeps outpacing closure | 30-38 new a week against 5-12 closed. By June about a thousand are open and the map describes a tenth of the backlog. | Two waves in a row after which the open count has risen. | A filing budget: a thread close files at most N issues, and the rest go to a staging label that has to be promoted explicitly. |
-| One theme absorbs every wave | T4 (33) and T5 (27) are the owner's own tooling: they expand without an external limit, because every thread close finds another miss. | A wave that closed less than 60% of its planned scope. | The cap is a cap: the remainder goes to W6, not into the next wave by default. |
+| One theme absorbs every wave | Session lifecycle tooling (33) and Instructions that fire (27) are the owner's own tooling: they expand without an external limit, because every thread close finds another miss. | A wave that closed less than 60% of its planned scope. | The cap is a cap: the remainder goes to W6, not into the next wave by default. |
 | The MCP proxy does not slice | 20 issues: supervisor, registry, OAuth, sync, UI. It becomes useful only when all of it works, and 14 closed issues give the user nothing. | W4 ends with 14 closed and no scenario anyone can be shown. | Define the minimum usable slice (one stdio server, added in the UI and served to one client) and ship that first. |
 
 ## The decision this map asks for
 
 It is a decision about order and capacity, not about closing a backlog.
 
-**Recommended: keep the order as mapped.** Autodev (T7) is the only way to raise the rate, and it sits in W8 not because it matters least: the runner works on top of session cooperation and the worker contract, which is exactly what W1 and W5 repair. Started earlier, it runs into the same `stale_generation` refusals and false escalations the owner currently absorbs by hand.
+**Recommended: keep the order as mapped.** Autodev and flow execution is the only theme that can raise the rate, and it sits in W8 not because it matters least: the runner works on top of session cooperation and the worker contract, which is exactly what W1 and W5 repair. Started earlier, it runs into the same `stale_generation` refusals and false escalations the owner currently absorbs by hand.
 
-**Alternative:** raise measurement (T10, 13 issues) and autodev (T7, 15 issues) into level B for April to June and drop W5 (peer delegation and review lenses) into C. The bet is that the pipeline starts closing level C itself and the right half of this map moves left. The risk is that the runner fails on the unhandled edges of delegation, costing both the quarter and the owner's trust in unattended runs.
+**Alternative:** raise evals and measurement (13 issues) and autodev and flow execution (15 issues) into level B for April to June and drop W5 (peer delegation and review lenses) into C. The bet is that the pipeline starts closing level C itself and the right half of this map moves left. The risk is that the runner fails on the unhandled edges of delegation, costing both the quarter and the owner's trust in unattended runs.
 
 ## Provenance
 
-- The backlog was not re-triaged. The classification comes from the `triage` node of the work map `release-2026-12-promo-5dd7`, which classified 251 issues against the `dev` head 21b13b61 on 2026-11-27, reconciled with the state on 2026-12-04: 8 of its issues are now closed and 26 open issues it never saw were classified here.
+- The backlog was not re-triaged. The classification comes from the `triage` node of the work map `release-2026-12-promo-5dd7`, which reported 251 open issues against the `dev` head 21b13b61 on 2026-11-27. Its result enumerates 245 of those numbers, and that enumeration is what was reused: 8 of the 245 have since been closed, leaving 237, and the 26 issues open on 2026-12-04 that it never listed were classified here, which gives the 263. The six numbers between its reported 251 and the 245 its lists name are not recoverable from the result, so they were treated as unseen and fall into those 26 where they are still open.
 - Throughput and cadence are recorded as validated claims in this workspace's claims store, with the commands above as evidence, so the next run reads them instead of recomputing.
 - Produced by the personal `roadmap` workflow, which refuses to publish a map while any open issue is unplaced.
 - Age and silence are evidence about attention, not intent: an untouched issue here is one nobody has reached, and this map never reads a deprioritisation the owner did not state.
