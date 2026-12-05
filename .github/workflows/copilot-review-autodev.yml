@@ -71,10 +71,12 @@ jobs:
           # reviewed it, the head moved on, or a request is already pending. A caller's
           # `|| failed=1` switches errexit off inside, so each API call returns on failure.
           request() {
-            local number=$1 node=$2 head=$3 reviewed state current answer success reason
-            # --paginate applies --jq to each page, so the per-page counts are summed.
+            local number=$1 node=$2 head=$3 reviewed state current answer success reason requests
+            # A review counts only with a body: Copilot's reply in an older thread leaves an
+            # empty COMMENTED review on the head. --paginate applies --jq to each page, so the
+            # per-page counts are summed.
             reviewed=$(gh api --paginate "repos/$REPO/pulls/$number/reviews" \
-              --jq "[.[] | select(.user.login == \"$bot[bot]\" and .commit_id == \"$head\")] | length" \
+              --jq "[.[] | select(.user.login == \"${bot}[bot]\" and .commit_id == \"$head\" and (.body // \"\") != \"\")] | length" \
               | awk '{ total += $1 } END { print total + 0 }') || return 1
             if [ "$reviewed" -gt 0 ]; then
               echo "#$number: Copilot already reviewed $head"
@@ -96,14 +98,17 @@ jobs:
             answer=$(gh api graphql -F pr="$node" -f query='
               mutation($pr: ID!) {
                 requestCopilotCodeReview(input: {pullRequestId: $pr, reviewEffort: LITE}) {
-                  success failureReason pullRequest { headRefOid }
+                  success failureReason
+                  pullRequest { headRefOid reviewRequests(first: 20) { nodes { requestedReviewer { ... on Bot { login } } } } }
                 }
-              }' --jq '.data.requestCopilotCodeReview | "\(.success) \(.failureReason // "none") \(.pullRequest.headRefOid // "unknown")"') || return 1
-            read -r success reason current <<<"$answer"
-            case "$success:$reason" in
-              true:*) echo "#$number: Copilot requested; the head is $current" ;;
-              *:REQUEST_CONFLICT) echo "#$number: a Copilot request is pending; the sweep asks for $head once it is done" ;;
-              *:NO_QUOTA_REMAINING) echo "::warning::#$number: the token's account has no Copilot review quota left" ;;
+              }' --jq '.data.requestCopilotCodeReview | "\(.success) \(.failureReason // "none") \(.pullRequest.headRefOid // "unknown") \([.pullRequest.reviewRequests.nodes[]?.requestedReviewer.login // empty] | join(","))"') || return 1
+            read -r success reason current requests <<<"$answer"
+            # success alone is not proof: the returned review requests have to name the bot.
+            case "$success:$reason:,${requests:-}," in
+              true:*:*,$bot,*) echo "#$number: Copilot requested; the head is $current" ;;
+              true:*) echo "::error::#$number: the request answered success but the review requests do not name Copilot"; return 1 ;;
+              *:REQUEST_CONFLICT:*) echo "#$number: a Copilot request is pending; the sweep asks for $head once it is done" ;;
+              *:NO_QUOTA_REMAINING:*) echo "::warning::#$number: the token's account has no Copilot review quota left" ;;
               *) echo "::error::#$number: the Copilot request failed ($reason)"; return 1 ;;
             esac
           }
@@ -111,12 +116,14 @@ jobs:
           if [ "$EVENT" = pull_request_target ]; then
             request "$PR_NUMBER" "$PR_NODE" "$HEAD_SHA" || failed=1
           else
-            # The sweep: every open, non-draft autodev pull request into dev from this repository.
+            # The sweep: every open, non-draft autodev pull request into dev from this
+            # repository. The list is read first, so a failed listing fails the job.
+            pulls=$(gh api --paginate "repos/$REPO/pulls?state=open&base=dev&per_page=100" \
+              --jq ".[] | select(.draft | not) | select(.head.repo.full_name == \"$REPO\")
+                    | select(any(.labels[]; .name == \"autodev\")) | \"\(.number) \(.node_id) \(.head.sha)\"")
             while read -r number node head; do
               [ -n "$number" ] || continue
               request "$number" "$node" "$head" || failed=1
-            done < <(gh api --paginate "repos/$REPO/pulls?state=open&base=dev&per_page=100" \
-              --jq ".[] | select(.draft | not) | select(.head.repo.full_name == \"$REPO\")
-                    | select(any(.labels[]; .name == \"autodev\")) | \"\(.number) \(.node_id) \(.head.sha)\"")
+            done <<<"$pulls"
           fi
           exit "$failed"
