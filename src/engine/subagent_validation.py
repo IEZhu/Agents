@@ -55,6 +55,21 @@ def diagnostic(path: str, code: str, message: str) -> Diagnostic:
     return Diagnostic(path=path[:256], code=code[:80], message=message[:DIAGNOSTIC_MESSAGE_MAX])
 
 
+# Pydantic names a string's allowed length but not the length it was given, while its list
+# error already ends in ", not <n>". Without the actual length a worker whose summary was
+# rejected for length cannot tell by how much to shorten it, and each guess costs a correction
+# round (#640). Only the input's length is read here; this message never quotes the input.
+LENGTH_CODES = frozenset({"string_too_long", "string_too_short"})
+
+
+def _schema_message(item: dict[str, Any]) -> str:
+    """Pydantic's message, with a string's actual length where only the allowed one is named."""
+    value = item.get("input")
+    if item["type"] in LENGTH_CODES and isinstance(value, str):
+        return f"{item['msg']}, not {len(value)}"
+    return item["msg"]
+
+
 def diagnostics(error: Exception, prefix: str = "$",
                 limit: int | None = MAX_ERRORS) -> list[Diagnostic]:
     """Every diagnostic one error carries, capped at `limit`.
@@ -64,8 +79,9 @@ def diagnostics(error: Exception, prefix: str = "$",
     """
     if isinstance(error, ValidationError):
         return [diagnostic(prefix + "".join(f"[{part}]" if isinstance(part, int) else f".{part}"
-                                           for part in item["loc"]), item["type"], item["msg"])
-                for item in error.errors(include_input=False, include_url=False)[:limit]]
+                                           for part in item["loc"]), item["type"],
+                           _schema_message(item))
+                for item in error.errors(include_url=False)[:limit]]
     if isinstance(error, ContractError):
         return [diagnostic(prefix + error.path[1:], error.code, str(error))]
     return [diagnostic(prefix, "invalid_input", "Input could not be validated.")]
@@ -254,7 +270,7 @@ def _schema_diagnostics(error: Exception, positions: dict[str, list[int]],
     if not isinstance(error, ValidationError):
         return diagnostics(error, "$.result")
     reported = []
-    for item in error.errors(include_input=False, include_url=False):
+    for item in error.errors(include_url=False):
         path, line = "$.result", ""
         for part in item["loc"]:
             if isinstance(part, int):
@@ -263,7 +279,7 @@ def _schema_diagnostics(error: Exception, positions: dict[str, list[int]],
                 path += f"[{position}]"
             else:
                 path += f".{part}"
-        reported.append(diagnostic(path, item["type"], _with_line(item["msg"], line)))
+        reported.append(diagnostic(path, item["type"], _with_line(_schema_message(item), line)))
     return reported
 
 
