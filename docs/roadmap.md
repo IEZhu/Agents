@@ -9,7 +9,7 @@ Every open issue of this repository has a theme, a wave and a priority level. No
 | Measurement | Value | How it was taken |
 |---|---|---|
 | Open issues | 263 | `gh issue list --state open --limit 500`, 2026-12-04 |
-| Closed per week | 5 to 12 | 24 closed in the 4.9 weeks from 2026-11-01 to 2026-12-04 give about 5; over the whole two months, 111 closed in 9 weeks, 87 of them in October's one-off cleanup, give about 12 |
+| Closed per week | 5 to 12 | 24 closed in the 4.9 weeks from 2026-11-01 to 2026-12-04 give about 5; 111 closed in the 9.1 weeks from 2026-10-01 to 2026-12-04, 87 of them in October's one-off cleanup, give about 12 |
 | Filed per week | 30 to 38 | 341 filed in the 9 weeks of October and November give about 38; the 17 of the first four days of December give about 30 |
 | Release cadence | 2 to 3 weeks | promotion pull requests 792 (2026-12-02, 26.12.01.0745), 670, 635, 619, 538 |
 | Planned rate of this map | 3.6 per week | 101 issues in waves W0 to W5 over 28 weeks, leaving about 25% of the lower bound as reserve |
@@ -189,7 +189,7 @@ Lead issues:
 
 ## Themes and coverage
 
-An issue's wave is its theme's wave, and the theme sections below name every number, so any open issue can be looked up here. Which issues of a theme slip past its wave's cap into W6 is deliberately not fixed: that depends on what the wave actually closes. Every open issue belongs to exactly one theme; a script checked that 263 numbers are assigned, 263 are open, none twice and none missing, and that the ten waves' scopes also sum to 263.
+An issue's wave is its theme's wave, with one exception: the eight issues W0 names take W0 whatever their theme (#640, #620, #539, #790, #796, #666, #180, #410). The theme sections below name every number, so any open issue can be looked up here. Which issues of a theme slip past its wave's cap into W6 is deliberately not fixed: that depends on what the wave actually closes. Every open issue belongs to exactly one theme; a script checked that 263 numbers are assigned, 263 are open, none twice and none missing, and that the ten waves' scopes also sum to 263.
 
 | Theme | Issues | Level | Wave |
 |---|---|---|---|
