@@ -6,6 +6,12 @@
 # Claude Code cloud sessions get no GraphQL (docs/cloud-runs.md). This job asks
 # instead, with the token of a user who has Copilot code review, once per head.
 #
+# A push event asks for its own head. Copilot takes one request per pull request at a
+# time and answers REQUEST_CONFLICT while an earlier one is pending, so a head pushed
+# during a review is left for the scheduled sweep, which asks for every open autodev
+# pull request whose head has neither a Copilot review nor a pending request. Scheduled
+# runs use the workflow as it is on the default branch.
+#
 # Repository settings:
 #   Settings > Environments > copilot-review, deployment branches limited to dev and main
 #     secret COPILOT_REVIEW_TOKEN   a token of a user with Copilot code review
@@ -20,30 +26,35 @@ on:
   pull_request_target:
     types: [opened, reopened, synchronize, ready_for_review, labeled]
     branches: [dev]
+  schedule:
+    - cron: '7,27,47 * * * *'
+  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
-  group: copilot-review-autodev-${{ github.event.pull_request.number }}
+  group: copilot-review-autodev-${{ github.event.pull_request.number || 'sweep' }}
   cancel-in-progress: false
 
 jobs:
   request:
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository
-      && !github.event.pull_request.draft
-      && contains(github.event.pull_request.labels.*.name, 'autodev')
-      && (github.event.action != 'labeled' || github.event.label.name == 'autodev')
+      github.event_name != 'pull_request_target'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+          && !github.event.pull_request.draft
+          && contains(github.event.pull_request.labels.*.name, 'autodev')
+          && (github.event.action != 'labeled' || github.event.label.name == 'autodev'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     # Only dev and main may deploy to this environment; it holds the token.
     environment: copilot-review
     steps:
       # No checkout: the pull request's code never becomes runner code.
-      - name: Request Copilot for the head unless it already reviewed it
+      - name: Request Copilot for heads it has not reviewed
         env:
           GH_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
           REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_NODE: ${{ github.event.pull_request.node_id }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -53,21 +64,59 @@ jobs:
             echo "::warning::COPILOT_REVIEW_TOKEN is not set in the copilot-review environment; Copilot was not requested"
             exit 0
           fi
-          # --paginate applies --jq to each page, so the per-page counts are summed.
-          reviewed=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews" \
-            --jq "[.[] | select(.user.login == \"copilot-pull-request-reviewer[bot]\" and .commit_id == \"$HEAD_SHA\")] | length" \
-            | awk '{ total += $1 } END { print total + 0 }')
-          if [ "$reviewed" -gt 0 ]; then
-            echo "Copilot already reviewed $HEAD_SHA"
-            exit 0
+          bot=copilot-pull-request-reviewer
+          failed=0
+
+          # request <number> <node id> <head sha>: ask Copilot for that head unless it
+          # reviewed it, the head moved on, or a request is already pending. A caller's
+          # `|| failed=1` switches errexit off inside, so each API call returns on failure.
+          request() {
+            local number=$1 node=$2 head=$3 reviewed state current answer success reason
+            # --paginate applies --jq to each page, so the per-page counts are summed.
+            reviewed=$(gh api --paginate "repos/$REPO/pulls/$number/reviews" \
+              --jq "[.[] | select(.user.login == \"$bot[bot]\" and .commit_id == \"$head\")] | length" \
+              | awk '{ total += $1 } END { print total + 0 }') || return 1
+            if [ "$reviewed" -gt 0 ]; then
+              echo "#$number: Copilot already reviewed $head"
+              return 0
+            fi
+            state=$(gh api graphql -F pr="$node" -f query='
+              query($pr: ID!) {
+                node(id: $pr) { ... on PullRequest {
+                  headRefOid reviewRequests(first: 20) { nodes { requestedReviewer { ... on Bot { login } } } } } }
+              }' --jq '.data.node | "\(.headRefOid) \([.reviewRequests.nodes[].requestedReviewer.login // empty] | join(","))"') || return 1
+            current=${state%% *}
+            if [ "$current" != "$head" ]; then
+              echo "#$number: the head moved from $head to $current; that head gets its own request"
+              return 0
+            fi
+            case ",${state#* }," in
+              *,$bot,*) echo "#$number: a Copilot request is pending; the sweep asks for $head once it is done"; return 0 ;;
+            esac
+            answer=$(gh api graphql -F pr="$node" -f query='
+              mutation($pr: ID!) {
+                requestCopilotCodeReview(input: {pullRequestId: $pr, reviewEffort: LITE}) {
+                  success failureReason pullRequest { headRefOid }
+                }
+              }' --jq '.data.requestCopilotCodeReview | "\(.success) \(.failureReason // "none") \(.pullRequest.headRefOid // "unknown")"') || return 1
+            read -r success reason current <<<"$answer"
+            case "$success:$reason" in
+              true:*) echo "#$number: Copilot requested; the head is $current" ;;
+              *:REQUEST_CONFLICT) echo "#$number: a Copilot request is pending; the sweep asks for $head once it is done" ;;
+              *:NO_QUOTA_REMAINING) echo "::warning::#$number: the token's account has no Copilot review quota left" ;;
+              *) echo "::error::#$number: the Copilot request failed ($reason)"; return 1 ;;
+            esac
+          }
+
+          if [ "$EVENT" = pull_request_target ]; then
+            request "$PR_NUMBER" "$PR_NODE" "$HEAD_SHA" || failed=1
+          else
+            # The sweep: every open, non-draft autodev pull request into dev from this repository.
+            while read -r number node head; do
+              [ -n "$number" ] || continue
+              request "$number" "$node" "$head" || failed=1
+            done < <(gh api --paginate "repos/$REPO/pulls?state=open&base=dev&per_page=100" \
+              --jq ".[] | select(.draft | not) | select(.head.repo.full_name == \"$REPO\")
+                    | select(any(.labels[]; .name == \"autodev\")) | \"\(.number) \(.node_id) \(.head.sha)\"")
           fi
-          logins=$(gh api graphql -F pr="$PR_NODE" -f query='
-            mutation($pr: ID!) {
-              requestCopilotCodeReview(input: {pullRequestId: $pr, reviewEffort: LITE}) {
-                pullRequest { reviewRequests(first: 20) { nodes { requestedReviewer { ... on Bot { login } } } } }
-              }
-            }' --jq '[.data.requestCopilotCodeReview.pullRequest.reviewRequests.nodes[].requestedReviewer.login // empty] | join(",")')
-          case ",$logins," in
-            *,copilot-pull-request-reviewer,*) echo "Copilot requested for $HEAD_SHA" ;;
-            *) echo "::error::the Copilot request did not register (review requests: ${logins:-none})"; exit 1 ;;
-          esac
+          exit "$failed"

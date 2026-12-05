@@ -355,7 +355,10 @@ a review. Copilot is requested only through the GraphQL mutation
 a cloud session's GraphQL call was answered "GitHub GraphQL is not available from
 Claude Code sessions". For pull requests labelled `autodev`, the workflow
 [copilot-review-autodev](../.github/workflows/copilot-review-autodev.yml) asks
-instead, once per head, with the token of a user who has Copilot code review. It
+instead, once per head, with the token of a user who has Copilot code review.
+Copilot takes one request per pull request at a time and answers `REQUEST_CONFLICT`
+while one is pending, so a head pushed during a review is asked for by the
+workflow's sweep, every 20 minutes from the default branch's copy of the workflow. It
 needs the environment `copilot-review` (Settings > Environments, deployment branches
 limited to `dev` and `main`) holding the secret `COPILOT_REVIEW_TOKEN`; without the
 secret the job only warns. `tests/test_workflow_permissions.py` keeps that token
