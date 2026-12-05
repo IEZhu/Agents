@@ -1,0 +1,73 @@
+# Request a Copilot review for every new head of an autodev pull request.
+#
+# Cloud autodev sessions cannot ask Copilot themselves: a Copilot review is requested
+# only through the GraphQL mutation requestCopilotCodeReview (the REST
+# requested_reviewers call answers 200 and queues nothing, flows/pr-review.md), and
+# Claude Code cloud sessions get no GraphQL (docs/cloud-runs.md). This job asks
+# instead, with the token of a user who has Copilot code review, once per head.
+#
+# Repository settings:
+#   Settings > Environments > copilot-review, deployment branches limited to dev and main
+#     secret COPILOT_REVIEW_TOKEN   a token of a user with Copilot code review
+# Without the secret the job only warns.
+#
+# pull_request_target runs this file as it is on the base branch, never a pull
+# request's version, and the job checks nothing out, so a pull request's code never
+# runs next to the token. Pull requests from forks are skipped.
+name: copilot-review-autodev
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, labeled]
+    branches: [dev]
+
+permissions: {}
+
+concurrency:
+  group: copilot-review-autodev-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  request:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && !github.event.pull_request.draft
+      && contains(github.event.pull_request.labels.*.name, 'autodev')
+      && (github.event.action != 'labeled' || github.event.label.name == 'autodev')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # Only dev and main may deploy to this environment; it holds the token.
+    environment: copilot-review
+    steps:
+      # No checkout: the pull request's code never becomes runner code.
+      - name: Request Copilot for the head unless it already reviewed it
+        env:
+          GH_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_NODE: ${{ github.event.pull_request.node_id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::warning::COPILOT_REVIEW_TOKEN is not set in the copilot-review environment; Copilot was not requested"
+            exit 0
+          fi
+          # --paginate applies --jq to each page, so the per-page counts are summed.
+          reviewed=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews" \
+            --jq "[.[] | select(.user.login == \"copilot-pull-request-reviewer[bot]\" and .commit_id == \"$HEAD_SHA\")] | length" \
+            | awk '{ total += $1 } END { print total + 0 }')
+          if [ "$reviewed" -gt 0 ]; then
+            echo "Copilot already reviewed $HEAD_SHA"
+            exit 0
+          fi
+          logins=$(gh api graphql -F pr="$PR_NODE" -f query='
+            mutation($pr: ID!) {
+              requestCopilotCodeReview(input: {pullRequestId: $pr, reviewEffort: LITE}) {
+                pullRequest { reviewRequests(first: 20) { nodes { requestedReviewer { ... on Bot { login } } } } }
+              }
+            }' --jq '[.data.requestCopilotCodeReview.pullRequest.reviewRequests.nodes[].requestedReviewer.login // empty] | join(",")')
+          case ",$logins," in
+            *,copilot-pull-request-reviewer,*) echo "Copilot requested for $HEAD_SHA" ;;
+            *) echo "::error::the Copilot request did not register (review requests: ${logins:-none})"; exit 1 ;;
+          esac
