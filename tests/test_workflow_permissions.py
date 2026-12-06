@@ -4,7 +4,10 @@ may use: the routine token the issue-agent dispatch job, from the environment th
 only the default branch may use (docs/autodev-plan.md, phase 0), and the Copilot
 review token the autodev review request, from the environment of dev and main.
 No workflow triggers on pull_request_target, which GitHub restricts on public
-repositories by default."""
+repositories by default. A job that reads a token secret on workflow_run, which runs
+the default branch's copy with its secrets for any branch or fork, checks nothing
+out; the Copilot review sweep is such a job and runs after each Documentation run
+of one of this repository's pull requests."""
 
 from pathlib import Path
 import re
@@ -93,3 +96,56 @@ def test_exposure_catches_known_forms(text, secrets):
 ])
 def test_a_job_must_name_the_environment_of_every_secret_it_reads(job, ok):
     assert contained(job) is ok
+
+
+# Triggers whose runs use the default branch's copy of a workflow and its secrets,
+# whatever branch or fork caused them.
+PRIVILEGED_TRIGGERS = {"workflow_run"}
+CHECKOUT = re.compile(r"^actions/checkout@", re.IGNORECASE)
+COPILOT_SWEEP = ROOT / ".github/workflows/copilot-review-autodev.yml"
+
+
+def trigger_names(workflow):
+    on = workflow["on"]
+    return set(on) if isinstance(on, (dict, list)) else {on}
+
+
+def checks_out(job):
+    return any(isinstance(step, dict) and CHECKOUT.match(step.get("uses", ""))
+               for step in job.get("steps", []))
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
+def test_a_job_that_reads_a_token_secret_on_workflow_run_checks_nothing_out(path):
+    workflow = load(path)
+    if not trigger_names(workflow) & PRIVILEGED_TRIGGERS:
+        return
+    for name, job in workflow.get("jobs", {}).items():
+        if exposed(yaml.safe_dump(job)):
+            assert not checks_out(job), f"{path.name}: job {name} checks out code next to a token secret"
+
+
+@pytest.mark.parametrize("job, result", [
+    ({"steps": [{"uses": "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"}]}, True),
+    ({"steps": [{"run": "echo actions/checkout@v4"}, {"uses": "actions/setup-python@v5"}]}, False),
+    ({"uses": "./.github/workflows/x.yml"}, False),
+])
+def test_checks_out_reads_the_steps(job, result):
+    assert checks_out(job) is result
+
+
+def test_the_copilot_sweep_runs_after_each_documentation_run_of_a_pull_request():
+    workflow = load(COPILOT_SWEEP)
+    on = workflow["on"]
+    assert on["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
+    # The schedule stays as the fallback, since GitHub starts it late or drops it.
+    assert {"schedule", "workflow_dispatch"} <= set(on)
+    # The workflow it waits for exists under that name and runs on every pull request.
+    named = [load(path) for path in WORKFLOWS if load(path).get("name") == "Documentation"]
+    assert len(named) == 1
+    assert named[0]["on"]["pull_request"] == ""
+    # Only a pull request of this repository has an autodev head to ask for.
+    condition = " ".join(workflow["jobs"]["request"]["if"].split())
+    assert condition == (
+        "github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' "
+        "&& github.event.workflow_run.head_repository.full_name == github.repository)")
