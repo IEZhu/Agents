@@ -51,13 +51,13 @@ Dispositions are those of the
 | Copilot review requests for cloud autodev pull requests (#817) | [Cloud runs](../cloud-runs.md#cloud-environment-with-agents-core), [test guide](../../tests/README.md) | `.github/workflows/copilot-review-autodev.yml` (`pull_request_target` with `branches: [dev]`), `tests/test_workflow_permissions.py` (`COPILOT_REVIEW_TOKEN` readable only in `copilot-review`) | Corrected: the guide said the workflow serves every pull request labelled `autodev`; it serves those into `dev`. Added: a test guide row and a row in the documentation refresh flow's source table |
 | Roadmap map on GitHub Pages (#819) | [Roadmap map](../roadmap-map.md), [documentation map](../README.md) | `scripts/roadmap_map.py`, `scripts/templates/roadmap-map/`, `.github/workflows/roadmap-map.yml`, `tests/test_roadmap_map.py`, which `.github/workflows/documentation-quality.yml` runs | Verified unchanged. Added: a test guide row and a row in the documentation refresh flow's source table |
 | `filelock` 4.3.3 in `uv.lock` (#819) | [Quality checks](../quality-checks.md) | The Vulnerability scan passed on #819's last head after failing on 4.2.4 | Verified unchanged: no document names the version |
-| Calendar version | [Releases](../releases.md#prepare-a-promotion) | `VERSION`, `plugins/agents-core/.claude-plugin/plugin.json` | Corrected: `26.12.06.0757`, written by `scripts/bump_plugin_version.py --base origin/main` |
+| Calendar version | [Releases](../releases.md#prepare-a-promotion) | `VERSION`, `plugins/agents-core/.claude-plugin/plugin.json` | Corrected: `26.12.06.0757`, written by `python scripts/bump_plugin_version.py --base origin/main` |
 
 ## Before the promotion
 
 - `VERSION` was `26.12.01.0745`, the version `main` was released at. This branch
   carries `26.12.06.0757` in `VERSION` and the plugin manifest, and
-  `scripts/bump_plugin_version.py --check --base origin/main` against `676d9236`
+  `python scripts/bump_plugin_version.py --check --base origin/main` against `676d9236`
   reports `changed` false.
 - When the review ran, the only other pull request open into `dev` was
   [#804](https://github.com/IEZhu/Agents/pull/804), which the promotion does not
@@ -78,9 +78,9 @@ to the worktree:
 - `git diff --check`: no output.
 - `python -m src.engine.protocol_text --check` and
   `python -m src.engine.subagent_contract_text --check`: nothing listed, exit 0.
-- `scripts/bump_plugin_version.py --check --base origin/main`: `changed` false,
+- `python scripts/bump_plugin_version.py --check --base origin/main`: `changed` false,
   `checked` true.
-- `scripts/check_docs.py`: "Checked 203 Markdown files; 0 navigation/tool-index
+- `python scripts/check_docs.py`: "Checked 203 Markdown files; 0 navigation/tool-index
   errors."
 - The release checks of [step 3](../releases.md#prepare-a-promotion) with the
   documentation checker's own tests and the roadmap map's:
