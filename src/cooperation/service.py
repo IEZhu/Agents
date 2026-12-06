@@ -22,6 +22,8 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: coordinator's. Skew is tolerated; a date beyond it is refused, because a
 #: future observation would hold the reviewer until that date for everyone.
 OBSERVATION_SKEW_SECONDS = 300
+#: Agreement states that bind nobody any more.
+TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
 
 
 def digest(value):
@@ -287,6 +289,57 @@ class CooperationService:
                 message += f": participant suspected ({participant['reason']}); recover restores it"
             raise CooperationError("stale_generation", message, generation=participant["generation"],
                                    service_epoch=self.epoch, participant_id=participant["participant_id"])
+
+    def _idle(self, db, participant, now):
+        """Whether a participant's silence can have left nothing to reconcile (#620).
+
+        It holds no claim, quarantined or not, runs nothing, has declared no
+        next unit, its last checkpoint is release-ready, and no agreement that
+        still binds anyone names it as a party or as an assignment's owner. A
+        proposal past its deadline binds nobody even before ``_reconcile``
+        records its expiry. Recovery exists for the opposite case, a holder
+        that may have died mid-write, and an open agreement keeps its own rules
+        for a quiet party.
+        """
+        checkpoint = participant.get("checkpoint")
+        if participant["running"] or participant.get("intent") or not checkpoint or not checkpoint["release_ready"]:
+            return False
+        repo, identifier = participant["repository_id"], participant["participant_id"]
+        if any(claim["participant_id"] == identifier for claim in bodies(db, "claims", repo)):
+            return False
+        return not any(agreement["state"] not in TERMINAL_AGREEMENT_STATES
+                       and not (agreement["state"] == "proposed" and now > agreement["deadline"])
+                       and (identifier in agreement["required_participants"]
+                            or any(owned["owner"] == identifier for owned in agreement["terms"]["resources"]))
+                       for agreement in bodies(db, "agreements", repo))
+
+    def _revive_idle(self, db, participant, now):
+        """Let an idle participant's own call renew the liveness its silence lapsed (#620).
+
+        A lapsed heartbeat with nothing held is a pause between work units, not
+        an execution that may have died, so this coordinator epoch's suspicion
+        for ``heartbeat_overdue`` (or the one about to be recorded) ends with
+        the participant's next authenticated action instead of a ``recover``.
+        Like a recovery, the revival starts a new generation (``apply``
+        advances it after checking the call's ``expected_generation`` against
+        the one that lapsed), so a second execution still holding the same
+        capability and the old generation is refused and seen, and the journal
+        shows the revival as a generation advance without a ``recover``. A
+        relayed call revives nobody: it is not the actor's own unit. Returns
+        whether it revived the participant.
+        """
+        if participant["service_epoch"] != self.epoch:
+            return False
+        if participant["status"] == "suspect":
+            if participant.get("reason") != "heartbeat_overdue":
+                return False
+        elif participant["status"] != "active" or now <= _live_until(participant, self._windows(db, participant["repository_id"])):
+            return False
+        if not self._idle(db, participant, now):
+            return False
+        participant.update(status="active", reason=None, last_seen=now)
+        self._save_participant(db, participant)
+        return True
 
     def _suspect(self, db, participant, reason):
         changed = participant["status"] != "suspect" or participant.get("reason") != reason
@@ -572,11 +625,22 @@ class CooperationService:
                                    and kind == "cancel" and action["agreement_id"] is not None)
                 if (actor["status"] == "cancelled" or subject["status"] == "cancelled") and not terminal_cancel:
                     raise CooperationError("unauthorized_actor")
+                # Before reconciliation: a reconcile event of the caller's own
+                # would move the revision it expects under it. A recover keeps
+                # its own path and advances the generation itself.
+                revived = subject is actor and kind != "recover" and self._revive_idle(db, actor, now)
                 self._reconcile(db, repo, now)
                 actor = self._participant(db, repo, actor["participant_id"])
                 subject = self._participant(db, repo, subject["participant_id"])
                 if data["expected_generation"] != subject["generation"]:
                     raise CooperationError("stale_generation", generation=subject["generation"])
+                if revived:
+                    # The reviving call was accepted on the generation that
+                    # lapsed; every later one needs the new generation, which
+                    # the response and the event carry (see _revive_idle).
+                    subject["generation"] += 1
+                    actor["generation"] = subject["generation"]
+                    self._set_window(db, subject, None)
                 if terminal_cancel:
                     if subject["running"] or any(c["participant_id"] == subject["participant_id"]
                                                  for c in bodies(db, "claims", repo)):
@@ -704,10 +768,13 @@ class CooperationService:
         and from then on the generation that consented, because consent belongs
         to the execution that gave it.
 
-        - ``propose``: every reading is current.
+        - ``propose``: every reading is current. A proposer that its own call
+          revives is checked on the generation that lapsed and then bound at
+          the one the revival leaves (``_propose``).
         - ``acknowledge``: anyone may have recovered since the proposal or
           since consenting. A session that acts only at its turn boundaries
-          recovers at the start of every turn; the subject consents from its
+          recovers at the start of a turn unless its own next action revives
+          it (``_revive_idle``), which also advances its generation; the subject consents from its
           current generation, and renewing consent never waits on another
           party's recovery, or two recovered consenters would block each other.
         - ``commit``: every party is on the generation that consented, since a
@@ -794,7 +861,13 @@ class CooperationService:
             counters = counters + [subject["participant_id"]]
         elif action["proposal_revision"] != 1 or action["supersedes"] is not None:
             raise CooperationError("stale_revision")
-        agreement = {**action, "terms": terms, "state": "proposed", "terms_digest": digest(terms),
+        # A proposer this call revived was checked on the generation that
+        # lapsed (``apply``); bind it at the one the call leaves, which the
+        # response and the event carry. Otherwise the two are the same.
+        bindings = [dict(binding, generation=subject["generation"])
+                    if binding["participant_id"] == subject["participant_id"] else binding
+                    for binding in action["task_bindings"]]
+        agreement = {**action, "task_bindings": bindings, "terms": terms, "state": "proposed", "terms_digest": digest(terms),
                      "counterproposers": counters, "deadline": now + terms["acknowledgement_timeout_seconds"],
                      "revision": revision, "terminal_at": None}
         self._save_agreement(db, repo, agreement)
@@ -1142,7 +1215,7 @@ class CooperationService:
             agreement = self._agreement(db, repo, action["agreement_id"])
             if subject["participant_id"] not in agreement["required_participants"]:
                 raise CooperationError("unauthorized_actor")
-            if agreement["state"] in ("completed", "cancelled", "expired", "rejected", "superseded"):
+            if agreement["state"] in TERMINAL_AGREEMENT_STATES:
                 raise CooperationError("stale_revision", "Terminal agreements cannot be cancelled again")
             agreement.update(state="cancelled", reason=action["reason"], terminal_at=now, revision=revision)
             self._save_agreement(db, repo, agreement)
@@ -1167,7 +1240,15 @@ class CooperationService:
         if checkpoint and checkpoint["checkpoint_id"] != reconciliation["checkpoint_id"]:
             raise CooperationError("stale_revision", "Inspect the latest recorded checkpoint")
         if evidence["kind"] == "released" and (not checkpoint or not checkpoint["release_ready"]):
-            raise CooperationError("scope_denied", "Release evidence needs a release-ready checkpoint")
+            message = "Release evidence needs a release-ready checkpoint"
+            # An earlier recovery clears the checkpoint, so a second one cannot
+            # cite the release again; name the kind that is left (#620), but
+            # only where a stopped attestation releases nothing: the subject's
+            # own call with no checkpoint and no claim, never a relay or a holder.
+            if not checkpoint and not claims and subject["participant_id"] == actor["participant_id"]:
+                message += ("; this participant has no checkpoint and holds no claim, so once its execution "
+                            "has stopped and its state is inspected, report execution_evidence kind stopped")
+            raise CooperationError("scope_denied", message)
         # Reconciliation releases enumerated claims. Fresh generation must acquire anew.
         for claim in claims:
             db.execute("DELETE FROM claims WHERE id=?", (claim["claim_id"],))
