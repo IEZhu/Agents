@@ -1850,7 +1850,10 @@ def test_an_idle_participant_acquires_again_after_a_lapse_without_recover(h):
     _suspected_by_a_peer_read(h, idle, due)
     acquired = h.acquire(idle, resource("next.py"))
     assert acquired["status"] == "ok", acquired
-    assert acquired["generation"] == generation
+    # Accepted on the generation that lapsed; like a recovery, the revival
+    # starts a new one, which the response and the event carry.
+    assert acquired["generation"] == acquired["event"]["generation"] == generation + 1
+    assert acquired["claims"][0]["generation"] == generation + 1
     revived = _participant(h, idle)
     assert (revived["status"], revived["reason"]) == ("active", None)
     assert not [event for event in h.read()["events"] if event["kind"] == "recover"]
@@ -2063,4 +2066,44 @@ def test_a_lapsed_idle_parent_is_not_revived_by_relaying_for_its_child(h):
 
 def _agreement_state(h, name="agreement"):
     return [a for a in h.read()["agreements"] if a["agreement_id"] == name][0]["state"]
+
+
+def test_a_second_execution_on_the_same_capability_is_refused_after_a_revival(h):
+    idle, due = _idle_after_a_unit(h)
+    twin = dict(idle)  # a resumed or forked session still holding the old generation
+    h.now = due + 1
+    assert h.acquire(idle, resource("next.py"))["status"] == "ok"
+    refused = h.apply(twin, {"kind": "heartbeat"})
+    assert refused["error"] == "stale_generation", refused
+    assert refused["generation"] == idle["generation"] == twin["generation"] + 1
+
+
+def test_a_recover_after_an_idle_lapse_advances_the_generation_once(h):
+    idle, due = _idle_after_a_unit(h)
+    generation = idle["generation"]
+    h.now = due + 1
+    released = {"kind": "released", "reference": "release event", "execution_id": "execution-1"}
+    reconciliation = {"checkpoint_id": "cp", "inspected": True, "summary": "released unit inspected"}
+    recovered = h.recover(idle, execution_evidence=released, reconciliation=reconciliation)
+    assert recovered["status"] == "ok", recovered
+    assert recovered["generation"] == generation + 1
+
+
+def test_a_holder_citing_release_evidence_gets_no_stopped_hint(h):
+    holder = h.register("holder")
+    assert h.acquire(holder)["status"] == "ok"
+    released = {"kind": "released", "reference": "release event", "execution_id": "execution-1"}
+    refused = h.recover(holder, execution_evidence=released)
+    assert refused["error"] == "scope_denied", refused
+    # Recover would release the listed claims: no hint toward an attestation.
+    assert "kind stopped" not in refused["message"]
+
+
+def test_a_relayed_recover_citing_release_evidence_gets_no_stopped_hint(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent)
+    released = {"kind": "released", "reference": "release event", "execution_id": "execution-1"}
+    refused = h.recover(parent, subject=child, execution_evidence=released)
+    assert refused["error"] == "scope_denied", refused
+    assert "kind stopped" not in refused["message"]
 
