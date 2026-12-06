@@ -1951,6 +1951,17 @@ def test_an_idle_participant_suspected_by_a_restart_still_needs_recover(h):
     assert _recover_from_checkpoint(h, idle)["status"] == "ok"
 
 
+def test_an_idle_participant_suspected_for_another_reason_still_needs_recover(h):
+    idle, _ = _idle_after_a_unit(h)
+    # A cycle among declared dependencies is not a pause: set it directly,
+    # as reconciliation would, on a participant that is otherwise idle.
+    with h.service.store.transaction() as db:
+        participant = h.service._participant(db, h.identity.repository_id, idle["participant_id"])
+        h.service._suspect(db, participant, "dependency_cycle")
+    refused = h.apply(idle, {"kind": "heartbeat"})
+    assert _suspected(refused, idle, "dependency_cycle"), refused
+
+
 def test_a_relayed_action_does_not_revive_an_idle_child(h):
     parent = h.register("parent")
     child, due = _idle_after_a_unit(h, "child", parent=parent)
