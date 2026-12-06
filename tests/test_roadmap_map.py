@@ -521,11 +521,44 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
     assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
     assert jobs["deploy"]["if"] == "github.ref == 'refs/heads/main'"
-    assert workflow["concurrency"] == {"group": "pages-${{ github.ref }}", "cancel-in-progress": "false"}
+    assert workflow["concurrency"]["cancel-in-progress"] == "false"
     assert all(job.get("timeout-minutes") for job in jobs.values())
     triggers = workflow["on"]
     assert triggers["schedule"] == [{"cron": "7,27,47 * * * *"}] and "workflow_dispatch" in triggers
     assert triggers["push"]["branches"] == ["main"] and "docs/roadmap.md" in triggers["push"]["paths"]
+
+
+def _words(expression: str) -> str:
+    return " ".join(expression.split())
+
+
+def test_the_map_rebuilds_on_the_events_that_change_it():
+    # GitHub ran none of the 20-minute slots for six hours on 2026-12-06, so the schedule is a fallback.
+    triggers = load_workflow()["on"]
+    assert triggers["issues"]["types"] == ["opened", "closed", "reopened", "labeled", "unlabeled"]
+    assert triggers["issue_comment"]["types"] == ["created", "edited"]
+    assert triggers["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
+    # The named workflow exists and runs on every pull request and on pushes to dev and main.
+    documentation = load_workflow(ROOT / ".github" / "workflows" / "documentation-quality.yml")
+    assert documentation["name"] == "Documentation"
+    assert documentation["on"]["pull_request"] == "" and {"dev", "main"} <= set(documentation["on"]["push"]["branches"])
+
+
+def test_only_a_pipeline_comment_builds_and_a_skipped_run_never_takes_the_pages_group():
+    workflow = load_workflow()
+    # Both values fold into one line, so no expression relies on a line break inside it.
+    assert "\n" not in workflow["jobs"]["build"]["if"] and "\n" not in workflow["concurrency"]["group"]
+    condition = _words(workflow["jobs"]["build"]["if"])
+    assert condition.startswith("github.event_name != 'issue_comment' || (")
+    # The concurrency group uses the build's own condition: a skipped run gets a group of its own.
+    assert _words(workflow["concurrency"]["group"]) == (
+        f"${{{{ ({condition}) && format('pages-{{0}}', github.ref) || format('roadmap-map-skip-{{0}}', github.run_id) }}}}")
+    # The condition is the script's trust rule: the marker prefix and the author's association.
+    prefix = re.search(r"startsWith\(github\.event\.comment\.body, '([^']+)'\)", condition).group(1)
+    assert rm.MARKER.startswith(prefix) and rm.SELECTION_MARKER.startswith(prefix)
+    associations = re.search(r"fromJSON\('(\[[^']+\])'\)", condition).group(1)
+    assert frozenset(json.loads(associations)) == rm.TRUSTED_ASSOCIATIONS
+    assert "github.event.comment.author_association" in condition
 
 
 def test_the_workflow_pins_every_action_and_uses_no_other_secret():
