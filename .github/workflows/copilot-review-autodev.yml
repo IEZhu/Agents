@@ -44,14 +44,21 @@ permissions: {}
 
 concurrency:
   # The key the sweep had before the per-push trigger went, so a sweep from either copy
-  # waits for the other one.
-  group: copilot-review-autodev-sweep
+  # waits for the other one. A run whose job is skipped, after a Documentation run for a
+  # push or a fork's pull request, takes a group of its own: in the shared group it would
+  # replace a sweep that waits, and that sweep would be lost.
+  # Each folded value below has no more-indented line, so YAML joins it into one line.
+  group: >-
+    ${{ (github.event_name != 'workflow_run'
+    || (github.event.workflow_run.event == 'pull_request'
+    && github.event.workflow_run.head_repository.full_name == github.repository))
+    && 'copilot-review-autodev-sweep' || format('copilot-review-autodev-skip-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   request:
     # A Documentation run for a push to dev or main, or for a fork's pull request, has
-    # no autodev head to ask for.
+    # no autodev head to ask for. The same condition as the concurrency group's.
     if: >-
       github.event_name != 'workflow_run'
       || (github.event.workflow_run.event == 'pull_request'

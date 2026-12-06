@@ -359,7 +359,9 @@ instead, once per head, with the token of a user who has Copilot code review. It
 sweeps the open ones, from the default branch's copy of the workflow, each time a
 Documentation run for a pull request of this repository finishes, so a new head is
 asked for minutes after its push; a sweep every 20 minutes is the fallback, since
-GitHub starts this repository's schedules late or drops them. Copilot takes one
+GitHub starts this repository's schedules late or drops them. A Documentation run
+for a push or a fork's pull request starts no sweep, and its run takes a concurrency
+group of its own so that it never replaces a sweep that waits. Copilot takes one
 request per pull request at a time and answers `REQUEST_CONFLICT` while one is
 pending, so a head pushed during a review is asked for by a later sweep. The
 workflow does not use `pull_request_target`: GitHub restricts it on public

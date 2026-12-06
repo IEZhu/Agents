@@ -149,3 +149,15 @@ def test_the_copilot_sweep_runs_after_each_documentation_run_of_a_pull_request()
     assert condition == (
         "github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' "
         "&& github.event.workflow_run.head_repository.full_name == github.repository)")
+
+
+def test_a_run_that_sweeps_nothing_never_takes_the_sweep_group():
+    # A skipped run in the shared group would replace a sweep that waits (cancel-in-progress
+    # false keeps one running and one pending), and that sweep would be lost.
+    workflow = load(COPILOT_SWEEP)
+    condition = workflow["jobs"]["request"]["if"]
+    group = workflow["concurrency"]["group"]
+    assert "\n" not in condition and "\n" not in group
+    assert group == ("${{ (" + condition + ") && 'copilot-review-autodev-sweep'"
+                     " || format('copilot-review-autodev-skip-{0}', github.run_id) }}")
+    assert workflow["concurrency"]["cancel-in-progress"] == "false"
