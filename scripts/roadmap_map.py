@@ -326,10 +326,14 @@ class GitHub:
 
 
 def is_promotion(pull: dict, repo: str) -> bool:
-    """A merged pull request from this repository's own dev, not from a fork's branch of that name."""
+    """A merged pull request from this repository's own dev, not from a fork's branch of that name.
+
+    The head repository must be named: GitHub reports none for a fork that was deleted, and such a
+    pull request is not this repository's promotion either."""
     head = pull.get("head") or {}
+    name = (head.get("repo") or {}).get("full_name")
     return bool(pull.get("merged_at") and head.get("ref") == "dev"
-                and ((head.get("repo") or {}).get("full_name") in (None, repo)))
+                and isinstance(name, str) and name.lower() == repo.lower())
 
 
 def require_public(about: dict, repo: str) -> None:

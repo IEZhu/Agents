@@ -396,7 +396,8 @@ def test_the_promotions_list_stops_at_the_page_that_holds_one():
         if request.full_url == f"{rm.API}/repos/{REPO}":
             return FakeResponse(PUBLIC)
         if "base=main" in request.full_url:
-            return FakeResponse([{"number": 1, "merged_at": "2026-12-02T00:00:00Z", "head": {"ref": "dev"}}],
+            return FakeResponse([{"number": 1, "merged_at": "2026-12-02T00:00:00Z",
+                                  "head": {"ref": "dev", "repo": {"full_name": REPO}}}],
                                 f'<{rm.API}/next>; rel="next"')
         return FakeResponse([])
 
@@ -419,6 +420,8 @@ def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
     # The fork's page does not stop the read, and its merge is not the promotion.
     assert [pull["number"] for pull in source["main_pulls"]] == [2]
     assert "main_pulls" in source["truncated"] and not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
+    gone = dict(own, head={"ref": "dev", "repo": None})
+    assert not rm.is_promotion(gone, REPO) and not rm.is_promotion(dict(own, head={"ref": "dev"}), REPO)
 
 
 def test_a_pull_request_labelled_as_a_close_report_is_not_one():
