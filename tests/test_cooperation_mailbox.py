@@ -10,7 +10,7 @@ import pytest
 from src.cooperation import mailbox
 from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
 from src.cooperation.models import parse_send, parse_receive, parse_ack
-from tests.test_cooperation_service import WINDOW, Harness
+from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance
 
 
 @pytest.fixture
@@ -298,6 +298,30 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     # The refresh runs inside the transaction that the refusal rolls back.
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
 
+
+
+@pytest.mark.parametrize("refresh", ["heartbeat", "receive"])
+def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, refresh):
+    """What the registration guidance tells an allowance holder (#539).
+
+    Past its checkpoint_due a holder stays live only while its last refreshing
+    call is under 120 seconds old, so the call has to land before that time;
+    an inbox poll there is no such call.
+    """
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[allowance])
+    due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    h.now = due - 60
+    if refresh == "heartbeat":
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    else:
+        assert receive(h, holder)["messages"] == []
+    h.now = due + 1
+    other = h.register("other", scope=[allowance])
+    if refresh == "heartbeat":
+        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+        h.now = due + 61
+    assert h.acquire(other, allowance)["status"] == "ok"
 
 def test_largest_supported_inbox_cursor_has_empty_page(h):
     listener = h.register("listener")

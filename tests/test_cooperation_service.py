@@ -1956,7 +1956,10 @@ def test_registration_guidance_states_the_claim_holders_order(h):
     its unit is revived by its next action
     (``test_an_idle_participant_acquires_again_after_a_lapse_without_recover``),
     and one that lapsed with claims held needs recover
-    (``test_a_lapsed_holder_still_needs_recover``).
+    (``test_a_lapsed_holder_still_needs_recover``); which calls keep an
+    allowance holder live past its window is tested in
+    ``tests/test_cooperation_mailbox.py``
+    (``test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window``).
     """
     registered = h.register("guided")
     assert registered["guidance"] == REGISTER_GUIDANCE
@@ -1972,9 +1975,14 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "acquire returns, then release;",
                    "release rather than hold such a claim across any longer wait.",
                    "an external_quota claim instead stays held until the reviewer's round it pays for has settled or "
-                   "its pause is published; past its checkpoint_due, call at least every 120 seconds.",
-                   "take generation and revision from each response, since a revival or a recover starts a new "
-                   "generation.",
+                   "its pause is published.",
+                   "make one within the 120 seconds before checkpoint_due, then at least every 120 seconds,",
+                   "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an "
+                   "accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
+                   "cooperation_receive and cooperation_wait refresh nothing.",
+                   "keep a generation for each participant you act for, since a relayed call answers with the child's,",
+                   "take it and the revision from the latest response that carries them,",
+                   "when a refusal carries neither, read a snapshot before you retry.",
                    "your next action revives a lapse only when you hold nothing and your last checkpoint is "
                    "release-ready;",
                    "otherwise recover, then acquire again, before any further write."):
