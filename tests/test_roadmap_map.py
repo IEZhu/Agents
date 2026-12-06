@@ -535,7 +535,8 @@ def _words(expression: str) -> str:
 def test_the_map_rebuilds_on_the_events_that_change_it():
     # GitHub ran none of the 20-minute slots for six hours on 2026-12-06, so the schedule is a fallback.
     triggers = load_workflow()["on"]
-    assert triggers["issues"]["types"] == ["opened", "closed", "reopened", "labeled", "unlabeled"]
+    # edited: the page shows each issue's current title.
+    assert triggers["issues"]["types"] == ["opened", "edited", "closed", "reopened", "labeled", "unlabeled"]
     assert triggers["issue_comment"]["types"] == ["created", "edited"]
     assert triggers["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
     # The named workflow exists and runs on every pull request and on pushes to dev and main.
@@ -549,13 +550,23 @@ def test_only_a_pipeline_comment_builds_and_a_skipped_run_never_takes_the_pages_
     # Both values fold into one line, so no expression relies on a line break inside it.
     assert "\n" not in workflow["jobs"]["build"]["if"] and "\n" not in workflow["concurrency"]["group"]
     condition = _words(workflow["jobs"]["build"]["if"])
-    assert condition.startswith("github.event_name != 'issue_comment' || (")
+    assert condition.startswith(
+        "(github.event_name != 'issue_comment' && github.event_name != 'workflow_run')"
+        " || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')"
+        " || (github.event_name == 'issue_comment' && (")
     # The concurrency group uses the build's own condition: a skipped run gets a group of its own.
     assert _words(workflow["concurrency"]["group"]) == (
         f"${{{{ ({condition}) && format('pages-{{0}}', github.ref) || format('roadmap-map-skip-{{0}}', github.run_id) }}}}")
-    # The condition is the script's trust rule: the marker prefix and the author's association.
-    prefix = re.search(r"startsWith\(github\.event\.comment\.body, '([^']+)'\)", condition).group(1)
-    assert rm.MARKER.startswith(prefix) and rm.SELECTION_MARKER.startswith(prefix)
+    # The condition is the script's trust rule: the whole marker line opens the body, as trusted() reads
+    # it (the body alone, or the line ending in LF or CRLF), and the author's association.
+    assert f"github.event.comment.body == '{rm.MARKER}'" in condition
+    prefixes = [json.loads(text) for text in
+                re.findall(r"startsWith\(github\.event\.comment\.body, fromJSON\('(\"[^']+\")'\)\)", condition)]
+    assert prefixes == [rm.MARKER + "\n", rm.MARKER + "\r\n"]
+    for body in [rm.MARKER, prefixes[0] + rm.SELECTION_MARKER, prefixes[1] + "State"]:
+        assert rm.trusted({"author_association": "MEMBER", "body": body})
+    # A body that only starts like the marker is not the pipeline's, here or in the script.
+    assert not rm.trusted({"author_association": "MEMBER", "body": rm.MARKER[:-4] + "icious"})
     associations = re.search(r"fromJSON\('(\[[^']+\])'\)", condition).group(1)
     assert frozenset(json.loads(associations)) == rm.TRUSTED_ASSOCIATIONS
     assert "github.event.comment.author_association" in condition

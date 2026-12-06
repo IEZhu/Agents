@@ -7,9 +7,10 @@ name: Roadmap map
 # The schedule alone does not keep the map fresh: on 2026-12-06 its 20-minute slots had not fired
 # once in the six hours after this file reached main, while the daily vulnerability scan ran nine
 # hours after its slot. The map therefore also rebuilds on the events that change what it shows:
-# an issue's state or labels, a pipeline comment, and a finished Documentation run, which follows
-# every push to a pull request and to dev or main. GitHub runs these events, like the schedule,
-# from the default branch's copy of this file, so their runs deploy.
+# an issue's state, title or labels, a pipeline comment, and a finished Documentation run, which
+# follows every push to a pull request and to dev or main, a merge included. GitHub runs these
+# events, like the schedule, from the default branch's copy of this file, so their runs deploy.
+# A pull request closed without a merge starts none of them; the schedule picks that up.
 on:
   schedule:
     - cron: '7,27,47 * * * *'
@@ -22,7 +23,7 @@ on:
       - scripts/templates/roadmap-map/**
       - .github/workflows/roadmap-map.yml
   issues:
-    types: [opened, closed, reopened, labeled, unlabeled]
+    types: [opened, edited, closed, reopened, labeled, unlabeled]
   issue_comment:
     types: [created, edited]
   workflow_run:
@@ -34,14 +35,20 @@ permissions:
 
 # One deployment at a time; a run that starts while another deploys waits instead of cancelling it.
 # The group is per ref, so a manual build on another branch never queues ahead of, or replaces, a run
-# of main, the only ref that deploys. A comment that is not the pipeline's (its marker opens the
-# body and its author belongs to the repository, as scripts/roadmap_map.py trusts it) builds nothing,
-# and its run takes a group of its own: in the shared group it would replace a build that waits.
+# of main, the only ref that deploys. A comment that is not the pipeline's (the marker line opens
+# the body and its author belongs to the repository, as scripts/roadmap_map.py trusts it) builds
+# nothing, nor does a cancelled Documentation run, which a newer one replaced; such a run takes a
+# group of its own: in the shared group it would replace a build that waits. fromJSON turns the JSON
+# escapes into the line break the marker line ends with, LF or CRLF.
 # Each folded value below has no more-indented line, so YAML joins it into one line.
 concurrency:
   group: >-
-    ${{ (github.event_name != 'issue_comment'
-    || (startsWith(github.event.comment.body, '<!-- autodev')
+    ${{ ((github.event_name != 'issue_comment' && github.event_name != 'workflow_run')
+    || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+    || (github.event_name == 'issue_comment'
+    && (github.event.comment.body == '<!-- autodev -->'
+    || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\n"'))
+    || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\r\n"')))
     && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
     && format('pages-{0}', github.ref) || format('roadmap-map-skip-{0}', github.run_id) }}
   cancel-in-progress: false
@@ -50,8 +57,12 @@ jobs:
   build:
     # The same condition as the concurrency group's.
     if: >-
-      github.event_name != 'issue_comment'
-      || (startsWith(github.event.comment.body, '<!-- autodev')
+      (github.event_name != 'issue_comment' && github.event_name != 'workflow_run')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+      || (github.event_name == 'issue_comment'
+      && (github.event.comment.body == '<!-- autodev -->'
+      || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\n"'))
+      || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\r\n"')))
       && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 10
