@@ -1991,6 +1991,8 @@ def test_a_second_release_recovery_names_the_evidence_kind_left(h):
     assert h.recover(idle, execution_evidence=released, reconciliation=reconciliation)["status"] == "ok"
     again = h.recover(idle, execution_evidence=released, reconciliation={**reconciliation, "checkpoint_id": None})
     assert again["error"] == "scope_denied"
+    # The remedy comes with its precondition: stopped is an attestation.
+    assert "execution has stopped and its state is inspected" in again["message"]
     assert "kind stopped" in again["message"]
     assert h.recover(idle)["status"] == "ok"
 
