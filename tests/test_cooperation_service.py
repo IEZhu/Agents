@@ -2051,6 +2051,28 @@ def test_a_proposal_past_its_deadline_no_longer_keeps_a_party_from_reviving(h):
     assert h.apply(idle, {"kind": "heartbeat"})["status"] == "ok"
 
 
+def test_a_proposal_that_revives_its_proposer_binds_it_at_the_new_generation(h):
+    idle, due = _idle_after_a_unit(h)
+    generation = idle["generation"]
+    _suspected_by_a_peer_read(h, idle, due)
+    peer = h.register("peer")
+    # A first proposal names its proposer in no open agreement yet, so it
+    # revives it; the request binds the proposer at the generation it read.
+    proposed = h.apply(idle, h.proposal([idle, peer], owner=idle))
+    assert proposed["status"] == "ok", proposed
+    assert proposed["generation"] == proposed["event"]["generation"] == generation + 1
+    # The stored and the returned binding agree with that generation, not the
+    # one that lapsed under the call.
+    stored = [a for a in h.read()["agreements"] if a["agreement_id"] == "agreement"][0]
+    assert _bindings(proposed["agreement"])[idle["participant_id"]] == generation + 1
+    assert _bindings(stored)[idle["participant_id"]] == generation + 1
+    assert h.ack(idle, proposed["agreement"])["status"] == "ok"
+    committed = h.ack(peer, proposed["agreement"])
+    assert committed["agreement"]["state"] == "committed", committed
+    assert _bindings(committed["agreement"]) == {idle["participant_id"]: generation + 1,
+                                                 peer["participant_id"]: peer["generation"]}
+
+
 def test_a_lapsed_idle_parent_is_not_revived_by_relaying_for_its_child(h):
     parent = h.register("parent")
     child = h.register("child", parent=parent)

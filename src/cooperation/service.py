@@ -768,7 +768,9 @@ class CooperationService:
         and from then on the generation that consented, because consent belongs
         to the execution that gave it.
 
-        - ``propose``: every reading is current.
+        - ``propose``: every reading is current. A proposer that its own call
+          revives is checked on the generation that lapsed and then bound at
+          the one the revival leaves (``_propose``).
         - ``acknowledge``: anyone may have recovered since the proposal or
           since consenting. A session that acts only at its turn boundaries
           recovers at the start of a turn unless its own next action revives
@@ -859,7 +861,13 @@ class CooperationService:
             counters = counters + [subject["participant_id"]]
         elif action["proposal_revision"] != 1 or action["supersedes"] is not None:
             raise CooperationError("stale_revision")
-        agreement = {**action, "terms": terms, "state": "proposed", "terms_digest": digest(terms),
+        # A proposer this call revived was checked on the generation that
+        # lapsed (``apply``); bind it at the one the call leaves, which the
+        # response and the event carry. Otherwise the two are the same.
+        bindings = [dict(binding, generation=subject["generation"])
+                    if binding["participant_id"] == subject["participant_id"] else binding
+                    for binding in action["task_bindings"]]
+        agreement = {**action, "task_bindings": bindings, "terms": terms, "state": "proposed", "terms_digest": digest(terms),
                      "counterproposers": counters, "deadline": now + terms["acknowledgement_timeout_seconds"],
                      "revision": revision, "terminal_at": None}
         self._save_agreement(db, repo, agreement)
