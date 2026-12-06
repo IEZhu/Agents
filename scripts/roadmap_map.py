@@ -432,6 +432,17 @@ def _labels(item: dict) -> list[str]:
     return [label.get("name", "") if isinstance(label, dict) else str(label) for label in item.get("labels") or []]
 
 
+def close_report_title(item: dict) -> re.Match | None:
+    """The title match of a close report, or None when the issue fails a report's checks: its
+    title, a trusted autodev author, the label, and being an issue (the issues endpoint lists pull
+    requests too)."""
+    match = CLOSE_REPORT_TITLE.match(item.get("title") or "")
+    if (not match or not trusted(item) or "autodev:close-report" not in _labels(item)
+            or "pull_request" in item):
+        return None
+    return match
+
+
 def trusted(item: dict) -> bool:
     """A pipeline comment or issue: the marker opens its body and its author belongs to the repository."""
     body = (item.get("body") or "").replace("\r\n", "\n")
@@ -714,10 +725,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     links = link_pulls(list(pulls.values()), repo)
     reports = []
     for item in source["close_reports"]:
-        match = CLOSE_REPORT_TITLE.match(item.get("title") or "")
-        # The issues endpoint lists pull requests too; a close report is an issue.
-        if (not match or not trusted(item) or "autodev:close-report" not in _labels(item)
-                or "pull_request" in item):
+        match = close_report_title(item)
+        if match is None:
             continue
         reports.append({"number": item["number"], "issue": int(match.group(1)), "title": _text(match.group(2), 160),
                         "url": _url(item.get("html_url"), repo), "state": item.get("state"),
@@ -774,12 +783,12 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     if missing and source["complete"]:
         notes.append(f"{len(missing)} mapped issues were not in the GitHub reads and are shown as queued.")
 
-    report_numbers = {report["number"] for report in reports}
     unplaced = []
     for number, item in sorted(issues_seen.items()):
-        # A close report records finished work; it is not a task the roadmap has to place. An issue
-        # that only carries the label, and that the report list rejected, stays visible here.
-        if number in places or item.get("state") != "open" or number in report_numbers:
+        # A close report records finished work; it is not a task the roadmap has to place. The
+        # issue's own record decides, not the bounded report list, which may not reach an old one;
+        # an issue that only carries the label and fails the checks stays visible here.
+        if number in places or item.get("state") != "open" or close_report_title(item) is not None:
             continue
         entry = record(number, item)
         entry["wave"] = "unplaced"

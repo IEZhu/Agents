@@ -575,6 +575,14 @@ def test_an_issue_labelled_as_a_close_report_that_is_not_one_stays_unplaced():
     assert 841 in unplaced and 826 not in unplaced
 
 
+def test_an_old_close_report_outside_the_report_window_is_not_unplaced():
+    source = rm.read_fixture(FIXTURE)
+    report = next(item for item in source["open_issues"] if item["number"] == 826)
+    source["close_reports"] = [item for item in source["close_reports"] if item["number"] != 826]
+    data = build(source)
+    assert report["number"] not in [issue["number"] for issue in data["unplaced"]]
+
+
 def _page_functions(*names):
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
     stages = re.search(r"  const STAGES = \{.*?\n  \};", script, re.S).group(0)
