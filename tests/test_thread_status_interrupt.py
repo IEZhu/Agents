@@ -586,6 +586,99 @@ def test_a_newer_prompt_after_a_turn_longer_than_the_lookback_still_supersedes_i
     assert new_result["code"] == 2
 
 
+def test_a_late_watcher_whose_records_precede_both_windows_leaves_the_current_prompt_and_its_stop(
+        tmp_path, capsys):
+    transcript = tmp_path / "session.jsonl"
+    # This prompt was stopped before its watcher ran; another turn then wrote more than the
+    # lookback before the newer prompt registered, and the newer turn more than it after.
+    transcript.write_text(typed() + interrupt() + typed("middle-prompt") + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    newer, newer_result = start(transcript, state, NEWER, seconds=10, linger=5)
+    wait_started(state, NEWER)
+    append(transcript, typed(NEWER) + reply("y" * watcher.LOOKBACK_BYTES))
+    assert stop(transcript, state, NEWER) == 0  # the newer turn's Stop is pending
+    stopped = transcript.stat().st_size
+    code = watcher.watch(event(transcript), state, environ=DESKTOP, poll=0.01, settle=0.01, seconds=2,
+                         appear=0.2)
+    assert code == 0 and capsys.readouterr().err == ""
+    current = record(state)
+    assert current["prompt"] == NEWER and current["stops"] == {NEWER: stopped}
+    assert current["history"] == [] and not current["woken"]
+    # The newer turn continues past its Stop, and an interrupt of it still wakes Claude.
+    assert newer.is_alive()
+    append(transcript, blocked_stop(NEWER) + interrupt(NEWER))
+    newer.join(5)
+    assert newer_result["code"] == 2
+
+
+def test_a_new_prompt_the_windows_cannot_order_registers_once_its_first_record_follows(tmp_path, capsys):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed("earlier-prompt") + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    old, old_result = start(transcript, state)
+    wait_started(state)
+    append(transcript, typed() + reply("y" * watcher.LOOKBACK_BYTES))
+    # The newer prompt's watcher starts before Claude Code writes its first record, which
+    # neither lookback window can tell from a late watcher's: it waits for that record.
+    new, new_result = start(transcript, state, NEWER)
+    time.sleep(0.2)
+    assert record(state)["prompt"] == PROMPT and old.is_alive() and new.is_alive()
+    append(transcript, typed(NEWER))
+    old.join(5)
+    assert old_result["code"] == 0
+    wait_started(state, NEWER)
+    assert record(state)["history"] == [PROMPT]
+    append(transcript, interrupt(NEWER))
+    new.join(5)
+    assert new_result["code"] == 2 and capsys.readouterr().err.count("set_session_title") == 1
+
+
+def test_a_waiting_watcher_ignores_the_woken_turn_of_a_prompt_that_registered_meanwhile(tmp_path, capsys):
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed("earlier-prompt") + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    register(state, "current-prompt", transcript.stat().st_size)
+    append(transcript, typed("current-prompt") + reply("y" * watcher.LOOKBACK_BYTES))
+    waiting, waiting_result = start(transcript, state, NEWER)
+    time.sleep(0.2)
+    assert record(state)["prompt"] == "current-prompt" and waiting.is_alive()
+    # A delayed watcher registers the stopped prompt typed before this one and wakes Claude. The
+    # woken turn keeps that prompt's ID, so its tool result follows this prompt's first record.
+    append(transcript, typed() + interrupt())
+    with watcher._locked(state, SESSION) as value:
+        value.update(prompt=PROMPT, size=transcript.stat().st_size, woken=True, history=["current-prompt"])
+    append(transcript, typed(NEWER, "Then do this") + tool_result())
+    wait_started(state, NEWER)
+    assert record(state)["history"] == ["current-prompt", PROMPT]
+    append(transcript, interrupt(NEWER))
+    waiting.join(5)
+    assert waiting_result["code"] == 2 and capsys.readouterr().err.count("set_session_title") == 1
+
+
+def test_a_waiting_watcher_reads_every_record_before_the_size_it_registers_at(tmp_path, monkeypatch):
+    monkeypatch.setattr(watcher, "MAX_READ_BYTES", 4096)
+    transcript = tmp_path / "session.jsonl"
+    transcript.write_text(typed("earlier-prompt") + reply("x" * watcher.LOOKBACK_BYTES))
+    state = tmp_path / "state"
+    register(state, "current-prompt", transcript.stat().st_size)
+    append(transcript, typed("current-prompt") + reply("y" * watcher.LOOKBACK_BYTES))
+    waiting, waiting_result = start(transcript, state)
+    time.sleep(0.2)
+    assert record(state)["prompt"] == "current-prompt" and waiting.is_alive()
+    # This prompt's first record, a reply longer than several reads and a newer prompt's record
+    # arrive together: the newer prompt's record lies before the size a registration would save.
+    append(transcript, typed() + reply("z" * 10 * 4096) + typed(NEWER))
+    waiting.join(5)
+    assert waiting_result["code"] == 0
+    current = record(state)
+    assert current["prompt"] == "current-prompt" and current["history"] == [PROMPT]
+    newer, newer_result = start(transcript, state, NEWER)
+    wait_started(state, NEWER)
+    append(transcript, interrupt(NEWER))
+    newer.join(5)
+    assert newer_result["code"] == 2
+
+
 def test_a_superseded_prompts_record_after_ours_does_not_retire_the_current_watcher(tmp_path, capsys):
     transcript = tmp_path / "session.jsonl"
     transcript.write_text(typed() + interrupt())
