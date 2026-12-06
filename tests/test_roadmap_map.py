@@ -10,6 +10,7 @@ import json
 import re
 import shutil
 import subprocess
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -409,6 +410,21 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     # so was every answer about a checked pull request.
     assert set(data["truncated"]) == set(rm.PAGE_BOUNDS) | {f"{kind} of #{number}" for number in checked
                                                             for kind in ("check runs", "reviews")}
+
+
+def test_open_pull_requests_are_read_newest_update_first():
+    # Only two pages are read before the six most recently updated candidates are picked, so the list has
+    # to arrive newest update first; GitHub's default order is by creation (Copilot on #832).
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        return endless(request, timeout)
+
+    rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    url = next(url for url in calls if "/pulls?" in url and "state=open" in url)
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+    assert (query["sort"], query["direction"]) == (["updated"], ["desc"])
 
 
 def test_the_promotions_list_stops_at_the_page_that_holds_one():
