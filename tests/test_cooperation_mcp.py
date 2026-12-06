@@ -316,16 +316,21 @@ async def test_liveness_window_results_validate_against_their_closed_schemas(tmp
     h = Harness(tmp_path)
     try:
         holder = h.register("holder")
-        h.register("never-acquired")
+        never = h.register("never-acquired")
         start = h.now
         results = [("cooperation_apply", server.ApplyResponse, h.acquire(holder))]
         assert h.checkpoint(holder)["status"] == "ok"
         assert _release(h, holder)["status"] == "ok"
         results.append(("cooperation_read", server.ReadResponse, h.read()))
         h.now = start + WINDOW + 1
-        refused = h.apply(holder, {"kind": "heartbeat"})
-        assert (refused["error"], refused["participant_id"]) == ("stale_generation", holder["participant_id"])
+        # The holder released its unit, so its own next call revives it (#620);
+        # a participant that never finished one is still refused.
+        refused = h.apply(never, {"kind": "heartbeat"})
+        assert (refused["error"], refused["participant_id"]) == ("stale_generation", never["participant_id"])
+        revived = h.apply(holder, {"kind": "heartbeat"})
+        assert revived["status"] == "ok", revived
         results += [("cooperation_apply", server.ApplyResponse, refused),
+                    ("cooperation_apply", server.ApplyResponse, revived),
                     ("cooperation_read", server.ReadResponse, h.read())]
         for name, model, result in results:
             structured = server._cooperation_result(model, result).model_dump(mode="json", by_alias=True)
