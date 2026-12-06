@@ -1,5 +1,5 @@
 {
- "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. No account logins: the generator never reads them.",
+ "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head and reviews those of pulls/{number}/reviews by number. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
  "now": "2026-12-06T12:00:00Z",
  "complete": false,
  "comments_since": "2026-11-22T12:00:00Z",
@@ -526,6 +526,50 @@
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
    "labels": []
+  },
+  {
+   "number": 835,
+   "title": "ci(copilot): sweep after each Documentation run of a pull request",
+   "state": "open",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/835",
+   "head": {
+    "ref": "agent/copilot-sweep-after-documentation",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T10:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 836,
+   "title": "fix(roadmap): open GitHub links from the map in a new tab",
+   "state": "open",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/836",
+   "head": {
+    "ref": "agent/roadmap-map-links-new-tab",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T11:00:00Z",
+   "labels": []
   }
  ],
  "closed_pulls": [
@@ -836,5 +880,131 @@
    "author_association": "NONE",
    "body": "Filed by someone outside the repository."
   }
- ]
+ ],
+ "check_runs": {
+  "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3": {
+   "total_count": 5,
+   "check_runs": [
+    {
+     "name": "CodeRabbit",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+     "app": {
+      "slug": "coderabbitai"
+     }
+    },
+    {
+     "name": "tests (ubuntu-latest)",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "documentation",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "copilot-pull-request-reviewer",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "vulnerability-scan",
+     "status": "completed",
+     "conclusion": "skipped",
+     "head_sha": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+     "app": {
+      "slug": "github-actions"
+     }
+    }
+   ]
+  },
+  "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4": {
+   "total_count": 4,
+   "check_runs": [
+    {
+     "name": "CodeRabbit",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+     "app": {
+      "slug": "coderabbitai"
+     }
+    },
+    {
+     "name": "tests (ubuntu-latest)",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "documentation",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "vulnerability-scan",
+     "status": "completed",
+     "conclusion": "skipped",
+     "head_sha": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+     "app": {
+      "slug": "github-actions"
+     }
+    }
+   ]
+  }
+ },
+ "reviews": {
+  "835": [
+   {
+    "user": {
+     "login": "copilot-pull-request-reviewer[bot]"
+    },
+    "state": "COMMENTED",
+    "commit_id": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+    "submitted_at": "2026-12-06T09:58:00Z",
+    "body": "## Pull request overview\n\nThis pull request runs the review sweep after each Documentation run."
+   },
+   {
+    "user": {
+     "login": "copilot-pull-request-reviewer[bot]"
+    },
+    "state": "COMMENTED",
+    "commit_id": "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3",
+    "submitted_at": "2026-12-06T10:00:00Z",
+    "body": ""
+   }
+  ],
+  "836": [
+   {
+    "user": {
+     "login": "copilot-pull-request-reviewer[bot]"
+    },
+    "state": "COMMENTED",
+    "commit_id": "36a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6",
+    "submitted_at": "2026-12-06T09:00:00Z",
+    "body": "## Pull request overview\n\nThis pull request opens the map's GitHub links in a new tab."
+   }
+  ]
+ }
 }

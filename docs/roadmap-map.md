@@ -14,7 +14,7 @@ Each level is a hash link, so any view can be bookmarked or shared.
 
 | Level | Link | What it shows |
 |---|---|---|
-| 1 Map | `#map` | The summary card (stacked progress bar, a tile per stage, what waits for the owner, what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
+| 1 Map | `#map` | The summary card (stacked progress bar, a tile per stage, what waits for the owner, including the [pull requests no issue on the map names](#pull-requests-waiting-for-you), what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
 | 2 Wave | `#wave/W3`, `#wave/unplaced` | The wave's issues as Work map cards in pipeline columns: Queued, Ready/Next, In work, In review, Waiting for you, In dev, Done, then Blocked and Dropped when they hold a card. A tile dims every other stage. |
 | 3 Issue | `#issue/640` | The wave with the issue's panel open: its stage and the rule that decided it, its pipeline steps with the current one outlined, its pull requests, autodev state, close report and risk issues, and its links. Escape closes the panel. |
 | 4 Server | `#server` | What the cloud autodev shows in public: the newest trusted pipeline comment and state comment, the pipeline Gate, Selection, Implementation, Review rounds, State, Close report with the current step outlined, recent selections with their score tables, close reports, open risk issues, and the count of each autodev label. |
@@ -68,6 +68,26 @@ a ready mark, in_progress as running, in_review as validated, waiting_for_owner 
 the `you` badge, in_dev as accepted, done as verified, dropped as superseded and blocked as
 blocked. An open `autodev:risk` issue that names an issue adds the risk mark to its card.
 
+## Pull requests waiting for you
+
+A pull request that no issue on the map accounts for, such as a CI or documentation change, has
+no stage, so the Map's Waiting for you slot lists it after the issues, as a `PR #N` link to the
+pull request on GitHub, once it waits only for the owner's merge. A candidate is an open pull
+request into `dev` that is not a draft, comes from a branch of this repository rather than a fork,
+and links, by the rules above (a closing keyword, `Part of #N`, or a `claude/issue-N` or
+`claude/autodev-N` branch), no issue in a wave or in the Unplaced row. It is listed when, on its
+current head:
+
+- at least one check run ran, and every check run completed as `success`, `neutral` or `skipped`;
+- the `CodeRabbit` check run of the `coderabbitai` app concluded `success`;
+- `copilot-pull-request-reviewer[bot]` left a review of that head (its `commit_id`) with a
+  body. Copilot leaves an empty `COMMENTED` review when it only replies in a thread, so an empty
+  one does not count.
+
+A candidate that fails any of these is left out. Only the six candidates updated most recently are
+checked; when there are more, the map's notes say how many were not. `data.json` keeps each listed
+pull request's number, title, link, head and why it is listed, under `owner_pulls`.
+
 ## What counts as an autodev record
 
 Only comments and issues whose body starts with the line `<!-- autodev -->` and whose
@@ -80,13 +100,14 @@ parse is shown as unreadable; it never stops the build. A selection comment's se
 `autodev:close-report` titled `Close report: #N …`. A risk issue is an open issue labelled
 `autodev:risk` by a member; the issues it names get the risk mark.
 
-The data keeps no author: no account login reaches `data.json` or any committed file. The
-cloud's run list and its private journal are not visible to the page, which says so.
+The data keeps no author: no account login reaches `data.json`. The only login in a committed
+file is that of Copilot's review bot, which the script and the test fixture name to recognise its
+reviews. The cloud's run list and its private journal are not visible to the page, which says so.
 
 ## What a run reads
 
-`scripts/roadmap_map.py` reads, with the workflow's `GITHUB_TOKEN` (contents, issues and pull
-requests: read):
+`scripts/roadmap_map.py` reads, with the workflow's `GITHUB_TOKEN` (contents, issues, pull
+requests and checks: read):
 
 - the open issues, and the issues closed since the roadmap's snapshot date;
 - the repository itself, before the lists and again after them, and the run stops unless it is
@@ -95,10 +116,22 @@ requests: read):
   since, newest first, so an issue delivered before the snapshot and still open is in_dev;
 - the newest closed pull requests into `main`, until a page holds the last promotion;
 - the repository's issue comments of the last 14 days, newest first;
-- the `autodev:close-report` and open `autodev:risk` issues.
+- the `autodev:close-report` and open `autodev:risk` issues;
+- for each of the [pull requests that may wait for you](#pull-requests-waiting-for-you) that pass
+  the cheap tests first (open, not a draft, from this repository, linking no issue on the map), at
+  most six, updated most recently first, two requests of one page of 100 each: the check runs on
+  its head (`commits/{sha}/check-runs`) and its reviews (`pulls/{number}/reviews`). These come
+  before the second visibility check, like the lists.
 
-Every list has a page bound, and a run makes at most 40 requests (about 17 today), far below the
-token's 1,000 requests an hour. A list cut at its bound is named on the map. The token is sent
+Commit statuses are not read: every check this repository runs is a check run, and the combined
+status of a head reads `total_count` 0, `state` `pending`.
+
+Every list has a page bound, and a run stays within a budget of 40 requests: at every bound it
+makes 38, 26 for the repository and the lists and 12 for six checked pull requests. Today the
+repository and the lists take about 17, plus two for each pull request checked, far below the
+token's 1,000 requests an hour. A list cut at its bound is named on the map, and so are a checked
+pull request's check runs or reviews when one page does not hold them all; a head with more check
+runs than the page holds is not listed, since the runs past it are not seen. The token is sent
 only to `https://api.github.com`, and a redirect is followed only within it and counts as a
 request.
 
@@ -113,8 +146,9 @@ python3 scripts/roadmap_map.py --repo IEZhu/Agents --out /tmp/roadmap-site
 ```
 
 The script needs only the standard library. `tests/test_roadmap_map.py` covers the parser, the
-stage rules, the trust rule, the request bounds, the page's content policy and the workflow; the
-documentation workflow runs it.
+stage rules, the trust rule, the pull requests waiting for you with their readiness rule and cap,
+the request bounds, the page's content policy and the workflow; the documentation workflow runs
+it.
 
 ## Deployment
 
