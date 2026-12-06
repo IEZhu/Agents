@@ -1916,7 +1916,7 @@ def _named_in_a_proposal(h, actor):
 
 
 def _party_to_a_committed_agreement(h, actor):
-    """Committed now; the lapse suspends it before the participant's next call."""
+    """Committed now; a lapse suspends it at the next reconciliation, a read before the call or the call's own."""
     peer = h.register("peer")
     proposal = h.apply(peer, h.proposal([peer, actor], owner=peer))["agreement"]
     h.ack(peer, proposal)

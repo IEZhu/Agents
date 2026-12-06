@@ -93,9 +93,11 @@ class Mailbox:
         because a host-side listener could issue them with no model running.
         This bumps no repository revision, so peers keep their ownership
         decisions, and it never changes ``status``: only ``cooperation_apply``
-        clears a suspicion, by ``recover`` or by the participant's own next
-        action when it released its last unit and holds nothing else (no
-        claim, intent or open agreement; ``CooperationService._idle``, #620).
+        clears a suspicion, by ``recover``, or, for a ``heartbeat_overdue``
+        suspicion of the current epoch, by the participant's own next action
+        when it released its last unit and holds nothing else (no claim,
+        intent or open agreement; ``CooperationService._revive_idle`` and
+        ``_idle``, #620).
         """
         now = self.service.clock()
         for participant in {p["participant_id"]: p for p in participants}.values():
