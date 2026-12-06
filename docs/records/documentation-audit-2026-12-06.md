@@ -2,8 +2,8 @@
 
 **Status:** recorded audit, 2026-12-06, taken before the `dev` to `main`
 promotion. Its review covered `origin/dev` at `926827de`, and a
-[delta](#delta-for-820-and-823) covers #820, merged at `ed1f1f5e`, and #823, the fixes the
-promotion's own review asked for. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
+[delta](#delta-for-820-823-and-824) covers #820, merged at `ed1f1f5e`, and #823 and #824, the
+fixes the promotion's own review asked for. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
 for a later one. The [documentation map](../README.md) lists the current reader
 entry points.
 
@@ -54,21 +54,23 @@ Dispositions are those of the
 | `filelock` 4.3.3 in `uv.lock` (#819) | [Quality checks](../quality-checks.md) | The Vulnerability scan passed on #819's last head after failing on 4.2.4 | Verified unchanged: no document names the version |
 | Calendar version | [Releases](../releases.md#prepare-a-promotion) | `VERSION`, `plugins/agents-core/.claude-plugin/plugin.json` | Corrected: `26.12.06.0757`, written by `python scripts/bump_plugin_version.py --base origin/main` |
 
-## Delta for #820 and #823
+## Delta for #820, #823 and #824
 
 [#820](https://github.com/IEZhu/Agents/pull/820) carried this record and the version, and
 merged into `dev` as `ed1f1f5e`. The bot review of the promotion
 [#821](https://github.com/IEZhu/Agents/pull/821) at that head then found six defects in what
 `dev` holds, fixed by [#823](https://github.com/IEZhu/Agents/pull/823); twelve other findings
 went to [#822](https://github.com/IEZhu/Agents/issues/822) and three were declined in their
-threads.
+threads. The promotion's second round, at `02ad1cce`, found a regression in #823's close-report
+change and an imprecise contract sentence, fixed by [#824](https://github.com/IEZhu/Agents/pull/824).
 
 | Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
 |---|---|---|---|
 | Unplaced issues and close reports (#823) | [Roadmap map](../roadmap-map.md) | `scripts/roadmap_map.py` (the unplaced list skips only accepted reports), `tests/test_roadmap_map.py` | Corrected: the guide said a close report is never unplaced; an issue that only carries the label and fails the checks now is, and the guide says so |
+| Old close reports outside the bounded report read (#824) | [Roadmap map](../roadmap-map.md) | `close_report_title` in `scripts/roadmap_map.py` decides from the issue's own record, `tests/test_roadmap_map.py` | Verified unchanged: the guide already says a close report is never unplaced, which holds again |
 | A theme whose wave the Waves table lacks (#823) | [Roadmap map](../roadmap-map.md) | `parse_roadmap` raises `RoadmapError`, `tests/test_roadmap_map.py` | Added: the guide names this stop |
 | The page's refresh (#823) | [Roadmap map](../roadmap-map.md) | `usable`, `stageCounts` and `newer` in `scripts/templates/roadmap-map/map.js`, run in `node` by `tests/test_roadmap_map.py` | Verified unchanged: the guide does not describe the refresh at this depth |
-| Size diagnostics of a text result (#823) | [Subagent contract](../subagent-contract.md) | `_schema_diagnostics` in `src/engine/subagent_validation.py` quotes the line after the length | Corrected |
+| Size diagnostics of a text result (#823, #824) | [Subagent contract](../subagent-contract.md) | `_schema_diagnostics` in `src/engine/subagent_validation.py` quotes the line after the length, and only for a text result whose diagnostic has a line | Corrected twice: the length comes before the quoted line, and only when there is one |
 | The cognitive neuroscientist persona's citation of Fisher et al. 2018 (#823) | [Agent catalog](../../agents/README.md) | `agents/cognitive_neuroscientist/system_prompt.mdc` | Corrected: the persona now states only that group-level findings need not hold for one person, the paper's stated conclusion; the review read the paper's variance comparison in two opposite ways, so the sentence no longer rests on it |
 
 ## Before the promotion
@@ -79,7 +81,7 @@ threads.
   reports `changed` false.
 - When the review ran, the only other pull request open into `dev` was
   [#804](https://github.com/IEZhu/Agents/pull/804), which the promotion does not
-  wait for. [#823](https://github.com/IEZhu/Agents/pull/823) is the promotion's last
+  wait for. [#824](https://github.com/IEZhu/Agents/pull/824) is the promotion's last
   prerequisite; the promotion head is frozen after it merges. The cloud autodev run opens pull requests into `dev` on its own; one
   merged after this record's pull request and before the promotion head is frozen
   needs a delta here.
