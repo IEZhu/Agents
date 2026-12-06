@@ -598,7 +598,8 @@ process.stdout.write(JSON.stringify([
   newer(at("2026-12-06T09:00:00Z"), at("2026-12-06T09:00:00Z")),
   newer(at("not a date"), at("2026-12-06T09:00:00Z")),
   newer(at("2026-12-06T09:00:00Z"), at("not a date")),
+  newer(at("not a date"), at("also not a date")),
 ]));"""
     # Two snapshots make the script too long for one command-line argument: pass it on stdin.
     results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
-    assert results == [True, False, False, True, False, False, False, True]
+    assert results == [True, False, False, True, False, False, False, True, False]
