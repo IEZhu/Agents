@@ -697,7 +697,9 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     reports = []
     for item in source["close_reports"]:
         match = CLOSE_REPORT_TITLE.match(item.get("title") or "")
-        if not match or not trusted(item) or "autodev:close-report" not in _labels(item):
+        # The issues endpoint lists pull requests too; a close report is an issue.
+        if (not match or not trusted(item) or "autodev:close-report" not in _labels(item)
+                or "pull_request" in item):
             continue
         reports.append({"number": item["number"], "issue": int(match.group(1)), "title": _text(match.group(2), 160),
                         "url": _url(item.get("html_url"), repo), "state": item.get("state"),

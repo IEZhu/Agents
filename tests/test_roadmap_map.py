@@ -421,6 +421,17 @@ def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
     assert "main_pulls" in source["truncated"] and not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
 
 
+def test_a_pull_request_labelled_as_a_close_report_is_not_one():
+    source = rm.read_fixture(FIXTURE)
+    report = next(item for item in source["close_reports"] if item["number"] == 826)
+    source["close_reports"].append(dict(report, number=840, title="Close report: #640 forged",
+                                        pull_request={"url": f"https://api.github.com/repos/{REPO}/pulls/840"},
+                                        html_url=f"https://github.com/{REPO}/pull/840"))
+    data = build(source)
+    assert [report["number"] for report in data["autodev"]["close_reports"]] == [826]
+    assert data["issues"]["640"]["close_report"] is None
+
+
 def test_a_lone_surrogate_in_github_text_does_not_stop_the_build(tmp_path):
     source = rm.read_fixture(FIXTURE)
     source["open_issues"][0]["title"] = "broken \ud800 title"

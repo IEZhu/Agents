@@ -127,6 +127,11 @@ then creates the `github-pages` environment, whose deployment branch rule normal
 the default branch (Settings > Environments shows it). The deploy job also runs only on `main`, so
 a manual run from another branch builds and stops there whatever that rule says.
 
+A run that fails, or refuses the repository, publishes nothing and leaves the last published map in
+place; the page names the time its data was read, so a stale map shows its age. To withdraw a
+published map, for example after removing an issue it copied, unpublish the site in Settings > Pages
+or let a later run replace it.
+
 ## Design source
 
 `scripts/templates/roadmap-map/map.css` copies, verbatim, the token blocks (light, and the two
