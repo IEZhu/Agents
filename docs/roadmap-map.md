@@ -24,8 +24,10 @@ Each level is a hash link, so any view can be bookmarked or shared.
 `docs/roadmap.md` is parsed, not copied: the Waves table and each wave's section give the
 dates, levels, planned counts and lead issues; the Themes and coverage table and each theme's
 section give the issue numbers. W0 takes the eight issues its exception sentence names, and every
-other wave takes its themes' issues minus those eight. An open issue that no theme names is
-unplaced; a close report is never counted as one.
+other wave takes its themes' issues minus those eight, and a theme whose wave the Waves table
+lacks stops the build. An open issue that no theme names is unplaced; a close report is never
+counted as one, but an issue that only carries the close-report label and fails the report's
+checks is.
 
 Each mapped issue gets one stage. The rules are tried in this order and the first that matches
 decides; the issue's panel names the rule.
