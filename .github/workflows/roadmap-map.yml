@@ -1,0 +1,62 @@
+name: Roadmap map
+
+# Builds the live roadmap map (docs/roadmap-map.md) from docs/roadmap.md and the repository's
+# issues, pull requests and autodev comments, and deploys it to GitHub Pages. GitHub runs a
+# schedule only from the default branch, so the map goes live once this file reaches main.
+on:
+  schedule:
+    - cron: '7,27,47 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - docs/roadmap.md
+      - scripts/roadmap_map.py
+      - scripts/templates/roadmap-map/**
+      - .github/workflows/roadmap-map.yml
+
+permissions:
+  contents: read
+
+# One deployment at a time; a run that starts while another deploys waits instead of cancelling it.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Build the site from the roadmap and the GitHub API (read-only, at most 40 requests)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B scripts/roadmap_map.py --repo "$GITHUB_REPOSITORY" --out _site
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
