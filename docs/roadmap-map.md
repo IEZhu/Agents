@@ -126,14 +126,16 @@ to `main`.
 The schedule is only a fallback: GitHub may start a scheduled run hours late or drop it, and on
 2026-12-06 none of the 20-minute slots ran in the six hours after the workflow reached `main`.
 The map therefore also rebuilds on the events that change what it shows: an issue opened,
-edited, closed, reopened, labeled or unlabeled, a pipeline comment created or edited, and a
+edited, deleted, closed, reopened, labeled or unlabeled, a pipeline comment created, edited or
+deleted, and a
 finished run of the Documentation workflow, which follows every push to a pull request and to
 `dev` or `main`, so a merge too. GitHub runs these events from the default branch's copy of the
 workflow too, so their runs deploy. A pipeline comment is one whose body opens with the whole
 marker line, as the trust rule above reads it. Any other comment, from a bot or from a reader,
 and a cancelled Documentation run, which a newer one replaced, start a run that builds nothing;
 that run takes a concurrency group of its own, so it never replaces a build that waits. A pull
-request closed without a merge starts none of these events, and the schedule picks it up. The build job only reads; the deploy job alone holds `pages: write` and
+request closed without a merge, or one whose title, body or draft state changes without a push,
+starts none of these events, and the schedule or the next event picks it up. The build job only reads; the deploy job alone holds `pages: write` and
 `id-token: write`, in the `github-pages` environment.
 
 The owner does this once: Settings > Pages > Build and deployment > Source: GitHub Actions. The

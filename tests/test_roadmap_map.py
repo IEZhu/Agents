@@ -536,8 +536,9 @@ def test_the_map_rebuilds_on_the_events_that_change_it():
     # GitHub ran none of the 20-minute slots for six hours on 2026-12-06, so the schedule is a fallback.
     triggers = load_workflow()["on"]
     # edited: the page shows each issue's current title.
-    assert triggers["issues"]["types"] == ["opened", "edited", "closed", "reopened", "labeled", "unlabeled"]
-    assert triggers["issue_comment"]["types"] == ["created", "edited"]
+    # deleted: a deleted issue leaves the lists, and a deleted pipeline comment can change the state shown.
+    assert triggers["issues"]["types"] == ["opened", "edited", "deleted", "closed", "reopened", "labeled", "unlabeled"]
+    assert triggers["issue_comment"]["types"] == ["created", "edited", "deleted"]
     assert triggers["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
     # The named workflow exists and runs on every pull request and on pushes to dev and main.
     documentation = load_workflow(ROOT / ".github" / "workflows" / "documentation-quality.yml")
@@ -569,7 +570,9 @@ def test_only_a_pipeline_comment_builds_and_a_skipped_run_never_takes_the_pages_
     assert not rm.trusted({"author_association": "MEMBER", "body": rm.MARKER[:-4] + "icious"})
     associations = re.search(r"fromJSON\('(\[[^']+\])'\)", condition).group(1)
     assert frozenset(json.loads(associations)) == rm.TRUSTED_ASSOCIATIONS
-    assert "github.event.comment.author_association" in condition
+    # The author check is joined with && to the marker check, so a member's ordinary comment builds nothing.
+    assert condition.endswith(
+        ") && contains(fromJSON('[\"OWNER\", \"MEMBER\", \"COLLABORATOR\"]'), github.event.comment.author_association))")
 
 
 def test_the_workflow_pins_every_action_and_uses_no_other_secret():

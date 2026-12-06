@@ -7,10 +7,12 @@ name: Roadmap map
 # The schedule alone does not keep the map fresh: on 2026-12-06 its 20-minute slots had not fired
 # once in the six hours after this file reached main, while the daily vulnerability scan ran nine
 # hours after its slot. The map therefore also rebuilds on the events that change what it shows:
-# an issue's state, title or labels, a pipeline comment, and a finished Documentation run, which
-# follows every push to a pull request and to dev or main, a merge included. GitHub runs these
-# events, like the schedule, from the default branch's copy of this file, so their runs deploy.
-# A pull request closed without a merge starts none of them; the schedule picks that up.
+# an issue opened, edited, deleted or closed, or its labels changed; a pipeline comment written,
+# edited or deleted; and a finished Documentation run, which follows every push to a pull request
+# and to dev or main, a merge included. GitHub runs these events, like the schedule, from the
+# default branch's copy of this file, so their runs deploy. A pull request closed without a merge,
+# or one whose title, body or draft state changes without a push, starts none of them; the schedule
+# or the next event picks that up.
 on:
   schedule:
     - cron: '7,27,47 * * * *'
@@ -23,9 +25,9 @@ on:
       - scripts/templates/roadmap-map/**
       - .github/workflows/roadmap-map.yml
   issues:
-    types: [opened, edited, closed, reopened, labeled, unlabeled]
+    types: [opened, edited, deleted, closed, reopened, labeled, unlabeled]
   issue_comment:
-    types: [created, edited]
+    types: [created, edited, deleted]
   workflow_run:
     workflows: [Documentation]
     types: [completed]
