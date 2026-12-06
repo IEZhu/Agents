@@ -27,15 +27,21 @@ TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rej
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
-#: holder keeps is stated here, where every participant meets it (#539).
+#: holder keeps is stated here, where every participant meets it when it
+#: registers (#539). A reviewer allowance keeps its own order
+#: (docs/agent-cooperation/runtime.md, "Shared external allowances").
 REGISTER_GUIDANCE = (
     "Keep capability private. Read agents-core://cooperation/schema before constructing actions. "
     "Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry. "
-    "Hold a claim only for the write: compose, test and wait for workers, reviews or builds outside it. "
+    "For a claim on files or an integration target, hold it only for the write: compose, test and wait for "
+    "workers, reviews or builds outside it. "
     "Send acquire alone and write only after it returns ok; a write sent beside a refused acquire runs unclaimed. "
     "Once it returns ok, re-read what you will write, since it may have changed while you composed. "
     "Finish the write and record a checkpoint with release_ready true before the checkpoint_due that acquire "
-    "returns, then release; release rather than hold a claim across any longer wait. "
+    "returns, then release; release rather than hold such a claim across any longer wait. "
+    "An external_quota claim instead stays held until the reviewer's round it pays for has settled or its pause "
+    "is published; past its checkpoint_due, call at least every 120 seconds. "
+    "Take generation and revision from each response, since a revival or a recover starts a new generation. "
     "Your next action revives a lapse only when you hold nothing and your last checkpoint is release-ready; "
     "otherwise recover, then acquire again, before any further write."
 )

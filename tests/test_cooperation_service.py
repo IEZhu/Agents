@@ -1963,12 +1963,18 @@ def test_registration_guidance_states_the_claim_holders_order(h):
     RegisterSuccess.model_validate({key: registered[key] for key in RegisterSuccess.model_fields})
     text = " ".join(REGISTER_GUIDANCE.split()).lower()
     # Whole clauses, so that dropping any stated step fails here.
-    for clause in ("hold a claim only for the write: compose, test and wait for workers, reviews or builds outside it.",
+    for clause in ("claims reserve metadata only; check ownership before each bounded work unit.",
+                   "for a claim on files or an integration target, hold it only for the write: compose, test and "
+                   "wait for workers, reviews or builds outside it.",
                    "send acquire alone and write only after it returns ok;",
                    "once it returns ok, re-read what you will write,",
                    "finish the write and record a checkpoint with release_ready true before the checkpoint_due that "
                    "acquire returns, then release;",
-                   "release rather than hold a claim across any longer wait.",
+                   "release rather than hold such a claim across any longer wait.",
+                   "an external_quota claim instead stays held until the reviewer's round it pays for has settled or "
+                   "its pause is published; past its checkpoint_due, call at least every 120 seconds.",
+                   "take generation and revision from each response, since a revival or a recover starts a new "
+                   "generation.",
                    "your next action revives a lapse only when you hold nothing and your last checkpoint is "
                    "release-ready;",
                    "otherwise recover, then acquire again, before any further write."):
