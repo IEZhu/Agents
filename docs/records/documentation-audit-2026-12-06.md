@@ -1,15 +1,17 @@
 # Documentation audit — 2026-12-06
 
-**Status:** recorded audit, 2026-12-06, taken before the `dev` to `main`
-promotion. Its review covered `origin/dev` at `926827de`, and a
+**Status:** recorded audit, 2026-12-06, taken before each of that day's two `dev`
+to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
 [delta](#delta-for-820-823-and-824) covers #820, merged at `ed1f1f5e`, and #823 and #824, the
-fixes the promotion's own review asked for. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
+fixes that promotion's own review asked for; it was tagged `v26.12.06.0757`. The
+[second](#second-promotion) covers `origin/dev` at `b48a6a6c`, with #825, #827, #828,
+#830, #831 and #832. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
 for a later one. The [documentation map](../README.md) lists the current reader
 entry points.
 
 This records a bounded source-based refresh of Agents-Core at
 `926827de1425eef2a3b56de7fb4bd0beaac40eb3` (`origin/dev`, fetched on 2026-12-06),
-on branch `agent/docs-refresh-20261206`, before the `dev` → `main` promotion. The
+on branch `agent/docs-refresh-20261206`, before the first `dev` → `main` promotion. The
 release baseline is `origin/main` `676d92361bb5a68655ebb078faebe0ff254ec96a`, the
 merge of the previous promotion, tagged `v26.12.01.0745`. It is evidence for this
 revision, not a guarantee that later source or installed clients match it.
@@ -90,6 +92,10 @@ change and an imprecise contract sentence, fixed by [#824](https://github.com/IE
   Release at the exact merge commit, the release run's own scan, and Settings >
   Pages > Source: GitHub Actions, without which the
   [roadmap map](../roadmap-map.md)'s deploy job fails.
+- Outcome: [#821](https://github.com/IEZhu/Agents/pull/821) merged into `main` as
+  `4254dff7`, which the tag `v26.12.06.0757` names. Pages builds from GitHub Actions,
+  and the roadmap map's deploy job succeeded on `main` after that merge. The
+  [second promotion](#second-promotion) has its own list below.
 
 ## Executed checks
 
@@ -122,4 +128,106 @@ to the worktree:
   Copilot sweep and the roadmap map's schedule run only from `main`, Pages is not
   enabled yet, and the `copilot-review` environment and its secret were not
   inspected here.
+- Deterministic checks and fixtures are not live client acceptance.
+
+## Second promotion
+
+This section records the refresh before the day's second promotion, of
+`b48a6a6c8fbd0ca09ef19456e9badc0f4854ed7d` (`origin/dev`, fetched on 2026-12-06), on
+branch `agent/docs-refresh-20261206-b` in a linked worktree cut from that revision.
+The release baseline is `origin/main` `4254dff7ebebc458247a69dbbf8b113ab1fd49a0`, the
+merge of [#821](https://github.com/IEZhu/Agents/pull/821), tagged `v26.12.06.0757`.
+
+### Range and method
+
+`git log --left-right --no-merges origin/main...origin/dev` lists 17 commits that only
+`dev` holds and none that only `main` holds. They come from six pull requests, which
+change 16 files and add none:
+[#825](https://github.com/IEZhu/Agents/pull/825) (an idle cooperation participant is
+revived by its own next action, closing #620),
+[#827](https://github.com/IEZhu/Agents/pull/827) (Copilot is requested for autodev pull
+requests by the sweep only), [#828](https://github.com/IEZhu/Agents/pull/828) (the map's
+GitHub links open in a new tab), [#830](https://github.com/IEZhu/Agents/pull/830) (the
+sweep runs after each Documentation run of a pull request),
+[#831](https://github.com/IEZhu/Agents/pull/831) (the map rebuilds on the events that
+change it) and [#832](https://github.com/IEZhu/Agents/pull/832) (the map lists unlinked
+pull requests that wait for the owner). Each changed surface was read in its maintained
+reference and checked against its source and tests in both directions. Older guidance
+was checked only where a change touched it, plus the documentation map, the test guide,
+the refresh flow's source table and the counts a new workflow or test file can leave
+stale. Read-only GitHub API calls confirmed the workflow runs, the Pages source and the
+commit status that the guides state. No worker was delegated, and the dispositions are
+those of the first refresh.
+
+### Coverage and corrections of the second refresh
+
+| Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| An idle participant revived by its own next action (#825) | [Runtime](../agent-cooperation/runtime.md#registration-and-responses), [protocol, section 9](../agent-cooperation/protocol.md#9-liveness-and-recovery), [Agent cooperation](../agent-cooperation/README.md) | `_idle` and `_revive_idle` in `src/cooperation/service.py`, and the `apply` path that advances the generation after the reviving call; the docstring of the mailbox's liveness refresh in `src/cooperation/mailbox.py`; the new tests in `tests/test_cooperation_service.py` and `tests/test_cooperation_mcp.py` | Corrected: the [mailbox workflow](../agent-cooperation/runtime.md#mailbox-workflow) still said that only `recover` ends a suspicion, as the mailbox docstring did before #825 rewrote it; an idle participant's own next `cooperation_apply` ends it too. Verified unchanged: the paragraphs #825 wrote, including that a restart's suspicion (`coordinator_restart`), a relayed call and a `cooperation_register` never revive, and that a recovery clears the checkpoint; the overview names explicit recovery without calling it the only way back |
+| Copilot requested for autodev pull requests by the sweep only, after each Documentation run of a pull request (#827, #830) | [Cloud runs](../cloud-runs.md#cloud-environment-with-agents-core), [test guide](../../tests/README.md) | `.github/workflows/copilot-review-autodev.yml` (`workflow_run` on `Documentation` `completed`, the schedule as the fallback, one condition for the job and its concurrency group, open non-draft autodev pull requests into `dev` from this repository), `.github/workflows/documentation-quality.yml` (`pull_request` without a filter), `tests/test_workflow_permissions.py`; run 47642444595, for #825's branch, ended in `startup_failure` on `pull_request_target` | Verified unchanged: the guide and the test guide row |
+| GitHub links open in a new tab (#828) | [Roadmap map](../roadmap-map.md#zoom-levels) | `link` in `scripts/templates/roadmap-map/map.js` (`target` `_blank` and `rel` `noopener noreferrer` for `github.com`), `test_github_links_open_in_a_new_tab_and_the_map_links_stay` | Verified unchanged |
+| The map rebuilds on the events that change it (#831) | [Roadmap map](../roadmap-map.md#deployment), [test guide](../../tests/README.md) | The `issues`, `issue_comment` and `workflow_run` triggers of `.github/workflows/roadmap-map.yml` and the build condition its concurrency group shares, `tests/test_roadmap_map.py`; the deploy job succeeded on `main` after the first promotion's merge | Corrected: the guide's opening still said the map is rebuilt every 20 minutes, which its Deployment section now calls the fallback, and Deployment said the map goes live after the next promotion, though it has deployed from `main` since the first; it now says that a change to the workflow, these triggers included, takes effect once a promotion brings it to `main` |
+| Pull requests no issue on the map names that wait for the owner (#832) | [Roadmap map](../roadmap-map.md#pull-requests-waiting-for-you), [test guide](../../tests/README.md) | `owner_pull_candidates`, `owner_pull_ready` and `read_live` in `scripts/roadmap_map.py`, `renderSlot` and `slots` in `map.js`, `tests/test_roadmap_map.py` and its fixture; the combined status of `b48a6a6c` reads `total_count` 0, `state` `pending` | Verified unchanged: the candidates, the readiness rule, the cap of six and its note, `owner_pulls`, `checks: read`, the budget of 38 requests at every bound (26 plus 12) under `MAX_REQUESTS` 40, the four tests that run the page's JavaScript and the fixture's only login, Copilot's |
+| Development roadmap (#825) | [Roadmap](../roadmap.md) | #825's body closes #620, one of the eight issues W0 names; #620 is still open, since a merge into `dev` closes nothing | Corrected: the Status line said nothing in the plan is implemented yet; it now dates that to 2026-12-04, says that #825 has fixed #620 in `dev` and links the roadmap map for each issue's stage. Its first date, which the map's parser takes as the snapshot, is unchanged |
+| Documentation map, test guide and the refresh flow's source table | [Documentation map](../README.md), [test guide](../../tests/README.md), [refresh flow](../../flows/documentation-refresh.md) | `git diff --name-status origin/main origin/dev`: 16 changed files, none added | Verified unchanged: the rows for cooperation, cloud sessions and the roadmap map and their sources; the new cooperation tests fall under `test_cooperation_*.py` |
+| Calendar version and the pre-promotion record | [Releases](../releases.md#prepare-a-promotion) | `VERSION`, `plugins/agents-core/.claude-plugin/plugin.json` | Corrected: `26.12.06.2124`, written by `python3 scripts/bump_plugin_version.py --base origin/main`; step 3 now links [Before the second promotion](#before-the-second-promotion) |
+
+### Before the second promotion
+
+- `VERSION` was `26.12.06.0757`, the version `main` holds and its tag names. This
+  branch carries `26.12.06.2124` in `VERSION` and the plugin manifest, and
+  `python3 scripts/bump_plugin_version.py --check --base origin/main` against `4254dff7`
+  reports `changed` false and `checked` true.
+- This record's pull request carries the documentation and the version for the
+  promotion; the promotion head is frozen after it merges. A pull request merged into
+  `dev` after it and before the head is frozen, one the cloud autodev run opens on its
+  own included, needs a delta here.
+- Still owed at the frozen promotion head: the release checks, current-head CI, the bot
+  reviews and the owner's decision. After the merge: the tag and GitHub Release at the
+  exact merge commit and the release run's own scan.
+- The new triggers run only from `main`, so the promotion is their first live run: a
+  Documentation run of a pull request should start a Copilot sweep, an issue edit or a
+  pipeline comment should rebuild the roadmap map, and the `startup_failure` runs that
+  `main`'s copy of `copilot-review-autodev` still starts on `pull_request_target`, the
+  latest at 21:08Z for #832's branch, should stop.
+
+### Checks of the second refresh
+
+Run from the worktree root on macOS, with `src` resolving to the worktree:
+
+- `git diff --check`: no output.
+- `python3 scripts/bump_plugin_version.py --check --base origin/main`: `changed` false,
+  `checked` true.
+- `scripts/check_docs.py`, with `markdown-it-py` from `uv`: "Checked 203 Markdown
+  files; 0 navigation/tool-index errors."
+- The release checks of [step 3](../releases.md#prepare-a-promotion) and the roadmap
+  map's tests, on Python 3.11 from `uv`: `tests/test_release_version.py`,
+  `tests/test_bump_plugin_version.py`, `tests/test_version.py`,
+  `tests/test_workflow_permissions.py`, `tests/test_vulnerability_gate.py` and
+  `tests/test_roadmap_map.py`: 393 passed, 1 skipped, a check of inherited handles that
+  only Windows runs. `tests/test_version.py` imports the engine and the daemon app, so
+  `numpy`, `pydantic` and `starlette` joined `pytest`, `pyyaml` and `python-dotenv` in
+  the environment.
+- Not run: the full regular suite, the cooperation tests (this refresh changed no
+  source), a live build of the map and external URLs.
+
+### Limits of the second refresh
+
+- The [pr-review flow's autodev mode](../../flows/pr-review.md#autodev-mode), item 5,
+  still tells a runner to record Copilot as not requested for a later head, while
+  `copilot-review-autodev`, which runs from `main`, asks for every later head of an
+  open, non-draft autodev pull request into `dev`. This refresh was bounded to the
+  references the six pull requests changed and left it for the owner.
+- The roadmap map guide's figure of about 17 requests for the repository and the lists
+  was not measured again: no live build ran.
+- The `copilot-review` environment and its secret were not inspected. A scheduled
+  sweep on `main` concluded `success` at 18:54Z, which the job also does without the
+  secret.
+- GitHub's own rules that the guides rely on, that schedule, `issues`, `issue_comment`
+  and `workflow_run` runs use the default branch's copy of a workflow and that
+  `pull_request_target` is restricted on public repositories by default, were not read
+  again in GitHub's documentation. This repository's evidence is run 47642444595 and
+  the later `startup_failure` runs.
+- The generated repository memory block of `CLAUDE.md` still counts 46 personas and 14
+  workflows against 47 and 17 in the tree, as the first refresh recorded.
 - Deterministic checks and fixtures are not live client acceptance.
