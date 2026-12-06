@@ -19,8 +19,10 @@ permissions:
   contents: read
 
 # One deployment at a time; a run that starts while another deploys waits instead of cancelling it.
+# The group is per ref, so a manual build on another branch never queues ahead of, or replaces, a run
+# of main, the only ref that deploys.
 concurrency:
-  group: pages
+  group: pages-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:

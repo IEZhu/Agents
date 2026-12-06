@@ -44,14 +44,15 @@ decides; the issue's panel names the rule.
 | 10 | Anything else | queued |
 
 A pull request closes an issue when its body has a closing keyword (`close`, `closes`, `closed`,
-`fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case, then `#N`) or its branch
-is `claude/issue-N-…` or `claude/autodev-N-…`. A reference qualified with a repository counts only
-when that repository is this one: `Closes other/project#640` names another project's issue and
-links nothing here. A `Part of #N` link is shown on the issue and
-counts for rules 4 to 6, but never makes the issue in_dev. Pull requests merge into `dev`, and
-GitHub closes an issue by keyword only on a merge into `main`, so a delivered issue stays open,
-in_dev, until the owner closes it or a promotion lands. A merged pull request is marked
-released when it merged before the newest promotion of `dev` to `main`.
+`fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case, then `#N`) or its branch is
+`claude/issue-N-…` or `claude/autodev-N-…`, unless its body says otherwise with `Part of #N` or
+`Refs #N` and no closing keyword for N, which makes it a part. A reference qualified with a
+repository counts only when that repository is this one: `Closes other/project#640` names another
+project's issue and links nothing here. A `Part of #N` link is shown on the issue and counts for
+rules 4 to 6, but never makes the issue in_dev. Pull requests merge into `dev`, and GitHub closes
+an issue by keyword only on a merge into `main`, so a delivered issue stays open, in_dev, until the
+owner closes it or a promotion lands. A merged pull request is marked released when it merged
+before the newest promotion of `dev` to `main`.
 
 Rule 4 reads the pull request's newest trusted state comment: `review_status` `complete` or
 `complete_with_followups`. A pull request with no state comment falls back to its newest trusted
@@ -86,16 +87,17 @@ cloud's run list and its private journal are not visible to the page, which says
 requests: read):
 
 - the open issues, and the issues closed since the roadmap's snapshot date;
-- the repository itself, and the run stops unless it is public, because the site is;
+- the repository itself, before the lists and again after them, and the run stops unless it is
+  public both times, because the site is;
 - the open pull requests into `dev`, and those closed in the 90 days before the snapshot date or
   since, newest first, so an issue delivered before the snapshot and still open is in_dev;
-- the newest closed pull requests into `main`, for the last promotion;
+- the newest closed pull requests into `main`, until a page holds the last promotion;
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues.
 
 Every list has a page bound, and a run makes at most 40 requests (about 13 today), far below the
 token's 1,000 requests an hour. A list cut at its bound is named on the map. The token is sent
-only to `https://api.github.com`.
+only to `https://api.github.com`, and a redirect is followed only within it.
 
 ## Build it locally
 

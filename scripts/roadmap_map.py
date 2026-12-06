@@ -72,9 +72,12 @@ RULES = (
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b",
                      re.IGNORECASE)
 PART_OF = re.compile(r"\bpart\s+of:?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b", re.IGNORECASE)
+# A reference that says the pull request does not finish the issue it names.
+NOT_CLOSING = re.compile(r"\b(?:part\s+of|refs?|references|related\s+to):?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b",
+                         re.IGNORECASE)
 BRANCH = re.compile(r"^claude/(?:issue|autodev)-(\d{1,9})(?:-|$)")
 ISSUE_REF = re.compile(r"(?<![\w/])#(\d{1,9})\b")
-CLOSE_REPORT_TITLE = re.compile(r"^Close report:\s*#(\d{1,9})\s*(.*)$")
+CLOSE_REPORT_TITLE = re.compile(r"^Close report:\s*#(\d{1,9})(?!\d)\s*(.*)$")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -251,10 +254,24 @@ def _next_link(header: str) -> str | None:
     return None
 
 
+class SameHostRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only within api.github.com: urllib copies every header, the token included,
+    onto the redirected request, so a redirect anywhere else would hand the token to that host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not target.startswith(API + "/"):
+            raise SourceError(f"refusing a redirect outside {API}: {target.split('?')[0]}")
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+_OPENER = urllib.request.build_opener(SameHostRedirects())
+
+
 class GitHub:
     """Read-only REST pages with a hard request budget; the token never leaves api.github.com."""
 
-    def __init__(self, token: str, max_requests: int = MAX_REQUESTS, opener=urllib.request.urlopen):
+    def __init__(self, token: str, max_requests: int = MAX_REQUESTS, opener=_OPENER.open):
         self.token = token
         self.max_requests = max_requests
         self.requests = 0
@@ -299,6 +316,11 @@ class GitHub:
         return items, True
 
 
+def require_public(about: dict, repo: str) -> None:
+    if about.get("private") is not False or about.get("visibility", "public") != "public":
+        raise SourceError(f"{repo} is not a public repository; the map publishes only public data")
+
+
 def pulls_since(snapshot: str) -> str:
     """The oldest close time of a pull request into dev that the map still reads."""
     start = dt.datetime.strptime(snapshot, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
@@ -310,18 +332,19 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
     since_snapshot = f"{snapshot}T00:00:00Z"
     since_pulls = pulls_since(snapshot)
     # The site is public, so only a public repository's issues, pull requests and comments may go on it.
-    about = github.item(base)
-    if about.get("private") is not False or about.get("visibility", "public") != "public":
-        raise SourceError(f"{repo} is not a public repository; the map publishes only public data")
+    require_public(github.item(base), repo)
     since_comments = _iso(now - dt.timedelta(days=COMMENT_DAYS))
     truncated = []
 
     def read(name, path, params, stop=None):
         items, more = github.pages(path, params, PAGE_BOUNDS[name], stop)
-        # A one-page read takes only the newest items by design; a cut longer list is worth saying.
-        if more and PAGE_BOUNDS[name] > 1:
+        # Every list cut at its bound is named on the map; a stop condition that was met is not a cut.
+        if more:
             truncated.append(name)
         return items
+
+    def holds_promotion(page):
+        return any(pull.get("merged_at") and ((pull.get("head") or {}).get("ref")) == "dev" for pull in page)
 
     data = {
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
@@ -332,7 +355,8 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                              {"state": "closed", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100},
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
         "main_pulls": read("main_pulls", f"{base}/pulls",
-                           {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30}),
+                           {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30},
+                           stop=holds_promotion),
         "comments": read("comments", f"{base}/issues/comments",
                          {"since": since_comments, "sort": "updated", "direction": "desc", "per_page": 100}),
         "close_reports": read("close_reports", f"{base}/issues",
@@ -340,6 +364,9 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                                "per_page": 30}),
         "risks": read("risks", f"{base}/issues", {"labels": "autodev:risk", "state": "open", "per_page": 50}),
     }
+    # Visibility can change while the lists are read: check it again, so nothing read from a repository
+    # that stopped being public reaches the site.
+    require_public(github.item(base), repo)
     data["truncated"] = truncated
     data["requests"] = github.requests
     data["complete"] = True
@@ -412,6 +439,8 @@ def parse_state(body: str) -> dict | None:
         raw = line[len(STATE_PREFIX):]
         try:
             value, end = json.JSONDecoder().raw_decode(raw)
+        except RecursionError:
+            return {"unreadable": True, "error": "state JSON is nested too deeply"}
         except ValueError as error:
             return {"unreadable": True, "error": _text(f"state JSON: {error}", 160)}
         if raw[end:].strip() != "-->":
@@ -484,19 +513,24 @@ def link_pulls(pulls: list[dict], repo: str) -> dict[int, list[dict]]:
     """For each issue number, the pull requests that close it (keyword or branch) or are part of it.
 
     A reference qualified with another repository (`Closes other/project#640`) names that repository's
-    issue, so it never links this repository's issue of the same number."""
+    issue, so it never links this repository's issue of the same number. A `claude/issue-N` branch
+    closes its issue unless the body says it does not: `Part of #N` or `Refs #N` without a closing
+    keyword for N makes it a part, as an issue branch often carries one slice of the issue."""
     links: dict[int, dict[int, str]] = {}
     for pull in pulls:
         number = pull["number"]
         body = pull.get("body") or ""
         closing = _local_refs(CLOSING, body, repo)
+        partial = _local_refs(NOT_CLOSING, body, repo) - closing
         branch = BRANCH.match(((pull.get("head") or {}).get("ref")) or "")
-        if branch:
+        if branch and int(branch.group(1)) not in partial:
             closing.add(int(branch.group(1)))
         for issue in closing:
             links.setdefault(issue, {})[number] = "closes"
         for issue in _local_refs(PART_OF, body, repo) - closing:
             links.setdefault(issue, {}).setdefault(number, "part_of")
+        if branch and int(branch.group(1)) in partial:
+            links.setdefault(int(branch.group(1)), {}).setdefault(number, "part_of")
     return {issue: [{"pr": pr, "kind": kind} for pr, kind in sorted(found.items())] for issue, found in links.items()}
 
 

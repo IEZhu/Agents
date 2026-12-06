@@ -8,6 +8,9 @@ import datetime as dt
 import io
 import json
 import re
+import shutil
+import subprocess
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -128,6 +131,10 @@ def test_every_stage_has_a_rule():
     ("Part of #23", "agent/x", {23: "part_of"}),
     ("Part of #24. Closes #24", "agent/x", {24: "closes"}),
     ("Closes iezhu/agents#25", "agent/x", {25: "closes"}),
+    ("Refs #28", "claude/issue-28-slice", {28: "part_of"}),
+    ("Part of #29", "claude/issue-29-slice", {29: "part_of"}),
+    ("Refs #30. Closes #30", "claude/issue-30-x", {30: "closes"}),
+    ("Refs #31", "agent/x", {}),
     ("Fixes someone/other#26 and part of someone/other#27", "agent/x", {}),
     ("Closes #1234567890", "agent/x", {}),
     ("Closes #" + "9" * 5000, "claude/issue-" + "9" * 5000 + "-x", {}),
@@ -257,11 +264,27 @@ def test_a_completed_review_of_an_older_head_does_not_wait_for_the_owner():
     assert (issue["stage"], issue["rule"]["n"]) == ("in_review", 5)
 
 
-def test_the_stacked_bars_count_dropped_issues():
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own function")
+def test_the_stacked_bars_count_every_stage_once():
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
-    parts = re.search(r"function barParts\(counts\) \{(.*?)\n  \}", script, re.S).group(1)
-    assert set(re.findall(r"counts\.(\w+)", parts)) == set(rm.STAGES)
+    function = re.search(r"  function barParts\(counts\) \{.*?\n  \}", script, re.S).group(0)
+    # Powers of two: the sum of the segments shows which stages were counted, and how often.
+    counts = {stage: 2 ** index for index, stage in enumerate(rm.STAGES)}
+    run = f"{function}\nprocess.stdout.write(JSON.stringify(barParts({json.dumps(counts)})));"
+    parts = json.loads(subprocess.run(["node", "-e", run], capture_output=True, text=True, check=True).stdout)
+    assert sum(count for _, count in parts) == sum(counts.values())
+    assert dict(parts)["wm-bar-dropped"] == counts["dropped"]
     assert ".wm-bar-dropped {" in (TEMPLATES / "map.css").read_text(encoding="utf-8")
+
+
+def test_a_close_report_title_with_an_oversized_number_names_no_issue():
+    assert rm.CLOSE_REPORT_TITLE.match("Close report: #739 valid").group(1) == "739"
+    assert rm.CLOSE_REPORT_TITLE.match("Close report: #0000007390 oversized") is None
+
+
+def test_a_deeply_nested_state_is_unreadable_and_never_raises():
+    state = rm.parse_state("<!-- autodev -->\n<!-- autodev:state " + "[" * 100000 + " -->")
+    assert state == {"unreadable": True, "error": "state JSON is nested too deeply"}
 
 
 def test_no_account_login_reaches_the_data_or_the_fixture():
@@ -363,8 +386,32 @@ def endless(request, timeout):
 def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
-    assert data["requests"] == 1 + sum(rm.PAGE_BOUNDS.values()) <= rm.MAX_REQUESTS == 40
-    assert set(data["truncated"]) == {name for name, bound in rm.PAGE_BOUNDS.items() if bound > 1}
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) <= rm.MAX_REQUESTS == 40
+    # Every list was cut, the one-page lists included: no page here holds a promotion to stop at.
+    assert set(data["truncated"]) == set(rm.PAGE_BOUNDS)
+
+
+def test_the_promotions_list_stops_at_the_page_that_holds_one():
+    def opener(request, timeout):
+        if request.full_url == f"{rm.API}/repos/{REPO}":
+            return FakeResponse(PUBLIC)
+        if "base=main" in request.full_url:
+            return FakeResponse([{"number": 1, "merged_at": "2026-12-02T00:00:00Z", "head": {"ref": "dev"}}],
+                                f'<{rm.API}/next>; rel="next"')
+        return FakeResponse([])
+
+    assert "main_pulls" not in rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)["truncated"]
+
+
+def test_a_redirect_is_followed_only_within_the_api_host():
+    handler = rm.SameHostRedirects()
+    request = urllib.request.Request(f"{rm.API}/repos/{REPO}/issues", headers={"Authorization": "Bearer t"})
+    with pytest.raises(rm.SourceError, match="redirect outside"):
+        handler.redirect_request(request, None, 302, "Found", {}, "https://example.com/steal")
+    with pytest.raises(rm.SourceError, match="redirect outside"):
+        handler.redirect_request(request, None, 301, "Moved", {}, "//api.github.com.example.com/x")
+    moved = handler.redirect_request(request, None, 301, "Moved", {}, "/repositories/1/issues")
+    assert moved.full_url == f"{rm.API}/repositories/1/issues"
 
 
 def test_the_client_never_sends_the_token_elsewhere_and_stops_at_its_budget():
@@ -388,6 +435,14 @@ def test_a_repository_that_is_not_public_is_refused_before_anything_is_read(abou
     with pytest.raises(rm.SourceError, match="not a public repository"):
         rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
     assert calls == [f"{rm.API}/repos/{REPO}"]
+
+
+def test_a_repository_that_stops_being_public_during_the_reads_is_refused():
+    answers = iter([PUBLIC] + [[]] * len(rm.PAGE_BOUNDS) + [{"private": True, "visibility": "private"}])
+
+    with pytest.raises(rm.SourceError, match="not a public repository"):
+        rm.read_live(rm.GitHub("token", opener=lambda request, timeout: FakeResponse(next(answers))),
+                     REPO, "2026-12-04", NOW)
 
 
 def test_closed_pull_requests_stop_paging_once_older_than_the_snapshot():
@@ -416,7 +471,7 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
     assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
     assert jobs["deploy"]["if"] == "github.ref == 'refs/heads/main'"
-    assert workflow["concurrency"] == {"group": "pages", "cancel-in-progress": "false"}
+    assert workflow["concurrency"] == {"group": "pages-${{ github.ref }}", "cancel-in-progress": "false"}
     assert all(job.get("timeout-minutes") for job in jobs.values())
     triggers = workflow["on"]
     assert triggers["schedule"] == [{"cron": "7,27,47 * * * *"}] and "workflow_dispatch" in triggers
