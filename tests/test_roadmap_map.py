@@ -403,6 +403,31 @@ def test_the_promotions_list_stops_at_the_page_that_holds_one():
     assert "main_pulls" not in rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)["truncated"]
 
 
+def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
+    fork = {"number": 2, "merged_at": "2026-12-05T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": "fork/x"}}}
+    own = {"number": 1, "merged_at": "2026-12-02T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": REPO}}}
+    pages = iter([[fork], [own]])
+
+    def opener(request, timeout):
+        if request.full_url == f"{rm.API}/repos/{REPO}":
+            return FakeResponse(PUBLIC)
+        if "base=main" in request.full_url:
+            return FakeResponse(next(pages), f'<{rm.API}/repos/{REPO}/pulls?base=main&page=2>; rel="next"')
+        return FakeResponse([])
+
+    source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    # The fork's page does not stop the read, and its merge is not the promotion.
+    assert [pull["number"] for pull in source["main_pulls"]] == [2]
+    assert "main_pulls" in source["truncated"] and not rm.is_promotion(fork, REPO) and rm.is_promotion(own, REPO)
+
+
+def test_a_lone_surrogate_in_github_text_does_not_stop_the_build(tmp_path):
+    source = rm.read_fixture(FIXTURE)
+    source["open_issues"][0]["title"] = "broken \ud800 title"
+    rm.write_site(tmp_path, build(source))
+    assert "broken ? title" in (tmp_path / "data.json").read_bytes().decode("utf-8")
+
+
 def test_a_redirect_is_followed_only_within_the_api_host():
     handler = rm.SameHostRedirects()
     request = urllib.request.Request(f"{rm.API}/repos/{REPO}/issues", headers={"Authorization": "Bearer t"})

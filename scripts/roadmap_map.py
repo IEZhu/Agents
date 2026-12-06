@@ -316,6 +316,13 @@ class GitHub:
         return items, True
 
 
+def is_promotion(pull: dict, repo: str) -> bool:
+    """A merged pull request from this repository's own dev, not from a fork's branch of that name."""
+    head = pull.get("head") or {}
+    return bool(pull.get("merged_at") and head.get("ref") == "dev"
+                and ((head.get("repo") or {}).get("full_name") in (None, repo)))
+
+
 def require_public(about: dict, repo: str) -> None:
     if about.get("private") is not False or about.get("visibility", "public") != "public":
         raise SourceError(f"{repo} is not a public repository; the map publishes only public data")
@@ -344,7 +351,7 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
         return items
 
     def holds_promotion(page):
-        return any(pull.get("merged_at") and ((pull.get("head") or {}).get("ref")) == "dev" for pull in page)
+        return any(is_promotion(pull, repo) for pull in page)
 
     data = {
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
@@ -657,10 +664,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
 
     promotion = None
     for pull in source["main_pulls"]:
-        head = pull.get("head") or {}
-        if (pull.get("merged_at") and head.get("ref") == "dev"
-                and ((head.get("repo") or {}).get("full_name") in (None, repo))
-                and (promotion is None or pull["merged_at"] > promotion["merged_at"])):
+        if is_promotion(pull, repo) and (promotion is None or pull["merged_at"] > promotion["merged_at"]):
             promotion = {"number": pull["number"], "url": _url(pull.get("html_url"), repo),
                          "merged_at": pull["merged_at"], "title": _text(pull.get("title"), 120)}
 
@@ -817,7 +821,10 @@ def write_site(out: Path, data: dict, templates: Path = TEMPLATES) -> list[Path]
         shutil.copyfile(templates / name, target)
         written.append(target)
     target = out / "data.json"
-    target.write_text(json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    # GitHub text may hold a lone surrogate, which strict UTF-8 cannot encode: replace it rather than
+    # let one comment stop the build.
+    text = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True) + "\n"
+    target.write_bytes(text.encode("utf-8", errors="replace"))
     written.append(target)
     return written
 
