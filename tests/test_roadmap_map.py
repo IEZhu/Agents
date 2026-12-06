@@ -577,7 +577,8 @@ def test_an_issue_labelled_as_a_close_report_that_is_not_one_stays_unplaced():
 
 def _page_functions(*names):
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
-    return "\n".join(re.search(rf"  function {name}\(.*?\n  \}}", script, re.S).group(0) for name in names)
+    stages = re.search(r"  const STAGES = \{.*?\n  \};", script, re.S).group(0)
+    return "\n".join([stages, *(re.search(rf"  function {name}\(.*?\n  \}}", script, re.S).group(0) for name in names)])
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
@@ -585,15 +586,19 @@ def test_the_page_installs_only_a_newer_snapshot_it_can_draw():
     data = build()
     without_selections = copy.deepcopy(data)
     del without_selections["autodev"]["selections"]
-    run = _page_functions("usable", "newer") + f"""
+    no_count = copy.deepcopy(data)
+    del no_count["counts"]["mapped"]["queued"]
+    run = _page_functions("stageCounts", "usable", "newer") + f"""
 const data = {json.dumps(data)};
 const at = (generated_at) => ({{generated_at}});
 process.stdout.write(JSON.stringify([
-  usable(data), usable({json.dumps(without_selections)}),
+  usable(data), usable({json.dumps(without_selections)}), usable({json.dumps(no_count)}),
   newer(at("2026-12-06T10:00:00Z"), at("2026-12-06T09:00:00Z")),
   newer(at("2026-12-06T08:00:00Z"), at("2026-12-06T09:00:00Z")),
   newer(at("2026-12-06T09:00:00Z"), at("2026-12-06T09:00:00Z")),
   newer(at("not a date"), at("2026-12-06T09:00:00Z")),
+  newer(at("2026-12-06T09:00:00Z"), at("not a date")),
 ]));"""
-    results = json.loads(subprocess.run(["node", "-e", run], capture_output=True, text=True, check=True).stdout)
-    assert results == [True, False, True, False, False, True]
+    # Two snapshots make the script too long for one command-line argument: pass it on stdin.
+    results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert results == [True, False, False, True, False, False, False, True]
