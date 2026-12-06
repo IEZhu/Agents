@@ -1915,7 +1915,16 @@ def _named_in_a_proposal(h, actor):
     assert h.apply(peer, h.proposal([peer, actor], owner=peer))["status"] == "ok"
 
 
-@pytest.mark.parametrize("condition", [_with_a_later_checkpoint_not_release_ready, _with_declared_intent, _named_in_a_proposal])
+def _party_to_a_committed_agreement(h, actor):
+    """Committed now; the lapse suspends it before the participant's next call."""
+    peer = h.register("peer")
+    proposal = h.apply(peer, h.proposal([peer, actor], owner=peer))["agreement"]
+    h.ack(peer, proposal)
+    assert h.ack(actor, proposal)["agreement"]["state"] == "committed"
+
+
+@pytest.mark.parametrize("condition", [_with_a_later_checkpoint_not_release_ready, _with_declared_intent, _named_in_a_proposal,
+                                       _party_to_a_committed_agreement])
 def test_a_participant_that_is_not_idle_still_needs_recover(h, condition):
     idle, due = _idle_after_a_unit(h)
     condition(h, idle)
@@ -1947,7 +1956,7 @@ def test_an_idle_participant_suspected_by_a_restart_still_needs_recover(h):
     h.service.close()
     h.service.start()
     refused = h.acquire(idle, resource("next.py"))
-    assert refused["error"] == "stale_generation", refused
+    assert _suspected(refused, idle, "coordinator_restart"), refused
     assert _recover_from_checkpoint(h, idle)["status"] == "ok"
 
 
@@ -1984,3 +1993,72 @@ def test_a_second_release_recovery_names_the_evidence_kind_left(h):
     assert again["error"] == "scope_denied"
     assert "kind stopped" in again["message"]
     assert h.recover(idle)["status"] == "ok"
+
+
+def _apply_at_revision(h, actor, action, revision):
+    """An apply built by hand: the harness reads (and so reconciles) before every request."""
+    request = parse_apply({"protocol": PROTOCOL, "repository_id": h.identity.repository_id,
+                           "participant_id": actor["participant_id"], "capability": actor["capability"],
+                           "operation_id": str(uuid.uuid4()), "expected_revision": revision,
+                           "expected_generation": actor["generation"], "action": action})
+    return h.service.apply(request, h.identity)
+
+
+@pytest.mark.parametrize("ending", ["cancelled", "rejected", "expired"])
+def test_a_participant_whose_agreement_ended_is_revived(h, ending):
+    idle, _ = _idle_after_a_unit(h)
+    peer = h.register("peer")
+    proposal = h.apply(peer, h.proposal([peer, idle], owner=peer))["agreement"]
+    if ending == "cancelled":
+        assert h.apply(peer, {"kind": "cancel", "agreement_id": "agreement", "reason": "not needed"})["status"] == "ok"
+    elif ending == "rejected":
+        assert h.apply(peer, {"kind": "reject", "agreement_id": "agreement", "reason": "not needed",
+                              "proposal_revision": proposal["proposal_revision"]})["status"] == "ok"
+    h.now = proposal["deadline"] + 1
+    assert _agreement_state(h) == ending
+    acquired = h.acquire(idle, resource("next.py"))
+    assert acquired["status"] == "ok", acquired
+
+
+def test_a_committed_agreement_at_the_call_keeps_its_party_from_reviving(h):
+    idle, due = _idle_after_a_unit(h)
+    _party_to_a_committed_agreement(h, idle)
+    revision = h.read()["revision"]
+    # Nobody reads in between, so the agreement is still committed when the
+    # participant's own call looks at it.
+    h.now = due + 3600
+    refused = _apply_at_revision(h, idle, {"kind": "heartbeat"}, revision)
+    assert _suspected(refused, idle), refused
+
+
+def test_a_proposal_past_its_deadline_no_longer_keeps_a_party_from_reviving(h):
+    idle, _ = _idle_after_a_unit(h)
+    peer = h.register("peer")
+    proposal = h.apply(peer, h.proposal([peer, idle], owner=peer))["agreement"]
+    revision = h.read()["revision"]
+    h.now = proposal["deadline"] + 1
+    # Unrecorded until this call: the participant is revived, and the expiry
+    # the same call records moves the revision, so it reads and retries
+    # instead of recovering.
+    moved = _apply_at_revision(h, idle, {"kind": "heartbeat"}, revision)
+    assert moved["error"] == "stale_revision", moved
+    assert _agreement_state(h) == "expired"
+    assert h.apply(idle, {"kind": "heartbeat"})["status"] == "ok"
+
+
+def test_a_lapsed_idle_parent_is_not_revived_by_relaying_for_its_child(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent)
+    due = h.acquire(parent)["claims"][0]["checkpoint_due"]
+    assert h.checkpoint(parent)["status"] == "ok"
+    assert _release(h, parent)["status"] == "ok"
+    h.now = due + 1
+    # A relay refreshes only the child; the parent's own call revives it.
+    refused = h.apply(parent, {"kind": "heartbeat"}, subject_id=child["participant_id"], expected_generation=child["generation"])
+    assert _suspected(refused, parent), refused
+    assert h.apply(parent, {"kind": "heartbeat"})["status"] == "ok"
+
+
+def _agreement_state(h, name="agreement"):
+    return [a for a in h.read()["agreements"] if a["agreement_id"] == name][0]["state"]
+

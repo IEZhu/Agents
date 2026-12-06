@@ -290,14 +290,16 @@ class CooperationService:
             raise CooperationError("stale_generation", message, generation=participant["generation"],
                                    service_epoch=self.epoch, participant_id=participant["participant_id"])
 
-    def _idle(self, db, participant):
+    def _idle(self, db, participant, now):
         """Whether a participant's silence can have left nothing to reconcile (#620).
 
         It holds no claim, quarantined or not, runs nothing, has declared no
         next unit, its last checkpoint is release-ready, and no agreement that
-        still binds anyone names it as a party or as an assignment's owner.
-        Recovery exists for the opposite case, a holder that may have died
-        mid-write, and an open agreement keeps its own rules for a quiet party.
+        still binds anyone names it as a party or as an assignment's owner. A
+        proposal past its deadline binds nobody even before ``_reconcile``
+        records its expiry. Recovery exists for the opposite case, a holder
+        that may have died mid-write, and an open agreement keeps its own rules
+        for a quiet party.
         """
         checkpoint = participant.get("checkpoint")
         if participant["running"] or participant.get("intent") or not checkpoint or not checkpoint["release_ready"]:
@@ -306,6 +308,7 @@ class CooperationService:
         if any(claim["participant_id"] == identifier for claim in bodies(db, "claims", repo)):
             return False
         return not any(agreement["state"] not in TERMINAL_AGREEMENT_STATES
+                       and not (agreement["state"] == "proposed" and now > agreement["deadline"])
                        and (identifier in agreement["required_participants"]
                             or any(owned["owner"] == identifier for owned in agreement["terms"]["resources"]))
                        for agreement in bodies(db, "agreements", repo))
@@ -327,7 +330,7 @@ class CooperationService:
                 return
         elif participant["status"] != "active" or now <= _live_until(participant, self._windows(db, participant["repository_id"])):
             return
-        if self._idle(db, participant):
+        if self._idle(db, participant, now):
             participant.update(status="active", reason=None, last_seen=now)
             self._save_participant(db, participant)
 
@@ -1216,8 +1219,9 @@ class CooperationService:
         if evidence["kind"] == "released" and (not checkpoint or not checkpoint["release_ready"]):
             # An earlier recovery clears the checkpoint, so a second one cannot
             # cite the release again; say which kind is left (#620).
-            raise CooperationError("scope_denied", "Release evidence needs a release-ready checkpoint; "
-                                   "without one, report execution_evidence kind stopped")
+            raise CooperationError("scope_denied", "Release evidence needs a release-ready checkpoint; without one, "
+                                   "once the execution has stopped and its state is inspected, "
+                                   "report execution_evidence kind stopped")
         # Reconciliation releases enumerated claims. Fresh generation must acquire anew.
         for claim in claims:
             db.execute("DELETE FROM claims WHERE id=?", (claim["claim_id"],))

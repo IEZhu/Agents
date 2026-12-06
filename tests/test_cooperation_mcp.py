@@ -327,7 +327,10 @@ async def test_liveness_window_results_validate_against_their_closed_schemas(tmp
         # a participant that never finished one is still refused.
         refused = h.apply(never, {"kind": "heartbeat"})
         assert (refused["error"], refused["participant_id"]) == ("stale_generation", never["participant_id"])
+        revived = h.apply(holder, {"kind": "heartbeat"})
+        assert revived["status"] == "ok", revived
         results += [("cooperation_apply", server.ApplyResponse, refused),
+                    ("cooperation_apply", server.ApplyResponse, revived),
                     ("cooperation_read", server.ReadResponse, h.read())]
         for name, model, result in results:
             structured = server._cooperation_result(model, result).model_dump(mode="json", by_alias=True)
