@@ -5,7 +5,7 @@ to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
 [delta](#delta-for-820-823-and-824) covers #820, merged at `ed1f1f5e`, and #823 and #824, the
 fixes that promotion's own review asked for; it was tagged `v26.12.06.0757`. The
 [second](#second-promotion) covers `origin/dev` at `b48a6a6c`, with #825, #827, #828,
-#830, #831 and #832. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
+#830, #831 and #832, and its [delta](#delta-for-834) covers #834, merged at `6d4fd3d7`. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
 for a later one. The [documentation map](../README.md) lists the current reader
 entry points.
 
@@ -210,6 +210,19 @@ Run from the worktree root on macOS, with `src` resolving to the worktree:
   the environment.
 - Not run: the full regular suite, the cooperation tests (this refresh changed no
   source), a live build of the map and external URLs.
+
+### Delta for #834
+
+[#834](https://github.com/IEZhu/Agents/pull/834) merged into `dev` as `6d4fd3d7` after this
+refresh froze its range. It answers a review finding on #832 that arrived after that pull
+request had merged: the open pull requests into `dev` were requested in GitHub's default
+order, by creation, while the map picks the pull requests that wait for the owner from the
+first two pages by their latest update.
+
+| Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| The order of the open pull requests read (#834) | [Roadmap map](../roadmap-map.md), "What a run reads" | `read_live` in `scripts/roadmap_map.py` requests `sort=updated&direction=desc`; `test_open_pull_requests_are_read_newest_update_first` in `tests/test_roadmap_map.py` | Corrected in #834 itself: the guide says both pull request lists come most recently updated first |
+| An open issue counted as in_dev (#834) | [Roadmap map](../roadmap-map.md), "What a run reads" | `build_data` keeps closed pull requests from the 90 days before the snapshot or since, within the list's page bound | Corrected in #834 itself: the guide no longer says every issue delivered before the snapshot is in_dev, only one whose closing pull request is within that window and bound |
 
 ### Limits of the second refresh
 
