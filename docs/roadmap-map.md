@@ -113,7 +113,8 @@ requests and checks: read):
 - the repository itself, before the lists and again after them, and the run stops unless it is
   public both times, because the site is;
 - the open pull requests into `dev`, and those closed in the 90 days before the snapshot date or
-  since, newest first, so an issue delivered before the snapshot and still open is in_dev;
+  since, each list most recently updated first, so an issue delivered before the snapshot and
+  still open is in_dev;
 - the newest closed pull requests into `main`, until a page holds the last promotion;
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues;

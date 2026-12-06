@@ -387,7 +387,10 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
         "closed_issues": read("closed_issues", f"{base}/issues",
                               {"state": "closed", "since": since_snapshot, "per_page": 100}),
-        "open_pulls": read("open_pulls", f"{base}/pulls", {"state": "open", "base": "dev", "per_page": 100}),
+        # Newest update first, like the closed ones: only PAGE_BOUNDS pages are read, and the pull requests
+        # waiting for the owner are picked from them by their latest update.
+        "open_pulls": read("open_pulls", f"{base}/pulls",
+                           {"state": "open", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100}),
         "closed_pulls": read("closed_pulls", f"{base}/pulls",
                              {"state": "closed", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100},
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
