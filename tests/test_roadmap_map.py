@@ -551,3 +551,55 @@ def test_the_fixture_is_a_deep_copy_safe_input():
     before = copy.deepcopy(source)
     build(source)
     assert source == before
+
+
+# --- findings of the 2026-12-06 promotion review ----------------------------------------------------
+
+def test_a_theme_in_a_wave_the_table_lacks_stops_the_build():
+    themes = ROADMAP.index("## Themes and coverage")
+    row = re.compile(r"^(\| [^|\n]+ \| \d+ \| [^|\n]+ \| )W\d+( \|)", re.M).search(ROADMAP, themes)
+    broken = ROADMAP[:row.start()] + row.group(1) + "W42" + row.group(2) + ROADMAP[row.end():]
+    with pytest.raises(rm.RoadmapError, match="W42"):
+        rm.parse_roadmap(broken)
+
+
+def test_an_issue_labelled_as_a_close_report_that_is_not_one_stays_unplaced():
+    source = rm.read_fixture(FIXTURE)
+    report = next(item for item in source["open_issues"] if item["number"] == 826)
+    stray = dict(report, number=841, title="Not a close report", html_url=f"https://github.com/{REPO}/issues/841")
+    source["open_issues"].append(stray)
+    source["close_reports"].append(stray)
+    data = build(source)
+    assert 841 not in [report["number"] for report in data["autodev"]["close_reports"]]
+    unplaced = [issue["number"] for issue in data["unplaced"]]
+    assert 841 in unplaced and 826 not in unplaced
+
+
+def _page_functions(*names):
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    stages = re.search(r"  const STAGES = \{.*?\n  \};", script, re.S).group(0)
+    return "\n".join([stages, *(re.search(rf"  function {name}\(.*?\n  \}}", script, re.S).group(0) for name in names)])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_page_installs_only_a_newer_snapshot_it_can_draw():
+    data = build()
+    without_selections = copy.deepcopy(data)
+    del without_selections["autodev"]["selections"]
+    no_count = copy.deepcopy(data)
+    del no_count["counts"]["mapped"]["queued"]
+    run = _page_functions("stageCounts", "usable", "newer") + f"""
+const data = {json.dumps(data)};
+const at = (generated_at) => ({{generated_at}});
+process.stdout.write(JSON.stringify([
+  usable(data), usable({json.dumps(without_selections)}), usable({json.dumps(no_count)}),
+  newer(at("2026-12-06T10:00:00Z"), at("2026-12-06T09:00:00Z")),
+  newer(at("2026-12-06T08:00:00Z"), at("2026-12-06T09:00:00Z")),
+  newer(at("2026-12-06T09:00:00Z"), at("2026-12-06T09:00:00Z")),
+  newer(at("not a date"), at("2026-12-06T09:00:00Z")),
+  newer(at("2026-12-06T09:00:00Z"), at("not a date")),
+  newer(at("not a date"), at("also not a date")),
+]));"""
+    # Two snapshots make the script too long for one command-line argument: pass it on stdin.
+    results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert results == [True, False, False, True, False, False, False, True, False]

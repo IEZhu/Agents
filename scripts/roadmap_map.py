@@ -181,6 +181,11 @@ def parse_roadmap(text: str) -> dict:
                        "issues": []})
     if not themes:
         raise RoadmapError("docs/roadmap.md: the Themes and coverage table has no rows")
+    # The page draws a theme's issues in its wave's board, so a wave the table lacks would leave
+    # them nowhere; a wave that names no theme, such as W6's reserve, is fine.
+    unknown = sorted({theme["wave"] for theme in themes} - set(by_id))
+    if unknown:
+        raise RoadmapError(f"docs/roadmap.md: themes name waves the Waves table lacks: {', '.join(unknown)}")
     theme_by_name = {theme["name"]: theme for theme in themes}
     for heading, body in _subsections(themes_body):
         theme = theme_by_name.get(heading)
@@ -769,10 +774,12 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     if missing and source["complete"]:
         notes.append(f"{len(missing)} mapped issues were not in the GitHub reads and are shown as queued.")
 
+    report_numbers = {report["number"] for report in reports}
     unplaced = []
     for number, item in sorted(issues_seen.items()):
-        # A close report records finished work; it is not a task the roadmap has to place.
-        if number in places or item.get("state") != "open" or "autodev:close-report" in _labels(item):
+        # A close report records finished work; it is not a task the roadmap has to place. An issue
+        # that only carries the label, and that the report list rejected, stays visible here.
+        if number in places or item.get("state") != "open" or number in report_numbers:
             continue
         entry = record(number, item)
         entry["wave"] = "unplaced"

@@ -897,8 +897,26 @@
   // --- loading ------------------------------------------------------------------------------------
 
   function usable(data) {
-    return data && data.schema === 1 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
-      && Array.isArray(data.unplaced) && data.counts && data.autodev && data.roadmap;
+    const autodev = data && data.autodev;
+    return Boolean(data && data.schema === 1 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
+      && Array.isArray(data.unplaced) && data.counts && stageCounts(data.counts.mapped) && stageCounts(data.counts.unplaced)
+      && data.roadmap
+      && autodev && Array.isArray(autodev.selections) && Array.isArray(autodev.close_reports)
+      && Array.isArray(autodev.risks) && autodev.labels && typeof autodev.labels === "object");
+  }
+
+  // The summary and the bars add these up, so every stage needs a count.
+  function stageCounts(counts) {
+    return Boolean(counts && typeof counts === "object"
+      && Object.keys(STAGES).every((stage) => Number.isInteger(counts[stage]) && counts[stage] >= 0));
+  }
+
+  // Refreshes can overlap, and a slow response may finish after a newer one: install only a
+  // snapshot newer than the one on display. A snapshot without a readable time never replaces one.
+  function newer(data, shown) {
+    const next = Date.parse(data.generated_at), current = Date.parse(shown.generated_at);
+    if (Number.isNaN(next)) return false;
+    return Number.isNaN(current) || next > current;
   }
 
   async function load() {
@@ -908,10 +926,19 @@
       if (!response.ok) throw new Error(`data.json answered HTTP ${response.status}`);
       const data = await response.json();
       if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 1)");
-      if (app.data && app.data.generated_at === data.generated_at) return;
+      if (app.data && !newer(data, app.data)) return;
+      const previous = app.data, filter = app.filter;
       app.data = data;
       page.dataset.state = "ready";
-      render(false);
+      try {
+        render(false);
+      } catch (error) {
+        // Keep the last view that could be drawn; without one the error panel below shows.
+        app.data = previous;
+        app.filter = filter;
+        if (previous) render(false);
+        throw error;
+      }
     } catch (error) {
       if (app.data) {
         $("sync-chip").dataset.tone = "warn";
