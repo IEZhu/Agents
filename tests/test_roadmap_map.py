@@ -1,0 +1,384 @@
+"""The roadmap map: docs/roadmap.md is parsed, every stage comes from a documented rule, only
+trusted autodev comments count, the page is self-contained, and the Pages workflow stays
+read-only outside its deploy job (docs/roadmap-map.md)."""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import io
+import json
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+from scripts import roadmap_map as rm
+
+ROOT = Path(__file__).resolve().parents[1]
+ROADMAP = (ROOT / "docs" / "roadmap.md").read_text(encoding="utf-8")
+FIXTURE = ROOT / "tests" / "fixtures" / "roadmap_map" / "github.json"
+TEMPLATES = ROOT / "scripts" / "templates" / "roadmap-map"
+WORKFLOW = ROOT / ".github" / "workflows" / "roadmap-map.yml"
+NOW = dt.datetime(2026, 12, 6, 12, tzinfo=dt.timezone.utc)
+REPO = "IEZhu/Agents"
+
+
+def build(source=None):
+    roadmap = rm.parse_roadmap(ROADMAP)
+    return rm.build_data(roadmap, source or rm.read_fixture(FIXTURE), REPO, NOW, "fixture")
+
+
+# --- docs/roadmap.md ------------------------------------------------------------------------------
+
+def test_the_document_gives_ten_waves_with_their_dates_and_counts():
+    roadmap = rm.parse_roadmap(ROADMAP)
+    waves = {wave["id"]: wave for wave in roadmap["waves"]}
+    assert list(waves) == [f"W{index}" for index in range(10)]
+    assert (waves["W0"]["start"], waves["W0"]["end"], waves["W0"]["planned"]) == ("2026-12-04", "2026-12-12", 8)
+    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2028-01-24", "2028-04-30")
+    assert waves["W0"]["title"] == "Hygiene" and waves["W0"]["level"] == "High"
+    assert [lead["number"] for lead in waves["W0"]["lead"]][:2] == [640, 620]
+    assert waves["W1"]["carried"] == 2
+    assert (roadmap["snapshot"], roadmap["open_at_snapshot"], roadmap["rate_per_week"]) == ("2026-12-04", 263, 3.6)
+    assert roadmap["notes"] == []
+
+
+def test_w0_takes_its_named_issues_and_other_waves_their_themes_minus_w0():
+    roadmap = rm.parse_roadmap(ROADMAP)
+    waves = {wave["id"]: wave for wave in roadmap["waves"]}
+    themes = {theme["name"]: theme for theme in roadmap["themes"]}
+    w0 = [640, 620, 539, 790, 796, 666, 180, 410]
+    assert roadmap["w0"] == w0 and waves["W0"]["issues"] == w0
+    cooperation = set(themes["Cooperation between sessions"]["issues"])
+    assert set(waves["W1"]["issues"]) == cooperation - set(w0) and len(waves["W1"]["issues"]) == 14
+    assert waves["W5"]["themes"] == ["Peer delegation (/2)", "Review lenses"]
+    assert len(waves["W7"]["themes"]) == 2 and len(waves["W8"]["themes"]) == 2
+    assert waves["W6"]["issues"] == [] and waves["W6"]["themes"] == [] and waves["W6"]["planned"] == 45
+    every = [number for wave in roadmap["waves"] for number in wave["issues"]]
+    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 263
+    assert all(len(theme["issues"]) == theme["planned"] for theme in roadmap["themes"])
+
+
+def test_the_map_follows_the_text_rather_than_constants():
+    text = ROADMAP.replace("| W0 | High | 2026-12-04 to 2026-12-12 |", "| W0 | High | 2026-12-07 to 2026-12-19 |")
+    text = text.replace("(#640, #620, #539, #790, #796, #666, #180, #410)", "(#640, #493)")
+    text = text.replace("#493, #505, #539,", "#493, #505, #539, #9001,")
+    roadmap = rm.parse_roadmap(text)
+    waves = {wave["id"]: wave for wave in roadmap["waves"]}
+    assert (waves["W0"]["start"], waves["W0"]["end"]) == ("2026-12-07", "2026-12-19")
+    assert waves["W0"]["issues"] == [640, 493]
+    assert 493 not in waves["W1"]["issues"] and 9001 in waves["W1"]["issues"] and 620 in waves["W1"]["issues"]
+    assert any("lists 19 issues" in note for note in roadmap["notes"])
+
+
+@pytest.mark.parametrize("heading", ["## Waves", "## Themes and coverage", "## What the numbers say"])
+def test_a_missing_section_stops_the_build(heading):
+    with pytest.raises(rm.RoadmapError):
+        rm.parse_roadmap(ROADMAP.replace(heading, "## Renamed"))
+
+
+# --- stage rules ----------------------------------------------------------------------------------
+
+def pr(number=900, kind="closes", state="open", draft=False, owner_review=""):
+    return {"number": number, "kind": kind, "state": state, "draft": draft, "owner_review": owner_review}
+
+
+@pytest.mark.parametrize(("issue", "links", "stage", "rule"), [
+    ({"state": "closed", "state_reason": "not_planned"}, [pr(state="merged")], "dropped", 1),
+    ({"state": "closed", "state_reason": "completed"}, [], "done", 2),
+    ({"state": "closed", "state_reason": None}, [pr()], "done", 2),
+    ({"state": "open", "labels": ["autodev:blocked"]}, [pr(state="merged")], "in_dev", 3),
+    ({"state": "open"}, [pr(state="merged"), pr(901, owner_review="its autodev state says complete")], "in_dev", 3),
+    ({"state": "open"}, [pr(owner_review="its autodev state says complete")], "waiting_for_owner", 4),
+    ({"state": "open"}, [pr(draft=True, owner_review="complete")], "waiting_for_owner", 4),
+    ({"state": "open", "labels": ["autodev:in-progress"]}, [pr()], "in_review", 5),
+    ({"state": "open"}, [pr(draft=True)], "in_progress", 6),
+    ({"state": "open", "labels": ["autodev:in-progress", "autodev:blocked"]}, [], "in_progress", 6),
+    ({"state": "open", "labels": ["autodev:blocked", "autodev:next", "autodev:ready"]}, [], "blocked", 7),
+    ({"state": "open", "labels": ["autodev:next", "autodev:ready"]}, [], "next", 8),
+    ({"state": "open", "labels": ["autodev:ready"]}, [], "ready", 9),
+    ({"state": "open", "labels": ["bug"]}, [pr(state="closed")], "queued", 10),
+])
+def test_the_first_matching_rule_decides(issue, links, stage, rule):
+    found, decided = rm.derive_stage(issue, links)
+    assert (found, decided["n"]) == (stage, rule)
+    assert rm.RULES[rule - 1][2] == stage and decided["text"]
+
+
+def test_a_part_of_link_never_makes_an_issue_in_dev_but_an_open_one_is_review():
+    assert rm.derive_stage({"state": "open"}, [pr(kind="part_of", state="merged")])[0] == "queued"
+    assert rm.derive_stage({"state": "open"}, [pr(kind="part_of")])[0] == "in_review"
+
+
+def test_every_stage_has_a_rule():
+    assert sorted({stage for _, _, stage in rm.RULES}) == sorted(rm.STAGES)
+
+
+@pytest.mark.parametrize(("body", "branch", "expected"), [
+    ("Closes #12", "agent/x", {12: "closes"}),
+    ("closes: #12, fixes #13 and RESOLVED #14", "agent/x", {12: "closes", 13: "closes", 14: "closes"}),
+    ("Fix IEZhu/Agents#15", "agent/x", {15: "closes"}),
+    ("Fixes#16 and refs #17", "agent/x", {}),
+    ("", "claude/issue-18-short-slug", {18: "closes"}),
+    ("", "claude/autodev-19-slug", {19: "closes"}),
+    ("", "claude/issue-20", {20: "closes"}),
+    ("", "claude/issues-21-x", {}),
+    ("", "agent/issue-22-x", {}),
+    ("Part of #23", "agent/x", {23: "part_of"}),
+    ("Part of #24. Closes #24", "agent/x", {24: "closes"}),
+])
+def test_pull_requests_link_issues_by_keyword_branch_or_part_of(body, branch, expected):
+    links = rm.link_pulls([{"number": 900, "body": body, "head": {"ref": branch}}])
+    assert {issue: found[0]["kind"] for issue, found in links.items()} == expected
+
+
+# --- autodev comments -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("association", "body", "expected"), [
+    ("OWNER", "<!-- autodev -->\nstarted", True),
+    ("MEMBER", "<!-- autodev -->", True),
+    ("COLLABORATOR", "<!-- autodev -->\r\nstarted", True),
+    ("CONTRIBUTOR", "<!-- autodev -->\nstarted", False),
+    ("NONE", "<!-- autodev -->\nstarted", False),
+    ("OWNER", "Quoting: <!-- autodev -->\nstarted", False),
+    ("OWNER", "<!-- autodev --> started", False),
+    ("OWNER", None, False),
+])
+def test_only_marked_comments_by_members_are_trusted(association, body, expected):
+    assert rm.trusted({"author_association": association, "body": body}) is expected
+
+
+@pytest.mark.parametrize(("line", "error"), [
+    ('<!-- autodev:state {"head": "abc", rounds: 1} -->', "state JSON"),
+    ('<!-- autodev:state ["not", "an", "object"] -->', "not an object"),
+    ('<!-- autodev:state {"rounds": 1}', "does not end"),
+])
+def test_a_malformed_state_is_unreadable_and_never_raises(line, error):
+    state = rm.parse_state(f"<!-- autodev -->\n{line}\nGATE x")
+    assert state["unreadable"] is True and error in state["error"]
+
+
+def test_a_state_comment_yields_its_fields_and_gate_and_kit_lines():
+    body = ('<!-- autodev -->\n<!-- autodev:state {"head": "4f2a9c1", "next_attempt": "2026-12-06T14:00:00Z", '
+            '"rounds": 2, "review_status": "complete_with_followups", "findings": {"high": 1}} -->\n'
+            "GATE five_hour 0.12 seven_day 0.31: go\nkit: agents-core 26.12.05\n")
+    event = rm.classify_comment({"id": 1, "body": body, "issue_url": f"https://api.github.com/repos/{REPO}/issues/823",
+                                 "html_url": f"https://github.com/{REPO}/pull/823#issuecomment-1",
+                                 "updated_at": "2026-12-06T11:00:00Z"}, REPO)
+    assert event["kind"] == "state" and event["number"] == 823
+    assert event["state"] == {"unreadable": False, "head": "4f2a9c1", "next_attempt": "2026-12-06T14:00:00Z",
+                              "rounds": 2, "review_status": "complete_with_followups", "findings": "high 1"}
+    assert event["gate"].startswith("GATE five_hour") and event["kit"] == "kit: agents-core 26.12.05"
+    assert rm.owner_review(event, None).endswith("complete_with_followups")
+
+
+def test_a_comment_without_a_state_block_is_read_by_its_headline_and_gate_line():
+    body = ("<!-- autodev -->\n**Claude autodev (cloud)** · waiting for the owner\n\n"
+            "Branch: `claude/issue-640-list-limits` · head `1a8460268c64fab24a6fdbcb5532a232dd98ea93`\n\n"
+            "Gate: five_hour 0.05, seven_day 0.07 (max 0.07).\n")
+    event = rm.classify_comment({"id": 2, "body": body}, REPO)
+    assert (event["kind"], event["headline"], event["branch"]) == ("note", "waiting for the owner",
+                                                                   "claude/issue-640-list-limits")
+    assert event["head"].startswith("1a84602") and event["gate"].startswith("Gate: five_hour")
+    assert rm.owner_review(None, event) and not rm.owner_review({"state": {"unreadable": True}}, event)
+
+
+def test_a_selection_comment_keeps_its_score_table():
+    body = "<!-- autodev -->\n<!-- autodev:selection -->\n| Issue | Score |\n|---|---|\n| #782 | 0.81 |\n\nTaking #782."
+    event = rm.classify_comment({"id": 3, "body": body}, REPO)
+    assert event["kind"] == "selection" and event["table"] == [["Issue", "Score"], ["#782", "0.81"]]
+
+
+# --- the fixture build ----------------------------------------------------------------------------
+
+def test_the_fixture_build_gives_each_case_its_stage_and_rule():
+    data = build()
+    issues = data["issues"]
+    stage = {number: (issues[str(number)]["stage"], issues[str(number)]["rule"]["n"]) for number in
+             (640, 620, 539, 410, 797, 782, 802, 697, 808, 633, 739, 679, 738, 724, 666, 180, 493)}
+    assert stage == {640: ("in_dev", 3), 620: ("next", 8), 539: ("ready", 9), 410: ("in_progress", 6),
+                     797: ("in_review", 5), 782: ("waiting_for_owner", 4), 802: ("blocked", 7),
+                     697: ("in_progress", 6), 808: ("queued", 10), 633: ("ready", 9), 739: ("done", 2),
+                     679: ("in_review", 5), 738: ("in_review", 5), 724: ("in_dev", 3), 666: ("done", 2),
+                     180: ("dropped", 1), 493: ("queued", 10)}
+    assert issues["640"]["prs"][0]["released"] is True and issues["724"]["prs"][0]["released"] is False
+    assert issues["808"]["prs"][0]["link"] == "part_of"
+    assert [pull["number"] for pull in issues["620"]["prs"]] == [832]  # #794 closed before the snapshot
+    assert issues["738"]["prs"][0]["autodev"]["unreadable"] is True
+    assert issues["679"]["prs"][0]["autodev"] is None  # the complete state there is not trusted
+    assert issues["739"]["close_report"]["number"] == 826
+    assert [risk["number"] for risk in issues["633"]["risks"]] == [825] and issues["640"]["risks"] == []
+    assert data["promotion"]["number"] == 830
+    assert [issue["number"] for issue in data["unplaced"]] == [818, 819, 825]
+    assert sum(data["counts"]["mapped"].values()) == 263
+    assert {wave["id"]: sum(wave["counts"].values()) for wave in data["waves"]}["W6"] == 0
+    autodev = data["autodev"]
+    assert [report["number"] for report in autodev["close_reports"]] == [826]
+    assert [risk["number"] for risk in autodev["risks"]] == [825]
+    assert autodev["step"]["step"] == "state" and autodev["latest"]["number"] == 823
+    assert autodev["trusted_comments"] == 4 and autodev["selections"][0]["number"] == 782
+
+
+def test_no_account_login_reaches_the_data_or_the_fixture():
+    source = rm.read_fixture(FIXTURE)
+    for name in rm.PAGE_BOUNDS:
+        for item in source[name]:
+            item["user"] = {"login": "login-must-not-leak", "id": 1}
+            if "head" in item:
+                item["head"]["user"] = {"login": "login-must-not-leak"}
+    text = json.dumps(build(source))
+    assert "login-must-not-leak" not in text and '"login"' not in text
+    assert '"login"' not in FIXTURE.read_text(encoding="utf-8")
+
+
+def test_the_offline_build_writes_a_self_contained_site(tmp_path):
+    assert rm.main(["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]) == 0
+    names = sorted(path.name for path in (tmp_path / "site").iterdir())
+    assert names == ["data.json", "favicon.svg", "index.html", "map.css", "map.js"]
+    data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
+    assert data["schema"] == 1 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
+
+
+def test_a_broken_roadmap_fails_the_build_without_writing(tmp_path, capsys):
+    broken = tmp_path / "roadmap.md"
+    broken.write_text("# Roadmap\n\nNo status line.\n", encoding="utf-8")
+    assert rm.main(["--fixture", str(FIXTURE), "--roadmap", str(broken), "--out", str(tmp_path / "site")]) == 1
+    assert "snapshot date" in capsys.readouterr().err and not (tmp_path / "site").exists()
+
+
+# --- the page -------------------------------------------------------------------------------------
+
+def test_the_page_loads_only_its_own_files_under_a_strict_policy():
+    html = (TEMPLATES / "index.html").read_text(encoding="utf-8")
+    policy = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', html).group(1)
+    for directive in ("default-src 'none'", "script-src 'self'", "style-src 'self'", "connect-src 'self'",
+                      "base-uri 'none'"):
+        assert directive in policy
+    assert "unsafe" not in policy
+    assert not re.search(r"""(?:src|href)=["'](?:https?:)?//""", html)
+    assert "<style" not in html and not re.search(r"<script>|<script(?![^>]*\bsrc=)", html)
+    assert not re.search(r"\sstyle=|\son[a-z]+=", html)
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    assert "@import" not in css and not re.search(r"url\((?!#)", css)
+
+
+def test_the_script_sets_untrusted_text_as_text_only():
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    for sink in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(", "new Function",
+                 "setAttribute(\"style\"", ".style."):
+        assert sink not in script
+    assert "fetch(\"data.json\"" in script and script.count("fetch(") == 1
+
+
+def test_the_page_copies_the_web_ui_tokens_and_components():
+    ui = (ROOT / "src" / "daemon" / "flows_ui.html").read_text(encoding="utf-8")
+    start = ui.index(":root {\n  color-scheme: light;")
+    end = ui.index("}\n", ui.index(':root[data-theme="dark"] {')) + 2
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    assert ui[start:end] in css, "refresh the token blocks of map.css from src/daemon/flows_ui.html"
+    for selector in (".wm-summary {", ".wm-progress {", ".wm-tile {", ".wm-node {", ".wm-disc {", ".wm-detail {",
+                     '[data-status="planned"] > .wm-disc', ".diagram .step.lit", ".card {", ".chip {", "#chips {"):
+        assert selector in css
+    html = (TEMPLATES / "index.html").read_text(encoding="utf-8")
+    for symbol in ("wm-i-check", "wm-i-dot", "wm-i-goal", "wm-i-risk2", "wm-i-slash", "wm-i-replaced", "wm-hatch",
+                   "wm-ready"):
+        assert f'id="{symbol}"' in html
+    assert 'data-theme="auto"' in html and 'data-theme="light"' in html and 'data-theme="dark"' in html
+
+
+# --- GitHub reads ---------------------------------------------------------------------------------
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body, link=""):
+        super().__init__(json.dumps(body).encode())
+        self.headers = {"Link": link}
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def endless(request, timeout):
+    """Every page holds one old item and names a next page: the worst case for the bounds."""
+    url = request.full_url
+    found = re.search(r"[?&]page=(\d+)", url)
+    page = int(found.group(1)) if found else 1
+    item = {"number": page, "updated_at": "2026-12-06T00:00:00Z", "body": "", "labels": []}
+    following = re.sub(r"([?&])page=\d+", "", url) + f"&page={page + 1}"
+    return FakeResponse([item], f'<{following}>; rel="next"')
+
+
+def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
+    github = rm.GitHub("token", opener=endless)
+    data = rm.read_live(github, REPO, "2026-12-04", NOW)
+    assert data["requests"] == sum(rm.PAGE_BOUNDS.values()) <= rm.MAX_REQUESTS == 40
+    assert set(data["truncated"]) == {name for name, bound in rm.PAGE_BOUNDS.items() if bound > 1}
+
+
+def test_the_client_never_sends_the_token_elsewhere_and_stops_at_its_budget():
+    github = rm.GitHub("token", opener=lambda request, timeout: FakeResponse([], '<https://example.com/x>; rel="next"'))
+    with pytest.raises(rm.SourceError, match="outside"):
+        github.pages("/repos/o/r/issues", {}, 3)
+    capped = rm.GitHub("token", max_requests=2, opener=endless)
+    with pytest.raises(rm.SourceError, match="budget"):
+        capped.pages("/repos/o/r/issues", {}, 5)
+
+
+def test_closed_pull_requests_stop_paging_once_older_than_the_snapshot():
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        return FakeResponse([{"number": 1, "updated_at": "2026-12-01T00:00:00Z"}], '<https://api.github.com/next>; rel="next"')
+
+    items, more = rm.GitHub("token", opener=opener).pages(
+        "/repos/o/r/pulls", {}, 3, stop=lambda page: any(p["updated_at"] < "2026-12-04" for p in page))
+    assert (len(calls), more, len(items)) == (1, False, 1)
+
+
+# --- the workflow ---------------------------------------------------------------------------------
+
+def load_workflow(path=WORKFLOW):
+    return yaml.load(path.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)
+
+
+def test_the_workflow_is_read_only_outside_its_deploy_job():
+    workflow = load_workflow()
+    assert workflow["permissions"] == {"contents": "read"}
+    jobs = workflow["jobs"]
+    assert jobs["build"]["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
+    assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
+    assert workflow["concurrency"] == {"group": "pages", "cancel-in-progress": "false"}
+    assert all(job.get("timeout-minutes") for job in jobs.values())
+    triggers = workflow["on"]
+    assert triggers["schedule"] == [{"cron": "7,27,47 * * * *"}] and "workflow_dispatch" in triggers
+    assert triggers["push"]["branches"] == ["main"] and "docs/roadmap.md" in triggers["push"]["paths"]
+
+
+def test_the_workflow_pins_every_action_and_uses_no_other_secret():
+    text = WORKFLOW.read_text(encoding="utf-8")
+    uses = re.findall(r"uses:\s*(\S+)(.*)", text)
+    assert len(uses) == 5
+    for action, comment in uses:
+        assert re.fullmatch(r"[\w-]+/[\w-]+@[0-9a-f]{40}", action), action
+        assert re.fullmatch(r"\s*# v\d+(?:\.\d+\.\d+)?", comment), comment
+    assert "secrets." not in text and "${{ github.token }}" in text
+    build_step = next(step for step in load_workflow()["jobs"]["build"]["steps"] if "run" in step)
+    assert "scripts/roadmap_map.py" in build_step["run"] and set(build_step["env"]) == {"GITHUB_TOKEN"}
+
+
+def test_a_workflow_runs_these_tests():
+    runners = [path for path in (ROOT / ".github" / "workflows").glob("*.yml")
+               if "tests/test_roadmap_map.py" in path.read_text(encoding="utf-8")]
+    assert runners
+
+
+def test_the_fixture_is_a_deep_copy_safe_input():
+    source = rm.read_fixture(FIXTURE)
+    before = copy.deepcopy(source)
+    build(source)
+    assert source == before
