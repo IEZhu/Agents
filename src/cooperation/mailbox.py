@@ -92,8 +92,9 @@ class Mailbox:
         Passive polls keep their documented promise not to renew a heartbeat,
         because a host-side listener could issue them with no model running.
         This bumps no repository revision, so peers keep their ownership
-        decisions, and it never changes ``status``: only ``recover`` clears a
-        suspicion.
+        decisions, and it never changes ``status``: only an apply clears a
+        suspicion, ``recover`` or, for a participant that holds nothing, its
+        own next action (#620).
         """
         now = self.service.clock()
         for participant in {p["participant_id"]: p for p in participants}.values():

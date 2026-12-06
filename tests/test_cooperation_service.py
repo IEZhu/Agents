@@ -1822,3 +1822,154 @@ def _suspected(refused, actor, reason="heartbeat_overdue"):
     """A stale_generation that names the participant and, in its message, why it was suspected."""
     return ((refused.get("error"), refused.get("participant_id")) == ("stale_generation", actor["participant_id"])
             and f"({reason})" in refused.get("message", ""))
+
+
+# A participant that released its unit and then waited, for its user or for a
+# peer, used to be refused with stale_generation once its heartbeat lapsed,
+# although it held nothing that a lapse could leave unreconciled; recovering
+# cost a read, a recover and the acquire again, once per work unit (#620).
+def _idle_after_a_unit(h, task="idle", **register):
+    """A participant that acquired, checkpointed release-ready and released, and the time its window closed."""
+    actor = h.register(task, **register)
+    due = h.acquire(actor)["claims"][0]["checkpoint_due"]
+    assert h.checkpoint(actor)["status"] == "ok"
+    assert _release(h, actor)["status"] == "ok"
+    return actor, due
+
+
+def _suspected_by_a_peer_read(h, actor, due):
+    h.now = due + 1
+    h.read()
+    suspect = _participant(h, actor)
+    assert (suspect["status"], suspect["reason"]) == ("suspect", "heartbeat_overdue")
+
+
+def test_an_idle_participant_acquires_again_after_a_lapse_without_recover(h):
+    idle, due = _idle_after_a_unit(h)
+    generation = idle["generation"]
+    _suspected_by_a_peer_read(h, idle, due)
+    acquired = h.acquire(idle, resource("next.py"))
+    assert acquired["status"] == "ok", acquired
+    assert acquired["generation"] == generation
+    revived = _participant(h, idle)
+    assert (revived["status"], revived["reason"]) == ("active", None)
+    assert not [event for event in h.read()["events"] if event["kind"] == "recover"]
+
+
+def test_an_idle_participants_own_call_after_a_lapse_keeps_the_revision_it_read(h):
+    idle, due = _idle_after_a_unit(h)
+    revision = h.read()["revision"]
+    # Nobody else called in between, so the lapse is still unrecorded: the
+    # call's own reconciliation must not move the revision it expects.
+    h.now = due + 3600
+    # Built by hand: the harness reads (and so reconciles) before every request.
+    request = parse_apply({"protocol": PROTOCOL, "repository_id": h.identity.repository_id,
+                           "participant_id": idle["participant_id"], "capability": idle["capability"],
+                           "operation_id": str(uuid.uuid4()), "expected_revision": revision,
+                           "expected_generation": idle["generation"],
+                           "action": {"kind": "acquire", "resources": [resource("next.py")], "work_unit_id": "next",
+                                      "checkpoint": {"trigger": "unit done"}}})
+    acquired = h.service.apply(request, h.identity)
+    assert acquired["status"] == "ok", acquired
+    assert acquired["revision"] == revision + 1
+    assert not [event for event in h.read()["events"]
+                if event["kind"] == "reconcile" and event["subject_id"] == idle["participant_id"]]
+
+
+@pytest.mark.parametrize("action", [{"kind": "heartbeat"}, {"kind": "cancel", "reason": "task ended"}])
+def test_an_idle_participants_next_action_of_any_kind_revives_it(h, action):
+    idle, due = _idle_after_a_unit(h)
+    _suspected_by_a_peer_read(h, idle, due)
+    result = h.apply(idle, action)
+    assert result["status"] == "ok", result
+
+
+def test_a_revived_participant_is_suspected_again_after_the_next_silence(h):
+    idle, due = _idle_after_a_unit(h)
+    _suspected_by_a_peer_read(h, idle, due)
+    assert h.apply(idle, {"kind": "heartbeat"})["status"] == "ok"
+    h.now += 121
+    h.read()
+    assert _participant(h, idle)["status"] == "suspect"
+    # Still idle, so the next call revives it again.
+    assert h.apply(idle, {"kind": "heartbeat"})["status"] == "ok"
+
+
+def _recover_from_checkpoint(h, actor):
+    """The harness's recover, naming the latest checkpoint the participant recorded."""
+    latest = _participant(h, actor)["checkpoint"]["checkpoint_id"]
+    return h.recover(actor, reconciliation={"checkpoint_id": latest, "inspected": True, "summary": "inspected"})
+
+
+def _with_a_later_checkpoint_not_release_ready(h, actor):
+    assert h.checkpoint(actor, name="cp-2", release_ready=False)["status"] == "ok"
+
+
+def _with_declared_intent(h, actor):
+    declared = h.apply(actor, {"kind": "declare_intent", "resources": [resource("next.py")], "checkpoint": {"trigger": "unit done"}})
+    assert declared["status"] == "ok", declared
+
+
+def _named_in_a_proposal(h, actor):
+    peer = h.register("peer")
+    assert h.apply(peer, h.proposal([peer, actor], owner=peer))["status"] == "ok"
+
+
+@pytest.mark.parametrize("condition", [_with_a_later_checkpoint_not_release_ready, _with_declared_intent, _named_in_a_proposal])
+def test_a_participant_that_is_not_idle_still_needs_recover(h, condition):
+    idle, due = _idle_after_a_unit(h)
+    condition(h, idle)
+    h.now = max(due, h.now) + 121
+    h.read()
+    refused = h.acquire(idle, resource("next.py"))
+    assert _suspected(refused, idle), refused
+    assert _recover_from_checkpoint(h, idle)["status"] == "ok"
+
+
+def test_a_lapsed_holder_still_needs_recover(h):
+    holder = h.register("holder")
+    due = h.acquire(holder)["claims"][0]["checkpoint_due"]
+    assert h.checkpoint(holder)["status"] == "ok"
+    h.now = due + 1
+    refused = h.apply(holder, {"kind": "heartbeat"})
+    assert _suspected(refused, holder), refused
+
+
+def test_a_participant_that_never_finished_a_unit_still_needs_recover(h):
+    fresh = h.register("fresh")
+    h.now += 121
+    h.read()
+    assert _suspected(h.apply(fresh, {"kind": "heartbeat"}), fresh)
+
+
+def test_an_idle_participant_suspected_by_a_restart_still_needs_recover(h):
+    idle, _ = _idle_after_a_unit(h)
+    h.service.close()
+    h.service.start()
+    refused = h.acquire(idle, resource("next.py"))
+    assert refused["error"] == "stale_generation", refused
+    assert _recover_from_checkpoint(h, idle)["status"] == "ok"
+
+
+def test_a_relayed_action_does_not_revive_an_idle_child(h):
+    parent = h.register("parent")
+    child, due = _idle_after_a_unit(h, "child", parent=parent)
+    # The parent keeps itself live; the child's own model never acts again.
+    while h.now < due + 1:
+        h.now = min(h.now + 60, due + 1)
+        assert h.apply(parent, {"kind": "heartbeat"})["status"] == "ok"
+    assert _participant(h, child)["status"] == "suspect"
+    refused = h.apply(parent, {"kind": "heartbeat"}, subject_id=child["participant_id"], expected_generation=child["generation"])
+    assert _suspected(refused, child), refused
+
+
+def test_a_second_release_recovery_names_the_evidence_kind_left(h):
+    idle, due = _idle_after_a_unit(h)
+    h.now = due + 1
+    released = {"kind": "released", "reference": "release event", "execution_id": "execution-1"}
+    reconciliation = {"checkpoint_id": "cp", "inspected": True, "summary": "released unit inspected"}
+    assert h.recover(idle, execution_evidence=released, reconciliation=reconciliation)["status"] == "ok"
+    again = h.recover(idle, execution_evidence=released, reconciliation={**reconciliation, "checkpoint_id": None})
+    assert again["error"] == "scope_denied"
+    assert "kind stopped" in again["message"]
+    assert h.recover(idle)["status"] == "ok"
