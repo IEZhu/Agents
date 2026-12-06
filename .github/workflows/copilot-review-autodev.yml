@@ -6,26 +6,27 @@
 # Claude Code cloud sessions get no GraphQL (docs/cloud-runs.md). This job asks
 # instead, with the token of a user who has Copilot code review, once per head.
 #
-# A push event asks for its own head. Copilot takes one request per pull request at a
-# time and answers REQUEST_CONFLICT while an earlier one is pending, so a head pushed
-# during a review is left for the scheduled sweep, which asks for every open autodev
-# pull request whose head has neither a Copilot review nor a pending request. Scheduled
+# A sweep every 20 minutes asks for every open autodev pull request into dev whose
+# head has neither a Copilot review nor a pending request. Copilot takes one request
+# per pull request at a time and answers REQUEST_CONFLICT while an earlier one is
+# pending, so a head pushed during a review is asked for by a later sweep. Scheduled
 # runs use the workflow as it is on the default branch.
+#
+# There is no per-push trigger. GitHub restricts pull_request_target on public
+# repositories by default: on 2026-12-06 the first such run, for pull request 825,
+# ended in startup_failure with that annotation (run 47642444595). Allowing it would
+# take an Actions policy for the whole repository; the sweep needs none.
 #
 # Repository settings:
 #   Settings > Environments > copilot-review, deployment branches limited to dev and main
 #     secret COPILOT_REVIEW_TOKEN   a token of a user with Copilot code review
 # Without the secret the job only warns.
 #
-# pull_request_target runs this file as it is on the base branch, never a pull
-# request's version, and the job checks nothing out, so a pull request's code never
-# runs next to the token. Pull requests from forks are skipped.
+# The job checks nothing out, so a pull request's code never runs next to the token.
+# Pull requests from forks are skipped.
 name: copilot-review-autodev
 
 on:
-  pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review, labeled]
-    branches: [dev]
   schedule:
     - cron: '7,27,47 * * * *'
   workflow_dispatch:
@@ -33,17 +34,11 @@ on:
 permissions: {}
 
 concurrency:
-  group: copilot-review-autodev-${{ github.event.pull_request.number || 'sweep' }}
+  group: copilot-review-autodev
   cancel-in-progress: false
 
 jobs:
   request:
-    if: >-
-      github.event_name != 'pull_request_target'
-      || (github.event.pull_request.head.repo.full_name == github.repository
-          && !github.event.pull_request.draft
-          && contains(github.event.pull_request.labels.*.name, 'autodev')
-          && (github.event.action != 'labeled' || github.event.label.name == 'autodev'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Only dev and main may deploy to this environment; it holds the token.
@@ -54,10 +49,6 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
           REPO: ${{ github.repository }}
-          EVENT: ${{ github.event_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_NODE: ${{ github.event.pull_request.node_id }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           if [ -z "$GH_TOKEN" ]; then
@@ -89,7 +80,7 @@ jobs:
               }' --jq '.data.node | "\(.headRefOid) \([.reviewRequests.nodes[].requestedReviewer.login // empty] | join(","))"') || return 1
             current=${state%% *}
             if [ "$current" != "$head" ]; then
-              echo "#$number: the head moved from $head to $current; that head gets its own request"
+              echo "#$number: the head moved from $head to $current; the next sweep asks for it"
               return 0
             fi
             case ",${state#* }," in
@@ -113,17 +104,13 @@ jobs:
             esac
           }
 
-          if [ "$EVENT" = pull_request_target ]; then
-            request "$PR_NUMBER" "$PR_NODE" "$HEAD_SHA" || failed=1
-          else
-            # The sweep: every open, non-draft autodev pull request into dev from this
-            # repository. The list is read first, so a failed listing fails the job.
-            pulls=$(gh api --paginate "repos/$REPO/pulls?state=open&base=dev&per_page=100" \
-              --jq ".[] | select(.draft | not) | select(.head.repo.full_name == \"$REPO\")
-                    | select(any(.labels[]; .name == \"autodev\")) | \"\(.number) \(.node_id) \(.head.sha)\"")
-            while read -r number node head; do
-              [ -n "$number" ] || continue
-              request "$number" "$node" "$head" || failed=1
-            done <<<"$pulls"
-          fi
+          # Every open, non-draft autodev pull request into dev from this repository. The
+          # list is read first, so a failed listing fails the job.
+          pulls=$(gh api --paginate "repos/$REPO/pulls?state=open&base=dev&per_page=100" \
+            --jq ".[] | select(.draft | not) | select(.head.repo.full_name == \"$REPO\")
+                  | select(any(.labels[]; .name == \"autodev\")) | \"\(.number) \(.node_id) \(.head.sha)\"")
+          while read -r number node head; do
+            [ -n "$number" ] || continue
+            request "$number" "$node" "$head" || failed=1
+          done <<<"$pulls"
           exit "$failed"

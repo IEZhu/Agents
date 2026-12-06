@@ -2,7 +2,9 @@
 reaches only the jobs that name its own environment, which only protected branches
 may use: the routine token the issue-agent dispatch job, from the environment that
 only the default branch may use (docs/autodev-plan.md, phase 0), and the Copilot
-review token the autodev review request, from the environment of dev and main."""
+review token the autodev review request, from the environment of dev and main.
+No workflow triggers on pull_request_target, which GitHub restricts on public
+repositories by default."""
 
 from pathlib import Path
 import re
@@ -49,6 +51,15 @@ def test_top_level_permissions_are_declared_and_read_only(path):
     assert permissions is not None, f"{path.name} must declare top-level permissions"
     assert isinstance(permissions, dict), f"{path.name} must list permissions, not {permissions!r}"
     assert "write" not in permissions.values(), f"{path.name} grants write access to every job"
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
+def test_no_workflow_triggers_on_pull_request_target(path):
+    # Such a run ends in startup_failure before any job: copilot-review-autodev's first
+    # one did on 2026-12-06, and only an Actions policy for the whole repository lifts it.
+    triggers = load(path)["on"]
+    names = set(triggers) if isinstance(triggers, (dict, list)) else {triggers}
+    assert "pull_request_target" not in names, f"{path.name} triggers on pull_request_target"
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
