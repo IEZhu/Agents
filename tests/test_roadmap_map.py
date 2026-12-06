@@ -637,6 +637,27 @@ def _page_functions(*names):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_github_links_open_in_a_new_tab_and_the_map_links_stay():
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    github = re.search(r'  const GITHUB = "[^"]+";', script).group(0)
+    run = github + "\n" + _page_functions("safeHref", "link") + """
+const el = (tag) => ({tag});
+const look = (element) => ({tag: element.tag, href: element.href, target: element.target, rel: element.rel});
+process.stdout.write(JSON.stringify([
+  look(link(null, "https://github.com/IEZhu/Agents/issues/620", "#620")),
+  look(link(null, "#wave/W0", "W0")),
+  look(link(null, "https://example.com/", "elsewhere")),
+]));"""
+    results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert results == [
+        {"tag": "a", "href": "https://github.com/IEZhu/Agents/issues/620", "target": "_blank",
+         "rel": "noopener noreferrer"},
+        {"tag": "a", "href": "#wave/W0"},
+        {"tag": "span"},
+    ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
 def test_the_page_installs_only_a_newer_snapshot_it_can_draw():
     data = build()
     without_selections = copy.deepcopy(data)

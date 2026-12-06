@@ -10,7 +10,7 @@ The page itself fetches only its own `data.json`; it never calls the GitHub API.
 
 ## Zoom levels
 
-Each level is a hash link, so any view can be bookmarked or shared.
+Each level is a hash link, so any view can be bookmarked or shared. Links to GitHub open in a new tab, so the map stays where it was, also inside a page that embeds it.
 
 | Level | Link | What it shows |
 |---|---|---|

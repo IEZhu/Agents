@@ -92,11 +92,19 @@
     return typeof href === "string" && (/^#[\w/-]*$/.test(href) || href.startsWith(GITHUB)) ? href : null;
   }
 
-  // A link when the target is this page or github.com; plain text otherwise.
+  // A link when the target is this page or github.com; plain text otherwise. A github.com
+  // link opens in a new tab: GitHub refuses to load inside a frame, such as the one on
+  // agents-core.ai, and the map stays where the reader left it.
   function link(parent, href, text, className) {
     const safe = safeHref(href);
     const element = el(safe ? "a" : "span", parent, text, className);
-    if (safe) element.href = safe;
+    if (safe) {
+      element.href = safe;
+      if (safe.startsWith(GITHUB)) {
+        element.target = "_blank";
+        element.rel = "noopener noreferrer";
+      }
+    }
     return element;
   }
 
