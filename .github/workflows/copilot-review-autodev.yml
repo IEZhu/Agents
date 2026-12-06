@@ -6,16 +6,22 @@
 # Claude Code cloud sessions get no GraphQL (docs/cloud-runs.md). This job asks
 # instead, with the token of a user who has Copilot code review, once per head.
 #
-# A sweep every 20 minutes asks for every open autodev pull request into dev whose
-# head has neither a Copilot review nor a pending request. Copilot takes one request
-# per pull request at a time and answers REQUEST_CONFLICT while an earlier one is
-# pending, so a head pushed during a review is asked for by a later sweep. Scheduled
-# runs use the workflow as it is on the default branch.
+# A sweep asks for every open autodev pull request into dev whose head has neither a
+# Copilot review nor a pending request. Copilot takes one request per pull request at
+# a time and answers REQUEST_CONFLICT while an earlier one is pending, so a head
+# pushed during a review is asked for by a later sweep.
 #
-# There is no per-push trigger. GitHub restricts pull_request_target on public
-# repositories by default: on 2026-12-06 the first such run, for pull request 825,
-# ended in startup_failure with that annotation (run 47642444595). Allowing it would
-# take an Actions policy for the whole repository; the sweep needs none.
+# A sweep starts when a Documentation run for a pull request of this repository
+# finishes. Documentation runs on every push to a pull request, so a new head is asked
+# for minutes after it is pushed. The schedule every 20 minutes stays as a fallback:
+# GitHub starts this repository's schedules late or drops them, and on 2026-12-06 the
+# roadmap map's slots at the same minutes did not run for six hours.
+#
+# workflow_run, like schedule, runs the workflow as it is on the default branch, with
+# that branch's secrets, whatever branch the Documentation run was for. That is why
+# the job checks nothing out. pull_request_target is not used: GitHub restricts it on
+# public repositories by default, and on 2026-12-06 the first such run, for pull
+# request 825, ended in startup_failure with that annotation (run 47642444595).
 #
 # Repository settings:
 #   Settings > Environments > copilot-review, deployment branches limited to dev and main
@@ -27,6 +33,9 @@
 name: copilot-review-autodev
 
 on:
+  workflow_run:
+    workflows: [Documentation]
+    types: [completed]
   schedule:
     - cron: '7,27,47 * * * *'
   workflow_dispatch:
@@ -35,12 +44,25 @@ permissions: {}
 
 concurrency:
   # The key the sweep had before the per-push trigger went, so a sweep from either copy
-  # waits for the other one.
-  group: copilot-review-autodev-sweep
+  # waits for the other one. A run whose job is skipped, after a Documentation run for a
+  # push or a fork's pull request, takes a group of its own: in the shared group it would
+  # replace a sweep that waits, and that sweep would be lost.
+  # Each folded value below has no more-indented line, so YAML joins it into one line.
+  group: >-
+    ${{ (github.event_name != 'workflow_run'
+    || (github.event.workflow_run.event == 'pull_request'
+    && github.event.workflow_run.head_repository.full_name == github.repository))
+    && 'copilot-review-autodev-sweep' || format('copilot-review-autodev-skip-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   request:
+    # A Documentation run for a push to dev or main, or for a fork's pull request, has
+    # no autodev head to ask for. The same condition as the concurrency group's.
+    if: >-
+      github.event_name != 'workflow_run'
+      || (github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Only dev and main may deploy to this environment; it holds the token.
