@@ -215,6 +215,8 @@ button:disabled { opacity: .5; cursor: default; }
 .wm-hatch-bg { fill: var(--wm-surface); } .wm-hatch-line { stroke: var(--st-aside); stroke-width: 1.4; }
 /* Ready: planned work that can start, striped in the running colour, so it reads apart from both. */
 .wm-bar-ready { fill: url(#wm-ready); } .wm-ready-line { stroke: var(--st-run); stroke-width: 1.6; }
+/* Dropped issues: their own solid segment in the set-aside colour, apart from blocked's hatch. */
+.wm-bar-dropped { fill: var(--st-aside); }
 .wm-progress-text { flex: none; color: var(--muted); font-size: var(--f-title); white-space: nowrap; }
 .wm-progress-text b { color: var(--text); font-variant-numeric: tabular-nums; }
 /* The critical path: a sample of the bar that underlines the cards the goal waits on, so this item is

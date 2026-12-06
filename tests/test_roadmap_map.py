@@ -127,9 +127,13 @@ def test_every_stage_has_a_rule():
     ("", "agent/issue-22-x", {}),
     ("Part of #23", "agent/x", {23: "part_of"}),
     ("Part of #24. Closes #24", "agent/x", {24: "closes"}),
+    ("Closes iezhu/agents#25", "agent/x", {25: "closes"}),
+    ("Fixes someone/other#26 and part of someone/other#27", "agent/x", {}),
+    ("Closes #1234567890", "agent/x", {}),
+    ("Closes #" + "9" * 5000, "claude/issue-" + "9" * 5000 + "-x", {}),
 ])
 def test_pull_requests_link_issues_by_keyword_branch_or_part_of(body, branch, expected):
-    links = rm.link_pulls([{"number": 900, "body": body, "head": {"ref": branch}}])
+    links = rm.link_pulls([{"number": 900, "body": body, "head": {"ref": branch}}], REPO)
     assert {issue: found[0]["kind"] for issue, found in links.items()} == expected
 
 
@@ -170,7 +174,10 @@ def test_a_state_comment_yields_its_fields_and_gate_and_kit_lines():
     assert event["state"] == {"unreadable": False, "head": "4f2a9c1", "next_attempt": "2026-12-06T14:00:00Z",
                               "rounds": 2, "review_status": "complete_with_followups", "findings": "high 1"}
     assert event["gate"].startswith("GATE five_hour") and event["kit"] == "kit: agents-core 26.12.05"
-    assert rm.owner_review(event, None).endswith("complete_with_followups")
+    assert rm.owner_review(event, None, "4f2a9c1d7e5b3a8f").endswith("complete_with_followups")
+    # A later push leaves the recorded head behind: that head's completion says nothing about the new one.
+    assert rm.owner_review(event, None, "0123456789abcdef") == ""
+    assert rm.owner_review(event, None, None) == ""
 
 
 def test_a_comment_without_a_state_block_is_read_by_its_headline_and_gate_line():
@@ -181,7 +188,10 @@ def test_a_comment_without_a_state_block_is_read_by_its_headline_and_gate_line()
     assert (event["kind"], event["headline"], event["branch"]) == ("note", "waiting for the owner",
                                                                    "claude/issue-640-list-limits")
     assert event["head"].startswith("1a84602") and event["gate"].startswith("Gate: five_hour")
-    assert rm.owner_review(None, event) and not rm.owner_review({"state": {"unreadable": True}}, event)
+    head = "1a8460268c64fab24a6fdbcb5532a232dd98ea93"
+    assert rm.owner_review(None, event, head) and not rm.owner_review({"state": {"unreadable": True}}, event, head)
+    assert rm.owner_review(None, event, "ffff460268c64fab24a6fdbcb5532a232dd98ea93") == ""
+    assert rm.owner_review(None, dict(event, head=""), head) == ""
 
 
 def test_a_selection_comment_keeps_its_score_table():
@@ -204,7 +214,7 @@ def test_the_fixture_build_gives_each_case_its_stage_and_rule():
                      180: ("dropped", 1), 493: ("queued", 10)}
     assert issues["640"]["prs"][0]["released"] is True and issues["724"]["prs"][0]["released"] is False
     assert issues["808"]["prs"][0]["link"] == "part_of"
-    assert [pull["number"] for pull in issues["620"]["prs"]] == [832]  # #794 closed before the snapshot
+    assert [pull["number"] for pull in issues["620"]["prs"]] == [832]  # #794 merged before the lookback window
     assert issues["738"]["prs"][0]["autodev"]["unreadable"] is True
     assert issues["679"]["prs"][0]["autodev"] is None  # the complete state there is not trusted
     assert issues["739"]["close_report"]["number"] == 826
@@ -218,6 +228,40 @@ def test_the_fixture_build_gives_each_case_its_stage_and_rule():
     assert [risk["number"] for risk in autodev["risks"]] == [825]
     assert autodev["step"]["step"] == "state" and autodev["latest"]["number"] == 823
     assert autodev["trusted_comments"] == 4 and autodev["selections"][0]["number"] == 782
+
+
+def closed_pull(number, closed_at, body, merged=True):
+    return {"number": number, "title": "t", "state": "closed", "draft": False, "body": body,
+            "html_url": f"https://github.com/{REPO}/pull/{number}", "base": {"ref": "dev"},
+            "head": {"ref": "agent/x", "repo": {"full_name": REPO}}, "merged_at": closed_at if merged else None,
+            "closed_at": closed_at, "updated_at": closed_at, "labels": []}
+
+
+def test_a_merge_before_the_snapshot_still_delivers_an_open_issue():
+    source = rm.read_fixture(FIXTURE)
+    source["closed_pulls"] += [closed_pull(950, "2026-11-20T10:00:00Z", "Closes #493"),
+                               closed_pull(951, "2026-08-01T10:00:00Z", "Closes #505")]
+    issues = build(source)["issues"]
+    assert (issues["493"]["stage"], issues["493"]["rule"]["n"]) == ("in_dev", 3)
+    assert issues["493"]["prs"][0]["released"] is True
+    # Older than the lookback, a merge is no longer read: the issue stays where its labels put it.
+    assert issues["505"]["stage"] == "queued" and issues["505"]["prs"] == []
+
+
+def test_a_completed_review_of_an_older_head_does_not_wait_for_the_owner():
+    source = rm.read_fixture(FIXTURE)
+    for pull in source["open_pulls"]:
+        if pull["number"] == 823:
+            pull["head"]["sha"] = "5e0b1d2c3a4f5e6d7c8b9a0f1e2d3c4b5a6f7e8d"
+    issue = build(source)["issues"]["782"]
+    assert (issue["stage"], issue["rule"]["n"]) == ("in_review", 5)
+
+
+def test_the_stacked_bars_count_dropped_issues():
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    parts = re.search(r"function barParts\(counts\) \{(.*?)\n  \}", script, re.S).group(1)
+    assert set(re.findall(r"counts\.(\w+)", parts)) == set(rm.STAGES)
+    assert ".wm-bar-dropped {" in (TEMPLATES / "map.css").read_text(encoding="utf-8")
 
 
 def test_no_account_login_reaches_the_data_or_the_fixture():
@@ -301,9 +345,14 @@ class FakeResponse(io.BytesIO):
         return False
 
 
+PUBLIC = {"private": False, "visibility": "public"}
+
+
 def endless(request, timeout):
     """Every page holds one old item and names a next page: the worst case for the bounds."""
     url = request.full_url
+    if url == f"{rm.API}/repos/{REPO}":
+        return FakeResponse(PUBLIC)
     found = re.search(r"[?&]page=(\d+)", url)
     page = int(found.group(1)) if found else 1
     item = {"number": page, "updated_at": "2026-12-06T00:00:00Z", "body": "", "labels": []}
@@ -314,7 +363,7 @@ def endless(request, timeout):
 def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
-    assert data["requests"] == sum(rm.PAGE_BOUNDS.values()) <= rm.MAX_REQUESTS == 40
+    assert data["requests"] == 1 + sum(rm.PAGE_BOUNDS.values()) <= rm.MAX_REQUESTS == 40
     assert set(data["truncated"]) == {name for name, bound in rm.PAGE_BOUNDS.items() if bound > 1}
 
 
@@ -325,6 +374,20 @@ def test_the_client_never_sends_the_token_elsewhere_and_stops_at_its_budget():
     capped = rm.GitHub("token", max_requests=2, opener=endless)
     with pytest.raises(rm.SourceError, match="budget"):
         capped.pages("/repos/o/r/issues", {}, 5)
+
+
+@pytest.mark.parametrize("about", [{"private": True, "visibility": "private"},
+                                   {"private": False, "visibility": "internal"}, {}])
+def test_a_repository_that_is_not_public_is_refused_before_anything_is_read(about):
+    calls = []
+
+    def opener(request, timeout):
+        calls.append(request.full_url)
+        return FakeResponse(about)
+
+    with pytest.raises(rm.SourceError, match="not a public repository"):
+        rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    assert calls == [f"{rm.API}/repos/{REPO}"]
 
 
 def test_closed_pull_requests_stop_paging_once_older_than_the_snapshot():
@@ -352,6 +415,7 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert jobs["build"]["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
     assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
     assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
+    assert jobs["deploy"]["if"] == "github.ref == 'refs/heads/main'"
     assert workflow["concurrency"] == {"group": "pages", "cancel-in-progress": "false"}
     assert all(job.get("timeout-minutes") for job in jobs.values())
     triggers = workflow["on"]

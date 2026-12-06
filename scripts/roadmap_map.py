@@ -2,9 +2,10 @@
 
 The site is the page under ``scripts/templates/roadmap-map/`` plus ``data.json``, which this
 script derives from the roadmap document and from read-only GitHub REST calls: the open
-issues, the issues and pull requests closed since the roadmap's snapshot date, the last
-promotion of ``dev`` to ``main`` and the cloud autodev pipeline's marked comments. The page
-fetches nothing from GitHub itself. Standard library only, so the Pages workflow needs no
+issues, the issues closed since the roadmap's snapshot date, the pull requests into ``dev``
+closed up to 90 days before it, the last promotion of ``dev`` to ``main`` and the cloud autodev
+pipeline's marked comments. It refuses a repository that is not public, because the site is. The
+page fetches nothing from GitHub itself. Standard library only, so the Pages workflow needs no
 install step.
 
     # Live, as the workflow runs it (GITHUB_TOKEN read from the environment):
@@ -35,9 +36,12 @@ SCHEMA = 1
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
 MAX_REQUESTS = 40
-PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 3, "open_pulls": 2, "closed_pulls": 3, "main_pulls": 1,
+PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 3, "open_pulls": 2, "closed_pulls": 5, "main_pulls": 1,
                "comments": 5, "close_reports": 1, "risks": 1}
 COMMENT_DAYS = 14
+# Pull requests merged into dev stay the evidence of a delivered issue until the issue is closed, which
+# can be long after the roadmap's snapshot, so closed pull requests are read this far before it.
+PULL_LOOKBACK_DAYS = 90
 
 MARKER = "<!-- autodev -->"
 SELECTION_MARKER = "<!-- autodev:selection -->"
@@ -63,11 +67,14 @@ RULES = (
     (10, "queued", "queued"),
 )
 
-CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.IGNORECASE)
-PART_OF = re.compile(r"\bpart\s+of:?\s+(?:[\w.-]+/[\w.-]+)?#(\d+)\b", re.IGNORECASE)
-BRANCH = re.compile(r"^claude/(?:issue|autodev)-(\d+)(?:-|$)")
-ISSUE_REF = re.compile(r"(?<![\w/])#(\d+)\b")
-CLOSE_REPORT_TITLE = re.compile(r"^Close report:\s*#(\d+)\s*(.*)$")
+# Issue numbers are bounded to nine digits, so text from a pull request can never hand int() a number
+# it refuses; a reference qualified with another repository is captured so it can be dropped.
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b",
+                     re.IGNORECASE)
+PART_OF = re.compile(r"\bpart\s+of:?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b", re.IGNORECASE)
+BRANCH = re.compile(r"^claude/(?:issue|autodev)-(\d{1,9})(?:-|$)")
+ISSUE_REF = re.compile(r"(?<![\w/])#(\d{1,9})\b")
+CLOSE_REPORT_TITLE = re.compile(r"^Close report:\s*#(\d{1,9})\s*(.*)$")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
@@ -268,9 +275,14 @@ class GitHub:
                 link = response.headers.get("Link", "")
         except Exception as error:  # noqa: BLE001 - every failure ends the run with its reason
             raise SourceError(f"GET {url.split('?')[0]} failed: {error}") from error
-        if not isinstance(body, list):
-            raise SourceError(f"GET {url.split('?')[0]} did not return a list")
         return body, _next_link(link)
+
+    def item(self, path: str) -> dict:
+        """One object, such as the repository itself."""
+        body, _ = self._get(f"{API}{path}")
+        if not isinstance(body, dict):
+            raise SourceError(f"GET {path} did not return an object")
+        return body
 
     def pages(self, path: str, params: dict, max_pages: int, stop=None) -> tuple[list, bool]:
         """Items of up to max_pages pages; True when more pages were left unread."""
@@ -278,6 +290,8 @@ class GitHub:
         items: list = []
         for _ in range(max_pages):
             page, following = self._get(url)
+            if not isinstance(page, list):
+                raise SourceError(f"GET {url.split('?')[0]} did not return a list")
             items.extend(page)
             if not following or (stop and stop(page)):
                 return items, False
@@ -285,9 +299,20 @@ class GitHub:
         return items, True
 
 
+def pulls_since(snapshot: str) -> str:
+    """The oldest close time of a pull request into dev that the map still reads."""
+    start = dt.datetime.strptime(snapshot, "%Y-%m-%d").replace(tzinfo=dt.timezone.utc)
+    return _iso(start - dt.timedelta(days=PULL_LOOKBACK_DAYS))
+
+
 def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dict:
     base = f"/repos/{repo}"
     since_snapshot = f"{snapshot}T00:00:00Z"
+    since_pulls = pulls_since(snapshot)
+    # The site is public, so only a public repository's issues, pull requests and comments may go on it.
+    about = github.item(base)
+    if about.get("private") is not False or about.get("visibility", "public") != "public":
+        raise SourceError(f"{repo} is not a public repository; the map publishes only public data")
     since_comments = _iso(now - dt.timedelta(days=COMMENT_DAYS))
     truncated = []
 
@@ -305,7 +330,7 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
         "open_pulls": read("open_pulls", f"{base}/pulls", {"state": "open", "base": "dev", "per_page": 100}),
         "closed_pulls": read("closed_pulls", f"{base}/pulls",
                              {"state": "closed", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100},
-                             stop=lambda page: any((p.get("updated_at") or "") < since_snapshot for p in page)),
+                             stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
         "main_pulls": read("main_pulls", f"{base}/pulls",
                            {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30}),
         "comments": read("comments", f"{base}/issues/comments",
@@ -449,19 +474,28 @@ def classify_comment(comment: dict, repo: str) -> dict:
     return record
 
 
-def link_pulls(pulls: list[dict]) -> dict[int, list[dict]]:
-    """For each issue number, the pull requests that close it (keyword or branch) or are part of it."""
+def _local_refs(pattern: re.Pattern, body: str, repo: str) -> set[int]:
+    """Issue numbers the pattern names in this repository: unqualified, or qualified with repo itself."""
+    return {int(number) for qualifier, number in pattern.findall(body)
+            if not qualifier or qualifier.lower() == repo.lower()}
+
+
+def link_pulls(pulls: list[dict], repo: str) -> dict[int, list[dict]]:
+    """For each issue number, the pull requests that close it (keyword or branch) or are part of it.
+
+    A reference qualified with another repository (`Closes other/project#640`) names that repository's
+    issue, so it never links this repository's issue of the same number."""
     links: dict[int, dict[int, str]] = {}
     for pull in pulls:
         number = pull["number"]
         body = pull.get("body") or ""
-        closing = {int(n) for n in CLOSING.findall(body)}
+        closing = _local_refs(CLOSING, body, repo)
         branch = BRANCH.match(((pull.get("head") or {}).get("ref")) or "")
         if branch:
             closing.add(int(branch.group(1)))
         for issue in closing:
             links.setdefault(issue, {})[number] = "closes"
-        for issue in {int(n) for n in PART_OF.findall(body)} - closing:
+        for issue in _local_refs(PART_OF, body, repo) - closing:
             links.setdefault(issue, {}).setdefault(number, "part_of")
     return {issue: [{"pr": pr, "kind": kind} for pr, kind in sorted(found.items())] for issue, found in links.items()}
 
@@ -513,15 +547,26 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     return rule(10, issue.get("queued_reason") or "no linked pull request and no autodev stage label")
 
 
-def owner_review(state: dict | None, note: dict | None) -> str:
-    """Why a pull request waits for the owner, from its newest trusted pipeline comments, or ''."""
+def same_head(recorded, current) -> bool:
+    """A recorded head, full or abbreviated to at least seven characters, names the current head."""
+    recorded, current = (recorded or "").lower(), (current or "").lower()
+    return len(recorded) >= 7 and bool(re.fullmatch(r"[0-9a-f]{7,40}", recorded)) and current.startswith(recorded)
+
+
+def owner_review(state: dict | None, note: dict | None, head: str | None) -> str:
+    """Why a pull request waits for the owner, from its newest trusted pipeline comments, or ''.
+
+    A completion counts only for the head it was recorded for: after a later push the head has not
+    been reviewed, so a record of another head, or of none, never makes the issue wait for the owner."""
     if state is not None:
         info = state.get("state") or {}
-        if not info.get("unreadable") and info.get("review_status") in REVIEW_COMPLETE:
-            return f"its autodev state says review_status {info['review_status']}"
+        if (not info.get("unreadable") and info.get("review_status") in REVIEW_COMPLETE
+                and same_head(info.get("head"), head)):
+            return f"its autodev state for the current head says review_status {info['review_status']}"
         return ""
-    if note is not None and note.get("headline") == "waiting for the owner":
-        return "its newest autodev comment, which has no state block, says waiting for the owner"
+    if (note is not None and note.get("headline") == "waiting for the owner"
+            and same_head(note.get("head"), head)):
+        return "its newest autodev comment for the current head, which has no state block, says waiting for the owner"
     return ""
 
 
@@ -567,7 +612,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         if known is None or (item.get("updated_at") or "") > (known.get("updated_at") or ""):
             issues_seen[item["number"]] = item
 
-    since = f"{roadmap['snapshot']}T00:00:00Z"
+    since = pulls_since(roadmap["snapshot"])
     pulls: dict[int, dict] = {}
     for pull in source["open_pulls"] + source["closed_pulls"]:
         if ((pull.get("base") or {}).get("ref")) != "dev":
@@ -606,11 +651,11 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "state": pull_state(pull), "draft": bool(pull.get("draft")), "merged_at": merged_at,
             "released": bool(merged_at and promotion and merged_at < promotion["merged_at"]),
             "branch": _text(((pull.get("head") or {}).get("ref")), 120), "autodev": state_view,
-            "owner_review": owner_review(state, note),
+            "owner_review": owner_review(state, note, (pull.get("head") or {}).get("sha")),
             "headline": note["headline"] if note else "",
         }
 
-    links = link_pulls(list(pulls.values()))
+    links = link_pulls(list(pulls.values()), repo)
     reports = []
     for item in source["close_reports"]:
         match = CLOSE_REPORT_TITLE.match(item.get("title") or "")

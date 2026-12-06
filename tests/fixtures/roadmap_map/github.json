@@ -406,7 +406,8 @@
     "ref": "agent/full-suite",
     "repo": {
      "full_name": "IEZhu/Agents"
-    }
+    },
+    "sha": "21a0c5e9b7d3f1a2c4e6b8d0f2a4c6e8b0d2f4a6"
    },
    "base": {
     "ref": "dev"
@@ -427,7 +428,8 @@
     "ref": "agent/claim-revisions",
     "repo": {
      "full_name": "IEZhu/Agents"
-    }
+    },
+    "sha": "22b1d6fa8c4e2b3d5f7a9c1e3b5d7f9a1c3e5b7d"
    },
    "base": {
     "ref": "dev"
@@ -448,7 +450,8 @@
     "ref": "claude/autodev-782-relay-window",
     "repo": {
      "full_name": "IEZhu/Agents"
-    }
+    },
+    "sha": "4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c"
    },
    "base": {
     "ref": "dev"
@@ -469,7 +472,8 @@
     "ref": "agent/consult-flows",
     "repo": {
      "full_name": "IEZhu/Agents"
-    }
+    },
+    "sha": "27c3e7ab9d5f3c4e6a8b0d2f4c6e8a0b2d4f6c8e"
    },
    "base": {
     "ref": "dev"
@@ -490,7 +494,8 @@
     "ref": "agent/propose-save-flow",
     "repo": {
      "full_name": "IEZhu/Agents"
-    }
+    },
+    "sha": "28d4f8bc0e6a4d5f7b9c1e3a5d7f9b1c3e5a7d9f"
    },
    "base": {
     "ref": "dev"
@@ -511,7 +516,8 @@
     "ref": "codex/hosted-load-baseline",
     "repo": {
      "full_name": "IEZhu/Agents"
-    }
+    },
+    "sha": "33e5a9cd1f7b5e6a8c0d2f4b6e8a0c2d4f6b8e0a"
    },
    "base": {
     "ref": "team"
@@ -623,9 +629,9 @@
    "base": {
     "ref": "dev"
    },
-   "merged_at": "2026-12-01T13:53:55Z",
-   "closed_at": "2026-12-01T13:53:55Z",
-   "updated_at": "2026-12-01T13:53:55Z",
+   "merged_at": "2026-08-20T13:53:55Z",
+   "closed_at": "2026-08-20T13:53:55Z",
+   "updated_at": "2026-08-20T13:53:55Z",
    "labels": []
   }
  ],

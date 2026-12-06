@@ -172,7 +172,8 @@
   function barParts(counts) {
     return [["wm-bar-verified", counts.done], ["wm-bar-done", counts.in_dev],
       ["wm-bar-run", counts.in_progress + counts.in_review], ["wm-bar-attn", counts.waiting_for_owner],
-      ["wm-bar-ready", counts.ready + counts.next], ["wm-bar-idle", counts.queued], ["wm-bar-aside", counts.blocked]];
+      ["wm-bar-ready", counts.ready + counts.next], ["wm-bar-idle", counts.queued], ["wm-bar-aside", counts.blocked],
+      ["wm-bar-dropped", counts.dropped]];
   }
 
   function barLabel(counts) {

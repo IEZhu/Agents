@@ -45,7 +45,9 @@ decides; the issue's panel names the rule.
 
 A pull request closes an issue when its body has a closing keyword (`close`, `closes`, `closed`,
 `fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case, then `#N`) or its branch
-is `claude/issue-N-…` or `claude/autodev-N-…`. A `Part of #N` link is shown on the issue and
+is `claude/issue-N-…` or `claude/autodev-N-…`. A reference qualified with a repository counts only
+when that repository is this one: `Closes other/project#640` names another project's issue and
+links nothing here. A `Part of #N` link is shown on the issue and
 counts for rules 4 to 6, but never makes the issue in_dev. Pull requests merge into `dev`, and
 GitHub closes an issue by keyword only on a merge into `main`, so a delivered issue stays open,
 in_dev, until the owner closes it or a promotion lands. A merged pull request is marked
@@ -54,7 +56,9 @@ released when it merged before the newest promotion of `dev` to `main`.
 Rule 4 reads the pull request's newest trusted state comment: `review_status` `complete` or
 `complete_with_followups`. A pull request with no state comment falls back to its newest trusted
 pipeline comment whose headline (`**Claude autodev (cloud)** · …`) reads `waiting for the owner`,
-which is what the cloud pipeline writes today.
+which is what the cloud pipeline writes today. Either counts only when it records the pull
+request's current head (the state's `head`, or the comment's `Branch: … · head …` line): after a
+later push that head has not been reviewed, so the issue is in_review again.
 
 The page draws each stage as a Work map status: queued as planned, ready and next as planned with
 a ready mark, in_progress as running, in_review as validated, waiting_for_owner as validated with
@@ -82,7 +86,9 @@ cloud's run list and its private journal are not visible to the page, which says
 requests: read):
 
 - the open issues, and the issues closed since the roadmap's snapshot date;
-- the open pull requests into `dev`, and those closed since the snapshot date, newest first;
+- the repository itself, and the run stops unless it is public, because the site is;
+- the open pull requests into `dev`, and those closed in the 90 days before the snapshot date or
+  since, newest first, so an issue delivered before the snapshot and still open is in_dev;
 - the newest closed pull requests into `main`, for the last promotion;
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues.
@@ -116,8 +122,8 @@ to `main`. The build job only reads; the deploy job alone holds `pages: write` a
 The owner does this once: Settings > Pages > Build and deployment > Source: GitHub Actions. The
 site's address is then shown there; by default it is `https://iezhu.github.io/Agents/`. GitHub
 then creates the `github-pages` environment, whose deployment branch rule normally admits only
-the default branch (Settings > Environments shows it), so a manual run from another branch builds
-but does not deploy.
+the default branch (Settings > Environments shows it). The deploy job also runs only on `main`, so
+a manual run from another branch builds and stops there whatever that rule says.
 
 ## Design source
 
