@@ -33,9 +33,11 @@ REGISTER_GUIDANCE = (
     "Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry. "
     "Hold a claim only for the write: compose, test and wait for workers, reviews or builds outside it. "
     "Send acquire alone and write only after it returns ok; a write sent beside a refused acquire runs unclaimed. "
-    "Finish the write before the checkpoint_due that acquire returns, then record a checkpoint with "
-    "release_ready true and release; release rather than hold a claim across any longer wait. "
-    "A lapse while claims are held is not revived by your next action: recover before any further write."
+    "Once it returns ok, re-read what you will write, since it may have changed while you composed. "
+    "Finish the write and record a checkpoint with release_ready true before the checkpoint_due that acquire "
+    "returns, then release; release rather than hold a claim across any longer wait. "
+    "Your next action revives a lapse only when you hold nothing and your last checkpoint is release-ready; "
+    "otherwise recover, then acquire again, before any further write."
 )
 
 

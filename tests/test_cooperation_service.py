@@ -1962,10 +1962,17 @@ def test_registration_guidance_states_the_claim_holders_order(h):
     assert registered["guidance"] == REGISTER_GUIDANCE
     RegisterSuccess.model_validate({key: registered[key] for key in RegisterSuccess.model_fields})
     text = " ".join(REGISTER_GUIDANCE.split()).lower()
-    for phrase in ("only for the write", "wait for workers, reviews or builds outside it", "send acquire alone",
-                   "write only after it returns ok", "checkpoint_due", "release_ready true and release",
-                   "release rather than hold", "recover before any further write"):
-        assert phrase in text, phrase
+    # Whole clauses, so that dropping any stated step fails here.
+    for clause in ("hold a claim only for the write: compose, test and wait for workers, reviews or builds outside it.",
+                   "send acquire alone and write only after it returns ok;",
+                   "once it returns ok, re-read what you will write,",
+                   "finish the write and record a checkpoint with release_ready true before the checkpoint_due that "
+                   "acquire returns, then release;",
+                   "release rather than hold a claim across any longer wait.",
+                   "your next action revives a lapse only when you hold nothing and your last checkpoint is "
+                   "release-ready;",
+                   "otherwise recover, then acquire again, before any further write."):
+        assert clause in text, clause
     for phrase in ("keep capability private", "agents-core://cooperation/schema", "never infer consent from expiry"):
         assert phrase in text, phrase
 
