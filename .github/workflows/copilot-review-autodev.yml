@@ -34,7 +34,9 @@ on:
 permissions: {}
 
 concurrency:
-  group: copilot-review-autodev
+  # The key the sweep had before the per-push trigger went, so a sweep from either copy
+  # waits for the other one.
+  group: copilot-review-autodev-sweep
   cancel-in-progress: false
 
 jobs:
