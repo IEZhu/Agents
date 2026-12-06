@@ -1,6 +1,8 @@
-"""GitHub workflows grant no write access at the top level, and only the
-issue-agent dispatch job reads the routine token, from the environment that
-only the default branch may use (docs/autodev-plan.md, phase 0)."""
+"""GitHub workflows grant no write access at the top level, and each token secret
+reaches only the jobs that name its own environment, which only protected branches
+may use: the routine token the issue-agent dispatch job, from the environment that
+only the default branch may use (docs/autodev-plan.md, phase 0), and the Copilot
+review token the autodev review request, from the environment of dev and main."""
 
 from pathlib import Path
 import re
@@ -10,14 +12,31 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml"))
-ENVIRONMENT = "issue-agent"
-# Any of these hands the routine token, or every secret, to the code that runs.
-SECRET_EXPOSURE = re.compile(r"CLAUDE_ROUTINE_TOKEN|toJSON\(\s*secrets\s*\)|secrets:\s*inherit", re.IGNORECASE)
+# Each token secret and the only environment whose jobs may read it.
+SECRET_ENVIRONMENTS = {
+    "CLAUDE_ROUTINE_TOKEN": "issue-agent",
+    "COPILOT_REVIEW_TOKEN": "copilot-review",
+}
+# Either of these hands every secret to the code that runs.
+ALL_SECRETS = re.compile(r"toJSON\(\s*secrets\s*\)|secrets:\s*inherit", re.IGNORECASE)
 
 
 def load(path):
     # BaseLoader keeps GitHub's `on` key instead of turning it into True.
     return yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+
+
+def exposed(text):
+    """The secrets a piece of workflow text hands to the code that runs."""
+    if ALL_SECRETS.search(text):
+        return set(SECRET_ENVIRONMENTS)
+    return {name for name in SECRET_ENVIRONMENTS if re.search(name, text, re.IGNORECASE)}
+
+
+def contained(job):
+    """True when the job reads no secret, or only secrets of the one environment it names."""
+    environments = {SECRET_ENVIRONMENTS[secret] for secret in exposed(yaml.safe_dump(job))}
+    return not environments or environments == {job.get("environment")}
 
 
 def test_workflows_are_found():
@@ -33,20 +52,32 @@ def test_top_level_permissions_are_declared_and_read_only(path):
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda path: path.name)
-def test_secrets_reach_only_jobs_in_the_issue_agent_environment(path):
+def test_secrets_reach_only_jobs_in_their_own_environment(path):
     workflow = load(path)
     # Workflow-level env and defaults are visible to every job.
     for key in ("env", "defaults"):
-        assert not SECRET_EXPOSURE.search(yaml.safe_dump(workflow.get(key, {}))), f"{path.name}: top-level {key}"
+        assert not exposed(yaml.safe_dump(workflow.get(key, {}))), f"{path.name}: top-level {key}"
     for name, job in workflow.get("jobs", {}).items():
-        if SECRET_EXPOSURE.search(yaml.safe_dump(job)):
-            assert job.get("environment") == ENVIRONMENT, f"{path.name}: job {name}"
+        assert contained(job), f"{path.name}: job {name} reads a secret outside its environment"
 
 
-@pytest.mark.parametrize("text", [
-    "env:\n  T: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}\n",
-    "jobs:\n  j:\n    steps:\n      - run: echo '${{ toJSON(secrets) }}'\n",
-    "jobs:\n  j:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n",
+@pytest.mark.parametrize("text, secrets", [
+    ("env:\n  T: ${{ secrets.CLAUDE_ROUTINE_TOKEN }}\n", {"CLAUDE_ROUTINE_TOKEN"}),
+    ("env:\n  GH_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}\n", {"COPILOT_REVIEW_TOKEN"}),
+    ("jobs:\n  j:\n    steps:\n      - run: echo '${{ toJSON(secrets) }}'\n", set(SECRET_ENVIRONMENTS)),
+    ("jobs:\n  j:\n    uses: ./.github/workflows/x.yml\n    secrets: inherit\n", set(SECRET_ENVIRONMENTS)),
+    ("env:\n  GH_TOKEN: ${{ github.token }}\n", set()),
 ])
-def test_secret_exposure_pattern_catches_known_forms(text):
-    assert SECRET_EXPOSURE.search(text)
+def test_exposure_catches_known_forms(text, secrets):
+    assert exposed(text) == secrets
+
+
+@pytest.mark.parametrize("job, ok", [
+    ({"environment": "copilot-review", "env": {"T": "${{ secrets.COPILOT_REVIEW_TOKEN }}"}}, True),
+    ({"env": {"T": "${{ secrets.COPILOT_REVIEW_TOKEN }}"}}, False),
+    ({"environment": "issue-agent", "env": {"T": "${{ secrets.COPILOT_REVIEW_TOKEN }}"}}, False),
+    ({"environment": "copilot-review", "steps": [{"run": "echo '${{ toJSON(secrets) }}'"}]}, False),
+    ({"steps": [{"run": "echo hi"}]}, True),
+])
+def test_a_job_must_name_the_environment_of_every_secret_it_reads(job, ok):
+    assert contained(job) is ok

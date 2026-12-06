@@ -349,6 +349,21 @@ before explicitly persisting a summary with `write_repo_summary`. A resulting
 The running Agents-Core installation and runtime source root refuse summary
 writes; describe the client repository or a separately authorized worktree.
 
+**Copilot reviews of cloud pull requests.** A cloud session cannot ask Copilot for
+a review. Copilot is requested only through the GraphQL mutation
+`requestCopilotCodeReview` ([pr-review](../flows/pr-review.md)), and on 2026-12-05
+a cloud session's GraphQL call was answered "GitHub GraphQL is not available from
+Claude Code sessions". For pull requests labelled `autodev`, the workflow
+[copilot-review-autodev](../.github/workflows/copilot-review-autodev.yml) asks
+instead, once per head, with the token of a user who has Copilot code review.
+Copilot takes one request per pull request at a time and answers `REQUEST_CONFLICT`
+while one is pending, so a head pushed during a review is asked for by the
+workflow's sweep, every 20 minutes from the default branch's copy of the workflow. It
+needs the environment `copilot-review` (Settings > Environments, deployment branches
+limited to `dev` and `main`) holding the secret `COPILOT_REVIEW_TOKEN`; without the
+secret the job only warns. `tests/test_workflow_permissions.py` keeps that token
+inside that environment.
+
 ## Issue agent
 
 The issue agent runs [flows/issue-agent.md](../flows/issue-agent.md) in a cloud
