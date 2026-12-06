@@ -497,7 +497,11 @@ problem, and such a line takes no position of its own; a second malformed `[^id]
 its own diagnostic. Schema and size errors join the same response whenever the text can
 still be parsed, so a string over 4,000 characters or a list over its cap is reported
 together with the format errors, at the position of the line that holds it rather than of
-the shortened list. The identity reads the header alone, so a wrong `task:` or `attempt:`
+the shortened list. A size diagnostic names both the allowed and the actual size, in the text
+and the JSON form alike: `array_too_large` gives the list's path and its length, and
+`string_too_long` or `string_too_short` names the string's own length, as in
+`String should have at most 4000 characters, not 4500`, and puts it before the quoted line
+when a text result's diagnostic quotes one, so a worker knows how much to cut without counting. The identity reads the header alone, so a wrong `task:` or `attempt:`
 is reported in that same response; the status invariants and the evidence references are
 not, because they would only describe the lines that were skipped, and they run once the
 format is clean. Whole-result errors still stop parsing with a single diagnostic,

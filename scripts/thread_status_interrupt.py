@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Stopped status for Claude desktop Code tabs after the user presses stop.
 
-Claude Code runs no hook for a user interrupt (its Stop event skips it), and only the
-model can rename a desktop chat. The UserPromptSubmit handler ``--watch`` therefore
+Only the model can rename a desktop chat, and no hook on a user interrupt can start a
+model turn: Claude Code's Stop event skips the interrupt, and its Interrupt event ignores
+the hook's output and exit code. The UserPromptSubmit handler ``--watch`` therefore
 runs as an ``asyncRewake`` background hook. It follows the turn's transcript and exits 2
 when Claude Code records the interrupt of this prompt. That exit wakes Claude for a
 turn whose first job is setting the stopped title.
@@ -14,11 +15,17 @@ it retires when no record of the prompt follows the stop within ``STOP_LINGER_SE
 One locked record per session (``flock`` on POSIX, ``msvcrt.locking`` on Windows)
 serializes registration, Stop records and the wake claim. A watcher that starts after
 a newer prompt registered, or after the transcript moved on to a newer prompt, neither
-replaces it nor wakes, and each prompt wakes at most once, however many watchers run.
+replaces it nor wakes, and each prompt wakes at most once, however many watchers run. When
+the transcript cannot show the order yet, a watcher registers only once a record of its
+prompt follows, which a late watcher never sees.
 
 Every other path exits 0, because exit 2 is the wake-up signal. The watcher acts only
 in the desktop app, from the Claude Code version whose asyncRewake handling is
-verified, and never for subagents. It reads only the transcript's user records.
+verified, and never for subagents. Claude Code gives the bundled CLI path that names
+its version, ``CLAUDE_CODE_EXECPATH``, to its Bash tool's shell but not to hooks, so
+the version is otherwise read from the ``version`` field of the watched prompt's own
+records, which the Claude Code serving that prompt writes. It reads only the
+transcript's user records.
 """
 from __future__ import annotations
 
@@ -44,6 +51,17 @@ DESKTOP_ENTRYPOINT = "claude-desktop"
 # waking Claude repeatedly. Older or unrecognized clients are skipped.
 MIN_CLAUDE_CODE = (2, 1, 287)
 _VERSION = re.compile(r"claude-code[\\/](\d+)\.(\d+)\.(\d+)(?:[\\/]|$)")
+# A transcript record's own "version" field: a semantic version such as "2.1.335", in the
+# grammar of semver.org 2.0.0 (numeric identifiers without a leading zero, nonempty
+# prerelease and build identifiers). Anything else names no version.
+_NUMBER = r"(0|[1-9][0-9]*)"
+_PRERELEASE_ID = r"(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+_BUILD_ID = r"[0-9A-Za-z-]+"
+_RELEASE = re.compile(rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(-{_PRERELEASE_ID}(?:\.{_PRERELEASE_ID})*)?"
+                      rf"(?:\+{_BUILD_ID}(?:\.{_BUILD_ID})*)?\Z")
+# A version is (major, minor, patch, final), and a prerelease (final 0) sorts below its
+# release: no prerelease of MIN_CLAUDE_CODE is known to carry its fix.
+_MINIMUM = (*MIN_CLAUDE_CODE, 1)
 _IDENTITY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}\Z")
 INTERRUPT_MARKER = "[Request interrupted by user"
 STATE_NAME = "agents-core-thread-status-interrupt-state"
@@ -56,7 +74,8 @@ SETTLE_SECONDS = 1.0
 # After a Stop, wait this long for the turn to continue (another Stop hook blocked the
 # stop and may itself run for minutes) before treating the stop as the turn's end.
 STOP_LINGER_SECONDS = 600.0
-# In a chat's first turn the hook can start before Claude Code creates the transcript.
+# The hook can start before Claude Code writes the prompt's first record, and in a chat's
+# first turn before it creates the transcript.
 TRANSCRIPT_WAIT_SECONDS = 120.0
 # The Stop handler's own timeout is five seconds; registration and claims are short.
 LOCK_SECONDS = 2.0
@@ -72,9 +91,12 @@ MAX_PARTIAL_BYTES = 4 << 20
 WAKE = 2
 REMINDER = (
     "Agents-Core thread status: the user stopped the previous turn (a confirmed interrupt). "
-    "The interrupt hook started this turn; it is not a user request. First make exactly one "
-    "call: mcp__ccd_session_mgmt__set_session_title with session_id \"self\" and the current title "
-    "body prefixed by 🛑 (load the tool with ToolSearch first only if it is deferred). If this turn "
+    "The interrupt hook started this turn; it is not a user request. First set the stopped title: "
+    "read the current title with mcp__ccd_session_mgmt__get_session (session_id \"self\"), then make "
+    "one mcp__ccd_session_mgmt__set_session_title call with session_id \"self\" and that title's body "
+    "prefixed by 🛑, replacing only a recognized status emoji (load the tools with ToolSearch first "
+    "only if they are deferred). If the title cannot be read, make no rename rather than guess it, "
+    "and go on. If this turn "
     "also carries a user message, for example one sent right after stop, handle that message "
     "normally after the title call, as you would any user request, including its thread status. "
     "Otherwise end the turn after the title call with no text at all: no reply, summary, footer or "
@@ -86,12 +108,33 @@ class _Busy(Exception):
     """Another hook held the session record for longer than this one waits."""
 
 
-def supported(environ) -> bool:
-    """The desktop Code tab's bundled CLI path carries its version."""
-    if environ.get("CLAUDE_CODE_ENTRYPOINT") != DESKTOP_ENTRYPOINT:
-        return False
+def _desktop(environ) -> bool:
+    return environ.get("CLAUDE_CODE_ENTRYPOINT") == DESKTOP_ENTRYPOINT
+
+
+def _claude_code(environ, release: object = None) -> tuple[int, ...] | None:
+    """The Claude Code version as (major, minor, patch, final): the bundled CLI path names
+    it, else a transcript record's ``release`` does; None when neither does."""
     match = _VERSION.search(environ.get("CLAUDE_CODE_EXECPATH", ""))
-    return match is not None and tuple(map(int, match.groups())) >= MIN_CLAUDE_CODE
+    if match is not None:
+        return (*map(int, match.groups()), 1)
+    match = _RELEASE.match(release) if isinstance(release, str) else None
+    if match is None:
+        return None
+    major, minor, patch, prerelease = match.groups()
+    return int(major), int(minor), int(patch), 0 if prerelease else 1
+
+
+def supported(environ, release: object = None) -> bool:
+    """The desktop Code tab, on a Claude Code version whose asyncRewake handling is verified."""
+    version = _claude_code(environ, release)
+    return _desktop(environ) and version is not None and version >= _MINIMUM
+
+
+def _older(environ, release: object = None) -> bool:
+    """Whether the path or the record names a Claude Code version before MIN_CLAUDE_CODE."""
+    version = _claude_code(environ, release)
+    return version is not None and version < _MINIMUM
 
 
 def _identities(event: object) -> tuple[str, str] | None:
@@ -125,6 +168,8 @@ class _Follower:
     Claude Code stamps every main-thread user record with the current prompt's ID, so the
     transcript also orders prompts: another prompt's record after ours means a newer one.
     Prompts in ``older``, which the session record already superseded, never count as newer.
+    They are judged when ``newer`` is read, so widening ``older`` reconsiders the records
+    already consumed.
     """
 
     def __init__(self, path: Path, prompt: str, offset: int = 0, older=()):
@@ -136,7 +181,13 @@ class _Follower:
         self.own_end = None   # end of this prompt's latest user record
         self.activity = -1    # start of its latest user record other than an interrupt
         self.interrupt = None  # end of its latest interrupt record
-        self.newer = False    # another prompt's user record followed one of ours
+        self.after = set()    # other prompts whose user records followed one of ours
+        self.release = None   # the "version" field of this prompt's latest user record
+
+    @property
+    def newer(self) -> bool:
+        """Whether a prompt outside ``older`` wrote a user record after one of ours."""
+        return any(prompt not in self.older for prompt in self.after)
 
     def read(self, until: int | None = None) -> bool:
         """Consume up to ``MAX_READ_BYTES`` of new records, none past the byte offset ``until``;
@@ -179,13 +230,17 @@ class _Follower:
             return
         prompt = record.get("promptId")
         if prompt == self.prompt:
+            if isinstance(record.get("version"), str):
+                # The Claude Code serving this prompt wrote it; another prompt's record may
+                # come from an earlier or later one, so it never decides.
+                self.release = record["version"]
             self.own_end = end
             if _interrupted(record):
                 self.interrupt = end
             else:
                 self.activity = start
-        elif isinstance(prompt, str) and prompt not in self.older and self.own_end is not None:
-            self.newer = True
+        elif isinstance(prompt, str) and self.own_end is not None:
+            self.after.add(prompt)
 
 
 def _state(directory: Path) -> Path | None:
@@ -257,6 +312,16 @@ def _history(record: dict) -> list[str]:
     return [item for item in history if isinstance(item, str)] if isinstance(history, list) else []
 
 
+def _superseded(record: dict) -> list[str]:
+    """Prompts whose records never count as newer than a registering one: the superseded
+    prompts, and the current prompt once it woke Claude, whose woken turn keeps its ID."""
+    older = _history(record)
+    current = _current(record)[0]
+    if record.get("woken") and current is not None:
+        older.append(current)
+    return older
+
+
 def _stops(record: dict) -> dict[str, int]:
     stops = record.get("stops")
     if not isinstance(stops, dict):
@@ -264,28 +329,36 @@ def _stops(record: dict) -> dict[str, int]:
     return {key: value for key, value in stops.items() if isinstance(key, str) and type(value) is int}
 
 
-def _written_before(follower: _Follower, registered: int, size: int) -> bool:
-    """Whether the follower's prompt has a user record from before ``registered``.
+def _written_before(follower: _Follower, registered: int, size: int) -> bool | None:
+    """Whether the follower's prompt has a user record from before ``registered``; None when
+    the scanned windows cannot tell.
 
     The registration scan covers only the transcript's last ``LOOKBACK_BYTES``. When it saw
     none of the prompt's records, the current prompt registered before the transcript's end
     and the transcript is longer than ``LOOKBACK_BYTES``, the ``LOOKBACK_BYTES`` that end at
     the registration are read as well: a late watcher's last records usually lie just before
-    it, however long the current turn has run since.
+    it, however long the current turn has run since. When neither window holds one and they
+    do not reach back to the transcript's start, a new prompt whose first record is not
+    written yet and a late watcher whose records lie further back look the same.
     """
     if follower.own_end is not None:
         return follower.own_end <= registered
     end = min(size, registered)
-    if end >= size or size <= LOOKBACK_BYTES:
-        return False  # the registration scan already covered the window before ``end``
-    earlier = _Follower(follower.path, follower.prompt, max(0, end - LOOKBACK_BYTES))
-    while earlier.read(until=end):
-        pass
-    return earlier.own_end is not None
+    if end < size and size > LOOKBACK_BYTES:
+        earlier = _Follower(follower.path, follower.prompt, max(0, end - LOOKBACK_BYTES))
+        while earlier.read(until=end):
+            pass
+        if earlier.own_end is not None:
+            return True
+    # With none in either window, only windows that reach the transcript's start settle it.
+    return False if end <= LOOKBACK_BYTES else None
 
 
-def _register(record: dict, prompt: str, size: int, follower: _Follower) -> bool:
-    """Make the prompt current unless the record or the transcript shows a newer one."""
+def _register(record: dict, prompt: str, size: int, follower: _Follower) -> bool | None:
+    """Make the prompt current unless the record or the transcript shows a newer one.
+
+    None leaves the record unchanged: the transcript cannot show the order yet.
+    """
     current, registered = _current(record)
     if current == prompt:
         return True  # another watcher of this prompt: they share its single wake
@@ -294,9 +367,12 @@ def _register(record: dict, prompt: str, size: int, follower: _Follower) -> bool
         return False
     # Our records followed by another prompt's, or written before the current prompt
     # registered: that prompt is newer and this watcher started late.
-    if follower.newer or (current is not None and _written_before(follower, registered, size)):
+    older = follower.newer or (current is not None and _written_before(follower, registered, size))
+    if older:
         record["history"] = (history + [prompt])[-HISTORY:]
         return False
+    if older is None:
+        return None
     if current is not None:
         history.append(current)
     # Keep a Stop that arrived before this watcher did; drop the older prompts' stops.
@@ -313,14 +389,20 @@ def _wake() -> int:
 
 
 def done(event: object, state_directory: Path, *, environ=os.environ) -> int:
-    """Record where the prompt's turn stopped; another Stop hook may still continue it."""
+    """Record where the prompt's turn stopped; another Stop hook may still continue it.
+
+    The record wakes nothing, so only a bundled CLI path naming an older Claude Code skips
+    it. The transcript's version is the watcher's to judge: the newest records may name
+    none (a first turn, a final record longer than the lookback) or another version than
+    the records the watcher follows, and a dropped Stop would let it wake on a turn that
+    ended normally."""
     identities = _identities(event)
-    if identities is None or not supported(environ):
-        return 0
     path = _transcript(event)
+    if identities is None or path is None or not _desktop(environ):
+        return 0
     session, prompt = identities
     try:
-        if path is None or not path.is_file():
+        if not path.is_file() or _older(environ):
             return 0
         size = path.stat().st_size
         # A short turn can end before its watcher registers, even the session's first
@@ -344,11 +426,15 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
           linger: float = STOP_LINGER_SECONDS, appear: float = TRANSCRIPT_WAIT_SECONDS,
           sleep=time.sleep, clock=time.monotonic) -> int:
     identities = _identities(event)
-    if identities is None or not supported(environ):
+    if identities is None or not _desktop(environ):
         return 0
     path = _transcript(event)
     if path is None or (path.exists() and not path.is_file()):
         return 0
+    if _older(environ):
+        return 0  # the bundled CLI path names a Claude Code older than the minimum
+    # Without that path, this prompt's own records name the version: the wake below waits
+    # for one that names a supported version, and an older one retires the watcher.
     session, prompt = identities
     started = clock()
     try:
@@ -358,20 +444,45 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
         # Register against a snapshot of the transcript's end, under the session lock.
         with _locked(state, session) as record:
             size = path.stat().st_size if path.is_file() else 0
-            older = _history(record)
+            # A woken current prompt's records can follow ours before this watcher registers.
+            older = _superseded(record)
             current = _current(record)[0]
-            if record.get("woken") and current is not None:
-                # The prompt this one replaces woke Claude, and its woken turn keeps that ID:
-                # its records can follow ours before this watcher registers.
-                older.append(current)
             follower = _Follower(path, prompt, max(0, size - LOOKBACK_BYTES), older)
             if size:
                 follower.read()
-            if not _register(record, prompt, size, follower):
+            registered = _register(record, prompt, size, follower)
+            if registered is False:
                 return 0
-            # The prompt this one replaced is older too. A stopped prompt's woken turn keeps
-            # its ID, so its records can follow ours without any newer prompt.
-            follower.older = frozenset(_history(record))
+            # The prompt this one replaced, or would replace, is older too. A stopped prompt's
+            # woken turn keeps its ID, so its records can follow ours without any newer prompt.
+            follower.older = frozenset(_history(record) if registered else (*older, current))
+        while registered is None:
+            # The transcript did not show whether this prompt is older than the current one. A
+            # record of it written from now on shows it is newer; a late watcher sees none and
+            # leaves the current prompt, with its Stop, in place.
+            if clock() >= started + min(appear, seconds):
+                return 0
+            if not follower.read():
+                sleep(poll)
+            if follower.own_end is None:
+                continue
+            while follower.read():
+                pass  # catch up first, so that the lock covers only the newest bytes
+            try:
+                with _locked(state, session) as record:
+                    size = path.stat().st_size
+                    while follower.read(until=size):
+                        pass  # every record before the size this registration saves decides it
+                    # Another prompt may have registered or woken while this watcher waited.
+                    follower.older = frozenset((*_superseded(record), current))
+                    registered = _register(record, prompt, size, follower)
+                    if registered:
+                        follower.older = frozenset(_history(record))
+            except _Busy:
+                sleep(poll)
+                continue
+            if registered is False:
+                return 0
         settled = noticed = None
         while clock() < started + seconds:
             if not path.is_file():
@@ -388,6 +499,11 @@ def watch(event: object, state_directory: Path, *, environ=os.environ, poll: flo
             progressed = follower.read()
             if follower.newer:
                 return 0  # a newer prompt's records follow ours
+            # A version a followed record names, even an empty or invalid one, replaces the
+            # snapshot taken at the start; only a turn whose records name none falls back to it.
+            if _older(environ, follower.release) or (
+                    follower.interrupt is not None and not supported(environ, follower.release)):
+                return 0  # no record of this prompt names a version whose asyncRewake may wake Claude
             claimed = wake = False
             stop = None
             try:

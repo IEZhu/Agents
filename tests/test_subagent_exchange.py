@@ -609,6 +609,54 @@ def test_the_array_diagnostic_names_the_list_path_and_its_length(worker_tree):
     assert oversized[0].path == "$.result", "the diagnostic's path is the envelope, named once"
 
 
+def test_a_length_diagnostic_names_the_allowed_and_the_actual_length(worker_tree):
+    """A text over its limit says by how much, in the text and in the JSON form (#640).
+
+    Pydantic's own message names only the allowed length, so a worker whose summary was too
+    long had to guess how much to cut, and each guess cost a correction round. The text is
+    never quoted back: only its length reaches the diagnostic.
+    """
+    from tests.test_subagent import report
+
+    package = prepared()
+    contract = package.contract.model_dump(mode="json")
+    as_text = text_result(package).replace("Checked the log path.", "x" * 4500)
+    as_json = report(package)
+    as_json["result"]["summary"] = "x" * 4500
+    for result in (as_text, as_json):
+        response = validate_result(contract, result)
+        [error] = [error for error in response.errors if error.code == "string_too_long"]
+        assert error.path == "$.result.result.summary", response.errors
+        assert "at most 4000 characters, not 4500" in error.message, response.errors
+        assert "x" * 20 not in error.message, "the text itself stays out of the diagnostic"
+
+
+def test_an_empty_json_recommendation_names_its_length(worker_tree):
+    """The other case of the #640 comment: a JSON finding with nothing to recommend."""
+    from tests.test_subagent import report
+
+    package = prepared(result_type="review")
+    result = report(package)
+    result["result"]["findings"] = [{"severity": "info", "location": "src/app.py:40",
+                                     "explanation": "The guard is correct.",
+                                     "recommendation": "", "evidence_ids": []}]
+    response = validate_result(package.contract.model_dump(mode="json"), result)
+    assert [(error.path, error.code, error.message) for error in response.errors] == [
+        ("$.result.result.findings[0].recommendation", "string_too_short",
+         "String should have at least 1 character, not 0")], response.errors
+
+
+def test_a_preparation_length_diagnostic_names_the_actual_length(worker_tree):
+    """The same wording reaches the parent when its own request is over a limit."""
+    from tests.test_subagent import request
+
+    failure = prepare_subagent(request(task="t" * 4001))
+    assert not isinstance(failure, PreparedPackage)
+    [error] = failure.errors
+    assert (error.path, error.code) == ("$.task", "string_too_long"), failure.errors
+    assert error.message == "String should have at most 4000 characters, not 4001", failure.errors
+
+
 def test_a_rendered_package_states_the_first_lines_and_the_list_limit_once(worker_tree):
     """The #526 wording folded into the sentences and template lines that were already there.
 

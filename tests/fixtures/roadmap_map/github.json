@@ -1,0 +1,840 @@
+{
+ "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. No account logins: the generator never reads them.",
+ "now": "2026-12-06T12:00:00Z",
+ "complete": false,
+ "comments_since": "2026-11-22T12:00:00Z",
+ "open_issues": [
+  {
+   "number": 640,
+   "title": "Prepared packages: state the per-list item limit so research results do not fail with array_too_large",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/640",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 620,
+   "title": "cooperation: acquire after a user-decision pause demands recover although the participant holds no claims",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:next"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/620",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 539,
+   "title": "Cooperation: a parent's claims lapse while it waits for background workers",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:ready"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/539",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 790,
+   "title": "The work-map fold test asserts wall-clock time, so it fails when the suite shares a machine",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:ready"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/790",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 796,
+   "title": "Cooperation notification tests: the wait window expires during setup",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:ready"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/796",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 410,
+   "title": "CI: run the complete pytest suite for dev and release pull requests",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/410",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 797,
+   "title": "cooperation_apply: expected_revision is a global journal revision",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/797",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 782,
+   "title": "cooperation: a parent that relays its child's work unit is suspected 120 s after its own last call",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:in-progress"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/782",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 802,
+   "title": "Cooperation: the journal is per installation",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:blocked"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/802",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 697,
+   "title": "cooperation_read: a default read outgrows the client's tool-result limit",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:in-progress"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/697",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 808,
+   "title": "Work map: work done before the map or outside it can only be marked superseded",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/808",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 633,
+   "title": "cooperation: the protocol never says how to find a recipient_id",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:ready"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/633",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 679,
+   "title": "Protocol: an installed flow that covers the task is never consulted",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/679",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 738,
+   "title": "Protocol: no trigger tells a session to propose save_flow when it repeats a procedure",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/738",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 724,
+   "title": "thread-status: in the Claude Code CLI only the working status reaches the live title",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/724",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 310,
+   "title": "MCP proxy: upstream supervisor in the daemon",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:ready"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/310",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 818,
+   "title": "Roadmap map: a wave with no issues of its own needs a capacity bar",
+   "state": "open",
+   "state_reason": null,
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/818",
+   "created_at": "2026-12-05T16:00:00Z",
+   "updated_at": "2026-12-05T16:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 819,
+   "title": "Pages: say when the data is older than an hour",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:ready"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/819",
+   "created_at": "2026-12-06T07:30:00Z",
+   "updated_at": "2026-12-06T07:30:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 825,
+   "title": "Risk: the recipient lookup in #633 may need a protocol change",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:risk"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/825",
+   "created_at": "2026-12-05T12:00:00Z",
+   "updated_at": "2026-12-05T12:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": "Seen while working on #633 and #697."
+  },
+  {
+   "number": 826,
+   "title": "Close report: #739 Protocol: no trigger for claim_lookup and claim_record",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:close-report"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/826",
+   "created_at": "2026-12-04T18:00:00Z",
+   "updated_at": "2026-12-04T18:00:00Z",
+   "closed_at": null,
+   "author_association": "MEMBER",
+   "body": "<!-- autodev -->\nClosed by the merge of the trigger change."
+  },
+  {
+   "number": 822,
+   "title": "fix(cooperation): compare per-claim revisions",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/pull/822",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": "",
+   "pull_request": {
+    "url": "https://api.github.com/repos/IEZhu/Agents/pulls/822"
+   }
+  },
+  {
+   "number": 823,
+   "title": "fix(cooperation): count a relayed unit as the parent's call",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/pull/823",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-11-20T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": "",
+   "pull_request": {
+    "url": "https://api.github.com/repos/IEZhu/Agents/pulls/823"
+   }
+  }
+ ],
+ "closed_issues": [
+  {
+   "number": 666,
+   "title": "Tests: test_installer_oneliner sync-variables test is flaky in a full run",
+   "state": "closed",
+   "state_reason": "completed",
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/666",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-12-05T11:00:00Z",
+   "closed_at": "2026-12-05T11:00:00Z",
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 180,
+   "title": "Tests: test_model_migration.py reloads src.engine.config",
+   "state": "closed",
+   "state_reason": "not_planned",
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/180",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-12-05T12:00:00Z",
+   "closed_at": "2026-12-05T12:00:00Z",
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 739,
+   "title": "Protocol: no trigger for claim_lookup and claim_record",
+   "state": "closed",
+   "state_reason": "completed",
+   "labels": [],
+   "html_url": "https://github.com/IEZhu/Agents/issues/739",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-12-04T17:00:00Z",
+   "closed_at": "2026-12-04T17:00:00Z",
+   "author_association": "OWNER",
+   "body": ""
+  }
+ ],
+ "open_pulls": [
+  {
+   "number": 821,
+   "title": "ci: run the whole suite on release pull requests",
+   "state": "open",
+   "draft": true,
+   "body": "Closes #410",
+   "html_url": "https://github.com/IEZhu/Agents/pull/821",
+   "head": {
+    "ref": "agent/full-suite",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "21a0c5e9b7d3f1a2c4e6b8d0f2a4c6e8b0d2f4a6"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T08:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 822,
+   "title": "fix(cooperation): compare per-claim revisions",
+   "state": "open",
+   "draft": false,
+   "body": "Fixes #797",
+   "html_url": "https://github.com/IEZhu/Agents/pull/822",
+   "head": {
+    "ref": "agent/claim-revisions",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "22b1d6fa8c4e2b3d5f7a9c1e3b5d7f9a1c3e5b7d"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T08:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 823,
+   "title": "fix(cooperation): count a relayed unit as the parent's call",
+   "state": "open",
+   "draft": false,
+   "body": "Selected by autodev.",
+   "html_url": "https://github.com/IEZhu/Agents/pull/823",
+   "head": {
+    "ref": "claude/autodev-782-relay-window",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T08:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 827,
+   "title": "feat(protocol): consult an installed flow",
+   "state": "open",
+   "draft": false,
+   "body": "Resolves #679",
+   "html_url": "https://github.com/IEZhu/Agents/pull/827",
+   "head": {
+    "ref": "agent/consult-flows",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "27c3e7ab9d5f3c4e6a8b0d2f4c6e8a0b2d4f6c8e"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T08:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 828,
+   "title": "feat(protocol): propose save_flow",
+   "state": "open",
+   "draft": false,
+   "body": "closes: #738",
+   "html_url": "https://github.com/IEZhu/Agents/pull/828",
+   "head": {
+    "ref": "agent/propose-save-flow",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "28d4f8bc0e6a4d5f7b9c1e3a5d7f9b1c3e5a7d9f"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T08:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 533,
+   "title": "Add offline Hosted load baseline preparation",
+   "state": "open",
+   "draft": true,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/533",
+   "head": {
+    "ref": "codex/hosted-load-baseline",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "33e5a9cd1f7b5e6a8c0d2f4b6e8a0c2d4f6b8e0a"
+   },
+   "base": {
+    "ref": "team"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T08:00:00Z",
+   "labels": []
+  }
+ ],
+ "closed_pulls": [
+  {
+   "number": 816,
+   "title": "fix(subagent): name a string's actual length in its size diagnostic",
+   "state": "closed",
+   "draft": false,
+   "body": "Closes the remaining slice.",
+   "html_url": "https://github.com/IEZhu/Agents/pull/816",
+   "head": {
+    "ref": "claude/issue-640-list-limits",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": "2026-12-05T17:17:39Z",
+   "closed_at": "2026-12-05T17:17:39Z",
+   "updated_at": "2026-12-05T17:17:39Z",
+   "labels": []
+  },
+  {
+   "number": 824,
+   "title": "docs(workmap): describe marking outside work",
+   "state": "closed",
+   "draft": false,
+   "body": "Part of #808",
+   "html_url": "https://github.com/IEZhu/Agents/pull/824",
+   "head": {
+    "ref": "agent/workmap-outside",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": "2026-12-05T10:00:00Z",
+   "closed_at": "2026-12-05T10:00:00Z",
+   "updated_at": "2026-12-05T10:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 831,
+   "title": "fix(thread-status): pass every status to the live title",
+   "state": "closed",
+   "draft": false,
+   "body": "Closes #724",
+   "html_url": "https://github.com/IEZhu/Agents/pull/831",
+   "head": {
+    "ref": "agent/cli-title",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": "2026-12-06T09:00:00Z",
+   "closed_at": "2026-12-06T09:00:00Z",
+   "updated_at": "2026-12-06T09:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 832,
+   "title": "fix(cooperation): recover after a pause",
+   "state": "closed",
+   "draft": false,
+   "body": "Closes #620",
+   "html_url": "https://github.com/IEZhu/Agents/pull/832",
+   "head": {
+    "ref": "agent/pause-recover",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": "2026-12-05T09:00:00Z",
+   "updated_at": "2026-12-05T09:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 794,
+   "title": "fix(daemon): recover rereads the service",
+   "state": "closed",
+   "draft": false,
+   "body": "Fixes #620",
+   "html_url": "https://github.com/IEZhu/Agents/pull/794",
+   "head": {
+    "ref": "agent/recover-source-recheck",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": "2026-08-20T13:53:55Z",
+   "closed_at": "2026-08-20T13:53:55Z",
+   "updated_at": "2026-08-20T13:53:55Z",
+   "labels": []
+  }
+ ],
+ "main_pulls": [
+  {
+   "number": 830,
+   "title": "release: promote dev to main as 26.12.05.1900",
+   "state": "closed",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/830",
+   "head": {
+    "ref": "dev",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "main"
+   },
+   "merged_at": "2026-12-05T20:00:00Z",
+   "closed_at": "2026-12-05T20:00:00Z",
+   "updated_at": "2026-12-05T20:00:00Z",
+   "labels": []
+  },
+  {
+   "number": 792,
+   "title": "release: promote dev to main as 26.12.01.0745",
+   "state": "closed",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/792",
+   "head": {
+    "ref": "dev",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "main"
+   },
+   "merged_at": "2026-12-02T04:13:53Z",
+   "closed_at": "2026-12-02T04:13:53Z",
+   "updated_at": "2026-12-02T04:13:53Z",
+   "labels": []
+  },
+  {
+   "number": 642,
+   "title": "chore(deps): Bump dnspython",
+   "state": "closed",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/642",
+   "head": {
+    "ref": "dependabot/uv/dnspython-2.9.2",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    }
+   },
+   "base": {
+    "ref": "main"
+   },
+   "merged_at": null,
+   "closed_at": "2026-12-03T13:24:58Z",
+   "updated_at": "2026-12-03T13:24:58Z",
+   "labels": []
+  }
+ ],
+ "comments": [
+  {
+   "id": 9006,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/823",
+   "html_url": "https://github.com/IEZhu/Agents/pull/823#issuecomment-9006",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T11:30:00Z",
+   "updated_at": "2026-12-06T11:30:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c\", \"next_attempt\": \"2026-12-06T14:00:00Z\", \"rounds\": 2, \"review_status\": \"complete\", \"findings\": {\"critical\": 0, \"high\": 0, \"medium\": 1}} -->\nGATE five_hour 0.12 seven_day 0.31 (max 0.85): go\nkit: agents-core 26.12.05 · flows autodev-implement, pr-review\n\nReview complete for this head; waiting for the owner."
+  },
+  {
+   "id": 9005,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/828",
+   "html_url": "https://github.com/IEZhu/Agents/pull/828#issuecomment-9005",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T10:00:00Z",
+   "updated_at": "2026-12-06T10:00:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"9a8b7c6\", rounds: 1} -->\nGATE five_hour 0.10 seven_day 0.30 (max 0.85): go\nkit: agents-core 26.12.05\n"
+  },
+  {
+   "id": 9004,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/827",
+   "html_url": "https://github.com/IEZhu/Agents/pull/827#issuecomment-9004",
+   "author_association": "NONE",
+   "created_at": "2026-12-06T09:30:00Z",
+   "updated_at": "2026-12-06T09:30:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c\", \"next_attempt\": \"2026-12-06T14:00:00Z\", \"rounds\": 2, \"review_status\": \"complete\", \"findings\": {\"critical\": 0, \"high\": 0, \"medium\": 1}} -->\nGATE five_hour 0.12 seven_day 0.31 (max 0.85): go\nkit: agents-core 26.12.05 · flows autodev-implement, pr-review\n\nReview complete for this head; waiting for the owner."
+  },
+  {
+   "id": 9003,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/827",
+   "html_url": "https://github.com/IEZhu/Agents/pull/827#issuecomment-9003",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T09:20:00Z",
+   "updated_at": "2026-12-06T09:20:00Z",
+   "body": "Quoting: <!-- autodev -->\n<!-- autodev:state {\"head\": \"4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c\", \"next_attempt\": \"2026-12-06T14:00:00Z\", \"rounds\": 2, \"review_status\": \"complete\", \"findings\": {\"critical\": 0, \"high\": 0, \"medium\": 1}} -->\nGATE five_hour 0.12 seven_day 0.31 (max 0.85): go\nkit: agents-core 26.12.05 · flows autodev-implement, pr-review\n\nReview complete for this head; waiting for the owner."
+  },
+  {
+   "id": 9002,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/782",
+   "html_url": "https://github.com/IEZhu/Agents/issues/782#issuecomment-9002",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-05T08:00:00Z",
+   "updated_at": "2026-12-05T08:00:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:selection -->\n| Issue | Score | Why |\n|---|---|---|\n| #782 | 0.81 | daily pain, small slice |\n| #797 | 0.74 | blocks acquire |\n| #633 | 0.52 | needs a design note |\n\nTaking #782."
+  },
+  {
+   "id": 9001,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/640",
+   "html_url": "https://github.com/IEZhu/Agents/issues/640#issuecomment-9001",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-05T14:57:55Z",
+   "updated_at": "2026-12-05T14:57:55Z",
+   "body": "<!-- autodev -->\n**Claude autodev (cloud)** · started\n\nPlanned slice: the remaining string-length diagnostics.\n"
+  },
+  {
+   "id": 9000,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/640",
+   "html_url": "https://github.com/IEZhu/Agents/issues/640#issuecomment-9000",
+   "author_association": "OWNER",
+   "created_at": "2026-12-05T15:30:00Z",
+   "updated_at": "2026-12-05T15:30:00Z",
+   "body": "Thanks, this looks right."
+  }
+ ],
+ "close_reports": [
+  {
+   "number": 826,
+   "title": "Close report: #739 Protocol: no trigger for claim_lookup and claim_record",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:close-report"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/826",
+   "created_at": "2026-12-04T18:00:00Z",
+   "updated_at": "2026-12-04T18:00:00Z",
+   "closed_at": null,
+   "author_association": "MEMBER",
+   "body": "<!-- autodev -->\nClosed by the merge of the trigger change."
+  },
+  {
+   "number": 833,
+   "title": "Close report: #797 forged",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:close-report"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/833",
+   "created_at": "2026-12-06T11:59:00Z",
+   "updated_at": "2026-12-06T11:59:00Z",
+   "closed_at": null,
+   "author_association": "NONE",
+   "body": "<!-- autodev -->\nNot from the pipeline."
+  }
+ ],
+ "risks": [
+  {
+   "number": 825,
+   "title": "Risk: the recipient lookup in #633 may need a protocol change",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:risk"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/825",
+   "created_at": "2026-12-05T12:00:00Z",
+   "updated_at": "2026-12-05T12:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": "Seen while working on #633 and #697."
+  },
+  {
+   "number": 834,
+   "title": "Risk: #640 is unsafe",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:risk"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/834",
+   "created_at": "2026-12-05T12:00:00Z",
+   "updated_at": "2026-12-05T12:00:00Z",
+   "closed_at": null,
+   "author_association": "NONE",
+   "body": "Filed by someone outside the repository."
+  }
+ ]
+}

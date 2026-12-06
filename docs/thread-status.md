@@ -132,7 +132,9 @@ interrupt or a failed metadata operation cannot produce a success message. The h
 turn. It does not prove that an already open desktop sidebar refreshed.
 
 Claude's documented `Stop` event excludes user interruption, and cancelling a
-running tool does not fire `PostToolUseFailure`. In the desktop Code tab, where
+running tool does not fire `PostToolUseFailure`. Claude Code 2.1.335 also has an
+`Interrupt` event, but it ignores the hook's output and exit code, so it cannot
+start a model turn. In the desktop Code tab, where
 only the model can rename the chat, the Claude profile therefore gets a separate
 interrupt watcher, `hooks/agents-core-thread-status-interrupt.py`. Its
 `UserPromptSubmit` handler runs with `asyncRewake: true` and a six-hour timeout
@@ -142,18 +144,32 @@ whose content is one text block starting with `[Request interrupted by user`. Th
 watcher matches only that record for its own prompt, including one written just
 before it started. It then waits one second so that a prompt typed right after
 stop can supersede it, and exits with code 2. That exit wakes Claude for one turn
-whose reminder first asks for exactly one `set_session_title` call with the
-`stopped` prefix. A user message delivered into that turn, such as one sent right
+whose reminder first asks it to read the current title with `get_session` and then
+make one `set_session_title` call that puts the `stopped` prefix on that title's
+body; if the title cannot be read, the turn makes no rename rather than guess the
+body. A user message delivered into that turn, such as one sent right
 after stop, is then handled normally, including its own status; without one, the
 turn ends with no reply text. Every other path exits 0, including usage errors,
 malformed input and unsupported environments, because exit 2 is the wake-up
 signal. A separate runtime file keeps an older installer that replaces the main
 runtime from leaving these handlers calling a mode it lacks. The watcher acts only
-with `CLAUDE_CODE_ENTRYPOINT=claude-desktop` and a bundled CLI path naming Claude
-Code 2.1.287 or later, the release that stops a missing `asyncRewake` script from
-waking Claude repeatedly, and it ignores subagent and sidechain events.
+with `CLAUDE_CODE_ENTRYPOINT=claude-desktop` on Claude Code 2.1.287 or later, the
+release that stops a missing `asyncRewake` script from waking Claude repeatedly
+(a prerelease of 2.1.287 counts as earlier, since none is known to carry the fix),
+and it ignores subagent and sidechain events. The version comes from the bundled
+CLI path in `CLAUDE_CODE_EXECPATH` when a hook has it. Claude Code 2.1.335 sets
+that variable only for its Bash tool's shell, not for hooks, so the watcher
+otherwise reads the `version` field of the watched prompt's own records, which the
+Claude Code serving that prompt writes; a record of another prompt, which an
+earlier or later Claude Code may have written after an update, never decides. The
+watcher wakes only once one of its prompt's records names a supported version,
+and retires as soon as one names an older version.
 
-The `Stop` handler only records where the turn stopped, as the transcript size. A
+The `Stop` handler only records where the turn stopped, as the transcript size. It
+records that whatever version the transcript names, or none, and skips only a
+bundled CLI path naming an older Claude Code: the record wakes nothing, the
+watcher judges the version of its prompt's records, and without the record it
+could take a turn that ended normally for an interrupted one. A
 short turn can stop before its watcher registers, even in a session's first
 watched turn; the handler then creates the session record, and the watcher keeps
 that stop when it registers. Another `Stop` hook in the profile can block a stop,
@@ -176,18 +192,26 @@ lock. A watcher that starts late, after a newer prompt registered or after the
 transcript recorded one, neither replaces that prompt nor wakes into its turn, and
 its own prompt cannot become current again. It looks for its prompt's records in
 the transcript's last 64 KiB and in the 64 KiB before the newer prompt registered,
-however long that prompt's turn has run since. Before exiting with 2, a watcher claims
+however long that prompt's turn has run since. When neither window holds one and
+they do not reach back to the transcript's start, the order is unknown: a new
+prompt whose watcher starts before Claude Code writes its first record looks the
+same as a late watcher whose records lie further back. The watcher then leaves the
+current prompt, with any `Stop` recorded for it, in place, and registers only once
+a record of its own prompt reaches the transcript, which shows that prompt is the
+newer. It waits up to two minutes for that record and otherwise exits quietly, so a
+late watcher, which sees none, ends there. In a chat's first turn the hook can
+also start before Claude Code creates the transcript; the watcher then waits up to
+two minutes for the file in the same way. Before exiting with 2, a watcher claims
 its prompt's single wake in the record. Duplicate watchers of one prompt therefore
 wake Claude once, and the woken turn, which keeps the stopped prompt's ID, starts no
-second wake. In a chat's first turn the hook can start before Claude Code creates
-the transcript; the watcher then waits up to two minutes for the file and otherwise
-exits quietly.
+second wake.
 
 This is the one case where a thread-status hook starts a model turn: each stop
 costs a short model call over the conversation, and the woken turn appears in the
 chat. The transcript record is Claude Code's internal format rather than a
-documented contract. If it changes, the watcher stops matching and no title
-changes, instead of a false `stopped`. Each watcher also stays alive, polling twice
+documented contract, and so is the records' `version` field. If either changes,
+the watcher stops matching or stops waking and no title changes, instead of a
+false `stopped`. Each watcher also stays alive, polling twice
 a second, for up to ten minutes after every stop. Turns longer than six hours,
 turns that no `UserPromptSubmit` starts, terminal and IDE sessions, and a model
 that disregards the reminder keep the previous title. So does an interrupt in a
@@ -196,9 +220,10 @@ feedback reached the transcript before the `Stop` handler read the size and the
 continuation then wrote no tool result for ten minutes. A late watcher can still
 wake when neither the session record nor the transcript shows the newer prompt by
 the end of its one-second settle window, for example while that prompt's
-synchronous hooks are still running. A late watcher whose prompt's last user
-record lies more than 64 KiB before the newer prompt's registration can still
-replace that prompt. If a message sent right after stop is carried into the woken
+synchronous hooks are still running. Once the transcript has passed 64 KiB, a new
+prompt whose first record reaches it more than two minutes after its watcher
+started, for example behind slow synchronous hooks, keeps the previous title. If a
+message sent right after stop is carried into the woken
 turn and Claude Code stamps that turn's later records, including an interrupt
 record, with the stopped prompt's ID, a stop during that work keeps the previous
 title, and the message's own watcher can keep polling until the next prompt.
@@ -322,7 +347,9 @@ settle window, an interrupt written before the watcher started, a stop that
 another hook blocks (with its feedback recorded before or after the `Stop`
 handler), retirement after a normal stop, including one recorded before the
 session's first watcher, a normal end after an interrupt, a late watcher that
-must yield to a newer prompt, also when its records precede the lookback, a newer
+must yield to a newer prompt, also when its records precede the lookback, a late
+watcher whose records precede both windows, which leaves the current prompt and its
+`Stop` in place, a new prompt that registers once its first record follows, a newer
 prompt after a turn longer than the lookback, a superseded prompt's record after
 the current prompt's own, two watchers of one prompt waking once, the session
 lock, corrupt session records, the history and stop caps, a first-turn transcript
