@@ -294,9 +294,17 @@ def test_no_account_login_reaches_the_data_or_the_fixture():
             item["user"] = {"login": "login-must-not-leak", "id": 1}
             if "head" in item:
                 item["head"]["user"] = {"login": "login-must-not-leak"}
-    text = json.dumps(build(source))
-    assert "login-must-not-leak" not in text and '"login"' not in text
-    assert '"login"' not in FIXTURE.read_text(encoding="utf-8")
+    for answer in source["check_runs"].values():
+        for run in answer["check_runs"]:
+            run["app"]["owner"] = {"login": "login-must-not-leak"}
+    data = build(source)
+    # The reviews were read, since #835 is listed, but not their authors.
+    assert [pull["number"] for pull in data["owner_pulls"]] == [835]
+    text = json.dumps(data)
+    assert "login-must-not-leak" not in text and '"login"' not in text and rm.COPILOT_REVIEWER not in text
+    # The fixture's only login is the Copilot review bot's, which the readiness rule matches.
+    logins = re.findall(r'"login":\s*"([^"]*)"', FIXTURE.read_text(encoding="utf-8"))
+    assert set(logins) == {rm.COPILOT_REVIEWER}
 
 
 def test_the_offline_build_writes_a_self_contained_site(tmp_path):
@@ -372,23 +380,35 @@ PUBLIC = {"private": False, "visibility": "public"}
 
 
 def endless(request, timeout):
-    """Every page holds one old item and names a next page: the worst case for the bounds."""
+    """Every page holds old items and names a next page, every open pull request into dev is one the
+    map checks, and no answer about one holds everything: the worst case for the bounds."""
     url = request.full_url
     if url == f"{rm.API}/repos/{REPO}":
         return FakeResponse(PUBLIC)
+    if "/check-runs?" in url:
+        return FakeResponse({"total_count": 101, "check_runs": []})
     found = re.search(r"[?&]page=(\d+)", url)
     page = int(found.group(1)) if found else 1
-    item = {"number": page, "updated_at": "2026-12-06T00:00:00Z", "body": "", "labels": []}
     following = re.sub(r"([?&])page=\d+", "", url) + f"&page={page + 1}"
-    return FakeResponse([item], f'<{following}>; rel="next"')
+    if "/pulls?" in url and "state=open" in url:
+        # Four candidates a page, so the open pull requests read hold more than the map checks.
+        items = [open_pull(page * 10 + index, f"{page * 10 + index:040x}") for index in range(4)]
+    else:
+        items = [{"number": page, "updated_at": "2026-12-06T00:00:00Z", "body": "", "labels": []}]
+    return FakeResponse(items, f'<{following}>; rel="next"')
 
 
 def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) <= rm.MAX_REQUESTS == 40
-    # Every list was cut, the one-page lists included: no page here holds a promotion to stop at.
-    assert set(data["truncated"]) == set(rm.PAGE_BOUNDS)
+    # The repository twice, every list at its bound, and two reads for each pull request checked.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 2 * rm.OWNER_PULL_CANDIDATES <= rm.MAX_REQUESTS == 40
+    checked = [23, 22, 21, 20, 13, 12]  # the six of the eight with the highest numbers: all updated at once
+    assert sorted(data["reviews"], key=int, reverse=True) == [str(number) for number in checked]
+    # Every list was cut, the one-page lists included: no page here holds a promotion to stop at; and
+    # so was every answer about a checked pull request.
+    assert set(data["truncated"]) == set(rm.PAGE_BOUNDS) | {f"{kind} of #{number}" for number in checked
+                                                            for kind in ("check runs", "reviews")}
 
 
 def test_the_promotions_list_stops_at_the_page_that_holds_one():
@@ -507,6 +527,224 @@ def test_closed_pull_requests_stop_paging_once_older_than_the_snapshot():
     assert (len(calls), more, len(items)) == (1, False, 1)
 
 
+# --- pull requests waiting for the owner ------------------------------------------------------------
+
+READY = "35a7c9e1f3b5d7a9c1e3f5b7d9a1c3e5f7b9d1a3"  # the fixture's #835, whose head waits for the owner
+SHA840, SHA841 = "40" * 20, "41" * 20
+
+
+def open_pull(number, sha, body="", updated="2026-12-06T10:00:00Z", **changes):
+    """An open pull request into dev from this repository's own branch, as the pulls list gives it."""
+    return {"number": number, "title": f"ci: change {number}", "state": "open", "draft": False, "body": body,
+            "html_url": f"https://github.com/{REPO}/pull/{number}",
+            "head": {"ref": f"agent/change-{number}", "repo": {"full_name": REPO}, "sha": sha},
+            "base": {"ref": "dev"}, "merged_at": None, "closed_at": None, "updated_at": updated, "labels": []} | changes
+
+
+def green_runs(sha):
+    """commits/{sha}/check-runs of a head that waits for the owner: every run green, CodeRabbit's too."""
+    runs = [{"name": "CodeRabbit", "status": "completed", "conclusion": "success", "head_sha": sha,
+             "app": {"slug": "coderabbitai"}},
+            {"name": "tests (ubuntu-latest)", "status": "completed", "conclusion": "success", "head_sha": sha,
+             "app": {"slug": "github-actions"}},
+            {"name": "vulnerability-scan", "status": "completed", "conclusion": "skipped", "head_sha": sha,
+             "app": {"slug": "github-actions"}}]
+    return {"total_count": len(runs), "check_runs": runs}
+
+
+def copilot_review(sha, body="## Pull request overview\n\nThe change is small."):
+    return {"user": {"login": rm.COPILOT_REVIEWER}, "state": "COMMENTED", "commit_id": sha, "body": body}
+
+
+def with_ready_pull(source, number, sha, **changes):
+    """source plus an open pull request into dev that no issue names and whose head waits for the owner."""
+    source["open_pulls"].append(open_pull(number, sha, **changes))
+    source["check_runs"][sha] = green_runs(sha)
+    source["reviews"][str(number)] = [copilot_review(sha)]
+    return source
+
+
+def listed(source):
+    return [pull["number"] for pull in build(source)["owner_pulls"]]
+
+
+def test_a_ready_pull_request_that_no_issue_names_waits_for_the_owner():
+    data = build()
+    assert data["owner_pulls"] == [{
+        "number": 835, "title": "ci(copilot): sweep after each Documentation run of a pull request",
+        "url": f"https://github.com/{REPO}/pull/835", "head": READY,
+        "why": "every check passed or was skipped, and both review bots finished on head 35a7c9e"}]
+    # #836 is checked too but Copilot reviewed an older head of it; the fixture's other open pull
+    # requests are drafts, or name an issue on the map, so they are not checked at all.
+    places = rm.issue_places(rm.parse_roadmap(ROADMAP))
+    candidates, unchecked = rm.owner_pull_candidates(rm.read_fixture(FIXTURE), places, REPO)
+    assert ([pull["number"] for pull in candidates], unchecked) == ([836, 835], 0)
+    assert data["source"]["notes"] == []
+
+
+def _run(runs, name):
+    return next(run for run in runs["check_runs"] if run["name"] == name)
+
+
+# Each changes the answers about a ready head in one way, and says what the refusal names.
+READINESS_FAILURES = {
+    "a failed check": (lambda runs, reviews: _run(runs, "tests (ubuntu-latest)").update(conclusion="failure"),
+                       "concluded failure"),
+    "a check in progress": (lambda runs, reviews: _run(runs, "tests (ubuntu-latest)").update(
+        status="in_progress", conclusion=None), "is in_progress"),
+    "no check run": (lambda runs, reviews: runs.update(total_count=0, check_runs=[]), "no check ran"),
+    "more check runs than the page": (lambda runs, reviews: runs.update(total_count=101), "more than the page"),
+    "no CodeRabbit run": (lambda runs, reviews: runs.update(
+        total_count=2, check_runs=[run for run in runs["check_runs"] if run["name"] != "CodeRabbit"]), "CodeRabbit"),
+    "CodeRabbit skipped": (lambda runs, reviews: _run(runs, "CodeRabbit").update(conclusion="skipped"), "CodeRabbit"),
+    "CodeRabbit from another app": (lambda runs, reviews: _run(runs, "CodeRabbit").update(
+        app={"slug": "github-actions"}), "CodeRabbit"),
+    "Copilot on an older head": (lambda runs, reviews: reviews[0].update(commit_id=SHA841), "Copilot"),
+    "Copilot with an empty body": (lambda runs, reviews: reviews[0].update(body=" \n"), "Copilot"),
+    "no Copilot review": (lambda runs, reviews: reviews.clear(), "Copilot"),
+    "another account's review": (lambda runs, reviews: reviews[0].update(user={"login": "someone"}), "Copilot"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(READINESS_FAILURES))
+def test_a_pull_request_whose_head_is_not_ready_is_left_out(case):
+    change, reason = READINESS_FAILURES[case]
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    assert 840 in listed(copy.deepcopy(source))
+    runs, reviews = source["check_runs"][SHA840], source["reviews"]["840"]
+    change(runs, reviews)
+    assert 840 not in listed(source)
+    ready, why = rm.owner_pull_ready(SHA840, runs, reviews)
+    assert not ready and reason in why
+
+
+@pytest.mark.parametrize("changes", [
+    {"draft": True},
+    {"head": {"ref": "agent/x", "repo": {"full_name": "someone/Agents"}, "sha": SHA840}},
+    {"head": {"ref": "agent/x", "repo": None, "sha": SHA840}},
+    {"base": {"ref": "main"}},
+    {"body": "Closes #640"},
+    {"body": "Part of #640"},
+    {"head": {"ref": "claude/issue-539-slice", "repo": {"full_name": REPO}, "sha": SHA840}},
+    {"body": "Fixes #818"},
+    {"head": {"ref": "agent/x", "repo": {"full_name": REPO}, "sha": "../../issues"}},
+], ids=["draft", "fork", "deleted-fork", "into-main", "closes-mapped", "part-of-mapped", "branch-of-mapped",
+        "closes-unplaced", "malformed-head"])
+def test_a_draft_a_fork_or_a_pull_request_an_issue_on_the_map_accounts_for_is_not_checked(changes):
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840, **changes)
+    places = rm.issue_places(rm.parse_roadmap(ROADMAP))
+    candidates, _ = rm.owner_pull_candidates(source, places, REPO)
+    # Not a candidate, so no request is made for it; and its ready answers do not list it either.
+    assert 840 not in [pull["number"] for pull in candidates] and 840 not in listed(source)
+
+
+def test_at_most_six_pull_requests_are_checked_and_the_page_names_the_rest():
+    source = rm.read_fixture(FIXTURE)
+    for index in range(rm.OWNER_PULL_CANDIDATES + 2):
+        with_ready_pull(source, 850 + index, f"{index + 1:040x}", updated=f"2026-12-06T1{index}:00:00Z")
+    data = build(source)
+    # The six updated most recently, newest first; #835 and #836 and the two oldest added were not checked.
+    assert [pull["number"] for pull in data["owner_pulls"]] == [857, 856, 855, 854, 853, 852]
+    assert data["source"]["notes"] == [
+        "Waiting for you checks only the 6 most recently updated open pull requests into dev that no issue on "
+        "the map names; 4 more were not checked."]
+
+
+def test_a_listed_pull_request_links_only_to_itself_on_github():
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840,
+                             html_url=f"https://github.com/{REPO}/issues/640")
+    with_ready_pull(source, 841, SHA841, html_url=f"https://example.com/{REPO}/pull/841")
+    pulls = {pull["number"]: pull for pull in build(source)["owner_pulls"]}
+    assert (pulls[840]["url"], pulls[841]["url"]) == (None, None)
+    assert all(set(pull) == {"number", "title", "url", "head", "why"} for pull in pulls.values())
+
+
+def test_a_live_build_reads_two_answers_for_each_candidate_before_the_last_visibility_check(tmp_path, monkeypatch):
+    pulls = [open_pull(840, SHA840), open_pull(841, SHA841, body="Closes #640"),
+             open_pull(842, "42" * 20, draft=True)]
+    calls = []
+
+    def opener(request, timeout):
+        url = request.full_url
+        calls.append(url)
+        if url == f"{rm.API}/repos/{REPO}":
+            return FakeResponse(PUBLIC)
+        if "/pulls?" in url and "state=open" in url:
+            return FakeResponse(pulls)
+        if "/check-runs?" in url:
+            return FakeResponse(green_runs(SHA840))
+        if "/reviews?" in url:
+            return FakeResponse([copilot_review(SHA840)])
+        return FakeResponse([])
+
+    class Recorded(rm.GitHub):
+        def __init__(self, token):
+            super().__init__(token, opener=opener)
+
+    monkeypatch.setattr(rm, "GitHub", Recorded)
+    monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    assert rm.main(["--repo", REPO, "--out", str(tmp_path), "--now", "2026-12-06T12:00:00Z"]) == 0
+    data = json.loads((tmp_path / "data.json").read_text(encoding="utf-8"))
+    assert [pull["number"] for pull in data["owner_pulls"]] == [840]
+    reads = [f"{rm.API}/repos/{REPO}/commits/{SHA840}/check-runs?per_page=100",
+             f"{rm.API}/repos/{REPO}/pulls/840/reviews?per_page=100"]
+    # #841 closes a mapped issue and #842 is a draft: only #840 costs its two reads.
+    assert [url for url in calls if "/check-runs" in url or "/reviews" in url] == reads
+    assert calls[-3:] == reads + [f"{rm.API}/repos/{REPO}"] and data["source"]["requests"] == len(calls)
+
+
+def _page_constants(*names):
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    return "\n".join(re.search(rf"  const {name} = .*?;\n", script, re.S).group(0) for name in names)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_waiting_for_you_shows_the_pull_requests_after_its_issues_as_github_links():
+    page = _page_constants("SVG_NS", "GITHUB", "STAGE_WORDS", "STATUS_ICON", "app") + _page_functions(
+        "el", "svgEl", "icon", "disc", "safeHref", "link", "text", "issueOf", "renderSlot", "slots")
+    run = """
+class FakeNode {
+  constructor(tag) {
+    Object.assign(this, { tagName: tag, childNodes: [], dataset: {}, className: "", textContent: "" });
+  }
+  appendChild(child) { this.childNodes.push(child); return child; }
+  setAttribute(name, value) { this[name] = String(value); }
+}
+const document = { createElement: (tag) => new FakeNode(tag), createElementNS: (ns, tag) => new FakeNode(tag),
+  createTextNode: (value) => ({ textContent: String(value) }) };
+""" + page + f"""
+app.data = {json.dumps(build())};
+// A chip's words are in its last child; a plain span's are its own.
+const words = (node) => (node.childNodes.length ? node.childNodes.at(-1) : node).textContent;
+const chips = (numbers, pulls) => {{
+  const parent = new FakeNode("div");
+  const [key, label, ids, rows] = slots(numbers, pulls)[0];
+  renderSlot(parent, key, label, ids, rows);
+  return parent.childNodes[0].childNodes.slice(1).map((node) => ({{ tag: node.tagName, cls: node.className,
+    href: node.href, target: node.target, rel: node.rel, status: node.dataset.status, words: words(node) }}));
+}};
+const github = link(null, "https://github.com/{REPO}/pull/835", null, "wm-jump");
+process.stdout.write(JSON.stringify({{
+  both: chips(Object.keys(app.data.issues).map(Number), app.data.owner_pulls), pulls: chips([], app.data.owner_pulls),
+  neither: chips([], []), board: slots([])[0][3],
+  unsafe: chips([], [{{ number: 840, title: "t", url: "javascript:alert(1)", head: "0", why: "w" }}]),
+  github: {{ tag: github.tagName, href: github.href, target: github.target, rel: github.rel }},
+}}));"""
+    result = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    issue, pull = result["both"]
+    assert (issue["href"], issue["words"]) == ("#issue/782", "#782")
+    assert (pull["href"], pull["words"]) == (f"https://github.com/{REPO}/pull/835", "PR #835")
+    # The element and link attributes of the page's other GitHub links, and the issue chips' class.
+    assert {key: pull.get(key) for key in result["github"]} == result["github"]
+    assert (pull["tag"], pull["cls"], pull["status"]) == (issue["tag"], issue["cls"], issue["status"])
+    assert result["pulls"] == [pull] and result["board"] == []
+    assert result["neither"] == [{"tag": "span", "cls": "wm-list-none", "words": "none"}]
+    assert result["unsafe"] == [{"tag": "span", "cls": "wm-jump", "status": "validated", "words": "PR #840"}]
+    # The map's summary is the one that passes them.
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    assert re.search(r"lists: slots\(allNumbers\.concat\(.*\), data\.owner_pulls\)", script)
+
+
 # --- the workflow ---------------------------------------------------------------------------------
 
 def load_workflow(path=WORKFLOW):
@@ -517,7 +755,9 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     workflow = load_workflow()
     assert workflow["permissions"] == {"contents": "read"}
     jobs = workflow["jobs"]
-    assert jobs["build"]["permissions"] == {"contents": "read", "issues": "read", "pull-requests": "read"}
+    # checks: read for the check runs on the heads of the pull requests that may wait for the owner.
+    assert jobs["build"]["permissions"] == {"checks": "read", "contents": "read", "issues": "read",
+                                            "pull-requests": "read"}
     assert jobs["deploy"]["permissions"] == {"pages": "write", "id-token": "write"}
     assert jobs["deploy"]["environment"]["name"] == "github-pages" and jobs["deploy"]["needs"] == "build"
     assert jobs["deploy"]["if"] == "github.ref == 'refs/heads/main'"
