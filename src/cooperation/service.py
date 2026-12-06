@@ -24,6 +24,19 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 OBSERVATION_SKEW_SECONDS = 300
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
+#: What a successful registration tells the new participant. Its liveness
+#: follows the model's own calls, and no call can be made while one tool runs
+#: or while the session waits for its background workers, so the order a claim
+#: holder keeps is stated here, where every participant meets it (#539).
+REGISTER_GUIDANCE = (
+    "Keep capability private. Read agents-core://cooperation/schema before constructing actions. "
+    "Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry. "
+    "Hold a claim only for the write: compose, test and wait for workers, reviews or builds outside it. "
+    "Send acquire alone and write only after it returns ok; a write sent beside a refused acquire runs unclaimed. "
+    "Finish the write before the checkpoint_due that acquire returns, then record a checkpoint with "
+    "release_ready true and release; release rather than hold a claim across any longer wait. "
+    "A lapse while claims are held is not revived by your next action: recover before any further write."
+)
 
 
 def digest(value):
@@ -436,7 +449,7 @@ class CooperationService:
                         "repository_id": repo, "workspace_id": identity.workspace_id, "checkout_id": identity.checkout_id,
                         "generation": 1, "service_epoch": self.epoch, "capability": capability,
                         "revision": self._revision(db, repo), "communication_mode": data["communication_mode"],
-                        "guidance": "Keep capability private. Read agents-core://cooperation/schema before constructing actions. Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry."}
+                        "guidance": REGISTER_GUIDANCE}
         except CooperationError as error:
             return _error(error)
 

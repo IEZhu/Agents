@@ -13,9 +13,9 @@ import pytest
 from src.cooperation.admin import cleanup
 from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
-from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, parse_apply, parse_read,
-                                    parse_register)
-from src.cooperation.service import CooperationService, _published_next_free
+from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
+                                    parse_read, parse_register)
+from src.cooperation.service import REGISTER_GUIDANCE, CooperationService, _published_next_free
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -1945,6 +1945,29 @@ def test_a_lapsed_holder_still_needs_recover(h):
     h.now = due + 1
     refused = h.apply(holder, {"kind": "heartbeat"})
     assert _suspected(refused, holder), refused
+
+
+def test_registration_guidance_states_the_claim_holders_order(h):
+    """Registration tells a participant how to hold a claim without lapsing in it (#539).
+
+    Its liveness follows its own calls, which stop while one tool runs or while
+    it waits for workers, so the order is stated where every participant meets
+    it. The behaviour it describes is tested above: a participant that released
+    its unit is revived by its next action
+    (``test_an_idle_participant_acquires_again_after_a_lapse_without_recover``),
+    and one that lapsed with claims held needs recover
+    (``test_a_lapsed_holder_still_needs_recover``).
+    """
+    registered = h.register("guided")
+    assert registered["guidance"] == REGISTER_GUIDANCE
+    RegisterSuccess.model_validate({key: registered[key] for key in RegisterSuccess.model_fields})
+    text = " ".join(REGISTER_GUIDANCE.split()).lower()
+    for phrase in ("only for the write", "wait for workers, reviews or builds outside it", "send acquire alone",
+                   "write only after it returns ok", "checkpoint_due", "release_ready true and release",
+                   "release rather than hold", "recover before any further write"):
+        assert phrase in text, phrase
+    for phrase in ("keep capability private", "agents-core://cooperation/schema", "never infer consent from expiry"):
+        assert phrase in text, phrase
 
 
 def test_a_participant_that_never_finished_a_unit_still_needs_recover(h):
