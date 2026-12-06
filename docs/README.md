@@ -260,6 +260,7 @@ that package reads them.
 
 ### Recorded audits and validations
 
+- [Documentation audit 2026-12-06](records/documentation-audit-2026-12-06.md)
 - [Documentation audit 2026-11-26](records/documentation-audit-2026-11-26.md)
 - [Documentation audit 2026-10-25](records/documentation-audit-2026-10-25.md)
 - [Documentation audit 2026-10-18](records/documentation-audit-2026-10-18.md)
