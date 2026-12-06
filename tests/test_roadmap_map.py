@@ -450,6 +450,17 @@ def test_a_redirect_is_followed_only_within_the_api_host():
     assert moved.full_url == f"{rm.API}/repositories/1/issues"
 
 
+def test_a_followed_redirect_counts_against_the_request_budget():
+    github = rm.GitHub("token", max_requests=2)
+    handler = next(h for h in github.opener.__self__.handlers if isinstance(h, rm.SameHostRedirects))
+    request = urllib.request.Request(f"{rm.API}/repos/{REPO}/issues", headers={"Authorization": "Bearer t"})
+    handler.redirect_request(request, None, 301, "Moved", {}, "/repositories/1/issues")
+    handler.redirect_request(request, None, 301, "Moved", {}, "/repositories/1/issues")
+    assert github.requests == 2
+    with pytest.raises(rm.SourceError, match="budget"):
+        handler.redirect_request(request, None, 301, "Moved", {}, "/repositories/1/issues")
+
+
 def test_the_client_never_sends_the_token_elsewhere_and_stops_at_its_budget():
     github = rm.GitHub("token", opener=lambda request, timeout: FakeResponse([], '<https://example.com/x>; rel="next"'))
     with pytest.raises(rm.SourceError, match="outside"):

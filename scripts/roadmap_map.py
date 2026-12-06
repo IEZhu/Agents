@@ -256,33 +256,42 @@ def _next_link(header: str) -> str | None:
 
 class SameHostRedirects(urllib.request.HTTPRedirectHandler):
     """Follow a redirect only within api.github.com: urllib copies every header, the token included,
-    onto the redirected request, so a redirect anywhere else would hand the token to that host."""
+    onto the redirected request, so a redirect anywhere else would hand the token to that host.
+    Each redirect followed is one more request, so it is reported to on_redirect to be counted."""
+
+    def __init__(self, on_redirect=None):
+        super().__init__()
+        self.on_redirect = on_redirect
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urllib.parse.urljoin(req.full_url, newurl)
         if not target.startswith(API + "/"):
             raise SourceError(f"refusing a redirect outside {API}: {target.split('?')[0]}")
+        if self.on_redirect is not None:
+            self.on_redirect()
         return super().redirect_request(req, fp, code, msg, headers, target)
 
 
-_OPENER = urllib.request.build_opener(SameHostRedirects())
-
-
 class GitHub:
-    """Read-only REST pages with a hard request budget; the token never leaves api.github.com."""
+    """Read-only REST pages with a hard request budget, redirects included; the token never leaves
+    api.github.com."""
 
-    def __init__(self, token: str, max_requests: int = MAX_REQUESTS, opener=_OPENER.open):
+    def __init__(self, token: str, max_requests: int = MAX_REQUESTS, opener=None):
         self.token = token
         self.max_requests = max_requests
         self.requests = 0
-        self.opener = opener
+        self.opener = opener or urllib.request.build_opener(SameHostRedirects(self._spend)).open
+
+    def _spend(self):
+        """Count one request against the budget, or refuse it."""
+        if self.requests >= self.max_requests:
+            raise SourceError(f"request budget of {self.max_requests} reached")
+        self.requests += 1
 
     def _get(self, url: str):
         if not url.startswith(API + "/"):
             raise SourceError(f"refusing to send the token outside {API}: {url}")
-        if self.requests >= self.max_requests:
-            raise SourceError(f"request budget of {self.max_requests} reached")
-        self.requests += 1
+        self._spend()
         request = urllib.request.Request(url, headers={
             "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28",
             "Authorization": f"Bearer {self.token}", "User-Agent": "roadmap-map"})

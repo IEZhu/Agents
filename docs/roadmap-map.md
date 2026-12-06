@@ -95,9 +95,10 @@ requests: read):
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues.
 
-Every list has a page bound, and a run makes at most 40 requests (about 13 today), far below the
+Every list has a page bound, and a run makes at most 40 requests (about 17 today), far below the
 token's 1,000 requests an hour. A list cut at its bound is named on the map. The token is sent
-only to `https://api.github.com`, and a redirect is followed only within it.
+only to `https://api.github.com`, and a redirect is followed only within it and counts as a
+request.
 
 ## Build it locally
 
