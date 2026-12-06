@@ -1,0 +1,129 @@
+# Roadmap map
+
+The roadmap map is a static page on the repository's GitHub Pages site that shows the
+[development roadmap](roadmap.md) as it stands now: which issues are being worked on, how far
+each wave and task is, and what the cloud autodev pipeline is doing. It looks like the
+Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
+
+A workflow rebuilds it every 20 minutes from `docs/roadmap.md` and read-only GitHub REST calls.
+The page itself fetches only its own `data.json`; it never calls the GitHub API.
+
+## Zoom levels
+
+Each level is a hash link, so any view can be bookmarked or shared.
+
+| Level | Link | What it shows |
+|---|---|---|
+| 1 Map | `#map` | The summary card (stacked progress bar, a tile per stage, what waits for the owner, what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
+| 2 Wave | `#wave/W3`, `#wave/unplaced` | The wave's issues as Work map cards in pipeline columns: Queued, Ready/Next, In work, In review, Waiting for you, In dev, Done, then Blocked and Dropped when they hold a card. A tile dims every other stage. |
+| 3 Issue | `#issue/640` | The wave with the issue's panel open: its stage and the rule that decided it, its pipeline steps with the current one outlined, its pull requests, autodev state, close report and risk issues, and its links. Escape closes the panel. |
+| 4 Server | `#server` | What the cloud autodev shows in public: the newest trusted pipeline comment and state comment, the pipeline Gate, Selection, Implementation, Review rounds, State, Close report with the current step outlined, recent selections with their score tables, close reports, open risk issues, and the count of each autodev label. |
+
+## Stages
+
+`docs/roadmap.md` is parsed, not copied: the Waves table and each wave's section give the
+dates, levels, planned counts and lead issues; the Themes and coverage table and each theme's
+section give the issue numbers. W0 takes the eight issues its exception sentence names, and every
+other wave takes its themes' issues minus those eight. An open issue that no theme names is
+unplaced; a close report is never counted as one.
+
+Each mapped issue gets one stage. The rules are tried in this order and the first that matches
+decides; the issue's panel names the rule.
+
+| Rule | Condition | Stage |
+|---|---|---|
+| 1 | Closed as not planned | dropped |
+| 2 | Closed | done |
+| 3 | Open, and a pull request that closes it is merged into `dev` | in_dev |
+| 4 | Open, and a linked open pull request's pipeline says the review is complete | waiting_for_owner |
+| 5 | Open, and a linked pull request is open and not a draft | in_review |
+| 6 | Open, and a linked pull request is a draft, or the issue has `autodev:in-progress` | in_progress |
+| 7 | Label `autodev:blocked` | blocked |
+| 8 | Label `autodev:next` | next |
+| 9 | Label `autodev:ready` | ready |
+| 10 | Anything else | queued |
+
+A pull request closes an issue when its body has a closing keyword (`close`, `closes`, `closed`,
+`fix`, `fixes`, `fixed`, `resolve`, `resolves`, `resolved`, any case, then `#N`) or its branch
+is `claude/issue-N-…` or `claude/autodev-N-…`. A `Part of #N` link is shown on the issue and
+counts for rules 4 to 6, but never makes the issue in_dev. Pull requests merge into `dev`, and
+GitHub closes an issue by keyword only on a merge into `main`, so a delivered issue stays open,
+in_dev, until the owner closes it or a promotion lands. A merged pull request is marked
+released when it merged before the newest promotion of `dev` to `main`.
+
+Rule 4 reads the pull request's newest trusted state comment: `review_status` `complete` or
+`complete_with_followups`. A pull request with no state comment falls back to its newest trusted
+pipeline comment whose headline (`**Claude autodev (cloud)** · …`) reads `waiting for the owner`,
+which is what the cloud pipeline writes today.
+
+The page draws each stage as a Work map status: queued as planned, ready and next as planned with
+a ready mark, in_progress as running, in_review as validated, waiting_for_owner as validated with
+the `you` badge, in_dev as accepted, done as verified, dropped as superseded and blocked as
+blocked. An open `autodev:risk` issue that names an issue adds the risk mark to its card.
+
+## What counts as an autodev record
+
+Only comments and issues whose body starts with the line `<!-- autodev -->` and whose
+`author_association` is `OWNER`, `MEMBER` or `COLLABORATOR` count; anything else, including a
+quoted copy of a pipeline comment, is ignored. A state comment carries
+`<!-- autodev:state {JSON} -->` with `head`, `next_attempt`, `rounds`, `review_status` and
+`findings`, and lines starting with `GATE ` (or `Gate:`) and `kit:`. A state block that does not
+parse is shown as unreadable; it never stops the build. A selection comment's second line is
+`<!-- autodev:selection -->`, followed by its score table. A close report is an issue labelled
+`autodev:close-report` titled `Close report: #N …`. A risk issue is an open issue labelled
+`autodev:risk` by a member; the issues it names get the risk mark.
+
+The data keeps no author: no account login reaches `data.json` or any committed file. The
+cloud's run list and its private journal are not visible to the page, which says so.
+
+## What a run reads
+
+`scripts/roadmap_map.py` reads, with the workflow's `GITHUB_TOKEN` (contents, issues and pull
+requests: read):
+
+- the open issues, and the issues closed since the roadmap's snapshot date;
+- the open pull requests into `dev`, and those closed since the snapshot date, newest first;
+- the newest closed pull requests into `main`, for the last promotion;
+- the repository's issue comments of the last 14 days, newest first;
+- the `autodev:close-report` and open `autodev:risk` issues.
+
+Every list has a page bound, and a run makes at most 40 requests (about 13 today), far below the
+token's 1,000 requests an hour. A list cut at its bound is named on the map. The token is sent
+only to `https://api.github.com`.
+
+## Build it locally
+
+```bash
+# From the committed fixture, without a network; the stages there are synthetic.
+python3 scripts/roadmap_map.py --fixture tests/fixtures/roadmap_map/github.json --out /tmp/roadmap-site
+python3 -m http.server 8000 --directory /tmp/roadmap-site    # then open http://127.0.0.1:8000/
+# From the live repository, with a read-only token in GITHUB_TOKEN:
+python3 scripts/roadmap_map.py --repo IEZhu/Agents --out /tmp/roadmap-site
+```
+
+The script needs only the standard library. `tests/test_roadmap_map.py` covers the parser, the
+stage rules, the trust rule, the request bounds, the page's content policy and the workflow; the
+documentation workflow runs it.
+
+## Deployment
+
+`.github/workflows/roadmap-map.yml` runs on a schedule every 20 minutes, on demand, and on a
+push to `main` that changes the roadmap, the script, the page or the workflow. GitHub runs a
+schedule only from the default branch, so the map goes live after the next promotion of `dev`
+to `main`. The build job only reads; the deploy job alone holds `pages: write` and
+`id-token: write`, in the `github-pages` environment.
+
+The owner does this once: Settings > Pages > Build and deployment > Source: GitHub Actions. The
+site's address is then shown there; by default it is `https://iezhu.github.io/Agents/`. GitHub
+then creates the `github-pages` environment, whose deployment branch rule normally admits only
+the default branch (Settings > Environments shows it), so a manual run from another branch builds
+but does not deploy.
+
+## Design source
+
+`scripts/templates/roadmap-map/map.css` copies, verbatim, the token blocks (light, and the two
+identical dark blocks behind the Auto, Light and Dark switch), the header, chips, tabs, buttons,
+the Work map's summary, cards, status mapping, detail panel and responsive rules, and the landing
+page's cards and diagram from `src/daemon/flows_ui.html`; `index.html` copies its icon sprite.
+Only the rules after the ROADMAP MAP banner are the page's own. When the web UI's tokens change,
+copy them again: `tests/test_roadmap_map.py` fails while the token blocks differ.
