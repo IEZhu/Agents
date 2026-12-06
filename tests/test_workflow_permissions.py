@@ -13,7 +13,8 @@ import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOWS = sorted((ROOT / ".github/workflows").glob("*.yml"))
+# GitHub loads workflows with either extension.
+WORKFLOWS = sorted(path for pattern in ("*.yml", "*.yaml") for path in (ROOT / ".github/workflows").glob(pattern))
 # Each token secret and the only environment whose jobs may read it.
 SECRET_ENVIRONMENTS = {
     "CLAUDE_ROUTINE_TOKEN": "issue-agent",
