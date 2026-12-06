@@ -5,9 +5,11 @@ The roadmap map is a static page on the repository's GitHub Pages site that show
 each wave and task is, and what the cloud autodev pipeline is doing. It looks like the
 Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
 
-A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub REST calls on the events that
-change what it shows, and every 20 minutes as a fallback ([deployment](#deployment)). The page
-itself fetches only its own `data.json`; it never calls the GitHub API.
+A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub REST calls on most events that
+change what it shows, such as an issue's state, title or labels, a pipeline comment or a push, and
+every 20 minutes as a fallback, which also picks up the rest, such as a pull request's title or
+draft state changed without a push ([deployment](#deployment)). The page itself fetches only its
+own `data.json`; it never calls the GitHub API.
 
 ## Zoom levels
 
