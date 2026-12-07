@@ -1985,10 +1985,11 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "cooperation_receive, cooperation_request_status and cooperation_wait refresh nothing.",
                    "keep a generation for each participant you act for, since a revival or a recover starts a new "
                    "generation,",
-                   "take it only from a response about that participant: an ok response carries its subject's, the "
-                   "child's for a relayed call, and a refusal naming a participant_id carries that participant's.",
-                   "take the revision from the latest response that carries one; when a refusal carries neither "
-                   "value, read a snapshot before you retry.",
+                   "take it only from a response about that participant: an ok response or a stale_generation "
+                   "without a participant_id carries its subject's, the child's for a relayed call, and a "
+                   "stale_generation naming a participant_id carries that participant's.",
+                   "take the revision from the latest response that carries one; when a response lacks a value you "
+                   "need, read a snapshot before you retry.",
                    "your next action revives a lapse only when you hold nothing and your last checkpoint is "
                    "release-ready;",
                    "otherwise recover, then acquire again, before any further write."):

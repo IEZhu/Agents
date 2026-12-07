@@ -299,25 +299,36 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
 
 
-@pytest.mark.parametrize("refresh", ["heartbeat", "receive"])
-def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, refresh):
+@pytest.mark.parametrize(("call", "refreshes"), [("heartbeat", True), ("send", True),
+                                               ("receive", False), ("request_status", False)])
+def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, call, refreshes):
     """What the registration guidance tells an allowance holder (#539).
 
     Past its checkpoint_due a holder stays live only while its last refreshing
-    call is under 120 seconds old, so the call has to land before that time;
-    an inbox poll there is no such call.
+    call is under 120 seconds old, so the call has to land before that time.
+    A heartbeat or an accepted send is such a call; an inbox poll or a
+    request-status read is not.
     """
+    from src.cooperation.models import parse_request_status
+
     allowance = _allowance(UNKNOWN_REVIEWER)
     holder = h.register("holder", scope=[allowance])
     due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    if call == "request_status":
+        request = send(h, holder, h.register("peer"), kind="request")["message"]
     h.now = due - 60
-    if refresh == "heartbeat":
+    if call == "heartbeat":
         assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
-    else:
+    elif call == "send":
+        assert send(h, holder, h.register("peer"))["status"] == "ok"
+    elif call == "receive":
         assert receive(h, holder)["messages"] == []
+    else:
+        read = parse_request_status(auth(holder, message_id=request["message_id"]))
+        assert h.service.request_status(read, holder["identity"])["request"]["state"] == "pending"
     h.now = due + 1
     other = h.register("other", scope=[allowance])
-    if refresh == "heartbeat":
+    if refreshes:
         assert h.acquire(other, allowance).get("error") == "claim_conflict"
         h.now = due + 61
     assert h.acquire(other, allowance)["status"] == "ok"
