@@ -588,6 +588,25 @@ def test_a_pull_request_whose_base_reaches_no_pull_request_into_dev_is_not_linke
     assert issues["790"]["prs"] == [] and issues["790"]["rule"]["n"] != 5
 
 
+def test_a_stacked_draft_is_in_progress_and_names_the_pull_request_below():
+    source = rm.read_fixture(FIXTURE)
+    source["open_pulls"].append(open_pull(861, SHA861, body="Closes #790", draft=True,
+                                          base={"ref": "agent/claim-revisions"}))
+    issue = build(source)["issues"]["790"]
+    assert (issue["stage"], issue["rule"]["text"]) == ("in_progress", "pull request #861 is a draft, stacked on #822")
+
+
+def test_a_promotion_never_stacks_on_a_merge_of_main_back_into_dev():
+    # A merge-back has the head main; the promotion into main that follows is not stacked on it.
+    source = rm.read_fixture(FIXTURE)
+    back = open_pull(864, SHA861, head={"ref": "main", "repo": {"full_name": REPO}, "sha": SHA861})
+    promotion = open_pull(865, SHA862, body="Closes #790", base={"ref": "main"},
+                          head={"ref": "dev", "repo": {"full_name": REPO}, "sha": SHA862})
+    source["open_pulls"] += [back, promotion]
+    assert rm.pulls_toward_dev(source["open_pulls"], REPO).get(865, "absent") == "absent"
+    assert build(source)["issues"]["790"]["prs"] == []
+
+
 def test_a_stacked_pull_request_never_waits_for_the_owner():
     # The fixture's #823 has a complete autodev state for its head: into dev, its issue waits for the
     # owner; stacked on #822, it waits for #822 and its issue is in review.

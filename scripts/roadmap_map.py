@@ -2,10 +2,11 @@
 
 The site is the page under ``scripts/templates/roadmap-map/`` plus ``data.json``, which this
 script derives from the roadmap document and from read-only GitHub REST calls: the open
-issues, the issues closed since the roadmap's snapshot date, the pull requests into ``dev``
-closed up to 90 days before it, the last promotion of ``dev`` to ``main``, the cloud autodev
-pipeline's marked comments, and the check runs and reviews of the open pull requests into ``dev``
-that no issue on the map accounts for. It refuses a repository that is not public, because the
+issues, the issues closed since the roadmap's snapshot date, the open pull requests into any
+branch (of which it keeps those into ``dev`` and the autodev ones stacked on them), the pull
+requests into ``dev`` closed up to 90 days before it, the last promotion of ``dev`` to ``main``,
+the cloud autodev pipeline's marked comments, and the check runs and reviews of the open pull
+requests into ``dev`` that no issue on the map accounts for. It refuses a repository that is not public, because the
 site is. The page fetches nothing from GitHub itself. Standard library only, so the Pages workflow
 needs no install step.
 
@@ -606,6 +607,11 @@ def link_pulls(pulls: list[dict], repo: str) -> dict[int, list[dict]]:
     return {issue: [{"pr": pr, "kind": kind} for pr, kind in sorted(found.items())] for issue, found in links.items()}
 
 
+# Branches that are never the base of a stack: a merge of main back into dev has the head main, and
+# a promotion into main would otherwise count as stacked on it.
+UNSTACKED_BRANCHES = frozenset({"dev", "main"})
+
+
 def pulls_toward_dev(pulls: list[dict], repo: str) -> dict[int, int | None]:
     """The open pull requests that reach dev, each with the number of the one it is stacked on, or None.
 
@@ -613,7 +619,7 @@ def pulls_toward_dev(pulls: list[dict], repo: str) -> dict[int, int | None]:
     of this repository, is stacked on that one, as the autodev runner stacks a task on the previous
     one; GitHub retargets it to dev when the lower one merges and its branch is deleted. A pull request
     into any other branch, such as a promotion into main, is left out, and so is one whose base only
-    shares its name with a fork's branch."""
+    shares its name with a fork's branch; dev and main are never a stack's base."""
     reach: dict[int, int | None] = {}
     heads: dict[str, int] = {}
     pending = [pull for pull in pulls if isinstance(pull.get("number"), int) and pull.get("state") == "open"]
@@ -633,7 +639,8 @@ def pulls_toward_dev(pulls: list[dict], repo: str) -> dict[int, int | None]:
             reach[pull["number"]] = below
             head = pull.get("head") or {}
             name = (head.get("repo") or {}).get("full_name")
-            if isinstance(name, str) and name.lower() == repo.lower() and isinstance(head.get("ref"), str):
+            if (isinstance(name, str) and name.lower() == repo.lower() and isinstance(head.get("ref"), str)
+                    and head["ref"] not in UNSTACKED_BRANCHES):
                 heads.setdefault(head["ref"], pull["number"])
             added = True
     return reach
@@ -677,7 +684,8 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
                        + (f", stacked on #{below}" if below else ""))
     drafts = [link for link in open_links if link.get("draft")]
     if drafts:
-        return rule(6, f"pull request #{drafts[0]['number']} is a draft")
+        below = drafts[0].get("stacked_on")
+        return rule(6, f"pull request #{drafts[0]['number']} is a draft" + (f", stacked on #{below}" if below else ""))
     if "autodev:in-progress" in labels:
         return rule(6, "label autodev:in-progress")
     if "autodev:blocked" in labels:

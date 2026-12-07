@@ -120,8 +120,10 @@ requests and checks: read):
   closing pull request merged in that window, and within the list's page bound, is in_dev. An open
   pull request counts when it targets `dev` or is stacked on one that does: its base is the branch
   of such a pull request from this repository, as the autodev runner stacks a task on the previous
-  one. A stacked pull request never waits for you, since it waits for the one below it; its issue
-  is in_review, and the rule names the pull request it is stacked on;
+  one; `dev` and `main` are never a stack's base, so a promotion is not stacked on a merge of `main`
+  back into `dev`. A stacked pull request never waits for you, since it waits for the one below it;
+  its issue is in_review, or in_progress while it is a draft, and the rule names the pull request it
+  is stacked on;
 - the newest closed pull requests into `main`, until a page holds the last promotion;
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues;
