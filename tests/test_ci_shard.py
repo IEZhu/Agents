@@ -1,7 +1,9 @@
 """Shards cover the full collection exactly once and never silently misconfigure."""
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from tests import ci_shard
 
@@ -46,3 +48,25 @@ def test_invalid_configuration_fails_before_collection(count, index, monkeypatch
         ("AGENTS_TEST_SHARD_COUNT", count), ("AGENTS_TEST_SHARD_INDEX", index)) if value is not None}
     with pytest.raises(pytest.UsageError):
         collection(environment, [], monkeypatch)
+
+
+def test_the_full_suite_workflow_runs_every_shard_of_the_whole_directory_on_three_platforms():
+    # The Full suite workflow (#410) is the only run of the whole tests/ directory: each platform
+    # gets one job per index, and every job selects the regular suite, as `pytest tests/` does.
+    root = Path(__file__).resolve().parents[1]
+    workflow = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
+                         Loader=yaml.BaseLoader)
+    triggers = workflow["on"]
+    assert triggers["pull_request"]["branches"] == ["dev", "main"]
+    assert triggers["push"]["branches"] == ["dev", "main"] and "workflow_dispatch" in triggers
+    job = workflow["jobs"]["tests"]
+    matrix = job["strategy"]["matrix"]
+    assert matrix["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
+    count = int(job["env"]["AGENTS_TEST_SHARD_COUNT"])
+    assert matrix["shard"] == [str(index) for index in range(count)]
+    assert job["env"]["AGENTS_TEST_SHARD_INDEX"] == "${{ matrix.shard }}"
+    run = next(step["run"] for step in job["steps"] if "pytest" in step.get("run", ""))
+    assert run.split()[:7] == ["python", "-B", "-m", "pytest", "tests/", "-p", "tests.ci_shard"]
+    assert " -m " not in run.split("pytest", 1)[1] and " -k " not in run  # the default selection
+    slow = workflow["jobs"]["slow"]["steps"][-1]["run"]
+    assert "tests/" in slow and slow.rstrip().endswith("-m slow")
