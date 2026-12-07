@@ -193,6 +193,15 @@ def _exited_by_kqueue(pid: int) -> bool:
     return False
 
 
+def _may_run(pid: int) -> bool:
+    """Whether the run's root may still be running. A failing exit check counts as running, so the
+    sweep still signals and reaps the run, and the check's error surfaces once the sweep is done."""
+    try:
+        return not exited(pid)
+    except OSError:
+        return True
+
+
 def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grace: float = GRACE_SECONDS,
                    table: Callable[[], Sequence[Proc] | None] = process_table,
                    seen: Mapping[int, str] | None = None) -> list[int]:
@@ -202,7 +211,7 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     The root is reaped only at the end, so an exception on the way (a stop signal) leaves it
     unreaped for a second sweep."""
     root, seen = process.pid, dict(seen or {})
-    signalled = set() if exited(root) else {root}
+    signalled = {root} if _may_run(root) else set()
     first = _members(root, marker, table(), seen)
     seen.update(first)
     _signal(first, root, signal.SIGTERM)
@@ -210,12 +219,12 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         time.sleep(GRACE_POLL_SECONDS)
-        if exited(root) and not _members(root, marker, table(), seen):
+        if not _may_run(root) and not _members(root, marker, table(), seen):
             break
     final = _members(root, marker, table(), seen)  # a fresh scan: only live members of the run
     _signal(final, root, signal.SIGKILL)
     signalled |= set(final)
-    if not exited(root):
+    if _may_run(root):
         os.kill(root, signal.SIGKILL)  # unreaped, so still the run's root
     process.wait()
     return sorted(signalled)
