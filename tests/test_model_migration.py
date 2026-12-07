@@ -107,6 +107,12 @@ def fresh_engine_config():
 
 
 def test_engine_default_is_the_migration_target(monkeypatch):
+    import src.engine
+    assert ISOLATED_CONFIG_PATHS["INSTALL_DATA_DIR"] != os.path.join(engine_config.INSTALL_ROOT, "data")
+    for name, value in ISOLATED_CONFIG_PATHS.items():
+        monkeypatch.setattr(engine_config, name, value)  # undone however this test ends
+    shared = dict(vars(engine_config))
+
     monkeypatch.setenv("EMBEDDING_MODEL", E5)
     assert fresh_engine_config().EMBEDDING_MODEL == E5  # each probe reads the environment afresh
     monkeypatch.delenv("EMBEDDING_MODEL")
@@ -114,14 +120,13 @@ def test_engine_default_is_the_migration_target(monkeypatch):
     monkeypatch.setenv("EMBEDDING_MODEL", "")  # the blank env.example line counts as unset
     assert fresh_engine_config().EMBEDDING_MODEL == mm.DEFAULT_MODEL
 
-
-def test_checking_the_engine_default_keeps_the_test_data_isolation(monkeypatch):
-    assert ISOLATED_CONFIG_PATHS["INSTALL_DATA_DIR"] != os.path.join(engine_config.INSTALL_ROOT, "data")
-    for name, value in ISOLATED_CONFIG_PATHS.items():
-        monkeypatch.setattr(engine_config, name, value)  # undone however the check ends
-    monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
-    fresh_engine_config()
-    assert {name: getattr(engine_config, name) for name in ISOLATED_CONFIG_PATHS} == ISOLATED_CONFIG_PATHS
+    # The check leaves the shared module as conftest set it up: the same object wherever
+    # an import finds it, with the same values, so later tests keep the temporary data/ (#180).
+    assert sys.modules["src.engine.config"] is src.engine.config is engine_config
+    missing = object()
+    changed = sorted(name for name in shared.keys() | vars(engine_config).keys()
+                     if vars(engine_config).get(name, missing) is not shared.get(name, missing))
+    assert changed == []
 
 
 def test_startup_migration_restarts_a_process_that_loaded_the_old_model(tmp_path, monkeypatch):
