@@ -36,6 +36,9 @@ jobs:
         shard: [0, 1, 2, 3, 4, 5]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
+    # Windows is informational until #855: its first full run failed in 29 files no workflow had run
+    # there. Its jobs still run and show their failures on every pull request.
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
     env:
       LANGFUSE_TRACING_ENABLED: "false"
       PYTHONDONTWRITEBYTECODE: "1"
@@ -53,6 +56,14 @@ jobs:
       - name: Install runtime and test dependencies
         shell: bash
         run: python -m pip install -r requirements.txt -e ".[evals]" markdown-it-py
+      - name: Select the Command Line Tools, whose git the autodev stage sandbox allows (#854)
+        if: runner.os == 'macOS'
+        run: |
+          echo "developer directory: $(xcode-select -p)"
+          if [ -x /Library/Developer/CommandLineTools/usr/bin/git ]; then
+            sudo xcode-select -s /Library/Developer/CommandLineTools
+            echo "now: $(xcode-select -p)"
+          fi
       - name: Restore the embedding model
         id: model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

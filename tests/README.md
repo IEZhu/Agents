@@ -117,7 +117,10 @@ the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
 supports macOS alone (#210 brings the others), so `conftest.py` leaves its tests
 and the two files that import it out of Windows collection, where they cannot be
 imported, and skips, visibly, the seven runner files whose worker launches
-assume macOS on Linux; macOS runs them all. Tests that need a live service, credentials
+assume macOS on Linux; macOS runs them all. The macOS jobs select the Command
+Line Tools as the developer directory, since the runner's stage sandbox allows
+only their git (#854). Windows jobs are informational until #855: they run and
+report on every pull request, but their failures do not fail the workflow. Tests that need a live service, credentials
 or the owner's runtime skip themselves when it is absent, and no job provides
 one. To reproduce one job:
 `AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`.

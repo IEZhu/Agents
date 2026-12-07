@@ -79,3 +79,13 @@ def test_the_platform_scoped_test_files_exist():
 
     names = {path.name for path in Path(__file__).resolve().parent.glob("test_*.py")}
     assert conftest._SCHEDULER_IMPORTERS <= names and conftest._MACOS_RUNNER_TESTS <= names
+
+
+def test_windows_is_informational_and_macos_selects_the_command_line_tools():
+    # Until #855 the Windows jobs report without failing the workflow; #854 needs the Command Line Tools' git.
+    root = Path(__file__).resolve().parents[1]
+    job = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
+                    Loader=yaml.BaseLoader)["jobs"]["tests"]
+    assert job["continue-on-error"] == "${{ matrix.os == 'windows-latest' }}"
+    select = next(step for step in job["steps"] if "xcode-select -s" in step.get("run", ""))
+    assert select["if"] == "runner.os == 'macOS'" and "/Library/Developer/CommandLineTools" in select["run"]
