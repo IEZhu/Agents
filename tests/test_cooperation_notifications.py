@@ -12,23 +12,33 @@ from tests.test_cooperation_mailbox import auth, ack, send, send_request
 from tests.test_cooperation_requests import status, update, update_request
 from tests.test_cooperation_service import Harness
 
-#: The window every waiter in this module asks for, in whole seconds: the
-#: largest that ``WaitRequest.timeout_seconds`` allows. Its deadline starts
-#: when the wait task is created, before the test registers its listeners and
-#: performs the action the wait is for, so it has to outlast that setup; at 2
-#: seconds it expired on a slow runner and the tests then failed on mismatched
-#: event lists, as if a notification had been lost (#796).
+#: The window of every wait in this module that waits for an event, in whole
+#: seconds: the largest that ``WaitRequest.timeout_seconds`` allows. Its
+#: deadline starts when the wait task is created, before the test registers its
+#: listeners and performs the action the wait is for, so it has to outlast that
+#: setup; at 2 seconds it expired on a slow runner and the tests then failed on
+#: mismatched event lists, as if a notification had been lost (#796).
 WAIT_WINDOW_SECONDS = 30
 #: How long a test waits for anything in this module: for its listeners to
 #: register, then for a waiter to answer after the action. It is the bound that
 #: should fire on a slow runner, so both together stay below the window and the
-#: test fails on its own timeout rather than inside the wait.
+#: test fails on its own timeout rather than inside the wait. The action between
+#: them is a synchronous call that only the rest of the window covers; when that
+#: is not enough, answered() says that the window closed. The store's admission
+#: waits as long, so a slow store does not refuse a call first (see ``h``).
 ANSWER_BUDGET_SECONDS = 10
+#: The window of the one wait that is meant to expire: it closes well inside
+#: the budget that waits for it.
+EXPIRING_WINDOW_SECONDS = 1
 
 
 @pytest.fixture
 def h(tmp_path):
     harness = Harness(tmp_path)
+    # Admission to a journal transaction otherwise gives up after three tries
+    # of one second each, and a test on a slow runner then fails on a ``busy``
+    # answer long before its own budget or the window matters.
+    harness.service.store.timeout = ANSWER_BUDGET_SECONDS
     yield harness
     harness.service.close()
 
@@ -50,9 +60,23 @@ def answered(response, window=WAIT_WINDOW_SECONDS):
     lists would report as a lost or mismatched notification.
     """
     assert response.get("status") == "ok", f"the wait answered with an error: {response}"
-    assert not response["timed_out"], (
-        f"the wait window of {window} s closed before the awaited event arrived: {response}")
+    if window == 0:
+        assert not response["timed_out"], f"the zero-window read found no event: {response}"
+    else:
+        assert not response["timed_out"], (
+            f"the wait window of {window} s closed before the awaited event arrived: {response}")
     return response["events"]
+
+
+def accepted(response):
+    """The answer to the action a wait is for, once it is shown to have succeeded.
+
+    An error answer of a send has its own ``message`` key, so reading the sent
+    message from it would hand the test a string and leave it waiting for an
+    event that was never sent.
+    """
+    assert response.get("status") == "ok", f"the action the wait is for was refused: {response}"
+    return response
 
 
 async def listening(h, count=1):
@@ -62,9 +86,28 @@ async def listening(h, count=1):
     await asyncio.wait_for(registered(), ANSWER_BUDGET_SECONDS)
 
 
-def test_the_wait_window_outlasts_both_budgets():
-    """Listening and answering each get the budget, all inside one window."""
+def test_the_wait_window_outlasts_both_budgets(h):
+    """Listening and answering each get the budget, all inside one window.
+
+    The expiring window closes inside the budget, and the store admits a call
+    for as long as the test waits for it.
+    """
     assert WAIT_WINDOW_SECONDS > 2 * ANSWER_BUDGET_SECONDS
+    assert EXPIRING_WINDOW_SECONDS < ANSWER_BUDGET_SECONDS
+    assert h.service.store.timeout >= ANSWER_BUDGET_SECONDS
+
+
+def test_a_refused_action_says_so(h):
+    actor = h.register("actor")
+    refused = send(h, actor, {"participant_id": "unknown-recipient"})
+    with pytest.raises(AssertionError, match="the action the wait is for was refused"):
+        accepted(refused)
+
+
+def test_a_zero_window_read_that_found_nothing_says_so():
+    empty = {"status": "ok", "events": [], "timed_out": True}
+    with pytest.raises(AssertionError, match="the zero-window read found no event"):
+        answered(empty, window=0)
 
 
 def test_notification_pages_are_private_and_non_destructive(h):
@@ -141,7 +184,7 @@ async def test_wait_returns_existing_events_immediately_and_zero_timeout_reports
     response = await asyncio.wait_for(h.service.wait(wait_request(recipient), h.identity), ANSWER_BUDGET_SECONDS)
     assert [event["message_id"] for event in answered(response)] == [sent["message_id"]]
     empty_request = parse_wait(auth(recipient, after_cursor=response["next_cursor"], timeout_seconds=0))
-    empty = await h.service.wait(empty_request, h.identity)
+    empty = await asyncio.wait_for(h.service.wait(empty_request, h.identity), ANSWER_BUDGET_SECONDS)
     assert empty["status"] == "ok" and empty["events"] == [] and empty["timed_out"]
     assert empty["next_cursor"] == response["next_cursor"]
     assert not h.service.mailbox_notifier._listeners
@@ -152,7 +195,7 @@ async def test_wait_wakes_for_new_message_and_all_concurrent_listeners(h):
     sender, recipient = h.register("sender"), h.register("recipient")
     waits = [asyncio.create_task(h.service.wait(wait_request(recipient), h.identity)) for _ in range(3)]
     await listening(h, 3)
-    message = send(h, sender, recipient)["message"]
+    message = accepted(send(h, sender, recipient))["message"]
     results = await asyncio.wait_for(asyncio.gather(*waits), ANSWER_BUDGET_SECONDS)
     for result in results:
         answered(result)
@@ -169,7 +212,7 @@ async def test_message_arriving_after_empty_read_does_not_lose_wakeup(h, monkeyp
     def send_between_read_and_wait(mailbox, request, identity):
         response = original(mailbox, request, identity)
         if not sent:
-            sent.append(send(h, sender, recipient)["message"])
+            sent.append(accepted(send(h, sender, recipient))["message"])
         return response
     monkeypatch.setattr(Mailbox, "notifications", send_between_read_and_wait)
     response = await asyncio.wait_for(h.service.wait(wait_request(recipient), h.identity), ANSWER_BUDGET_SECONDS)
@@ -191,10 +234,10 @@ async def test_wait_does_not_return_another_participants_message(h):
     sender, recipient, other = [h.register(name) for name in ("sender", "recipient", "other")]
     pending = asyncio.create_task(h.service.wait(wait_request(recipient), h.identity))
     await listening(h)
-    hidden = send(h, sender, other)["message"]
+    hidden = accepted(send(h, sender, other))["message"]
     await asyncio.sleep(0.02)
-    assert not pending.done()
-    visible = send(h, sender, recipient)["message"]
+    assert not pending.done(), f"the waiter answered before its message was sent: {pending.result()}"
+    visible = accepted(send(h, sender, recipient))["message"]
     response = await asyncio.wait_for(pending, ANSWER_BUDGET_SECONDS)
     assert [event["message_id"] for event in answered(response)] == [visible["message_id"]]
     assert hidden["message_id"] not in json.dumps(response)
@@ -206,7 +249,7 @@ async def test_wait_wakes_sender_for_delivery_ack(h):
     message = send(h, sender, recipient)["message"]
     pending = asyncio.create_task(h.service.wait(wait_request(sender), h.identity))
     await listening(h)
-    assert ack(h, recipient, message)["status"] == "ok"
+    accepted(ack(h, recipient, message))
     response = await asyncio.wait_for(pending, ANSWER_BUDGET_SECONDS)
     assert [event["kind"] for event in answered(response)] == ["message_acknowledged"]
     assert response["events"][0]["message_id"] == message["message_id"]
@@ -220,7 +263,7 @@ async def test_processing_change_wakes_both_parties_with_revision(h):
     pending = [asyncio.create_task(h.service.wait(wait_request(actor, after_cursor=cursors[actor["participant_id"]]), h.identity))
                for actor in (sender, recipient)]
     await listening(h, 2)
-    assert update(h, recipient, message, "input_required", reason="Need the artifact")["status"] == "ok"
+    accepted(update(h, recipient, message, "input_required", reason="Need the artifact"))
     responses = await asyncio.wait_for(asyncio.gather(*pending), ANSWER_BUDGET_SECONDS)
     for response in responses:
         assert len(answered(response)) == 1
@@ -253,12 +296,12 @@ async def test_deadline_alone_wakes_wait_without_any_message_or_state_operation(
 @pytest.mark.asyncio
 async def test_wait_timeout_preserves_cursor_and_unregisters_listener(h):
     actor = h.register("actor")
-    request = parse_wait(auth(actor, after_cursor=17, timeout_seconds=1))
+    request = parse_wait(auth(actor, after_cursor=17, timeout_seconds=EXPIRING_WINDOW_SECONDS))
     response = await asyncio.wait_for(h.service.wait(request, h.identity), ANSWER_BUDGET_SECONDS)
     assert response["events"] == [] and response["timed_out"]
     # A test waiting for an event says that the window closed, not that the lists differ.
-    with pytest.raises(AssertionError, match="the wait window of 1 s closed"):
-        answered(response, window=1)
+    with pytest.raises(AssertionError, match=f"the wait window of {EXPIRING_WINDOW_SECONDS} s closed"):
+        answered(response, window=EXPIRING_WINDOW_SECONDS)
     assert response["next_cursor"] == 17 and not response["has_more"]
     assert not h.service.mailbox_notifier._listeners
 
@@ -298,9 +341,10 @@ async def test_notification_cursors_and_request_states_survive_coordinator_resta
     h.service.close()
     h.service.start()
     request = parse_wait(auth(sender, after_cursor=first["next_cursor"], timeout_seconds=0))
-    result = await h.service.wait(request, h.identity)
+    result = await asyncio.wait_for(h.service.wait(request, h.identity), ANSWER_BUDGET_SECONDS)
+    events = answered(result, window=0)
     assert result["service_epoch"] == first["service_epoch"] + 1
-    assert [(event["request_state"], event["request_revision"]) for event in answered(result, window=0)] == [("accepted", 2)]
+    assert [(event["request_state"], event["request_revision"]) for event in events] == [("accepted", 2)]
     assert result["next_cursor"] > first["next_cursor"]
     assert status(h, sender, message)["request"]["state"] == "accepted"
     assert all(participant["status"] == "suspect" for participant in h.read()["participants"])
