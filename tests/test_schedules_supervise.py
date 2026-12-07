@@ -350,6 +350,26 @@ def test_an_exit_check_that_fails_only_in_the_sweep_is_raised_after_the_root_is_
     assert root_state(process.pid) == ""
 
 
+def test_a_stop_survives_an_exit_check_that_fails_in_the_sweep(tmp_path, monkeypatch):
+    # CodeRabbit on #851: a stop of the supervisor stays the error it raises, even when the sweep's
+    # exit check fails; the check's failure becomes a note on it.
+    def stopped(pid):
+        raise supervise.SupervisorStopped(signal.SIGTERM)
+
+    def sweep(process, **kwargs):
+        process.kill()
+        process.wait()
+        raise OSError(5, "exit check failed")
+    monkeypatch.setattr(supervise, "exited", stopped)
+    monkeypatch.setattr(supervise, "terminate_tree", sweep)
+    with pytest.raises(supervise.SupervisorStopped) as caught:
+        run_supervised([sys.executable, "-c", "import time; time.sleep(60)"], timeout=30, cwd=tmp_path,
+                       env=dict(os.environ), stdout_path=tmp_path / "out", stderr_path=tmp_path / "err",
+                       caffeinate=False, grace=0.3, table=lambda: [])
+    assert caught.value.signal == signal.SIGTERM
+    assert any("exit check failed" in note for note in caught.value.__notes__)
+
+
 def test_the_root_stays_unreaped_until_the_sweep_ends(tmp_path):
     process = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     while not supervise.exited(process.pid):

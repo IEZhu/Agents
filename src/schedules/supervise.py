@@ -309,9 +309,13 @@ def run_supervised(argv: Sequence[str], *, timeout: float, cwd: str | Path, env:
             result.signalled = terminate_tree(process, marker=marker, grace=grace, table=scan, seen=seen)
             result.returncode = process.returncode
             result.failed_scans = failed_scans
-        except BaseException:  # the supervisor itself is stopped: the run does not outlive it
+        except BaseException as reason:  # the supervisor itself is stopped: the run does not outlive it
             if process.returncode is None:
-                terminate_tree(process, marker=marker, grace=grace, table=scan, seen=seen)
+                try:
+                    terminate_tree(process, marker=marker, grace=grace, table=scan, seen=seen)
+                except OSError as error:  # the sweep's exit check failed: keep the reason it ran for
+                    if reason is not error:
+                        reason.add_note(f"the sweep's exit check also failed: {error}")
             raise
     finally:
         stop["armed"] = False
