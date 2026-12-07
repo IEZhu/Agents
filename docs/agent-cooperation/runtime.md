@@ -70,10 +70,12 @@ own: that call revives it, is accepted on the generation that lapsed, and
 returns the new generation every later call needs
 ([protocol, section 9](protocol.md#9-liveness-and-recovery)). A relayed call
 revives neither side, and a `cooperation_register` of a child is not such a
-call, so a lapsed parent first makes one apply of its own, such as `heartbeat`.
-So a `stale_generation` naming the caller on its own apply means that call did
-not qualify, and it recovers; one that names a relaying parent clears with one
-call of the parent's own, and one that names the relayed child clears with the
+call, so a lapsed parent that qualifies first makes one apply of its own, such
+as `heartbeat`. So a `stale_generation` naming the caller on its own apply means
+that call did not qualify, and it recovers; one that names a relaying parent
+clears with one call of the parent's own when the parent qualifies, otherwise
+with the parent's `recover`, since a parent that still holds a claim is refused
+on its own call too; and one that names the relayed child clears with the
 child's own call when it qualifies, otherwise with a relayed `recover` that rests
 on host evidence that the child's execution stopped. After an ambiguous
 write, retry the exact original operation and payload to retrieve its receipt.

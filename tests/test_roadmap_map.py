@@ -761,6 +761,15 @@ process.stdout.write(JSON.stringify({{
     assert re.search(r"lists: slots\(allNumbers\.concat\(.*\), data\.owner_pulls\)", script)
 
 
+def test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible():
+    # The other slots clip what does not fit on one row. Waiting for you lists up to four issues and
+    # "and N more", then the pull requests that wait for the owner, which clipping would hide on a
+    # desktop width, where the narrow layout's wrapping does not apply (CodeRabbit on #836).
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    rule = re.search(r'\.wm-list\[data-list="you"\] \{([^}]*)\}', css).group(1)
+    assert "flex-wrap: wrap" in rule and "overflow: visible" in rule
+
+
 # --- the workflow ---------------------------------------------------------------------------------
 
 def load_workflow(path=WORKFLOW):
