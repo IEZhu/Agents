@@ -305,7 +305,12 @@ def test_without_waitid_an_exited_child_is_seen_through_kqueue_and_left_unreaped
             time.sleep(0.05)
         assert root_state(process.pid).startswith("Z")  # exited, still unreaped
     finally:
-        process.wait()
+        process.stdin.close()  # a failed check above must not leave the child blocked on its input
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
     assert supervise.exited(process.pid)  # reaped too
 
 
