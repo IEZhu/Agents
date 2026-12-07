@@ -9,7 +9,7 @@ import pytest
 from src.schedules import gate as gate_module
 from src.schedules.gate import CLAIM_LABEL, STALE_CLAIM_COMMENT, gate, issue_of, trusted_state
 
-FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "autodev_gate.json").read_text())
+FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "autodev_gate.json").read_text(encoding="utf-8"))
 NOW = datetime.fromisoformat(FIXTURE["now"].replace("Z", "+00:00"))
 
 
@@ -141,7 +141,7 @@ def test_constants_follow_the_design():
 # PR #355 (merged) with its reviews and inline comments by both allowlisted bots and the owner, and
 # the events of issue #338. They check that the gate reads GitHub's real field names and values.
 
-RECORDED = json.loads((Path(__file__).parent / "fixtures" / "autodev_gate_recorded.json").read_text())
+RECORDED = json.loads((Path(__file__).parent / "fixtures" / "autodev_gate_recorded.json").read_text(encoding="utf-8"))
 RECORDED_NOW = datetime.fromisoformat(RECORDED["recorded_at"].replace("Z", "+00:00"))
 REPO = "/repos/IEZhu/Agents"
 
