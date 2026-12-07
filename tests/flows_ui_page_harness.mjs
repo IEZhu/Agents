@@ -3487,6 +3487,9 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
     cards: Object.fromEntries(Object.entries(cards()).map(([id, card]) => [id, describe(card)])),
     polls: pendingTimers(5000).length, fits: [...fits],
   };
+  // The opening fit runs in the page's first frame, which a slow run reaches only after the wrapper
+  // above is installed: it is the opening's, so the selection below counts only fits of its own (#856).
+  fits.length = 0;
   // Pointing at a chip outlines its card; leaving it takes the outline off.
   const chip = classed(byId("wm-lists"), "wm-jump").find((button) => button.dataset.go === "decide");
   fire(chip, "pointerenter");
