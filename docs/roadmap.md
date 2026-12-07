@@ -1,6 +1,6 @@
 # Development roadmap, December 2026 to April 2028
 
-**Status:** plan, 2026-12-04; nothing in it is implemented yet, and wave W0 is the first scheduled work. The counts are a snapshot of the 263 issues open on that date, so they go stale as issues are filed and closed; re-run the roadmap workflow rather than editing the numbers in place. Current behaviour of everything named here is documented in the [documentation map](README.md).
+**Status:** plan, 2026-12-04; nothing in it was implemented on that date, and wave W0 is the first scheduled work. The counts are a snapshot of the 263 issues open on that date, so they go stale as issues are filed and closed; re-run the roadmap workflow rather than editing the numbers in place. Since then [#825](https://github.com/IEZhu/Agents/pull/825) has fixed W0's #620 in `dev`, and the [roadmap map](roadmap-map.md) shows the current stage of each issue. Current behaviour of everything named here is documented in the [documentation map](README.md).
 
 Every open issue of this repository has a theme, a wave and a priority level. Nothing is deferred out of the plan: level C is a place in the queue and a date, not a refusal. The dates follow the measured throughput, so they say when work would start at the current rate, not how much each theme matters.
 

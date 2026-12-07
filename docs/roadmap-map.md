@@ -5,8 +5,11 @@ The roadmap map is a static page on the repository's GitHub Pages site that show
 each wave and task is, and what the cloud autodev pipeline is doing. It looks like the
 Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
 
-A workflow rebuilds it every 20 minutes from `docs/roadmap.md` and read-only GitHub REST calls.
-The page itself fetches only its own `data.json`; it never calls the GitHub API.
+A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub REST calls on most events that
+change what it shows, such as an issue's state, title or labels, a pipeline comment or a push, and
+every 20 minutes as a fallback, which also picks up the rest, such as a pull request's title or
+draft state changed without a push ([deployment](#deployment)). The page itself fetches only its
+own `data.json`; it never calls the GitHub API.
 
 ## Zoom levels
 
@@ -155,8 +158,8 @@ it.
 
 `.github/workflows/roadmap-map.yml` runs on a schedule every 20 minutes, on demand, and on a
 push to `main` that changes the roadmap, the script, the page or the workflow. GitHub runs a
-schedule only from the default branch, so the map goes live after the next promotion of `dev`
-to `main`.
+schedule, like the events below, only from the default branch's copy of the workflow, so a change
+to the workflow takes effect once a promotion of `dev` brings it to `main`.
 
 The schedule is only a fallback: GitHub may start a scheduled run hours late or drop it, and on
 2026-12-06 none of the 20-minute slots ran in the six hours after the workflow reached `main`.
