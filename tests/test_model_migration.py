@@ -8,6 +8,7 @@ from dotenv import dotenv_values
 
 from src import model_migration as mm
 from src import startup
+from src.engine import config as engine_config
 
 E5 = "intfloat/multilingual-e5-large"
 
@@ -84,17 +85,43 @@ def test_service_switch_is_pending_until_the_config_records_the_generation():
     assert not mm.service_switch_pending({})
 
 
+# The paths tests/conftest.py points at temporary storage, read at collection, before any
+# test of this module can have run (#180).
+ISOLATED_CONFIG_PATHS = {name: getattr(engine_config, name)
+                         for name in ("INSTALL_DATA_DIR", "DATA_DIR", "AUTO_UPDATE_STAGING_DIR")}
+
+
+def fresh_engine_config():
+    """Run src/engine/config.py again as a module of its own and return that module.
+
+    The shared ``src.engine.config`` stays as it is. ``importlib.reload`` would re-run the
+    module in place, recompute INSTALL_DATA_DIR and AUTO_UPDATE_STAGING_DIR from the
+    installation and leave DATA_DIR at conftest's value, so every later test in the
+    process would see the live installation's data/ (#180).
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("engine_config_probe", engine_config.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def test_engine_default_is_the_migration_target(monkeypatch):
-    import importlib
-    from src.engine import config
+    monkeypatch.setenv("EMBEDDING_MODEL", E5)
+    assert fresh_engine_config().EMBEDDING_MODEL == E5  # each probe reads the environment afresh
+    monkeypatch.delenv("EMBEDDING_MODEL")
+    assert fresh_engine_config().EMBEDDING_MODEL == mm.DEFAULT_MODEL
+    monkeypatch.setenv("EMBEDDING_MODEL", "")  # the blank env.example line counts as unset
+    assert fresh_engine_config().EMBEDDING_MODEL == mm.DEFAULT_MODEL
+
+
+def test_checking_the_engine_default_keeps_the_test_data_isolation(monkeypatch):
+    assert ISOLATED_CONFIG_PATHS["INSTALL_DATA_DIR"] != os.path.join(engine_config.INSTALL_ROOT, "data")
+    for name, value in ISOLATED_CONFIG_PATHS.items():
+        monkeypatch.setattr(engine_config, name, value)  # undone however the check ends
     monkeypatch.delenv("EMBEDDING_MODEL", raising=False)
-    try:
-        assert importlib.reload(config).EMBEDDING_MODEL == mm.DEFAULT_MODEL
-        monkeypatch.setenv("EMBEDDING_MODEL", "")  # the blank env.example line counts as unset
-        assert importlib.reload(config).EMBEDDING_MODEL == mm.DEFAULT_MODEL
-    finally:
-        monkeypatch.undo()
-        importlib.reload(config)
+    fresh_engine_config()
+    assert {name: getattr(engine_config, name) for name in ISOLATED_CONFIG_PATHS} == ISOLATED_CONFIG_PATHS
 
 
 def test_startup_migration_restarts_a_process_that_loaded_the_old_model(tmp_path, monkeypatch):
