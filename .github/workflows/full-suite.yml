@@ -36,7 +36,9 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # Preparing the model only saves the shards a download each: every shard can still download
+    # it itself, so a failed preparation does not fail the run.
+    continue-on-error: true
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:

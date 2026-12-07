@@ -60,6 +60,9 @@ def test_the_full_suite_workflow_runs_every_shard_of_the_whole_directory_on_thre
     triggers = workflow["on"]
     assert triggers["pull_request"]["branches"] == ["dev", "main"]
     assert triggers["push"]["branches"] == ["dev", "main"] and "workflow_dispatch" in triggers
+    # No path filter: every pull request into dev or main gets the whole suite.
+    for event in ("pull_request", "push"):
+        assert not {"paths", "paths-ignore"} & set(triggers[event]), event
     job = workflow["jobs"]["tests"]
     matrix = job["strategy"]["matrix"]
     assert matrix["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
@@ -171,6 +174,7 @@ def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restore
                      Loader=yaml.BaseLoader)["jobs"]
     assert jobs["model"]["strategy"]["matrix"]["os"] == jobs["tests"]["strategy"]["matrix"]["os"]
     assert jobs["tests"]["needs"] == "model" and jobs["slow"]["needs"] == "model"
+    assert jobs["model"]["continue-on-error"] == "true"  # an optimization, not a check of its own
     # Each job can still download the model itself, so one platform's failed preparation must not
     # skip the other platforms' jobs.
     assert "!cancelled()" in jobs["tests"]["if"] and "!cancelled()" in jobs["slow"]["if"]

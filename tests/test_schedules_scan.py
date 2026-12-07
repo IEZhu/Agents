@@ -120,7 +120,10 @@ def test_token_shaped_secret_is_caught_in_each_encoding(name, encoding):
 
 
 @pytest.mark.parametrize("encoding", encodings("x" * 8))
-@pytest.mark.parametrize("label,value", [("broker token", KNOWN), ("decoy: env file", DECOY)])
+# Explicit ids: the values are random, and a nodeid that changes between collections would put the
+# case in no shard or in several (tests/ci_shard.py assigns shards by nodeid).
+@pytest.mark.parametrize("label,value", [("broker token", KNOWN), ("decoy: env file", DECOY)],
+                         ids=["broker-token", "decoy-env-file"])
 def test_known_secret_and_decoy_are_caught_in_each_encoding(label, value, encoding):
     scanner = Scanner([KnownSecret("broker token", KNOWN), KnownSecret("decoy: env file", DECOY)])
 
@@ -187,7 +190,7 @@ def test_bare_prefixes_are_not_hits(text):
     secrets.token_hex(20), secrets.token_hex(32), secrets.token_hex(20).upper(), secrets.token_hex(32).upper(),
     f"sha256:{secrets.token_hex(32)}", "0" * 40,
     "9c71f7d3a1e0b2c4d5f6a7b8c9d0e1f2a3b4c5d6",
-])
+], ids=["hex40", "hex64", "hex40-upper", "hex64-upper", "sha256-prefixed", "zeros", "fixed-sha"])
 def test_hex_strings_such_as_commit_shas_are_not_entropy_hits(value):
     assert scan(f"commit {value} landed") == ()
 
