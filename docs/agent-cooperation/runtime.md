@@ -72,19 +72,24 @@ returns the new generation every later call needs
 revives neither side, and a `cooperation_register` of a child is not such a
 call, so a lapsed parent that qualifies first makes one apply of its own, such
 as `heartbeat`; a retry of an earlier operation ID returns its stored receipt
-and revives nobody. So a `stale_generation` naming the caller on its own apply
-means that call did not qualify, and it recovers, unless its message says a
-recovery left the participant's binding or consent behind: a live caller refused
-that way under an agreement does not recover again, which would only advance
-its generation once more, but needs a fresh proposal revision of that agreement
-with its new generation and every party's acknowledgement
-([protocol, section 5](protocol.md#5-negotiation-and-agreement-lifecycle)). One
-that names a relaying parent
-clears with one call of the parent's own when the parent qualifies, otherwise
-with the parent's `recover`, since a parent that still holds a claim is refused
-on its own call too; and one that names the relayed child clears with the
-child's own call when it qualifies, otherwise with a relayed `recover` that rests
-on host evidence that the child's execution stopped. After an ambiguous
+and revives nobody. A `stale_generation` whose message says a recovery left a
+participant's binding or consent behind is about an agreement, not liveness,
+whether it names the caller, a relaying parent or a bound peer: another
+`recover` would only advance that generation once more. The agreement needs
+fresh consent from the new generation: a proposal revision with every party's
+acknowledgement while it is `proposed` or `suspended`, otherwise a fresh
+agreement under a new agreement ID, cancelling the old one first when it holds
+the same resources, since a revision is refused for a `committed`, `active` or
+`checkpointed` agreement
+([protocol, section 5](protocol.md#5-negotiation-and-agreement-lifecycle)).
+Any other `stale_generation` naming the caller on its own apply means that call
+did not qualify, and it recovers; one that names a relaying parent clears with
+one call of the parent's own when the parent qualifies, otherwise with the
+parent's `recover`, since a parent that still holds a claim is refused on its
+own call too; and one that names the relayed child clears with the child's own
+call when it qualifies and has a channel of its own. Otherwise the parent sends
+a relayed `recover` that rests on an inspected release-ready checkpoint with
+`released` evidence, or on host evidence that the child's execution stopped. After an ambiguous
 write, retry the exact original operation and payload to retrieve its receipt.
 `idempotency_conflict` means that ID was reused for different content.
 `scope_denied` or `unauthorized_actor`
