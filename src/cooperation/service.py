@@ -24,6 +24,42 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 OBSERVATION_SKEW_SECONDS = 300
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
+#: What a successful registration tells the new participant. Its liveness
+#: follows the model's own calls, and no call can be made while one tool runs
+#: or while the session waits for its background workers, so the order a claim
+#: holder keeps is stated here, where every participant meets it when it
+#: registers (#539). A reviewer allowance keeps its own order
+#: (docs/agent-cooperation/runtime.md, "Shared external allowances").
+REGISTER_GUIDANCE = (
+    "Keep capability private. Read agents-core://cooperation/schema before constructing actions. "
+    "Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry. "
+    "For a claim on files or an integration target, hold it only for the write: compose, test and wait for "
+    "workers, reviews or builds outside it. "
+    "Send acquire alone and write only after it returns ok; a write sent beside a refused acquire runs unclaimed. "
+    "Once it returns ok, re-read what you will write, since it may have changed while you composed. "
+    "Finish the write and record a checkpoint with release_ready true before the checkpoint_due that acquire "
+    "returns, then release; release rather than hold such a claim across any longer wait. "
+    "An external_quota claim instead stays held until the reviewer's round it pays for has settled or its pause "
+    "is published; a heartbeat's checkpoint_required does not end that hold. Past its checkpoint_due a holder "
+    "stays live only while its last refreshing call is under 120 seconds old: make one within the 120 seconds "
+    "before checkpoint_due, then at least every 120 seconds, and run no tool and no wait that would delay the next "
+    "one. "
+    "A refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an accepted "
+    "cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, cooperation_receive, "
+    "cooperation_request_status and cooperation_wait refresh nothing. "
+    "A cooperation_apply retry under the same operation_id, answered from its stored receipt, refreshes nothing, "
+    "while a retried send, ack or request update does: after a lost heartbeat response, retry it under the same "
+    "operation_id; once that answers ok, count the 120 seconds from when you first sent it, until then from your "
+    "refreshing call before it, and make a fresh heartbeat with a new operation_id before they run out. "
+    "Keep a generation for each participant you act for, since a revival or a recover starts a new generation, "
+    "and take it only from a response about that participant: an ok response or a stale_generation without a "
+    "participant_id carries its subject's, the child's for a relayed call, and a stale_generation naming a "
+    "participant_id carries that participant's. "
+    "Take the revision from the latest response that carries one; when a response lacks a value you need, read a "
+    "snapshot before you retry. "
+    "Your next action revives a lapse only when you hold nothing and your last checkpoint is release-ready; "
+    "otherwise recover, then acquire again, before any further write."
+)
 
 
 def digest(value):
@@ -436,7 +472,7 @@ class CooperationService:
                         "repository_id": repo, "workspace_id": identity.workspace_id, "checkout_id": identity.checkout_id,
                         "generation": 1, "service_epoch": self.epoch, "capability": capability,
                         "revision": self._revision(db, repo), "communication_mode": data["communication_mode"],
-                        "guidance": "Keep capability private. Read agents-core://cooperation/schema before constructing actions. Claims reserve metadata only; check ownership before each bounded work unit. Never infer consent from expiry."}
+                        "guidance": REGISTER_GUIDANCE}
         except CooperationError as error:
             return _error(error)
 
