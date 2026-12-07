@@ -300,6 +300,7 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
 
 
 @pytest.mark.parametrize(("call", "refreshes"), [("heartbeat", True), ("send", True), ("replayed_send", True),
+                                               ("replayed_ack", True), ("replayed_request_update", True),
                                                ("replayed_heartbeat", False), ("receive", False),
                                                ("request_status", False)])
 def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, call, refreshes):
@@ -308,11 +309,11 @@ def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, cal
     Past its checkpoint_due a holder stays live only while its last refreshing
     call is under 120 seconds old, so the call has to land before that time.
     A heartbeat or an accepted send is such a call, and so is a retried send,
-    which refreshes as the original did; an inbox poll, a request-status read
-    or a heartbeat retried under its operation_id, which is answered from the
-    stored receipt, is not.
+    acknowledgement or request update, which refreshes as the original did; an
+    inbox poll, a request-status read or a heartbeat retried under its
+    operation_id, which is answered from the stored receipt, is not.
     """
-    from src.cooperation.models import parse_request_status
+    from src.cooperation.models import parse_request_status, parse_request_update
 
     allowance = _allowance(UNKNOWN_REVIEWER)
     holder = h.register("holder", scope=[allowance])
@@ -326,6 +327,14 @@ def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, cal
         if call == "replayed_heartbeat":
             original = h.request(holder, {"kind": "heartbeat"})
             retry = h.service.apply
+        elif call == "replayed_ack":
+            original = ack_request(holder, send(h, h.register("peer"), holder)["message"])
+            retry = h.service.ack
+        elif call == "replayed_request_update":
+            asked = send(h, h.register("peer"), holder, kind="request")["message"]
+            original = parse_request_update(auth(holder, operation_id=str(uuid.uuid4()), message_id=asked["message_id"],
+                                                 expected_revision=1, state="accepted"))
+            retry = h.service.request_update
         else:
             original = send_request(holder, h.register("peer"))
             retry = h.service.send
