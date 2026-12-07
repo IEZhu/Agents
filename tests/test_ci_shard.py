@@ -83,7 +83,10 @@ def test_the_platform_scoped_test_files_exist():
 
 
 def _runner_imports(path):
-    """The src.schedules modules a file imports when it loads, and whether it then reads a POSIX-only signal."""
+    """The runner and test modules a file imports when it loads, and whether it then reads a POSIX-only signal.
+
+    Test modules count because a test file that imports another one's fixtures loads that module's imports too.
+    """
     imports, posix_only = set(), False
     pending = list(ast.parse(path.read_text(encoding="utf-8")).body)
     while pending:
@@ -96,10 +99,12 @@ def _runner_imports(path):
                 module = "src.schedules" + (f".{module}" if module else "")
             if module == "src.schedules":
                 imports.update(f"src.schedules.{alias.name}" for alias in node.names)
-            elif module.startswith("src.schedules."):
+            elif module.startswith(("src.schedules.", "tests.")):
                 imports.add(module)
+            elif module == "tests":
+                imports.update(f"tests.{alias.name}" for alias in node.names)
         elif isinstance(node, ast.Import):
-            imports.update(alias.name for alias in node.names if alias.name.startswith("src.schedules."))
+            imports.update(alias.name for alias in node.names if alias.name.startswith(("src.schedules.", "tests.")))
         elif isinstance(node, ast.Attribute) and node.attr in _POSIX_ONLY_SIGNALS:
             posix_only = True
         pending.extend(ast.iter_child_nodes(node))
@@ -111,7 +116,8 @@ _POSIX_ONLY_SIGNALS = {"SIGHUP", "SIGKILL", "SIGCHLD", "SIGUSR1", "SIGUSR2", "SI
 
 def test_windows_leaves_out_exactly_the_files_that_import_the_runners_posix_only_modules():
     # A runner module that reads a POSIX-only signal when it is imported cannot be imported on
-    # Windows, and neither can a test file that reaches it through the imports that run on load.
+    # Windows, and neither can a test file that reaches it through the imports that run on load,
+    # directly or through another test module whose fixtures it imports.
     # conftest.py leaves exactly those files out of Windows collection: one more would hide portable
     # tests from the Windows run, one fewer would stop a Windows shard at collection (#852).
     from tests import conftest
@@ -124,6 +130,8 @@ def test_windows_leaves_out_exactly_the_files_that_import_the_runners_posix_only
         if reads_signal:
             posix_only.add(name)
     assert posix_only, "no runner module reads a POSIX-only signal on import any more: drop the filter"
+    for path in (root / "tests").glob("*.py"):
+        graph[f"tests.{path.stem}"], _ = _runner_imports(path)
 
     def reached(modules):
         seen, pending = set(), list(modules)
@@ -148,7 +156,9 @@ def test_windows_is_informational_and_macos_selects_the_command_line_tools():
     # A job cancelled by its own timeout cancels the run whatever continue-on-error says, so the test
     # step stops first and fails its job instead (#852).
     run = next(step for step in job["steps"] if "pytest" in step.get("run", ""))
-    assert int(run["timeout-minutes"]) < int(job["timeout-minutes"])
+    # The job's own setup (checkout, installs, a model download on a cache miss) runs before the
+    # test step's clock starts, so the job keeps at least 20 minutes beyond it.
+    assert int(job["timeout-minutes"]) - int(run["timeout-minutes"]) >= 20
     select = next(step for step in job["steps"] if "xcode-select -s" in step.get("run", ""))
     assert select["if"] == "runner.os == 'macOS'" and "/Library/Developer/CommandLineTools" in select["run"]
 
@@ -161,6 +171,11 @@ def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restore
                      Loader=yaml.BaseLoader)["jobs"]
     assert jobs["model"]["strategy"]["matrix"]["os"] == jobs["tests"]["strategy"]["matrix"]["os"]
     assert jobs["tests"]["needs"] == "model" and jobs["slow"]["needs"] == "model"
+    # Each job can still download the model itself, so one platform's failed preparation must not
+    # skip the other platforms' jobs.
+    assert "!cancelled()" in jobs["tests"]["if"] and "!cancelled()" in jobs["slow"]["if"]
+    download = next(step for step in jobs["model"]["steps"] if "embed_query" in step.get("run", ""))
+    assert int(download["timeout-minutes"]) < int(jobs["model"]["timeout-minutes"])
     keys = {step["with"]["key"] for job in jobs.values() for step in job["steps"]
             if step.get("uses", "").startswith("actions/cache@")}
     assert len(keys) == 1 and "src/engine/embedding_prompts.py" in keys.pop()

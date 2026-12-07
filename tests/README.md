@@ -112,9 +112,10 @@ same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index from 0 to
 5: every test runs in exactly one job per platform, and `test_ci_shard.py`
 checks that the workflow names every index. The jobs install `requirements.txt`,
 the `evals` extra and `markdown-it-py`, restore the embedding model that the
-`model` job downloads once per platform into the Actions cache, and then run
-offline; the test step stops at 50 minutes, so a shard that hangs fails rather
-than cancels its job. Its `slow` job runs
+`model` job downloads once per platform into the Actions cache (a job whose
+platform's preparation failed downloads it itself), and then run offline; the
+test step stops at 50 minutes, so a shard that hangs fails rather than cancels
+its job. Its `slow` job runs
 the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
 supports macOS alone (#210 brings the others), so `conftest.py` leaves the test
 files that import its POSIX-only modules out of Windows collection, where they

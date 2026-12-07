@@ -60,13 +60,14 @@ CLIENT_CONFIG_OVERRIDES = (
 
 # The local autodev runner, src/schedules, supports macOS alone (#210 brings the other platforms).
 # Three of its modules read POSIX-only signals when they are imported (client_stub, socket_service
-# and supervise), so on Windows the test files that import one of them, directly or through another
-# runner module, cannot even be collected. These are those files; test_ci_shard.py derives the set
+# and supervise), so on Windows the test files that import one of them, directly, through another
+# runner module or through another test module's fixtures, cannot even be collected. These are those files; test_ci_shard.py derives the set
 # from the imports, and every other runner test runs on Windows too.
 _POSIX_ONLY_IMPORTERS = frozenset({
     "test_autodev_ui.py", "test_flow_execution.py",
     "test_schedules_automatic.py", "test_schedules_broker.py", "test_schedules_broker_sequence.py",
     "test_schedules_candidates.py", "test_schedules_codex.py", "test_schedules_heavy.py",
+    "test_schedules_integrity.py", "test_schedules_repos_sequence.py",
     "test_schedules_preconditions.py", "test_schedules_probes.py", "test_schedules_report.py",
     "test_schedules_repos.py", "test_schedules_run_state.py", "test_schedules_runner.py",
     "test_schedules_sequence.py", "test_schedules_socket.py", "test_schedules_stages.py",
