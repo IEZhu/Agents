@@ -113,7 +113,11 @@ same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index from 0 to
 checks that the workflow names every index. The jobs install `requirements.txt`,
 the `evals` extra and `markdown-it-py`, restore the embedding model from the
 Actions cache or download it once, and then run offline. Its `slow` job runs
-the slow marker's tests on Linux. Tests that need a live service, credentials
+the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
+supports macOS alone (#210 brings the others), so `conftest.py` leaves its tests
+and the two files that import it out of Windows collection, where they cannot be
+imported, and skips, visibly, the seven runner files whose worker launches
+assume macOS on Linux; macOS runs them all. Tests that need a live service, credentials
 or the owner's runtime skip themselves when it is absent, and no job provides
 one. To reproduce one job:
 `AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`.

@@ -70,3 +70,12 @@ def test_the_full_suite_workflow_runs_every_shard_of_the_whole_directory_on_thre
     assert " -m " not in run.split("pytest", 1)[1] and " -k " not in run  # the default selection
     slow = workflow["jobs"]["slow"]["steps"][-1]["run"]
     assert "tests/" in slow and slow.rstrip().endswith("-m slow")
+
+
+def test_the_platform_scoped_test_files_exist():
+    # conftest.py scopes the autodev runner's tests by platform by file name: a renamed file would
+    # silently fall out of that scope and fail on Linux or Windows, or keep a stale name here.
+    from tests import conftest
+
+    names = {path.name for path in Path(__file__).resolve().parent.glob("test_*.py")}
+    assert conftest._SCHEDULER_IMPORTERS <= names and conftest._MACOS_RUNNER_TESTS <= names
