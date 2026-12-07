@@ -10,9 +10,10 @@ name: Full suite
 # assigns to its index, by a hash of the node ID: every test lands in exactly one job, and the jobs
 # together run what `pytest tests/` selects (tests/test_ci_shard.py). pytest-xdist is not used.
 #
-# Tests that build the skill and implant stores need the embedding model. It is restored from the
-# Actions cache, or downloaded once into it, before the tests run offline. The slow marker's tests
-# are not in this selection; the slow job runs them on Linux.
+# Tests that build the skill and implant stores need the embedding model. The model job downloads it
+# once per platform into the Actions cache, keyed by the files that pin it (src/engine/
+# embedding_prompts.py holds the export revisions), and every shard restores it before the tests
+# run offline. The slow marker's tests are not in this selection; the slow job runs them on Linux.
 on:
   pull_request:
     branches: [dev, main]
@@ -28,7 +29,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  model:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Preserve exact source bytes, so the cache key matches the shards'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Restore the embedding model
+        id: model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        if: steps.model.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.11'
+      - name: Download the embedding model into the cache
+        if: steps.model.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
+
   tests:
+    needs: model
     strategy:
       fail-fast: false
       matrix:
@@ -37,7 +72,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     # Windows is informational until #855: its first full run failed in 29 files no workflow had run
-    # there. Its jobs still run and show their failures on every pull request.
+    # there. Its jobs still run and show their failures on every pull request. A job cancelled by its
+    # timeout would still cancel the run, so the test step has its own, shorter limit: a Windows shard
+    # that runs too long fails its job, which continue-on-error covers.
     continue-on-error: ${{ matrix.os == 'windows-latest' }}
     env:
       LANGFUSE_TRACING_ENABLED: "false"
@@ -55,7 +92,7 @@ jobs:
           python-version: '3.11'
       - name: Install runtime and test dependencies
         shell: bash
-        run: python -m pip install -r requirements.txt -e ".[evals]" markdown-it-py
+        run: python -m pip install -r requirements.txt -e ".[evals]" 'markdown-it-py>=3,<5'
       - name: Select the Command Line Tools, whose git the autodev stage sandbox allows (#854)
         if: runner.os == 'macOS'
         run: |
@@ -69,12 +106,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fastembed
-          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json') }}
+          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
       - name: Download the embedding model
         if: steps.model.outputs.cache-hit != 'true'
         shell: bash
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: Run this shard of the regular suite
+        timeout-minutes: 50
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
@@ -82,6 +120,7 @@ jobs:
 
 
   slow:
+    needs: model
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -95,13 +134,13 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install runtime and test dependencies
-        run: python -m pip install -r requirements.txt -e ".[evals]" markdown-it-py
+        run: python -m pip install -r requirements.txt -e ".[evals]" 'markdown-it-py>=3,<5'
       - name: Restore the embedding model
         id: model
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/fastembed
-          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json') }}
+          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
       - name: Download the embedding model
         if: steps.model.outputs.cache-hit != 'true'
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"

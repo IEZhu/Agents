@@ -1,4 +1,5 @@
 """Shards cover the full collection exactly once and never silently misconfigure."""
+import ast
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -78,7 +79,64 @@ def test_the_platform_scoped_test_files_exist():
     from tests import conftest
 
     names = {path.name for path in Path(__file__).resolve().parent.glob("test_*.py")}
-    assert conftest._SCHEDULER_IMPORTERS <= names and conftest._MACOS_RUNNER_TESTS <= names
+    assert conftest._POSIX_ONLY_IMPORTERS <= names and conftest._MACOS_RUNNER_TESTS <= names
+
+
+def _runner_imports(path):
+    """The src.schedules modules a file imports when it loads, and whether it then reads a POSIX-only signal."""
+    imports, posix_only = set(), False
+    pending = list(ast.parse(path.read_text(encoding="utf-8")).body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            continue  # a body runs later, not on import
+        if isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level:
+                module = "src.schedules" + (f".{module}" if module else "")
+            if module == "src.schedules":
+                imports.update(f"src.schedules.{alias.name}" for alias in node.names)
+            elif module.startswith("src.schedules."):
+                imports.add(module)
+        elif isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names if alias.name.startswith("src.schedules."))
+        elif isinstance(node, ast.Attribute) and node.attr in _POSIX_ONLY_SIGNALS:
+            posix_only = True
+        pending.extend(ast.iter_child_nodes(node))
+    return imports, posix_only
+
+
+_POSIX_ONLY_SIGNALS = {"SIGHUP", "SIGKILL", "SIGCHLD", "SIGUSR1", "SIGUSR2", "SIGALRM", "SIGQUIT", "SIGPIPE"}
+
+
+def test_windows_leaves_out_exactly_the_files_that_import_the_runners_posix_only_modules():
+    # A runner module that reads a POSIX-only signal when it is imported cannot be imported on
+    # Windows, and neither can a test file that reaches it through the imports that run on load.
+    # conftest.py leaves exactly those files out of Windows collection: one more would hide portable
+    # tests from the Windows run, one fewer would stop a Windows shard at collection (#852).
+    from tests import conftest
+
+    root = Path(__file__).resolve().parents[1]
+    graph, posix_only = {}, set()
+    for path in (root / "src" / "schedules").glob("*.py"):
+        name = "src.schedules" if path.stem == "__init__" else f"src.schedules.{path.stem}"
+        graph[name], reads_signal = _runner_imports(path)
+        if reads_signal:
+            posix_only.add(name)
+    assert posix_only, "no runner module reads a POSIX-only signal on import any more: drop the filter"
+
+    def reached(modules):
+        seen, pending = set(), list(modules)
+        while pending:
+            module = pending.pop()
+            if module in graph and module not in seen:
+                seen.add(module)
+                pending.extend(graph[module])
+        return seen
+
+    expected = {path.name for path in (root / "tests").glob("test_*.py")
+                if reached(_runner_imports(path)[0]) & posix_only}
+    assert conftest._POSIX_ONLY_IMPORTERS == expected
 
 
 def test_windows_is_informational_and_macos_selects_the_command_line_tools():
@@ -87,5 +145,22 @@ def test_windows_is_informational_and_macos_selects_the_command_line_tools():
     job = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
                     Loader=yaml.BaseLoader)["jobs"]["tests"]
     assert job["continue-on-error"] == "${{ matrix.os == 'windows-latest' }}"
+    # A job cancelled by its own timeout cancels the run whatever continue-on-error says, so the test
+    # step stops first and fails its job instead (#852).
+    run = next(step for step in job["steps"] if "pytest" in step.get("run", ""))
+    assert int(run["timeout-minutes"]) < int(job["timeout-minutes"])
     select = next(step for step in job["steps"] if "xcode-select -s" in step.get("run", ""))
     assert select["if"] == "runner.os == 'macOS'" and "/Library/Developer/CommandLineTools" in select["run"]
+
+
+def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restores():
+    # On a cold key, six shards per platform would each download the model; the model job downloads
+    # it once per platform, and every key names the file that pins its export revision (#852).
+    root = Path(__file__).resolve().parents[1]
+    jobs = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
+                     Loader=yaml.BaseLoader)["jobs"]
+    assert jobs["model"]["strategy"]["matrix"]["os"] == jobs["tests"]["strategy"]["matrix"]["os"]
+    assert jobs["tests"]["needs"] == "model" and jobs["slow"]["needs"] == "model"
+    keys = {step["with"]["key"] for job in jobs.values() for step in job["steps"]
+            if step.get("uses", "").startswith("actions/cache@")}
+    assert len(keys) == 1 and "src/engine/embedding_prompts.py" in keys.pop()

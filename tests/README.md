@@ -11,7 +11,7 @@ Use Python **3.11 or later**, as required by the package. From the repository ro
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -e '.[evals]' markdown-it-py
+.venv/bin/python -m pip install -r requirements.txt -e '.[evals]' 'markdown-it-py>=3,<5'
 ```
 
 `requirements.txt` includes pytest and pytest-asyncio; the package and `evals`
@@ -111,12 +111,14 @@ Windows. One process takes about an hour and a half (a run on macOS on
 same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index from 0 to
 5: every test runs in exactly one job per platform, and `test_ci_shard.py`
 checks that the workflow names every index. The jobs install `requirements.txt`,
-the `evals` extra and `markdown-it-py`, restore the embedding model from the
-Actions cache or download it once, and then run offline. Its `slow` job runs
+the `evals` extra and `markdown-it-py`, restore the embedding model that the
+`model` job downloads once per platform into the Actions cache, and then run
+offline; the test step stops at 50 minutes, so a shard that hangs fails rather
+than cancels its job. Its `slow` job runs
 the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
-supports macOS alone (#210 brings the others), so `conftest.py` leaves its tests
-and the two files that import it out of Windows collection, where they cannot be
-imported, and skips, visibly, the seven runner files whose worker launches
+supports macOS alone (#210 brings the others), so `conftest.py` leaves the test
+files that import its POSIX-only modules out of Windows collection, where they
+cannot be imported, runs its other tests there, and skips, visibly, the seven runner files whose worker launches
 assume macOS on Linux; macOS runs them all. The macOS jobs select the Command
 Line Tools as the developer directory, since the runner's stage sandbox allows
 only their git (#854). Windows jobs are informational until #855: they run and
