@@ -1,6 +1,7 @@
 """Run supervision: a timed-out run leaves no descendant, caffeinate holds the Mac awake, the lease (#338)."""
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -287,6 +288,86 @@ def test_the_previous_signal_handlers_are_restored(tmp_path):
 
 def root_state(pid):
     return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.skipif(not hasattr(select, "kqueue"), reason="the kqueue path is the one without os.waitid")
+def test_without_waitid_an_exited_child_is_seen_through_kqueue_and_left_unreaped(monkeypatch):
+    # macOS, the scheduler's platform, has no os.waitid; there the check goes through kqueue.
+    monkeypatch.delattr(supervise.os, "waitid", raising=False)
+    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE,
+                               start_new_session=True)
+    try:
+        assert not supervise.exited(process.pid)
+        process.stdin.close()
+        deadline = time.monotonic() + 10
+        while not supervise.exited(process.pid):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert root_state(process.pid).startswith("Z")  # exited, still unreaped
+    finally:
+        process.stdin.close()  # a failed check above must not leave the child blocked on its input
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+    assert supervise.exited(process.pid)  # reaped too
+
+
+def test_a_failing_exit_check_still_ends_and_reaps_the_run_then_raises(tmp_path, monkeypatch):
+    # Copilot on #851: an exit check that keeps failing must not leave the run alive; the sweep
+    # treats the root as running, kills and reaps it, and the check's error then surfaces.
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    def broken(pid):
+        raise OSError(5, "exit check failed")
+    monkeypatch.setattr(supervise.subprocess, "Popen", popen)
+    monkeypatch.setattr(supervise, "exited", broken)
+    with pytest.raises(OSError, match="exit check failed"):
+        run_supervised([sys.executable, "-c", "import time; time.sleep(60)"], timeout=30, cwd=tmp_path,
+                       env=dict(os.environ), stdout_path=tmp_path / "out", stderr_path=tmp_path / "err",
+                       caffeinate=False, grace=0.3, table=lambda: [])
+    run = started[0]
+    assert run.returncode is not None and run.returncode < 0  # signalled and reaped
+    assert root_state(run.pid) == ""
+
+
+def test_an_exit_check_that_fails_only_in_the_sweep_is_raised_after_the_root_is_reaped(monkeypatch):
+    # CodeRabbit on #851: a check that fails for the first time inside the sweep must surface too.
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+
+    def broken(pid):
+        raise OSError(5, "exit check failed")
+    monkeypatch.setattr(supervise, "exited", broken)
+    with pytest.raises(OSError, match="exit check failed"):
+        supervise.terminate_tree(process, grace=0.3, table=lambda: [])
+    assert process.returncode is not None and process.returncode < 0
+    assert root_state(process.pid) == ""
+
+
+def test_a_stop_survives_an_exit_check_that_fails_in_the_sweep(tmp_path, monkeypatch):
+    # CodeRabbit on #851: a stop of the supervisor stays the error it raises, even when the sweep's
+    # exit check fails; the check's failure becomes a note on it.
+    def stopped(pid):
+        raise supervise.SupervisorStopped(signal.SIGTERM)
+
+    def sweep(process, **kwargs):
+        process.kill()
+        process.wait()
+        raise OSError(5, "exit check failed")
+    monkeypatch.setattr(supervise, "exited", stopped)
+    monkeypatch.setattr(supervise, "terminate_tree", sweep)
+    with pytest.raises(supervise.SupervisorStopped) as caught:
+        run_supervised([sys.executable, "-c", "import time; time.sleep(60)"], timeout=30, cwd=tmp_path,
+                       env=dict(os.environ), stdout_path=tmp_path / "out", stderr_path=tmp_path / "err",
+                       caffeinate=False, grace=0.3, table=lambda: [])
+    assert caught.value.signal == signal.SIGTERM
+    assert any("exit check failed" in note for note in caught.value.__notes__)
 
 
 def test_the_root_stays_unreaped_until_the_sweep_ends(tmp_path):

@@ -14,7 +14,8 @@ the run. A process belongs to the run when
 * a periodic scan while the run lived saw it in the run, and it is still the same process (the
   same start time).
 
-The root process stays unreaped until the sweep ends (`os.waitid` with ``WNOWAIT``), so its PID
+The root process stays unreaped until the sweep ends (`os.waitid` with ``WNOWAIT`` where the
+platform has it, a kqueue ``NOTE_EXIT`` filter on macOS, which has no ``waitid``), so its PID
 and its process group ID cannot be reused meanwhile, and every signal goes only to PIDs found in a
 scan taken right before it, never to a PID remembered from an earlier scan without the same start
 time. macOS hides the environment of its platform binaries (``/bin``, ``/usr/bin`` and the rest
@@ -28,9 +29,11 @@ POSIX only; the scheduler is macOS's (#210 brings the others).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import errno
 import os
 from pathlib import Path
 import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -154,10 +157,40 @@ def _signal(pids: Iterable[int], group: int, number: int) -> None:
 
 def exited(pid: int) -> bool:
     """Whether child ``pid`` has exited, without reaping it: its PID and group stay reserved."""
+    if hasattr(os, "waitid"):
+        try:
+            return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
+    return _exited_by_kqueue(pid)
+
+
+def _exited_by_kqueue(pid: int) -> bool:
+    """`exited` where ``os.waitid`` is missing, as on macOS, the scheduler's platform.
+
+    Adding a ``NOTE_EXIT`` filter for a live process registers it and reports nothing yet; for a
+    process that has exited, reaped or not, the kernel refuses the filter with ``ESRCH``. Neither
+    reaps the process."""
+    if not hasattr(select, "kqueue"):
+        raise OSError("run supervision needs os.waitid or kqueue")
+    queue = select.kqueue()
     try:
-        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-    except ChildProcessError:
-        return True
+        watch = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
+        try:
+            answered = queue.control([watch], 1, 0)
+        except ProcessLookupError:
+            return True
+    finally:
+        queue.close()
+    for event in answered:
+        if event.flags & select.KQ_EV_ERROR:
+            if event.data == errno.ESRCH:
+                return True
+            raise OSError(event.data, os.strerror(event.data))
+        if event.fflags & select.KQ_NOTE_EXIT:
+            return True
+    return False
 
 
 def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grace: float = GRACE_SECONDS,
@@ -169,7 +202,17 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     The root is reaped only at the end, so an exception on the way (a stop signal) leaves it
     unreaped for a second sweep."""
     root, seen = process.pid, dict(seen or {})
-    signalled = set() if exited(root) else {root}
+    failed: list[OSError] = []
+
+    def may_run() -> bool:
+        # A failing exit check counts as a root that may still run, so the sweep still signals,
+        # kills and reaps it; the first such error is raised once the root is reaped.
+        try:
+            return not exited(root)
+        except OSError as error:
+            failed.append(error)
+            return True
+    signalled = {root} if may_run() else set()
     first = _members(root, marker, table(), seen)
     seen.update(first)
     _signal(first, root, signal.SIGTERM)
@@ -177,14 +220,16 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         time.sleep(GRACE_POLL_SECONDS)
-        if exited(root) and not _members(root, marker, table(), seen):
+        if not may_run() and not _members(root, marker, table(), seen):
             break
     final = _members(root, marker, table(), seen)  # a fresh scan: only live members of the run
     _signal(final, root, signal.SIGKILL)
     signalled |= set(final)
-    if not exited(root):
+    if may_run():
         os.kill(root, signal.SIGKILL)  # unreaped, so still the run's root
     process.wait()
+    if failed:
+        raise failed[0]
     return sorted(signalled)
 
 
@@ -264,9 +309,13 @@ def run_supervised(argv: Sequence[str], *, timeout: float, cwd: str | Path, env:
             result.signalled = terminate_tree(process, marker=marker, grace=grace, table=scan, seen=seen)
             result.returncode = process.returncode
             result.failed_scans = failed_scans
-        except BaseException:  # the supervisor itself is stopped: the run does not outlive it
+        except BaseException as reason:  # the supervisor itself is stopped: the run does not outlive it
             if process.returncode is None:
-                terminate_tree(process, marker=marker, grace=grace, table=scan, seen=seen)
+                try:
+                    terminate_tree(process, marker=marker, grace=grace, table=scan, seen=seen)
+                except OSError as error:  # the sweep's exit check failed: keep the reason it ran for
+                    if reason is not error:
+                        reason.add_note(f"the sweep's exit check also failed: {error}")
             raise
     finally:
         stop["armed"] = False
