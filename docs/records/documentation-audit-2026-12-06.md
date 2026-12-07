@@ -5,7 +5,8 @@ to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
 [delta](#delta-for-820-823-and-824) covers #820, merged at `ed1f1f5e`, and #823 and #824, the
 fixes that promotion's own review asked for; it was tagged `v26.12.06.0757`. The
 [second](#second-promotion) covers `origin/dev` at `b48a6a6c`, with #825, #827, #828,
-#830, #831 and #832, and its [delta](#delta-for-834) covers #834, merged at `6d4fd3d7`. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
+#830, #831 and #832; its [delta](#delta-for-834) covers #834, merged at `6d4fd3d7`, and a
+[second delta](#delta-for-845) covers #845, the fixes that promotion's own review asked for. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
 for a later one. The [documentation map](../README.md) lists the current reader
 entry points.
 
@@ -224,6 +225,22 @@ first two pages by their latest update.
 | The order of the open pull requests read (#834) | [Roadmap map](../roadmap-map.md), "What a run reads" | `read_live` in `scripts/roadmap_map.py` requests `sort=updated&direction=desc`; `test_open_pull_requests_are_read_newest_update_first` in `tests/test_roadmap_map.py` | Corrected in #834 itself: the guide says both pull request lists come most recently updated first |
 | An open issue counted as in_dev (#834) | [Roadmap map](../roadmap-map.md), "What a run reads" | `build_data` keeps closed pull requests from the 90 days before the snapshot or since, within the list's page bound | Corrected in #834 itself: the guide no longer says every issue delivered before the snapshot is in_dev, only one whose closing pull request is within that window and bound |
 
+### Delta for #845
+
+[#845](https://github.com/IEZhu/Agents/pull/845) carries the fixes that the review of the
+second promotion, [#836](https://github.com/IEZhu/Agents/pull/836) on `91adbf02`, asked for,
+and the findings of its own three review rounds. Two of the promotion review's four findings
+were defects in `dev`; one was declined in its thread and one, a relayed action that never
+checks the relaying parent's generation, predates this range and is filed as
+[#843](https://github.com/IEZhu/Agents/issues/843).
+
+| Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| Recovery of a relaying parent and of a relay-only child (#845) | [Cooperation runtime](../agent-cooperation/runtime.md), [protocol, section 9](../agent-cooperation/protocol.md#9-liveness-and-recovery) | `_idle` refuses a claim holder and `_recover` accepts `released` evidence with an inspected release-ready checkpoint, in `src/cooperation/service.py` | Corrected in #845: a parent comes back with one call of its own only when it qualifies, otherwise with its own `recover`; a qualifying child without a channel of its own comes back through a relayed `recover` |
+| A `stale_generation` about a binding a recovery left behind (#845) | [Cooperation runtime](../agent-cooperation/runtime.md) | `_check_bindings` and `_propose` in `src/cooperation/service.py` | Corrected in #845: it is an agreement matter whoever it names; a proposed agreement is acknowledged again, a suspended one gets a revision, and a committed, active or checkpointed one is replaced by a fresh agreement |
+| A retry of an earlier operation ID (#845) | [Protocol, section 9](../agent-cooperation/protocol.md#9-liveness-and-recovery), [cooperation runtime](../agent-cooperation/runtime.md) | `apply` returns the stored receipt before `_revive_idle` runs | Corrected in #845: a retry returns its receipt and revives nobody |
+| The Waiting for you slot of the map (#845) | [Roadmap map](../roadmap-map.md) | `.wm-list[data-list="you"]` in `scripts/templates/roadmap-map/map.css`; `test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible` in `tests/test_roadmap_map.py` | Verified unchanged: the guide does not describe the slot's layout; headless Chrome screenshots at 1280×800, 800×300 and 400×900 were checked |
+
 ### Limits of the second refresh
 
 - The [pr-review flow's autodev mode](../../flows/pr-review.md#autodev-mode), item 5,
@@ -233,7 +250,9 @@ first two pages by their latest update.
   references the six pull requests changed and left it for the owner.
 - The roadmap map guide's figure of about 17 requests for the repository and the lists
   was not measured again: no live build ran.
-- The `copilot-review` environment and its secret were not inspected. A scheduled
+- The `copilot-review` environment and its secret were not inspected by this refresh. On
+  2026-12-07 the environment existed without the secret; the restriction to `dev` and `main`
+  that [cloud runs](../cloud-runs.md) asks for is the owner's to set before the secret. A scheduled
   sweep on `main` concluded `success` at 18:54Z, which the job also does without the
   secret.
 - GitHub's own rules that the guides rely on, that schedule, `issues`, `issue_comment`
