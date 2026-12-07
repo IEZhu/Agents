@@ -770,9 +770,13 @@ def test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible():
     assert "flex-wrap: wrap" in rule
     # One to three rows by the window's height, the rest scrolling, so a short window keeps the graph's
     # height (CodeRabbit on #845).
-    assert re.search(r"max-height: clamp\(max\(24px, [^;]*\), 12vh, calc\(3 \* ", rule) and "overflow: hidden auto" in rule
+    row = "max(24px, calc(26px * var(--k)))"
+    assert f"max-height: clamp({row}, 12vh, calc(3 * {row} + 2 * var(--s3)))" in rule
+    assert "overflow: hidden auto" in rule
     # Only above the narrow layout, whose less specific .wm-list rule lets every slot grow with the page
     # (Copilot on #845).
+    # The slot has exactly one rule of its own, and it sits in the wide-layout media block.
+    assert len(re.findall(r'\.wm-list\[data-list="you"\] \{', css)) == 1
     assert re.search(r'@media \(min-width: 761px\) \{\s*\.wm-list\[data-list="you"\] \{', css)
 
 

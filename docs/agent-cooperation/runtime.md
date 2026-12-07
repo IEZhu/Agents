@@ -76,11 +76,12 @@ and revives nobody. A `stale_generation` whose message says a recovery left a
 participant's binding or consent behind is about an agreement, not liveness,
 whether it names the caller, a relaying parent or a bound peer: another
 `recover` would only advance that generation once more. The agreement needs
-fresh consent from the new generation: a proposal revision with every party's
-acknowledgement while it is `proposed` or `suspended`, otherwise a fresh
-agreement under a new agreement ID, cancelling the old one first when it holds
-the same resources, since a revision is refused for a `committed`, `active` or
-`checkpointed` agreement
+fresh consent from the new generation: while it is `proposed`, the participant
+it names acknowledges the current revision again, since every counterproposal
+may already be spent; while it is `suspended`, a proposal revision with every
+party's acknowledgement; and a `committed`, `active` or `checkpointed` one, which
+refuses a revision, is replaced by a fresh agreement under a new agreement ID,
+cancelling the old one first when it holds the same resources
 ([protocol, section 5](protocol.md#5-negotiation-and-agreement-lifecycle)).
 Any other `stale_generation` naming the caller on its own apply means that call
 did not qualify, and it recovers; one that names a relaying parent clears with
