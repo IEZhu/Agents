@@ -131,7 +131,8 @@ jobs:
     needs: model
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Room for a fallback model download (20 minutes) and the slow tests after it.
+    timeout-minutes: 45
     env:
       LANGFUSE_TRACING_ENABLED: "false"
       PYTHONDONTWRITEBYTECODE: "1"

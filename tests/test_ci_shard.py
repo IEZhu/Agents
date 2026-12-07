@@ -184,6 +184,9 @@ def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restore
         for step in job["steps"]:
             if "embed_query" in step.get("run", ""):
                 assert int(step["timeout-minutes"]) < int(job["timeout-minutes"]), step["name"]
+                if any("pytest" in later.get("run", "") for later in job["steps"]):
+                    # A job that tests after a fallback download keeps 20 minutes for its tests.
+                    assert int(job["timeout-minutes"]) - int(step["timeout-minutes"]) >= 20, step["name"]
     keys = {step["with"]["key"] for job in jobs.values() for step in job["steps"]
             if step.get("uses", "").startswith("actions/cache@")}
     assert len(keys) == 1 and "src/engine/embedding_prompts.py" in keys.pop()
