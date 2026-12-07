@@ -3488,7 +3488,10 @@ if (scenario === "workmap" || scenario === "workmap_signout" || scenario === "wo
     polls: pendingTimers(5000).length, fits: [...fits],
   };
   // The opening fit runs in the page's first frame, which a slow run reaches only after the wrapper
-  // above is installed: it is the opening's, so the selection below counts only fits of its own (#856).
+  // above is installed, or after the record above. Wait until no frame is pending (the page clears
+  // wm.frame when the frame starts), then clear the count: the selection below counts only fits of
+  // its own (#856).
+  for (let waited = 0; vm.runInContext("wm.frame", context) && waited < 2000; waited += 5) await sleep(5);
   fits.length = 0;
   // Pointing at a chip outlines its card; leaving it takes the outline off.
   const chip = classed(byId("wm-lists"), "wm-jump").find((button) => button.dataset.go === "decide");
