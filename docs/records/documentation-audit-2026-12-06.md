@@ -6,7 +6,7 @@ to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
 fixes that promotion's own review asked for; it was tagged `v26.12.06.0757`. The
 [second](#second-promotion) covers `origin/dev` at `b48a6a6c`, with #825, #827, #828,
 #830, #831 and #832; its [delta](#delta-for-834) covers #834, merged at `6d4fd3d7`, and a
-[second delta](#delta-for-845) covers #845, the fixes that promotion's own review asked for. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
+[second delta](#delta-for-845) covers #845, the fixes that promotion's own review asked for, and a [third](#delta-for-859) covers #859, the fixes its second review round asked for. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
 for a later one. The [documentation map](../README.md) lists the current reader
 entry points.
 
@@ -240,6 +240,20 @@ checks the relaying parent's generation, predates this range and is filed as
 | A `stale_generation` about a binding a recovery left behind (#845) | [Cooperation runtime](../agent-cooperation/runtime.md) | `_check_bindings` and `_propose` in `src/cooperation/service.py` | Corrected in #845: it is an agreement matter whoever it names; a proposed agreement is acknowledged again, a suspended one gets a revision, and a committed, active or checkpointed one is replaced by a fresh agreement |
 | A retry of an earlier operation ID (#845) | [Protocol, section 9](../agent-cooperation/protocol.md#9-liveness-and-recovery), [cooperation runtime](../agent-cooperation/runtime.md) | `apply` returns the stored receipt before `_revive_idle` runs | Corrected in #845: a retry returns its receipt and revives nobody |
 | The Waiting for you slot of the map (#845) | [Roadmap map](../roadmap-map.md) | `.wm-list[data-list="you"]` in `scripts/templates/roadmap-map/map.css`; `test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible` in `tests/test_roadmap_map.py` | Changed in #845, no guide change needed: above 760px the slot now wraps, shows one to three rows by the window's height and scrolls the rest, and below it grows with the page; the guide does not describe the slot's layout. Headless Chrome screenshots at 1280×800, 800×300 and 400×900 were checked |
+
+### Delta for #859
+
+[#859](https://github.com/IEZhu/Agents/pull/859) carries the fixes that the second review of
+[#836](https://github.com/IEZhu/Agents/pull/836) asked for, on `a88fbcd5`, the head after #845 and
+[#837](https://github.com/IEZhu/Agents/pull/837) merged. Copilot found nothing. Of CodeRabbit's three
+findings, one was a gap in the order #837 states; one, a child registration that never checks the
+parent's generation, predates this range and joins [#843](https://github.com/IEZhu/Agents/issues/843);
+and one was declined: the map's Waiting for you label can describe a head pushed during the map's own
+read, while its data records the head it checked and the push triggers the next rebuild.
+
+| Surface (pull requests) | Maintained reference | Source and test evidence | Disposition |
+|---|---|---|---|
+| A retried heartbeat whose `ok` arrives after the 120 seconds ran out (#859) | [Cooperation runtime](../agent-cooperation/runtime.md), the [pr-review flow](../../flows/pr-review.md), item 4 of the allowance procedure | `apply` answers a retry from its stored receipt before any liveness check, in `src/cooperation/service.py`; `test_a_late_ok_on_a_retried_heartbeat_does_not_keep_the_allowance` in `tests/test_cooperation_mailbox.py` | Corrected in #859: the late `ok` proves nothing, so the holder uses nothing under the claim, reads a snapshot and, when it shows itself suspected, recovers and acquires again; `REGISTER_GUIDANCE` says the same and its test pins the clause |
 
 ### Limits of the second refresh
 
