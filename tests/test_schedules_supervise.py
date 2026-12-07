@@ -337,6 +337,19 @@ def test_a_failing_exit_check_still_ends_and_reaps_the_run_then_raises(tmp_path,
     assert root_state(run.pid) == ""
 
 
+def test_an_exit_check_that_fails_only_in_the_sweep_is_raised_after_the_root_is_reaped(monkeypatch):
+    # CodeRabbit on #851: a check that fails for the first time inside the sweep must surface too.
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+
+    def broken(pid):
+        raise OSError(5, "exit check failed")
+    monkeypatch.setattr(supervise, "exited", broken)
+    with pytest.raises(OSError, match="exit check failed"):
+        supervise.terminate_tree(process, grace=0.3, table=lambda: [])
+    assert process.returncode is not None and process.returncode < 0
+    assert root_state(process.pid) == ""
+
+
 def test_the_root_stays_unreaped_until_the_sweep_ends(tmp_path):
     process = subprocess.Popen([sys.executable, "-c", "pass"], start_new_session=True)
     while not supervise.exited(process.pid):

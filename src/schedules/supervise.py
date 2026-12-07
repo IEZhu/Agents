@@ -193,15 +193,6 @@ def _exited_by_kqueue(pid: int) -> bool:
     return False
 
 
-def _may_run(pid: int) -> bool:
-    """Whether the run's root may still be running. A failing exit check counts as running, so the
-    sweep still signals and reaps the run, and the check's error surfaces once the sweep is done."""
-    try:
-        return not exited(pid)
-    except OSError:
-        return True
-
-
 def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grace: float = GRACE_SECONDS,
                    table: Callable[[], Sequence[Proc] | None] = process_table,
                    seen: Mapping[int, str] | None = None) -> list[int]:
@@ -211,7 +202,17 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     The root is reaped only at the end, so an exception on the way (a stop signal) leaves it
     unreaped for a second sweep."""
     root, seen = process.pid, dict(seen or {})
-    signalled = {root} if _may_run(root) else set()
+    failed: list[OSError] = []
+
+    def may_run() -> bool:
+        # A failing exit check counts as a root that may still run, so the sweep still signals,
+        # kills and reaps it; the first such error is raised once the root is reaped.
+        try:
+            return not exited(root)
+        except OSError as error:
+            failed.append(error)
+            return True
+    signalled = {root} if may_run() else set()
     first = _members(root, marker, table(), seen)
     seen.update(first)
     _signal(first, root, signal.SIGTERM)
@@ -219,14 +220,16 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     deadline = time.monotonic() + grace
     while time.monotonic() < deadline:
         time.sleep(GRACE_POLL_SECONDS)
-        if not _may_run(root) and not _members(root, marker, table(), seen):
+        if not may_run() and not _members(root, marker, table(), seen):
             break
     final = _members(root, marker, table(), seen)  # a fresh scan: only live members of the run
     _signal(final, root, signal.SIGKILL)
     signalled |= set(final)
-    if _may_run(root):
+    if may_run():
         os.kill(root, signal.SIGKILL)  # unreaped, so still the run's root
     process.wait()
+    if failed:
+        raise failed[0]
     return sorted(signalled)
 
 
