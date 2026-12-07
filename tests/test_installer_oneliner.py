@@ -25,8 +25,9 @@ def hermetic_environment(**overrides) -> dict:
 
 def git(*args, cwd=None):
     """git for fixtures, without the developer's or the system's configuration: nothing such as
-    maintenance or an fsmonitor writes into a repository after the command returns."""
-    environment = hermetic_environment(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    maintenance or an fsmonitor writes into a repository after the command returns. The C locale
+    keeps git's messages untranslated, since a test matches them in English."""
+    environment = hermetic_environment(LC_ALL="C", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
     result = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
                             cwd=cwd, capture_output=True, text=True, env=environment)
     if result.returncode != 0:  # CalledProcessError's message would leave git's own words out (#666)
@@ -222,6 +223,23 @@ def test_a_snapshot_names_a_file_that_vanished_instead_of_failing(tmp_path):
 def test_a_failing_fixture_git_shows_what_git_said(tmp_path):
     with pytest.raises(pytest.fail.Exception, match="is not a git command"):
         git("no-such-subcommand", cwd=tmp_path)
+
+
+def test_fixture_git_runs_in_the_c_locale_whatever_the_caller_set(tmp_path, monkeypatch):
+    """The test above matches git's English message; a machine without git's translations cannot
+    show a translated one, so check the locale git() hands to git instead."""
+    monkeypatch.setenv("LC_ALL", "de_DE.UTF-8")
+    monkeypatch.setenv("LANG", "de_DE.UTF-8")
+    passed = {}
+    real_run = subprocess.run
+
+    def recording_run(command, **kwargs):
+        passed.update(kwargs["env"])
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+    git("init", "-q", cwd=tmp_path)
+    assert passed["LC_ALL"] == "C"
 
 
 def changed_files(before: dict, after: dict) -> str:
