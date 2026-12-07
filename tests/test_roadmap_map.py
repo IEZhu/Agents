@@ -425,6 +425,8 @@ def test_open_pull_requests_are_read_newest_update_first():
     url = next(url for url in calls if "/pulls?" in url and "state=open" in url)
     query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
     assert (query["sort"], query["direction"]) == (["updated"], ["desc"])
+    # Every base: a stacked autodev pull request targets the branch of the one below it.
+    assert "base" not in query
 
 
 def test_the_promotions_list_stops_at_the_page_that_holds_one():
@@ -555,6 +557,67 @@ def open_pull(number, sha, body="", updated="2026-12-06T10:00:00Z", **changes):
             "html_url": f"https://github.com/{REPO}/pull/{number}",
             "head": {"ref": f"agent/change-{number}", "repo": {"full_name": REPO}, "sha": sha},
             "base": {"ref": "dev"}, "merged_at": None, "closed_at": None, "updated_at": updated, "labels": []} | changes
+
+
+SHA861, SHA862, SHA863 = "61" * 20, "62" * 20, "63" * 20
+
+
+def test_a_stacked_pull_request_links_its_issue_in_review():
+    # #861 is stacked on the fixture's #822 (into dev), #862 on #861: both reach dev through the stack.
+    source = rm.read_fixture(FIXTURE)
+    source["open_pulls"] += [open_pull(861, SHA861, body="Closes #790", base={"ref": "agent/claim-revisions"}),
+                             open_pull(862, SHA862, body="Closes #796", base={"ref": "agent/change-861"})]
+    issues = build(source)["issues"]
+    assert (issues["790"]["stage"], issues["790"]["rule"]["n"]) == ("in_review", 5)
+    assert issues["790"]["rule"]["text"] == "pull request #861 is open for review, stacked on #822"
+    assert [(pull["number"], pull["stacked_on"]) for pull in issues["790"]["prs"]] == [(861, 822)]
+    assert issues["796"]["rule"]["text"] == "pull request #862 is open for review, stacked on #861"
+    assert [pull["stacked_on"] for pull in issues["797"]["prs"]] == [None]  # #822 itself goes into dev
+
+
+@pytest.mark.parametrize("base, head_repo", [("agent/not-a-pull-request", REPO), ("agent/fork-branch", REPO),
+                                             ("main", REPO)], ids=["unknown-branch", "fork-branch", "into-main"])
+def test_a_pull_request_whose_base_reaches_no_pull_request_into_dev_is_not_linked(base, head_repo):
+    # A fork's pull request into dev has the head branch agent/fork-branch in the fork, so a base of the
+    # same name in this repository is another branch.
+    source = rm.read_fixture(FIXTURE)
+    fork = open_pull(863, SHA863, head={"ref": "agent/fork-branch", "repo": {"full_name": "someone/Agents"},
+                                        "sha": SHA863})
+    source["open_pulls"] += [fork, open_pull(861, SHA861, body="Closes #790", base={"ref": base})]
+    issues = build(source)["issues"]
+    assert issues["790"]["prs"] == [] and issues["790"]["rule"]["n"] != 5
+
+
+def test_a_stacked_draft_is_in_progress_and_names_the_pull_request_below():
+    source = rm.read_fixture(FIXTURE)
+    source["open_pulls"].append(open_pull(861, SHA861, body="Closes #790", draft=True,
+                                          base={"ref": "agent/claim-revisions"}))
+    issue = build(source)["issues"]["790"]
+    assert (issue["stage"], issue["rule"]["text"]) == ("in_progress", "pull request #861 is a draft, stacked on #822")
+
+
+def test_a_promotion_never_stacks_on_a_merge_of_main_back_into_dev():
+    # A merge-back has the head main; the promotion into main that follows is not stacked on it.
+    source = rm.read_fixture(FIXTURE)
+    back = open_pull(864, SHA861, head={"ref": "main", "repo": {"full_name": REPO}, "sha": SHA861})
+    promotion = open_pull(865, SHA862, body="Closes #790", base={"ref": "main"},
+                          head={"ref": "dev", "repo": {"full_name": REPO}, "sha": SHA862})
+    source["open_pulls"] += [back, promotion]
+    assert rm.pulls_toward_dev(source["open_pulls"], REPO).get(865, "absent") == "absent"
+    assert build(source)["issues"]["790"]["prs"] == []
+
+
+def test_a_stacked_pull_request_never_waits_for_the_owner():
+    # The fixture's #823 has a complete autodev state for its head: into dev, its issue waits for the
+    # owner; stacked on #822, it waits for #822 and its issue is in review.
+    source = rm.read_fixture(FIXTURE)
+    assert build(copy.deepcopy(source))["issues"]["782"]["stage"] == "waiting_for_owner"
+    for pull in source["open_pulls"]:
+        if pull["number"] == 823:
+            pull["base"] = {"ref": "agent/claim-revisions"}
+    issue = build(source)["issues"]["782"]
+    assert (issue["stage"], issue["rule"]["text"]) == ("in_review",
+                                                       "pull request #823 is open for review, stacked on #822")
 
 
 def green_runs(sha):
@@ -759,6 +822,32 @@ process.stdout.write(JSON.stringify({{
     # The map's summary is the one that passes them.
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
     assert re.search(r"lists: slots\(allNumbers\.concat\(.*\), data\.owner_pulls\)", script)
+
+
+def test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible():
+    # The other slots clip what does not fit on one row. Waiting for you lists up to four issues and
+    # "and N more", then the pull requests that wait for the owner, which clipping would hide on a
+    # desktop width, where the narrow layout's wrapping does not apply (CodeRabbit on #836).
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    rule = re.search(r'\.wm-list\[data-list="you"\] \{([^}]*)\}', css).group(1)
+    assert "flex-wrap: wrap" in rule
+    # One to three rows by the window's height, the rest scrolling, so a short window keeps the graph's
+    # height (CodeRabbit on #845).
+    row = "max(24px, calc(26px * var(--k)))"
+    assert f"max-height: clamp({row}, 12vh, calc(3 * {row} + 2 * var(--s3)))" in rule
+    assert "overflow: hidden auto" in rule
+    # Only above the narrow layout, whose less specific .wm-list rule lets every slot grow with the page
+    # (Copilot on #845).
+    # In the narrow layout every slot, this one included, wraps and grows with the page.
+    narrow = re.search(r"@media \(max-width: 760px\) \{\n  #workmap-page.*?\n\}", css, re.S).group(0)
+    lists = re.search(r"\.wm-tiles, \.wm-list \{([^}]*)\}", narrow).group(1)
+    assert "flex-wrap: wrap" in lists and "overflow: visible" in lists
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", narrow):
+        if "wm-list" in selector:
+            assert "max-height" not in body and "overflow: hidden" not in body, selector
+    # The slot has exactly one rule of its own, and it sits in the wide-layout media block.
+    assert len(re.findall(r'\.wm-list\[data-list="you"\] \{', css)) == 1
+    assert re.search(r'@media \(min-width: 761px\) \{\s*\.wm-list\[data-list="you"\] \{', css)
 
 
 # --- the workflow ---------------------------------------------------------------------------------

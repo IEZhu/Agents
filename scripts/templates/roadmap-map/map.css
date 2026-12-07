@@ -243,7 +243,11 @@ button:disabled { opacity: .5; cursor: default; }
   box-shadow: inset 0 0 0 1.5px var(--s); }
 .wm-tile[data-cat="you"] { color: var(--st-attn); font-weight: 600; }
 /* The slots: four of fixed widths on one row (Needs attention the widest, Next the narrowest), always
-   drawn, each ending in "and N more" when its chips do not fit. Waiting for you comes first. */
+   drawn, each with at most four issues and "and N more" past them; chips past a slot's width are
+   clipped. Waiting for you comes first and wraps instead: after its issues it lists the pull requests
+   that wait for the owner, which clipping would hide. Up to three rows show, the first pull requests
+   among them, and the rest scrolls inside the slot; on a short window it shrinks with the window's
+   height down to one row, so the wrapped slot never takes the graph's height. */
 .wm-lists { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, .6fr);
   gap: var(--s3) var(--s6); min-width: 0; }
 .wm-list { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--s3); min-width: 0; overflow: hidden;
@@ -256,6 +260,11 @@ button:disabled { opacity: .5; cursor: default; }
 .wm-list > .wm-jump { flex: none; }
 .wm-list > .wm-jump[data-squeeze] { flex: 0 1 auto; min-width: 0; }
 .wm-list[data-span] { grid-column: 1 / -1; }
+/* Wider than the narrow layout only: there every slot wraps and the page scrolls (see max-width: 760px). */
+@media (min-width: 761px) {
+  .wm-list[data-list="you"] { flex-wrap: wrap; overflow: hidden auto;
+    max-height: clamp(max(24px, calc(26px * var(--k))), 12vh, calc(3 * max(24px, calc(26px * var(--k))) + 2 * var(--s3))); }
+}
 .wm-list-more, .wm-list-none { flex: none; font-size: var(--f-body); color: var(--muted); white-space: nowrap; }
 /* The dot beside "Running now" breathes with the running cards. */
 .wm-pulse { position: relative; width: var(--s4); height: var(--s4); border-radius: 50%; background: var(--st-run); }

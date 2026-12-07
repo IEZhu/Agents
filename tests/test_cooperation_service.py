@@ -13,9 +13,9 @@ import pytest
 from src.cooperation.admin import cleanup
 from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
-from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, parse_apply, parse_read,
-                                    parse_register)
-from src.cooperation.service import CooperationService, _published_next_free
+from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
+                                    parse_read, parse_register)
+from src.cooperation.service import REGISTER_GUIDANCE, CooperationService, _published_next_free
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -1945,6 +1945,62 @@ def test_a_lapsed_holder_still_needs_recover(h):
     h.now = due + 1
     refused = h.apply(holder, {"kind": "heartbeat"})
     assert _suspected(refused, holder), refused
+
+
+def test_registration_guidance_states_the_claim_holders_order(h):
+    """Registration tells a participant how to hold a claim without lapsing in it (#539).
+
+    Its liveness follows its own calls, which stop while one tool runs or while
+    it waits for workers, so the order is stated where every participant meets
+    it. The behaviour it describes is tested above: a participant that released
+    its unit is revived by its next action
+    (``test_an_idle_participant_acquires_again_after_a_lapse_without_recover``),
+    and one that lapsed with claims held needs recover
+    (``test_a_lapsed_holder_still_needs_recover``); which calls keep an
+    allowance holder live past its window is tested in
+    ``tests/test_cooperation_mailbox.py``
+    (``test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window``).
+    """
+    registered = h.register("guided")
+    assert registered["guidance"] == REGISTER_GUIDANCE
+    RegisterSuccess.model_validate({key: registered[key] for key in RegisterSuccess.model_fields})
+    text = " ".join(REGISTER_GUIDANCE.split()).lower()
+    # Whole clauses, so that dropping any stated step fails here.
+    for clause in ("claims reserve metadata only; check ownership before each bounded work unit.",
+                   "for a claim on files or an integration target, hold it only for the write: compose, test and "
+                   "wait for workers, reviews or builds outside it.",
+                   "send acquire alone and write only after it returns ok;",
+                   "once it returns ok, re-read what you will write,",
+                   "finish the write and record a checkpoint with release_ready true before the checkpoint_due that "
+                   "acquire returns, then release;",
+                   "release rather than hold such a claim across any longer wait.",
+                   "an external_quota claim instead stays held until the reviewer's round it pays for has settled or "
+                   "its pause is published; a heartbeat's checkpoint_required does not end that hold.",
+                   "past its checkpoint_due a holder stays live only while its last refreshing call is under 120 "
+                   "seconds old:",
+                   "make one within the 120 seconds before checkpoint_due, then at least every 120 seconds,",
+                   "and run no tool and no wait that would delay the next one.",
+                   "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an "
+                   "accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
+                   "cooperation_receive, cooperation_request_status and cooperation_wait refresh nothing.",
+                   "a cooperation_apply retry under the same operation_id, answered from its stored receipt, "
+                   "refreshes nothing, while a retried send, ack or request update does:",
+                   "after a lost heartbeat response, retry it under the same operation_id; once that answers ok, "
+                   "count the 120 seconds from when you first sent it, until then from your refreshing call before "
+                   "it, and make a fresh heartbeat with a new operation_id before they run out.",
+                   "keep a generation for each participant you act for, since a revival or a recover starts a new "
+                   "generation,",
+                   "take it only from a response about that participant: an ok response or a stale_generation "
+                   "without a participant_id carries its subject's, the child's for a relayed call, and a "
+                   "stale_generation naming a participant_id carries that participant's.",
+                   "take the revision from the latest response that carries one; when a response lacks a value you "
+                   "need, read a snapshot before you retry.",
+                   "your next action revives a lapse only when you hold nothing and your last checkpoint is "
+                   "release-ready;",
+                   "otherwise recover, then acquire again, before any further write."):
+        assert clause in text, clause
+    for phrase in ("keep capability private", "agents-core://cooperation/schema", "never infer consent from expiry"):
+        assert phrase in text, phrase
 
 
 def test_a_participant_that_never_finished_a_unit_still_needs_recover(h):
