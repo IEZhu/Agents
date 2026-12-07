@@ -761,6 +761,32 @@ process.stdout.write(JSON.stringify({{
     assert re.search(r"lists: slots\(allNumbers\.concat\(.*\), data\.owner_pulls\)", script)
 
 
+def test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible():
+    # The other slots clip what does not fit on one row. Waiting for you lists up to four issues and
+    # "and N more", then the pull requests that wait for the owner, which clipping would hide on a
+    # desktop width, where the narrow layout's wrapping does not apply (CodeRabbit on #836).
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    rule = re.search(r'\.wm-list\[data-list="you"\] \{([^}]*)\}', css).group(1)
+    assert "flex-wrap: wrap" in rule
+    # One to three rows by the window's height, the rest scrolling, so a short window keeps the graph's
+    # height (CodeRabbit on #845).
+    row = "max(24px, calc(26px * var(--k)))"
+    assert f"max-height: clamp({row}, 12vh, calc(3 * {row} + 2 * var(--s3)))" in rule
+    assert "overflow: hidden auto" in rule
+    # Only above the narrow layout, whose less specific .wm-list rule lets every slot grow with the page
+    # (Copilot on #845).
+    # In the narrow layout every slot, this one included, wraps and grows with the page.
+    narrow = re.search(r"@media \(max-width: 760px\) \{\n  #workmap-page.*?\n\}", css, re.S).group(0)
+    lists = re.search(r"\.wm-tiles, \.wm-list \{([^}]*)\}", narrow).group(1)
+    assert "flex-wrap: wrap" in lists and "overflow: visible" in lists
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", narrow):
+        if "wm-list" in selector:
+            assert "max-height" not in body and "overflow: hidden" not in body, selector
+    # The slot has exactly one rule of its own, and it sits in the wide-layout media block.
+    assert len(re.findall(r'\.wm-list\[data-list="you"\] \{', css)) == 1
+    assert re.search(r'@media \(min-width: 761px\) \{\s*\.wm-list\[data-list="you"\] \{', css)
+
+
 # --- the workflow ---------------------------------------------------------------------------------
 
 def load_workflow(path=WORKFLOW):
