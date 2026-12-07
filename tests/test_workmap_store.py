@@ -1407,8 +1407,8 @@ def _edges_in_one_commit(length, long_from):
 class _ScannedEdges(list):
     """An edge list that adds its length to ``counts["edge_visits"]`` whenever it is iterated
     (``for``, ``list()``, comprehensions, ``reversed``), searched (``in``, ``index``, ``count``,
-    ``remove``), sliced or copied: the ways a scan of it is written. Concatenation, comparison,
-    sorting and an integer-indexed loop are not counted."""
+    ``remove``), sliced or copied: the ways a scan of it is written. Concatenation, comparison, an
+    in-place ``sort()`` and an integer-indexed loop are not counted; ``sorted()`` iterates and is."""
 
     def __init__(self, edges, counts):
         super().__init__(edges)
@@ -1453,8 +1453,8 @@ class _ScannedEdges(list):
 
 class _ScannedNodes(dict):
     """A node map that adds its length to ``counts["node_visits"]`` whenever it is traversed or
-    copied (iteration, ``keys``, ``values``, ``items``, ``copy``, ``dict()`` of it, a deep copy).
-    Lookups by id are not counted."""
+    copied (iteration, ``reversed``, ``keys``, ``values``, ``items``, ``copy``, ``dict()`` of it, a
+    deep copy). Lookups by id are not counted, and neither is comparison, as for the edge list."""
 
     def __init__(self, nodes, counts):
         super().__init__(nodes)
@@ -1466,6 +1466,10 @@ class _ScannedNodes(dict):
     def __iter__(self):
         self._scan()
         return super().__iter__()
+
+    def __reversed__(self):
+        self._scan()
+        return super().__reversed__()
 
     def keys(self):
         self._scan()
@@ -1488,20 +1492,25 @@ class _ScannedNodes(dict):
 def fold_counts(monkeypatch):
     """What a fold builds, copies and scans: maps constructed, calls of copy.copy and copy.deepcopy
     on anything (a fold needs none), and the elements visited by traversals of a map's node dict and
-    scans of its edge list. Every map constructed while the fixture is active carries both counting
-    containers."""
+    scans of its edge list. Every map the test's thread constructs while the fixture is active
+    carries both counting containers. Only that thread is counted: the constructor and the copy
+    functions are patched for the whole process, and a fold runs in the test's own thread, so a
+    background thread copying or building something meanwhile adds nothing."""
     counts = {"maps": 0, "copies": 0, "node_visits": 0, "edge_visits": 0}
     original_init = store_module.WorkMap.__init__
+    test_thread = threading.get_ident()
 
     def counting_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
-        counts["maps"] += 1
-        self.nodes = _ScannedNodes(self.nodes, counts)
-        self.edges = _ScannedEdges(self.edges, counts)
+        if threading.get_ident() == test_thread:
+            counts["maps"] += 1
+            self.nodes = _ScannedNodes(self.nodes, counts)
+            self.edges = _ScannedEdges(self.edges, counts)
 
     def counting(copier):
         def counted(*args, **kwargs):
-            counts["copies"] += 1
+            if threading.get_ident() == test_thread:
+                counts["copies"] += 1
             return copier(*args, **kwargs)
         return counted
 
@@ -1526,8 +1535,9 @@ def test_the_counting_containers_count_each_way_of_scanning(fold_counts):
         before = fold_counts["edge_visits"]
         scan()
         assert fold_counts["edge_visits"] == before + 2, scan
-    node_scans = [lambda: list(nodes), lambda: [node_id for node_id in nodes], lambda: list(nodes.values()),
-                  lambda: list(nodes.items()), lambda: dict(nodes), lambda: nodes.copy()]
+    node_scans = [lambda: list(nodes), lambda: [node_id for node_id in nodes], lambda: list(reversed(nodes)),
+                  lambda: list(nodes.values()), lambda: list(nodes.items()), lambda: dict(nodes),
+                  lambda: nodes.copy()]
     for scan in node_scans:
         before = fold_counts["node_visits"]
         scan()
@@ -1535,6 +1545,16 @@ def test_the_counting_containers_count_each_way_of_scanning(fold_counts):
     before = (fold_counts["copies"], fold_counts["node_visits"])
     store_module.copy.deepcopy(workmap)
     assert fold_counts["copies"] > before[0] and fold_counts["node_visits"] > before[1]
+    before = fold_counts["copies"]
+    store_module.copy.copy(workmap)
+    assert fold_counts["copies"] == before + 1
+    # Another thread's copies and maps are not the fold's.
+    before, made = (fold_counts["copies"], fold_counts["maps"]), []
+    other = threading.Thread(target=lambda: made.extend(
+        [store_module.copy.copy(workmap), store_module.copy.deepcopy(workmap), store_module.WorkMap(task_id=TASK)]))
+    other.start()
+    other.join()
+    assert len(made) == 3 and (fold_counts["copies"], fold_counts["maps"]) == before
     # Lookups by key are not scans.
     before = (fold_counts["node_visits"], fold_counts["edge_visits"])
     assert "a" in nodes and nodes.get("b") == {} and len(edges) == 2
@@ -1562,7 +1582,12 @@ def test_the_fold_copies_no_map_per_commit_and_scans_no_edge_list(fold_counts):
     The expected numbers are exact on purpose. A fold builds one map, copies nothing, and neither
     traverses the node dict nor scans the edge list, so a copy or a scan per commit or per edge
     shows as thousands. A legitimate design that needs one copy or one pass per fold changes the
-    expected number here rather than loosening it to a bound."""
+    expected number here rather than loosening it to a bound.
+
+    Not counted: the cycle check of each new depends_on edge, which walks the edge's dependencies
+    through the index with one ``targets()`` call per node it reaches. That walk is the check
+    itself and predates this test; on the chain log it makes 1,124,250 such calls, and on the
+    one-commit log 170,500."""
     for log, nodes, edges, revision in ((_two_event_commits(4000), 8000, 0, 8001),
                                         (_edges_in_one_commit(120, 30), 120, 3224, 3345),
                                         (_edges_in_two_event_commits(1500), 1500, 1499, 3000)):
