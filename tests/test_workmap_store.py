@@ -5,7 +5,6 @@ import os
 import stat
 import sys
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -1405,16 +1404,93 @@ def _edges_in_one_commit(length, long_from):
     return [{**event, "rev": number, "commit": len(events)} for number, event in enumerate(events, start=1)]
 
 
-def test_the_fold_copies_no_map_per_commit_and_scans_no_edge_list():
+class _ScannedEdges(list):
+    """An edge list that adds to ``counts["edge_visits"]`` every element a scan of it may visit."""
+
+    def __init__(self, edges, counts):
+        super().__init__(edges)
+        self.counts = counts
+
+    def _scan(self, visited):
+        self.counts["edge_visits"] += visited
+
+    def __iter__(self):
+        self._scan(len(self))
+        return super().__iter__()
+
+    def __reversed__(self):
+        self._scan(len(self))
+        return super().__reversed__()
+
+    def __contains__(self, item):
+        self._scan(len(self))
+        return super().__contains__(item)
+
+    def __getitem__(self, key):
+        if isinstance(key, slice):
+            self._scan(len(range(*key.indices(len(self)))))
+        return super().__getitem__(key)
+
+    def index(self, *args):
+        self._scan(len(self))
+        return super().index(*args)
+
+    def count(self, item):
+        self._scan(len(self))
+        return super().count(item)
+
+    def remove(self, item):
+        self._scan(len(self))
+        super().remove(item)
+
+    def copy(self):
+        self._scan(len(self))
+        return super().copy()
+
+
+@pytest.fixture
+def fold_counts(monkeypatch):
+    """What a fold builds and scans: maps constructed, maps copied, and edge-list elements visited.
+
+    Every map the fold constructs gets an edge list that counts its scans, and a copy of a map,
+    deep or shallow, is counted wherever it is made."""
+    counts = {"maps": 0, "copies": 0, "edge_visits": 0}
+    original_init = store_module.WorkMap.__init__
+
+    def counting_init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        counts["maps"] += 1
+        self.edges = _ScannedEdges(self.edges, counts)
+
+    def counting(copier):
+        def counted(value, *args, **kwargs):
+            if isinstance(value, store_module.WorkMap):
+                counts["copies"] += 1
+            return copier(value, *args, **kwargs)
+        return counted
+
+    monkeypatch.setattr(store_module.WorkMap, "__init__", counting_init)
+    monkeypatch.setattr(store_module.copy, "deepcopy", counting(store_module.copy.deepcopy))
+    monkeypatch.setattr(store_module.copy, "copy", counting(store_module.copy.copy))
+    return counts
+
+
+def test_the_fold_copies_no_map_per_commit_and_scans_no_edge_list(fold_counts):
     """A copy of the whole map per commit made 1.46 MB of two-event commits fold in two minutes, and
     a cycle check over an unindexed edge list made 3,224 edges in one commit fold in six seconds; the
-    web view folds on every poll. Both are well under a second now; the bound is generous."""
-    started = time.perf_counter()
+    web view folds on every poll. Both are counted here rather than timed (#790): a wall-clock bound
+    failed on a machine running other test processes and would pass a quadratic fold on a fast one."""
     workmap = store_module.fold(_two_event_commits(4000))
     assert len(workmap.nodes) == 8000 and workmap.revision == 8001
+    # One map, built when the log opens it, and never copied for a commit.
+    assert (fold_counts["maps"], fold_counts["copies"]) == (1, 0)
+    fold_counts.update(maps=0, edge_visits=0)
     workmap = store_module.fold(_edges_in_one_commit(120, 30))
     assert len(workmap.edges) == 3224
-    assert time.perf_counter() - started < 5
+    assert (fold_counts["maps"], fold_counts["copies"]) == (1, 0)
+    # The cycle check of each new depends_on edge asks the index; at most one pass over the list
+    # builds it, where a scan per edge visits the list millions of times.
+    assert fold_counts["edge_visits"] <= len(workmap.edges)
 
 
 def test_a_node_changed_twice_in_one_commit_keeps_each_step(tmp_path):
