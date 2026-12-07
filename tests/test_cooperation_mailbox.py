@@ -362,6 +362,30 @@ def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, cal
     assert h.acquire(other, allowance)["status"] == "ok"
 
 
+def test_a_late_ok_on_a_retried_heartbeat_does_not_keep_the_allowance(h):
+    """Why the guidance says a late ok on a retried heartbeat proves nothing.
+
+    The retry is answered from the stored receipt even after its holder has
+    lapsed, so it says ok while another session already holds the allowance;
+    only a snapshot shows the holder suspected.
+    """
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[allowance])
+    due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    h.now = due - 60
+    original = h.request(holder, {"kind": "heartbeat"})
+    first = h.service.apply(original, holder["identity"])
+    assert first["status"] == "ok"
+    # The response is lost, and the retry returns only after the 120 seconds
+    # counted from the original have run out.
+    h.now = due + 61
+    other = h.register("other", scope=[allowance])
+    assert h.acquire(other, allowance)["status"] == "ok"
+    assert h.service.apply(original, holder["identity"]) == first
+    state = {p["task_id"]: p for p in h.read()["participants"]}["holder"]
+    assert (state["status"], state["reason"]) == ("suspect", "heartbeat_overdue")
+
+
 def test_largest_supported_inbox_cursor_has_empty_page(h):
     listener = h.register("listener")
     response = receive(h, listener, after_cursor=2**63 - 1)

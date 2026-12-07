@@ -491,8 +491,12 @@ Register those keys in the scope passed to `cooperation_register`, then:
    refreshes nothing: after a lost `heartbeat` response, retry it under the
    same `operation_id`; once that answers `ok`, count the 120 seconds from
    when it was first sent, until then from the refreshing call before it, and
-   make a fresh `heartbeat` with a new `operation_id` before they run out. The
-   reverse also holds:
+   make a fresh `heartbeat` with a new `operation_id` before they run out. If
+   that `ok` comes only after those 120 seconds have run out, it proves
+   nothing: you may already be suspected and another session may hold the
+   allowance, so send no request under the claim, read a `cooperation_read`
+   snapshot, and when it shows you suspected, `recover`, then acquire again
+   before the next request. The reverse also holds:
    let the claim lapse while still alive and another session may spend the
    budget you were waiting on.
 5. **Publish and release when the round ends.** Release each reviewer's claim,
