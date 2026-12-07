@@ -27,8 +27,10 @@ def git(*args, cwd=None):
     """git for fixtures, without the developer's or the system's configuration: nothing such as
     maintenance or an fsmonitor writes into a repository after the command returns."""
     environment = hermetic_environment(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-                   cwd=cwd, check=True, capture_output=True, env=environment)
+    result = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
+                            cwd=cwd, capture_output=True, text=True, env=environment)
+    if result.returncode != 0:  # CalledProcessError's message would leave git's own words out (#666)
+        pytest.fail(f"git {' '.join(args)} in {cwd} exited {result.returncode}:\n{result.stderr}")
 
 
 @pytest.fixture
@@ -140,6 +142,8 @@ def test_missing_git_fails_clearly(tmp_path, upstream):
     assert "git is required" in result.stderr
 
 
+TRANSCRIPT = 6000  # the terminal's last characters that a failure message carries
+
 TERMINAL = r"""
 import json, os, pty, select, sys, time
 argv, typed, timeout = json.loads(sys.argv[1]), sys.argv[2].encode(), float(sys.argv[3])
@@ -172,12 +176,15 @@ def run_with_terminal(argv, env, typed: bytes, *, cwd, timeout=240):
     pseudo-terminal, as a user's shell would: ``/dev/tty`` works, and ``typed`` waits in the
     terminal's input. A fresh, single-threaded Python forks it: forking this multi-threaded test
     process could deadlock. ``cwd`` has no default, so that no caller inherits the directory another
-    test left this process in (#666)."""
-    result = subprocess.run([sys.executable, "-c", TERMINAL, json.dumps(argv), typed.decode(), str(timeout)],
+    test left this process in (#666); ``-I`` keeps a file a test left there from shadowing a module
+    the wrapper imports."""
+    result = subprocess.run([sys.executable, "-I", "-c", TERMINAL, json.dumps(argv), typed.decode(), str(timeout)],
                             env=env, capture_output=True, text=True, timeout=timeout + 30, start_new_session=True,
                             cwd=cwd)
+    assert result.returncode == 0 and result.stdout, \
+        f"the terminal wrapper exited {result.returncode}:\n{result.stderr[-TRANSCRIPT:]}"
     answer = json.loads(result.stdout)
-    assert not answer["timed_out"], f"{argv} did not finish within {timeout} s:\n{answer['output'][-3000:]}"
+    assert not answer["timed_out"], f"{argv} did not finish within {timeout} s:\n{answer['output'][-TRANSCRIPT:]}"
     return answer["code"], answer["output"]
 
 
@@ -192,8 +199,29 @@ def foreign_library_git(checkout):
     # The first installation now creates managed history. Remove its ownership
     # marker to model a foreign repository the following update must leave alone.
     git("config", "--unset", "agents-sync.managed", cwd=library)
-    return lambda: {str(path.relative_to(library)): path.read_bytes()
+    return lambda: {str(path.relative_to(library)): read_or_vanished(path)
                     for path in sorted((library / ".git").rglob("*")) if path.is_file()}
+
+
+VANISHED = b"(vanished while it was read)"
+
+
+def read_or_vanished(path):
+    """A file's bytes, or VANISHED when something removed it after it was listed: a snapshot then
+    names that file as rewritten instead of failing before any difference is shown (#666)."""
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return VANISHED
+
+
+def test_a_snapshot_names_a_file_that_vanished_instead_of_failing(tmp_path):
+    assert read_or_vanished(tmp_path / "gone") == VANISHED
+
+
+def test_a_failing_fixture_git_shows_what_git_said(tmp_path):
+    with pytest.raises(pytest.fail.Exception, match="is not a git command"):
+        git("no-such-subcommand", cwd=tmp_path)
 
 
 def changed_files(before: dict, after: dict) -> str:
@@ -207,9 +235,6 @@ def test_changed_files_names_what_an_update_added_removed_and_rewrote():
     before = {"HEAD": b"ref", "index": b"one", "logs/HEAD": b"x"}
     after = {"HEAD": b"ref", "index": b"two", "ORIG_HEAD": b"y"}
     assert changed_files(before, after) == "added ['ORIG_HEAD'], removed ['logs/HEAD'], rewritten ['index']"
-
-
-TRANSCRIPT = 6000  # the terminal's last characters that a failure message carries
 
 
 TOKEN = "ghp_OneLinerToken0123456789abcdef"
@@ -282,24 +307,29 @@ def test_an_update_from_a_terminal_with_sync_variables_leaves_the_library_git_by
 
 def test_the_installer_helpers_run_in_the_test_directory_whatever_the_process_left(tmp_path, upstream):
     """A test that leaves the process in a directory that is then removed must not fail the
-    installer tests after it: there, install.sh exits 128 after its clone (#666)."""
+    installer tests after it: there, install.sh exits 128 after its clone (#666). Both helpers run
+    their command in the test's own directory, which init_repo.sh inherits from install.sh."""
+    stub = upstream / "scripts/init_repo.sh"
+    stub.write_text('#!/usr/bin/env bash\npwd -P > "$(dirname "$0")/../ran-in.txt"\n')
+    git("add", "-A", cwd=upstream)
+    git("commit", "-q", "-m", "record the directory", cwd=upstream)
     try:
         back = os.getcwd()
     except FileNotFoundError:  # monkeypatch.chdir would fail here: it reads the current directory
         back = str(ROOT)
     gone = tmp_path / "gone"
     gone.mkdir()
-    os.chdir(gone)
-    gone.rmdir()
     try:
+        os.chdir(gone)
+        gone.rmdir()
         result = run_install(tmp_path, upstream, "--skip-index")
-        code, output = run_with_terminal([BASH, "-c", 'printf "cwd=%s\\n" "$(pwd -P)"'], hermetic_environment(),
-                                         b"", cwd=tmp_path)
+        code, output = run_with_terminal([BASH, "-c", "pwd -P"], hermetic_environment(), b"", cwd=tmp_path)
     finally:
         os.chdir(back)
+    here = str(tmp_path.resolve())
     assert result.returncode == 0, result.stdout + result.stderr
-    assert (tmp_path / "home/.agents-core/ran.txt").read_text().strip() == "init:--yes --skip-index"
-    assert code == 0 and f"cwd={tmp_path.resolve()}" in output, output
+    assert (tmp_path / "home/.agents-core/ran-in.txt").read_text().strip() == here
+    assert code == 0 and here in [line.strip() for line in output.splitlines()], output
 
 
 @pytest.mark.parametrize("exported_copy", [False, True], ids=["plain", "caller-exports-the-copy-name"])
