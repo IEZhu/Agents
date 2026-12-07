@@ -53,9 +53,10 @@ def run_install(tmp_path, upstream, *args, extra_env=None, path=None):
         env["PATH"] = path
     (tmp_path / "home").mkdir(exist_ok=True)
     # A new session has no controlling terminal: install.sh cannot prompt on /dev/tty, even when
-    # the test runs in a developer's terminal and a test leaves AGENTS_ASSUME_YES out.
+    # the test runs in a developer's terminal and a test leaves AGENTS_ASSUME_YES out. The test's
+    # own directory as cwd: a directory another test left the process in may be gone (#666).
     return subprocess.run([BASH, str(ROOT / "install.sh"), *args], env=env, capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, start_new_session=True, timeout=300)
+                          stdin=subprocess.DEVNULL, start_new_session=True, timeout=300, cwd=tmp_path)
 
 
 def test_fresh_clone_runs_init_with_yes(tmp_path, upstream):
@@ -166,12 +167,15 @@ print(json.dumps({"code": os.waitstatus_to_exitcode(status), "output": output.de
 """
 
 
-def run_with_terminal(argv, env, typed: bytes, timeout=240):
-    """Run ``argv`` as the leader of a new session whose controlling terminal is a pseudo-terminal,
-    as a user's shell would: ``/dev/tty`` works, and ``typed`` waits in the terminal's input. A fresh,
-    single-threaded Python forks it: forking this multi-threaded test process could deadlock."""
+def run_with_terminal(argv, env, typed: bytes, *, cwd, timeout=240):
+    """Run ``argv`` in ``cwd`` as the leader of a new session whose controlling terminal is a
+    pseudo-terminal, as a user's shell would: ``/dev/tty`` works, and ``typed`` waits in the
+    terminal's input. A fresh, single-threaded Python forks it: forking this multi-threaded test
+    process could deadlock. ``cwd`` has no default, so that no caller inherits the directory another
+    test left this process in (#666)."""
     result = subprocess.run([sys.executable, "-c", TERMINAL, json.dumps(argv), typed.decode(), str(timeout)],
-                            env=env, capture_output=True, text=True, timeout=timeout + 30, start_new_session=True)
+                            env=env, capture_output=True, text=True, timeout=timeout + 30, start_new_session=True,
+                            cwd=cwd)
     answer = json.loads(result.stdout)
     assert not answer["timed_out"], f"{argv} did not finish within {timeout} s:\n{answer['output'][-3000:]}"
     return answer["code"], answer["output"]
@@ -190,6 +194,22 @@ def foreign_library_git(checkout):
     git("config", "--unset", "agents-sync.managed", cwd=library)
     return lambda: {str(path.relative_to(library)): path.read_bytes()
                     for path in sorted((library / ".git").rglob("*")) if path.is_file()}
+
+
+def changed_files(before: dict, after: dict) -> str:
+    """Which files of a snapshot an update added, removed or rewrote, by name."""
+    rewritten = sorted(name for name in before.keys() & after.keys() if before[name] != after[name])
+    return (f"added {sorted(after.keys() - before.keys())}, removed {sorted(before.keys() - after.keys())}, "
+            f"rewritten {rewritten}")
+
+
+def test_changed_files_names_what_an_update_added_removed_and_rewrote():
+    before = {"HEAD": b"ref", "index": b"one", "logs/HEAD": b"x"}
+    after = {"HEAD": b"ref", "index": b"two", "ORIG_HEAD": b"y"}
+    assert changed_files(before, after) == "added ['ORIG_HEAD'], removed ['logs/HEAD'], rewritten ['index']"
+
+
+TRANSCRIPT = 6000  # the terminal's last characters that a failure message carries
 
 
 TOKEN = "ghp_OneLinerToken0123456789abcdef"
@@ -239,16 +259,47 @@ def test_an_update_from_a_terminal_with_sync_variables_leaves_the_library_git_by
                                   "AGENTS_USER_SYNC_REMOTE": "git@git.example.com:me/library.git",
                                   "AGENTS_USER_SYNC_NAME": "Owner", "AGENTS_USER_SYNC_EMAIL": "owner@example.com",
                                   "AGENTS_GITHUB_TOKEN": TOKEN})
-    code, output = run_with_terminal([BASH, str(ROOT / "install.sh")], env, b"y\n")
-    assert code == 0, output
-    assert "Proceed with these defaults? [Y/n]" in output and (checkout / "new.txt").exists()
-    assert (checkout / "ran.txt").read_text().strip() == f"init:--yes token:{TOKEN}"
-    assert "Local library history was not initialized" in output
-    assert "was not created by Agents-Core" in output and "installation leaves it as it is" in output
-    assert "Setting up sync between machines from AGENTS_USER_SYNC_REMOTE" not in output
-    assert "REACHED THE END" in output
-    assert snapshot() == before
-    assert not (tmp_path / "state").exists() and not (tmp_path / "service").exists()
+    code, output = run_with_terminal([BASH, str(ROOT / "install.sh")], env, b"y\n", cwd=tmp_path)
+    # Seen failing once in a full run and never alone (#666): every check carries what the update
+    # did, so that the next failure names its cause.
+    ran = checkout / "ran.txt"
+    recorded = ran.read_text().strip() if ran.is_file() else "(no ran.txt)"
+    what_ran = (f"install.sh exited {code}; ran.txt: {recorded}\n"
+                f"--- the terminal, last {TRANSCRIPT} characters ---\n{output[-TRANSCRIPT:]}")
+    assert code == 0, what_ran
+    assert "Proceed with these defaults? [Y/n]" in output, what_ran
+    assert (checkout / "new.txt").exists(), what_ran
+    assert recorded == f"init:--yes token:{TOKEN}", what_ran
+    assert "Local library history was not initialized" in output, what_ran
+    assert "was not created by Agents-Core" in output and "installation leaves it as it is" in output, what_ran
+    assert "Setting up sync between machines from AGENTS_USER_SYNC_REMOTE" not in output, what_ran
+    assert "REACHED THE END" in output, what_ran
+    after = snapshot()
+    assert after == before, f"the library's .git changed: {changed_files(before, after)}\n{what_ran}"
+    left = [str(path) for path in (tmp_path / "state", tmp_path / "service") if path.exists()]
+    assert not left, f"the sync step wrote {left}\n{what_ran}"
+
+
+def test_the_installer_helpers_run_in_the_test_directory_whatever_the_process_left(tmp_path, upstream):
+    """A test that leaves the process in a directory that is then removed must not fail the
+    installer tests after it: there, install.sh exits 128 after its clone (#666)."""
+    try:
+        back = os.getcwd()
+    except FileNotFoundError:  # monkeypatch.chdir would fail here: it reads the current directory
+        back = str(ROOT)
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    os.chdir(gone)
+    gone.rmdir()
+    try:
+        result = run_install(tmp_path, upstream, "--skip-index")
+        code, output = run_with_terminal([BASH, "-c", 'printf "cwd=%s\\n" "$(pwd -P)"'], hermetic_environment(),
+                                         b"", cwd=tmp_path)
+    finally:
+        os.chdir(back)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "home/.agents-core/ran.txt").read_text().strip() == "init:--yes --skip-index"
+    assert code == 0 and f"cwd={tmp_path.resolve()}" in output, output
 
 
 @pytest.mark.parametrize("exported_copy", [False, True], ids=["plain", "caller-exports-the-copy-name"])
