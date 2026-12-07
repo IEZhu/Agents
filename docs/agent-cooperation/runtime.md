@@ -71,8 +71,15 @@ returns the new generation every later call needs
 ([protocol, section 9](protocol.md#9-liveness-and-recovery)). A relayed call
 revives neither side, and a `cooperation_register` of a child is not such a
 call, so a lapsed parent that qualifies first makes one apply of its own, such
-as `heartbeat`. So a `stale_generation` naming the caller on its own apply means
-that call did not qualify, and it recovers; one that names a relaying parent
+as `heartbeat`; a retry of an earlier operation ID returns its stored receipt
+and revives nobody. So a `stale_generation` naming the caller on its own apply
+means that call did not qualify, and it recovers, unless its message says a
+recovery left the participant's binding or consent behind: a live caller refused
+that way under an agreement does not recover again, which would only advance
+its generation once more, but needs a fresh proposal revision of that agreement
+with its new generation and every party's acknowledgement
+([protocol, section 5](protocol.md#5-negotiation-and-agreement-lifecycle)). One
+that names a relaying parent
 clears with one call of the parent's own when the parent qualifies, otherwise
 with the parent's `recover`, since a parent that still holds a claim is refused
 on its own call too; and one that names the relayed child clears with the

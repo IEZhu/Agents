@@ -767,7 +767,10 @@ def test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible():
     # desktop width, where the narrow layout's wrapping does not apply (CodeRabbit on #836).
     css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
     rule = re.search(r'\.wm-list\[data-list="you"\] \{([^}]*)\}', css).group(1)
-    assert "flex-wrap: wrap" in rule and "overflow: visible" in rule
+    assert "flex-wrap: wrap" in rule
+    # One to three rows by the window's height, the rest scrolling, so a short window keeps the graph's
+    # height (CodeRabbit on #845).
+    assert re.search(r"max-height: clamp\(max\(24px, [^;]*\), \d+vh, calc\(3 \* ", rule) and "overflow: hidden auto" in rule
 
 
 # --- the workflow ---------------------------------------------------------------------------------
