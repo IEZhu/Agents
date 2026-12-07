@@ -1975,14 +1975,20 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "acquire returns, then release;",
                    "release rather than hold such a claim across any longer wait.",
                    "an external_quota claim instead stays held until the reviewer's round it pays for has settled or "
-                   "its pause is published.",
+                   "its pause is published; a heartbeat's checkpoint_required does not end that hold.",
+                   "past its checkpoint_due a holder stays live only while its last refreshing call is under 120 "
+                   "seconds old:",
                    "make one within the 120 seconds before checkpoint_due, then at least every 120 seconds,",
+                   "and run no tool and no wait that would delay the next one.",
                    "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an "
                    "accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
-                   "cooperation_receive and cooperation_wait refresh nothing.",
-                   "keep a generation for each participant you act for, since a relayed call answers with the child's,",
-                   "take it and the revision from the latest response that carries them,",
-                   "when a refusal carries neither, read a snapshot before you retry.",
+                   "cooperation_receive, cooperation_request_status and cooperation_wait refresh nothing.",
+                   "keep a generation for each participant you act for, since a revival or a recover starts a new "
+                   "generation,",
+                   "take it only from a response about that participant: an ok response carries its subject's, the "
+                   "child's for a relayed call, and a refusal naming a participant_id carries that participant's.",
+                   "take the revision from the latest response that carries one; when a refusal carries neither "
+                   "value, read a snapshot before you retry.",
                    "your next action revives a lapse only when you hold nothing and your last checkpoint is "
                    "release-ready;",
                    "otherwise recover, then acquire again, before any further write."):

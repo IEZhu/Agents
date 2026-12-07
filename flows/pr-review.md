@@ -477,16 +477,18 @@ Register those keys in the scope passed to `cooperation_register`, then:
    loop.
 4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
    excluding other sessions once its `checkpoint_due` has passed and 120
-   seconds have passed since the holder's last successful call, and so does an
-   allowance an agreement assigned to a session that went quiet, so a crashed
-   session cannot freeze a reviewer for everyone. Before that due time the
-   holder is never suspected, but it lapses at that time unless a call that
-   refreshes its liveness arrived in the 120 seconds before it: an accepted
-   `cooperation_apply` action of its own such as `heartbeat`, or a send, an
-   acknowledgement or a request update, never a read, an inbox poll or a
-   wait. From then on, make such a call at least every 120 seconds. The
-   reverse also holds: let the claim lapse while still alive and another
-   session may spend the budget you were waiting on.
+   seconds have passed since the holder's last call that refreshed its
+   liveness, and so does an allowance an agreement assigned to a session that
+   went quiet, so a crashed session cannot freeze a reviewer for everyone.
+   Before that due time silence alone never lapses the claim, but it lapses at
+   that time unless a call that refreshes its liveness arrived in the 120
+   seconds before it: an accepted `cooperation_apply` action of its own such as
+   `heartbeat`, or an accepted send, delivery acknowledgement or request
+   update, never a read, an inbox poll, a request-status read or a wait. From
+   then on, make such a call at least every 120 seconds; a heartbeat that
+   answers `checkpoint_required` does not end the hold. The reverse also holds:
+   let the claim lapse while still alive and another session may spend the
+   budget you were waiting on.
 5. **Publish and release when the round ends.** Release each reviewer's claim,
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,

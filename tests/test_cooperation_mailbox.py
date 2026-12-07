@@ -299,7 +299,6 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
 
 
-
 @pytest.mark.parametrize("refresh", ["heartbeat", "receive"])
 def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, refresh):
     """What the registration guidance tells an allowance holder (#539).
@@ -319,9 +318,10 @@ def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, ref
     h.now = due + 1
     other = h.register("other", scope=[allowance])
     if refresh == "heartbeat":
-        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+        assert h.acquire(other, allowance).get("error") == "claim_conflict"
         h.now = due + 61
     assert h.acquire(other, allowance)["status"] == "ok"
+
 
 def test_largest_supported_inbox_cursor_has_empty_page(h):
     listener = h.register("listener")
