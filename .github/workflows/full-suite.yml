@@ -114,6 +114,7 @@ jobs:
           key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
       - name: Download the embedding model
         if: steps.model.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         shell: bash
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: Run this shard of the regular suite
@@ -149,6 +150,7 @@ jobs:
           key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
       - name: Download the embedding model
         if: steps.model.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: The slow marker's tests
         env:

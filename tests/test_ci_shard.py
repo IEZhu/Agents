@@ -174,8 +174,12 @@ def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restore
     # Each job can still download the model itself, so one platform's failed preparation must not
     # skip the other platforms' jobs.
     assert "!cancelled()" in jobs["tests"]["if"] and "!cancelled()" in jobs["slow"]["if"]
-    download = next(step for step in jobs["model"]["steps"] if "embed_query" in step.get("run", ""))
-    assert int(download["timeout-minutes"]) < int(jobs["model"]["timeout-minutes"])
+    # Every download, the model job's and each job's fallback, stops before its job does, so a hung
+    # download fails its job rather than cancelling the run.
+    for job in jobs.values():
+        for step in job["steps"]:
+            if "embed_query" in step.get("run", ""):
+                assert int(step["timeout-minutes"]) < int(job["timeout-minutes"]), step["name"]
     keys = {step["with"]["key"] for job in jobs.values() for step in job["steps"]
             if step.get("uses", "").startswith("actions/cache@")}
     assert len(keys) == 1 and "src/engine/embedding_prompts.py" in keys.pop()
