@@ -1988,6 +1988,9 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "after a lost heartbeat response, retry it under the same operation_id; once that answers ok, "
                    "count the 120 seconds from when you first sent it, until then from your refreshing call before "
                    "it, and make a fresh heartbeat with a new operation_id before they run out.",
+                   "if that ok comes only after those 120 seconds have run out, it proves nothing: you may already "
+                   "be suspected and another session may hold what you claimed, so use nothing under the claim, "
+                   "read a snapshot, and if it shows you suspected, recover, then acquire again.",
                    "keep a generation for each participant you act for, since a revival or a recover starts a new "
                    "generation,",
                    "take it only from a response about that participant: an ok response or a stale_generation "
