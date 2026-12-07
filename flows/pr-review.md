@@ -486,7 +486,11 @@ Register those keys in the scope passed to `cooperation_register`, then:
    `heartbeat`, or an accepted send, delivery acknowledgement or request
    update, never a read, an inbox poll, a request-status read or a wait. From
    then on, make such a call at least every 120 seconds; a heartbeat that
-   answers `checkpoint_required` does not end the hold. The reverse also holds:
+   answers `checkpoint_required` does not end the hold. A `cooperation_apply`
+   retry under the same `operation_id`, answered from its stored receipt,
+   refreshes nothing: after a lost `heartbeat` response, count the 120 seconds
+   from when it was sent and make a fresh `heartbeat` with a new
+   `operation_id` before they run out. The reverse also holds:
    let the claim lapse while still alive and another session may spend the
    budget you were waiting on.
 5. **Publish and release when the round ends.** Release each reviewer's claim,

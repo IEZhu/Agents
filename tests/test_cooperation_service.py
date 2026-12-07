@@ -1983,6 +1983,10 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an "
                    "accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
                    "cooperation_receive, cooperation_request_status and cooperation_wait refresh nothing.",
+                   "a cooperation_apply retry under the same operation_id, answered from its stored receipt, "
+                   "refreshes nothing, while a retried send, ack or request update does:",
+                   "after a lost heartbeat response, count the 120 seconds from when you sent it and make a fresh "
+                   "heartbeat with a new operation_id before they run out.",
                    "keep a generation for each participant you act for, since a revival or a recover starts a new "
                    "generation,",
                    "take it only from a response about that participant: an ok response or a stale_generation "

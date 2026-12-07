@@ -299,15 +299,18 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
 
 
-@pytest.mark.parametrize(("call", "refreshes"), [("heartbeat", True), ("send", True),
-                                               ("receive", False), ("request_status", False)])
+@pytest.mark.parametrize(("call", "refreshes"), [("heartbeat", True), ("send", True), ("replayed_send", True),
+                                               ("replayed_heartbeat", False), ("receive", False),
+                                               ("request_status", False)])
 def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, call, refreshes):
     """What the registration guidance tells an allowance holder (#539).
 
     Past its checkpoint_due a holder stays live only while its last refreshing
     call is under 120 seconds old, so the call has to land before that time.
-    A heartbeat or an accepted send is such a call; an inbox poll or a
-    request-status read is not.
+    A heartbeat or an accepted send is such a call, and so is a retried send,
+    which refreshes as the original did; an inbox poll, a request-status read
+    or a heartbeat retried under its operation_id, which is answered from the
+    stored receipt, is not.
     """
     from src.cooperation.models import parse_request_status
 
@@ -316,8 +319,24 @@ def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, cal
     due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
     if call == "request_status":
         request = send(h, holder, h.register("peer"), kind="request")["message"]
+    if call.startswith("replayed_"):
+        # The original lands 130 seconds before checkpoint_due, so on its own
+        # it keeps the holder live no longer than checkpoint_due itself.
+        h.now = due - 130
+        if call == "replayed_heartbeat":
+            original = h.request(holder, {"kind": "heartbeat"})
+            retry = h.service.apply
+        else:
+            original = send_request(holder, h.register("peer"))
+            retry = h.service.send
+        first = retry(original, holder["identity"])
+        assert first["status"] == "ok"
     h.now = due - 60
-    if call == "heartbeat":
+    if call.startswith("replayed_"):
+        assert retry(original, holder["identity"]) == first
+        seen = {p["task_id"]: p for p in h.read()["participants"]}["holder"]["last_seen"]
+        assert seen == (h.now if refreshes else due - 130)
+    elif call == "heartbeat":
         assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
     elif call == "send":
         assert send(h, holder, h.register("peer"))["status"] == "ok"
