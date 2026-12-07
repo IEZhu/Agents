@@ -1,6 +1,7 @@
 """Run supervision: a timed-out run leaves no descendant, caffeinate holds the Mac awake, the lease (#338)."""
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -287,6 +288,25 @@ def test_the_previous_signal_handlers_are_restored(tmp_path):
 
 def root_state(pid):
     return subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.skipif(not hasattr(select, "kqueue"), reason="the kqueue path is the one without os.waitid")
+def test_without_waitid_an_exited_child_is_seen_through_kqueue_and_left_unreaped(monkeypatch):
+    # macOS, the scheduler's platform, has no os.waitid; there the check goes through kqueue.
+    monkeypatch.delattr(supervise.os, "waitid", raising=False)
+    process = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE,
+                               start_new_session=True)
+    try:
+        assert not supervise.exited(process.pid)
+        process.stdin.close()
+        deadline = time.monotonic() + 10
+        while not supervise.exited(process.pid):
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert root_state(process.pid).startswith("Z")  # exited, still unreaped
+    finally:
+        process.wait()
+    assert supervise.exited(process.pid)  # reaped too
 
 
 def test_the_root_stays_unreaped_until_the_sweep_ends(tmp_path):
