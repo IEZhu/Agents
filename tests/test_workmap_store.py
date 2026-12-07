@@ -1405,68 +1405,104 @@ def _edges_in_one_commit(length, long_from):
 
 
 class _ScannedEdges(list):
-    """An edge list that adds to ``counts["edge_visits"]`` every element a scan of it may visit."""
+    """An edge list that adds its length to ``counts["edge_visits"]`` whenever it is iterated
+    (``for``, ``list()``, comprehensions, ``reversed``), searched (``in``, ``index``, ``count``,
+    ``remove``), sliced or copied: the ways a scan of it is written. Concatenation, comparison,
+    sorting and an integer-indexed loop are not counted."""
 
     def __init__(self, edges, counts):
         super().__init__(edges)
         self.counts = counts
 
-    def _scan(self, visited):
-        self.counts["edge_visits"] += visited
+    def _scan(self):
+        self.counts["edge_visits"] += len(self)
 
     def __iter__(self):
-        self._scan(len(self))
+        self._scan()
         return super().__iter__()
 
     def __reversed__(self):
-        self._scan(len(self))
+        self._scan()
         return super().__reversed__()
 
     def __contains__(self, item):
-        self._scan(len(self))
+        self._scan()
         return super().__contains__(item)
 
     def __getitem__(self, key):
         if isinstance(key, slice):
-            self._scan(len(range(*key.indices(len(self)))))
+            self.counts["edge_visits"] += len(range(*key.indices(len(self))))
         return super().__getitem__(key)
 
     def index(self, *args):
-        self._scan(len(self))
+        self._scan()
         return super().index(*args)
 
     def count(self, item):
-        self._scan(len(self))
+        self._scan()
         return super().count(item)
 
     def remove(self, item):
-        self._scan(len(self))
+        self._scan()
         super().remove(item)
 
     def copy(self):
-        self._scan(len(self))
+        self._scan()
+        return super().copy()
+
+
+class _ScannedNodes(dict):
+    """A node map that adds its length to ``counts["node_visits"]`` whenever it is traversed or
+    copied (iteration, ``keys``, ``values``, ``items``, ``copy``, ``dict()`` of it, a deep copy).
+    Lookups by id are not counted."""
+
+    def __init__(self, nodes, counts):
+        super().__init__(nodes)
+        self.counts = counts
+
+    def _scan(self):
+        self.counts["node_visits"] += len(self)
+
+    def __iter__(self):
+        self._scan()
+        return super().__iter__()
+
+    def keys(self):
+        self._scan()
+        return super().keys()
+
+    def values(self):
+        self._scan()
+        return super().values()
+
+    def items(self):
+        self._scan()
+        return super().items()
+
+    def copy(self):
+        self._scan()
         return super().copy()
 
 
 @pytest.fixture
 def fold_counts(monkeypatch):
-    """What a fold builds and scans: maps constructed, maps copied, and edge-list elements visited.
-
-    Every map the fold constructs gets an edge list that counts its scans, and a copy of a map,
-    deep or shallow, is counted wherever it is made."""
-    counts = {"maps": 0, "copies": 0, "edge_visits": 0}
+    """What a fold builds, copies and scans: maps constructed, calls of copy.copy and copy.deepcopy
+    on anything (a fold needs none), and the elements visited by traversals of a map's node dict and
+    scans of its edge list. Every map constructed while the fixture is active carries both counting
+    containers."""
+    counts = {"maps": 0, "copies": 0, "node_visits": 0, "edge_visits": 0}
     original_init = store_module.WorkMap.__init__
 
     def counting_init(self, *args, **kwargs):
         original_init(self, *args, **kwargs)
         counts["maps"] += 1
+        self.nodes = _ScannedNodes(self.nodes, counts)
         self.edges = _ScannedEdges(self.edges, counts)
 
     def counting(copier):
-        def counted(value, *args, **kwargs):
-            if isinstance(value, store_module.WorkMap):
-                counts["copies"] += 1
-            return copier(value, *args, **kwargs)
+        def counted(*args, **kwargs):
+            counts["copies"] += 1
+            return copier(*args, **kwargs)
         return counted
 
     monkeypatch.setattr(store_module.WorkMap, "__init__", counting_init)
@@ -1475,22 +1511,68 @@ def fold_counts(monkeypatch):
     return counts
 
 
+def test_the_counting_containers_count_each_way_of_scanning(fold_counts):
+    """The instruments themselves: a Python that stopped routing one of these operations through the
+    overridden methods would silently turn the fold test below into a test of nothing."""
+    workmap = store_module.WorkMap(task_id=TASK)
+    edges, nodes = workmap.edges, workmap.nodes
+    assert isinstance(edges, _ScannedEdges) and isinstance(nodes, _ScannedNodes)
+    edges.extend([("a", "b", "depends_on"), ("b", "c", "depends_on")])
+    nodes.update(a={}, b={})
+    edge_scans = [lambda: list(edges), lambda: [edge for edge in edges], lambda: list(reversed(edges)),
+                  lambda: ("a", "b", "depends_on") in edges, lambda: edges[:], lambda: edges.copy(),
+                  lambda: edges.index(("a", "b", "depends_on")), lambda: edges.count(("a", "b", "depends_on"))]
+    for scan in edge_scans:
+        before = fold_counts["edge_visits"]
+        scan()
+        assert fold_counts["edge_visits"] == before + 2, scan
+    node_scans = [lambda: list(nodes), lambda: [node_id for node_id in nodes], lambda: list(nodes.values()),
+                  lambda: list(nodes.items()), lambda: dict(nodes), lambda: nodes.copy()]
+    for scan in node_scans:
+        before = fold_counts["node_visits"]
+        scan()
+        assert fold_counts["node_visits"] >= before + 2, scan
+    before = (fold_counts["copies"], fold_counts["node_visits"])
+    store_module.copy.deepcopy(workmap)
+    assert fold_counts["copies"] > before[0] and fold_counts["node_visits"] > before[1]
+    # Lookups by key are not scans.
+    before = (fold_counts["node_visits"], fold_counts["edge_visits"])
+    assert "a" in nodes and nodes.get("b") == {} and len(edges) == 2
+    assert (fold_counts["node_visits"], fold_counts["edge_visits"]) == before
+
+
+def _edges_in_two_event_commits(length):
+    """A chain whose every commit adds a node and its depends_on edge to the previous one: a fold
+    takes the multi-event path, with its undo records, while the edge list grows."""
+    events, rev = [{"op": "open", "task_id": TASK, "rev": 1}, {**NODE_B, "id": "n0", "rev": 2}], 2
+    for index in range(1, length):
+        events.append({**NODE_B, "id": f"n{index}", "rev": rev + 1, "commit": rev + 2})
+        events.append({"op": "add_edge", "from": f"n{index}", "to": f"n{index - 1}", "type": "depends_on",
+                       "rev": rev + 2, "commit": rev + 2})
+        rev += 2
+    return events
+
+
 def test_the_fold_copies_no_map_per_commit_and_scans_no_edge_list(fold_counts):
     """A copy of the whole map per commit made 1.46 MB of two-event commits fold in two minutes, and
     a cycle check over an unindexed edge list made 3,224 edges in one commit fold in six seconds; the
     web view folds on every poll. Both are counted here rather than timed (#790): a wall-clock bound
-    failed on a machine running other test processes and would pass a quadratic fold on a fast one."""
-    workmap = store_module.fold(_two_event_commits(4000))
-    assert len(workmap.nodes) == 8000 and workmap.revision == 8001
-    # One map, built when the log opens it, and never copied for a commit.
-    assert (fold_counts["maps"], fold_counts["copies"]) == (1, 0)
-    fold_counts.update(maps=0, edge_visits=0)
-    workmap = store_module.fold(_edges_in_one_commit(120, 30))
-    assert len(workmap.edges) == 3224
-    assert (fold_counts["maps"], fold_counts["copies"]) == (1, 0)
-    # The cycle check of each new depends_on edge asks the index; at most one pass over the list
-    # builds it, where a scan per edge visits the list millions of times.
-    assert fold_counts["edge_visits"] <= len(workmap.edges)
+    failed on a machine running other test processes and would pass a quadratic fold on a fast one.
+
+    The expected numbers are exact on purpose. A fold builds one map, copies nothing, and neither
+    traverses the node dict nor scans the edge list, so a copy or a scan per commit or per edge
+    shows as thousands. A legitimate design that needs one copy or one pass per fold changes the
+    expected number here rather than loosening it to a bound."""
+    for log, nodes, edges, revision in ((_two_event_commits(4000), 8000, 0, 8001),
+                                        (_edges_in_one_commit(120, 30), 120, 3224, 3345),
+                                        (_edges_in_two_event_commits(1500), 1500, 1499, 3000)):
+        fold_counts["maps"] = 0
+        workmap = store_module.fold(log)
+        assert (len(workmap.nodes), len(workmap.edges), workmap.revision) == (nodes, edges, revision)
+        # Still the counting containers: a map that swapped them for plain ones would count nothing.
+        assert isinstance(workmap.nodes, _ScannedNodes) and isinstance(workmap.edges, _ScannedEdges)
+        assert {key: fold_counts[key] for key in ("maps", "copies", "node_visits", "edge_visits")} == {
+            "maps": 1, "copies": 0, "node_visits": 0, "edge_visits": 0}
 
 
 def test_a_node_changed_twice_in_one_commit_keeps_each_step(tmp_path):
