@@ -305,8 +305,36 @@ def test_without_waitid_an_exited_child_is_seen_through_kqueue_and_left_unreaped
             time.sleep(0.05)
         assert root_state(process.pid).startswith("Z")  # exited, still unreaped
     finally:
-        process.wait()
+        process.stdin.close()  # a failed check above must not leave the child blocked on its input
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
     assert supervise.exited(process.pid)  # reaped too
+
+
+def test_a_failing_exit_check_still_ends_and_reaps_the_run_then_raises(tmp_path, monkeypatch):
+    # Copilot on #851: an exit check that keeps failing must not leave the run alive; the sweep
+    # treats the root as running, kills and reaps it, and the check's error then surfaces.
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        started.append(real_popen(*args, **kwargs))
+        return started[-1]
+
+    def broken(pid):
+        raise OSError(5, "exit check failed")
+    monkeypatch.setattr(supervise.subprocess, "Popen", popen)
+    monkeypatch.setattr(supervise, "exited", broken)
+    with pytest.raises(OSError, match="exit check failed"):
+        run_supervised([sys.executable, "-c", "import time; time.sleep(60)"], timeout=30, cwd=tmp_path,
+                       env=dict(os.environ), stdout_path=tmp_path / "out", stderr_path=tmp_path / "err",
+                       caffeinate=False, grace=0.3, table=lambda: [])
+    run = started[0]
+    assert run.returncode is not None and run.returncode < 0  # signalled and reaped
+    assert root_state(run.pid) == ""
 
 
 def test_the_root_stays_unreaped_until_the_sweep_ends(tmp_path):
