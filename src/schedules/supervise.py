@@ -14,7 +14,8 @@ the run. A process belongs to the run when
 * a periodic scan while the run lived saw it in the run, and it is still the same process (the
   same start time).
 
-The root process stays unreaped until the sweep ends (`os.waitid` with ``WNOWAIT``), so its PID
+The root process stays unreaped until the sweep ends (`os.waitid` with ``WNOWAIT`` where the
+platform has it, a kqueue ``NOTE_EXIT`` filter on macOS, which has no ``waitid``), so its PID
 and its process group ID cannot be reused meanwhile, and every signal goes only to PIDs found in a
 scan taken right before it, never to a PID remembered from an earlier scan without the same start
 time. macOS hides the environment of its platform binaries (``/bin``, ``/usr/bin`` and the rest
@@ -28,9 +29,11 @@ POSIX only; the scheduler is macOS's (#210 brings the others).
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import errno
 import os
 from pathlib import Path
 import secrets
+import select
 import signal
 import subprocess
 import sys
@@ -154,10 +157,40 @@ def _signal(pids: Iterable[int], group: int, number: int) -> None:
 
 def exited(pid: int) -> bool:
     """Whether child ``pid`` has exited, without reaping it: its PID and group stay reserved."""
+    if hasattr(os, "waitid"):
+        try:
+            return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+        except ChildProcessError:
+            return True
+    return _exited_by_kqueue(pid)
+
+
+def _exited_by_kqueue(pid: int) -> bool:
+    """`exited` where ``os.waitid`` is missing, as on macOS, the scheduler's platform.
+
+    Adding a ``NOTE_EXIT`` filter for a live process registers it and reports nothing yet; for a
+    process that has exited, reaped or not, the kernel refuses the filter with ``ESRCH``. Neither
+    reaps the process."""
+    if not hasattr(select, "kqueue"):
+        raise OSError("run supervision needs os.waitid or kqueue")
+    queue = select.kqueue()
     try:
-        return os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
-    except ChildProcessError:
-        return True
+        watch = select.kevent(pid, filter=select.KQ_FILTER_PROC,
+                              flags=select.KQ_EV_ADD | select.KQ_EV_ONESHOT, fflags=select.KQ_NOTE_EXIT)
+        try:
+            answered = queue.control([watch], 1, 0)
+        except ProcessLookupError:
+            return True
+    finally:
+        queue.close()
+    for event in answered:
+        if event.flags & select.KQ_EV_ERROR:
+            if event.data == errno.ESRCH:
+                return True
+            raise OSError(event.data, os.strerror(event.data))
+        if event.fflags & select.KQ_NOTE_EXIT:
+            return True
+    return False
 
 
 def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grace: float = GRACE_SECONDS,

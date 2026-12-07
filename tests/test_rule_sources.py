@@ -76,7 +76,7 @@ def network(monkeypatch):
 
     monkeypatch.setattr(sources.socket, "getaddrinfo", resolve)
     monkeypatch.setattr(sources.socket, "socket", lambda *args: state.sock)
-    monkeypatch.setattr(sources.ssl, "create_default_context", lambda: SimpleNamespace(wrap_socket=wrap))
+    monkeypatch.setattr(sources.ssl, "create_default_context", lambda: SimpleNamespace(wrap_socket=wrap, verify_mode=ssl.CERT_REQUIRED, check_hostname=True))
     return state
 
 
@@ -367,7 +367,7 @@ def test_tls_failure_closes_socket_and_suppresses_diagnostic(network, monkeypatc
     def reject(*args, **kwargs):
         raise ssl.SSLCertVerificationError("sensitive server details")
 
-    monkeypatch.setattr(sources.ssl, "create_default_context", lambda: SimpleNamespace(wrap_socket=reject))
+    monkeypatch.setattr(sources.ssl, "create_default_context", lambda: SimpleNamespace(wrap_socket=reject, verify_mode=ssl.CERT_REQUIRED, check_hostname=True))
     with pytest.raises(sources.RuleSourceError) as error:
         sources.fetch_rule(URL)
     assert "sensitive" not in str(error.value)
