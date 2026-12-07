@@ -2,10 +2,11 @@
 
 The site is the page under ``scripts/templates/roadmap-map/`` plus ``data.json``, which this
 script derives from the roadmap document and from read-only GitHub REST calls: the open
-issues, the issues closed since the roadmap's snapshot date, the pull requests into ``dev``
-closed up to 90 days before it, the last promotion of ``dev`` to ``main``, the cloud autodev
-pipeline's marked comments, and the check runs and reviews of the open pull requests into ``dev``
-that no issue on the map accounts for. It refuses a repository that is not public, because the
+issues, the issues closed since the roadmap's snapshot date, the open pull requests into any
+branch (of which it keeps those into ``dev`` and the autodev ones stacked on them), the pull
+requests into ``dev`` closed up to 90 days before it, the last promotion of ``dev`` to ``main``,
+the cloud autodev pipeline's marked comments, and the check runs and reviews of the open pull
+requests into ``dev`` that no issue on the map accounts for. It refuses a repository that is not public, because the
 site is. The page fetches nothing from GitHub itself. Standard library only, so the Pages workflow
 needs no install step.
 
@@ -388,9 +389,11 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped
         "closed_issues": read("closed_issues", f"{base}/issues",
                               {"state": "closed", "since": since_snapshot, "per_page": 100}),
         # Newest update first, like the closed ones: only PAGE_BOUNDS pages are read, and the pull requests
-        # waiting for the owner are picked from them by their latest update.
+        # waiting for the owner are picked from them by their latest update. Every base: an autodev pull
+        # request stacked on another targets that one's branch, and pulls_toward_dev keeps the ones that
+        # reach dev.
         "open_pulls": read("open_pulls", f"{base}/pulls",
-                           {"state": "open", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100}),
+                           {"state": "open", "sort": "updated", "direction": "desc", "per_page": 100}),
         "closed_pulls": read("closed_pulls", f"{base}/pulls",
                              {"state": "closed", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100},
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
@@ -604,6 +607,45 @@ def link_pulls(pulls: list[dict], repo: str) -> dict[int, list[dict]]:
     return {issue: [{"pr": pr, "kind": kind} for pr, kind in sorted(found.items())] for issue, found in links.items()}
 
 
+# Branches that are never the base of a stack: a merge of main back into dev has the head main, and
+# a promotion into main would otherwise count as stacked on it.
+UNSTACKED_BRANCHES = frozenset({"dev", "main"})
+
+
+def pulls_toward_dev(pulls: list[dict], repo: str) -> dict[int, int | None]:
+    """The open pull requests that reach dev, each with the number of the one it is stacked on, or None.
+
+    One into dev reaches it. One whose base is the head branch of another that reaches dev, a branch
+    of this repository, is stacked on that one, as the autodev runner stacks a task on the previous
+    one; GitHub retargets it to dev when the lower one merges and its branch is deleted. A pull request
+    into any other branch, such as a promotion into main, is left out, and so is one whose base only
+    shares its name with a fork's branch; dev and main are never a stack's base."""
+    reach: dict[int, int | None] = {}
+    heads: dict[str, int] = {}
+    pending = [pull for pull in pulls if isinstance(pull.get("number"), int) and pull.get("state") == "open"]
+    added = True
+    while added:
+        added = False
+        for pull in pending:
+            if pull["number"] in reach:
+                continue
+            target = (pull.get("base") or {}).get("ref")
+            if target == "dev":
+                below = None
+            elif isinstance(target, str) and target in heads:
+                below = heads[target]
+            else:
+                continue
+            reach[pull["number"]] = below
+            head = pull.get("head") or {}
+            name = (head.get("repo") or {}).get("full_name")
+            if (isinstance(name, str) and name.lower() == repo.lower() and isinstance(head.get("ref"), str)
+                    and head["ref"] not in UNSTACKED_BRANCHES):
+                heads.setdefault(head["ref"], pull["number"])
+            added = True
+    return reach
+
+
 def pull_state(pull: dict) -> str:
     if pull.get("merged_at"):
         return "merged"
@@ -614,7 +656,8 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     """The first rule that matches decides. issue: state, state_reason, labels; links: pull requests.
 
     A link is {"number", "kind": "closes" | "part_of", "state": "open" | "merged" | "closed",
-    "draft", "owner_review": the reason when its pipeline says the review is complete, else ""}.
+    "draft", "owner_review": the reason when its pipeline says the review is complete, else "",
+    "stacked_on": the open pull request it is stacked on, or None}.
     """
     labels = set(issue.get("labels") or [])
 
@@ -636,10 +679,13 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
             return rule(4, f"pull request #{link['number']} is open and {link['owner_review']}")
     ready = [link for link in open_links if not link.get("draft")]
     if ready:
-        return rule(5, f"pull request #{ready[0]['number']} is open for review")
+        below = ready[0].get("stacked_on")
+        return rule(5, f"pull request #{ready[0]['number']} is open for review"
+                       + (f", stacked on #{below}" if below else ""))
     drafts = [link for link in open_links if link.get("draft")]
     if drafts:
-        return rule(6, f"pull request #{drafts[0]['number']} is a draft")
+        below = drafts[0].get("stacked_on")
+        return rule(6, f"pull request #{drafts[0]['number']} is a draft" + (f", stacked on #{below}" if below else ""))
     if "autodev:in-progress" in labels:
         return rule(6, "label autodev:in-progress")
     if "autodev:blocked" in labels:
@@ -788,11 +834,13 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     open_items = source["open_issues"]
 
     since = pulls_since(roadmap["snapshot"])
+    toward_dev = pulls_toward_dev(source["open_pulls"], repo)
     pulls: dict[int, dict] = {}
     for pull in source["open_pulls"] + source["closed_pulls"]:
-        if ((pull.get("base") or {}).get("ref")) != "dev":
-            continue
-        if pull.get("state") != "open" and (pull.get("closed_at") or "") < since:
+        if pull.get("state") == "open":
+            if pull.get("number") not in toward_dev:
+                continue
+        elif ((pull.get("base") or {}).get("ref")) != "dev" or (pull.get("closed_at") or "") < since:
             continue
         pulls[pull["number"]] = pull
 
@@ -818,12 +866,15 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             state_view = dict(state["state"], url=state["url"], when=state["updated_at"], gate=state["gate"],
                               kit=state["kit"])
         merged_at = pull.get("merged_at")
+        stacked_on = toward_dev.get(number) if pull.get("state") == "open" else None
         pull_records[number] = {
             "number": number, "title": _text(pull.get("title"), 160), "url": _url(pull.get("html_url"), repo),
             "state": pull_state(pull), "draft": bool(pull.get("draft")), "merged_at": merged_at,
             "released": bool(merged_at and promotion and merged_at < promotion["merged_at"]),
             "branch": _text(((pull.get("head") or {}).get("ref")), 120), "autodev": state_view,
-            "owner_review": owner_review(state, note, (pull.get("head") or {}).get("sha")),
+            # A stacked pull request waits for the one below it, not for the owner's merge.
+            "owner_review": "" if stacked_on else owner_review(state, note, (pull.get("head") or {}).get("sha")),
+            "stacked_on": stacked_on,
             "headline": note["headline"] if note else "",
         }
 
@@ -867,7 +918,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         for link in links.get(number, []):
             pull = pull_records[link["pr"]]
             issue_links.append({"number": pull["number"], "kind": link["kind"], "state": pull["state"],
-                                "draft": pull["draft"], "owner_review": pull["owner_review"]})
+                                "draft": pull["draft"], "owner_review": pull["owner_review"],
+                                "stacked_on": pull["stacked_on"]})
         stage, rule = derive_stage(issue, issue_links)
         title = item.get("title") if item else lead_titles.get(number, f"Issue #{number}")
         return {
