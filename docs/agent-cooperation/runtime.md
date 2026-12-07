@@ -75,8 +75,10 @@ as `heartbeat`; a retry of an earlier operation ID returns its stored receipt
 and revives nobody. A `stale_generation` whose message says a recovery left a
 participant's binding or consent behind is about an agreement, not liveness,
 whether it names the caller, a relaying parent or a bound peer: another
-`recover` would only advance that generation once more. The agreement needs
-fresh consent from the new generation: while it is `proposed`, the participant
+`recover` would only advance that generation once more. A proposal or a
+revision refused that way is resubmitted with that participant's binding at the
+generation the refusal names. An agreement already recorded needs fresh consent
+from the new generation: while it is `proposed`, the participant
 it names acknowledges the current revision again, since every counterproposal
 may already be spent; while it is `suspended`, a proposal revision with every
 party's acknowledgement; and a `committed`, `active` or `checkpointed` one, which

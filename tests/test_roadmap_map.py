@@ -775,6 +775,13 @@ def test_the_waiting_slot_wraps_so_its_pull_requests_stay_visible():
     assert "overflow: hidden auto" in rule
     # Only above the narrow layout, whose less specific .wm-list rule lets every slot grow with the page
     # (Copilot on #845).
+    # In the narrow layout every slot, this one included, wraps and grows with the page.
+    narrow = re.search(r"@media \(max-width: 760px\) \{\n  #workmap-page.*?\n\}", css, re.S).group(0)
+    lists = re.search(r"\.wm-tiles, \.wm-list \{([^}]*)\}", narrow).group(1)
+    assert "flex-wrap: wrap" in lists and "overflow: visible" in lists
+    for selector, body in re.findall(r"([^{}]+)\{([^{}]*)\}", narrow):
+        if "wm-list" in selector:
+            assert "max-height" not in body and "overflow: hidden" not in body, selector
     # The slot has exactly one rule of its own, and it sits in the wide-layout media block.
     assert len(re.findall(r'\.wm-list\[data-list="you"\] \{', css)) == 1
     assert re.search(r'@media \(min-width: 761px\) \{\s*\.wm-list\[data-list="you"\] \{', css)
