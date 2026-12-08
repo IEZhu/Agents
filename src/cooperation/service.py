@@ -24,6 +24,14 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 OBSERVATION_SKEW_SECONDS = 300
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
+#: Actions on the caller's own work unit. Their ``expected_revision`` is
+#: checked against the journal events that concern the caller, not against
+#: every write to the journal (#797); every other action keeps the exact check.
+OWN_UNIT_KINDS = frozenset({"acquire", "heartbeat", "checkpoint", "release"})
+#: How many revisions an own-unit action's ``expected_revision`` may lag the
+#: journal. Each event moves the revision by one, so this also bounds the
+#: events one call reads; an older revision is refused as before.
+STALE_REVISION_WINDOW = 256
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -285,6 +293,78 @@ class CooperationService:
         if not row:
             raise CooperationError("workspace_invalid")
         return row[0]
+
+    def _unconcerned_since(self, db, repo, expected, revision, parties, resources=()):
+        """Whether nothing written after revision ``expected`` concerns this call (#797).
+
+        The journal revision moves with every write of every participant, so a
+        work-unit action prepared at one revision used to be refused as soon
+        as any other session wrote, although nothing it depends on changed.
+        What the caller can have missed is a change about itself or about the
+        resources it asks for, so an older revision is accepted when no event
+        after it
+
+        - names a party (the actor, or the child it relays for) as actor or
+          subject, names an agreement a party is required in, or names
+          another required participant of such an agreement;
+        - is a checkpoint carrying an artifact that such a participant's task
+          attempt consumes: a changed artifact suspects its running consumer
+          attempt and suspends that consumer's agreements without an event of
+          their own;
+        - is, for an acquire, an acquire or handoff whose stored result claims
+          a resource that conflicts with the requested ones: the checks at the
+          call see a peer's claim only while it is held, so a peer's whole
+          unit on the same file can fall between the caller's read and its
+          call.
+
+        A registration moves the revision without an event and concerns only
+        the new participant. The exact check stays when the revision is ahead
+        of the journal or more than ``STALE_REVISION_WINDOW`` behind it, and
+        when events after it may have been collected: ``collect_terminal``
+        removes a prefix of the events and records that in ``minimum_cursor``.
+        """
+        if not revision - STALE_REVISION_WINDOW <= expected < revision:
+            return False
+        agreements = [agreement for agreement in bodies(db, "agreements", repo)
+                      if parties & set(agreement["required_participants"])]
+        named = parties.union(*(agreement["required_participants"] for agreement in agreements))
+        agreement_ids = {agreement["agreement_id"] for agreement in agreements}
+        attempts = {(participant["task_id"], participant["attempt_id"]) for participant in bodies(db, "participants", repo)
+                    if participant["participant_id"] in named}
+        consumed = {dependency["artifact_id"] for dependency in bodies(db, "dependencies", repo)
+                    if (dependency["consumer_task"], dependency["consumer_attempt_id"]) in attempts}
+        for (body,) in db.execute("SELECT body FROM events WHERE repository_id=? ORDER BY cursor DESC", (repo,)):
+            event = json.loads(body)
+            if event["revision"] <= expected:
+                return True
+            if (event["actor_id"] in named or event["subject_id"] in named or event["agreement_id"] in agreement_ids
+                    or self._touches(db, repo, event, consumed, resources)):
+                return False
+        return db.execute("SELECT minimum_cursor FROM repositories WHERE id=?", (repo,)).fetchone()[0] == 0
+
+    def _touches(self, db, repo, event, consumed, resources):
+        """Whether ``event`` carries a consumed artifact or claimed a conflicting resource.
+
+        What an acquire or a handoff claimed is read from its stored result,
+        where the coordinator recorded each claim's resource as it normalized
+        it at that call, never from the raw request, which would have to be
+        resolved against a checkout that may since have moved or gone. The
+        result counts only when it carries this event: retention can collect a
+        result while its event stays, and a later call may then reuse the
+        operation ID and store its own result under it.
+        """
+        payload = event["payload"]
+        if event["kind"] == "checkpoint" and any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ()):
+            return True
+        if not resources or event["kind"] not in ("acquire", "handoff"):
+            return False
+        receipt = db.execute("SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
+                             (repo, event["actor_id"], event["operation_id"])).fetchone()
+        result = json.loads(receipt[0]) if receipt else None
+        if result is None or result["event"]["event_id"] != event["event_id"]:
+            return True  # a result that is not this event's counts as a claim on the same resource
+        claimed = [claim["resource"] for claim in result.get("claims") or ()]
+        return any(resources_conflict(requested, held) for requested in resources for held in claimed)
 
     def _normalize(self, resources, identity):
         try:
@@ -697,7 +777,11 @@ class CooperationService:
                     resources = self._normalize(action["resources"], CooperationIdentity(**subject["identity"]))
                     self._scope(resources, subject)
                     self._claim_conflicts(db, repo, subject, resources, now)
-                if data["expected_revision"] != revision:
+                if data["expected_revision"] != revision and not (
+                        kind in OWN_UNIT_KINDS and self._unconcerned_since(
+                            db, repo, data["expected_revision"], revision,
+                            {actor["participant_id"], subject["participant_id"]},
+                            resources if kind == "acquire" else ())):
                     raise CooperationError("stale_revision", revision=revision)
                 revision += 1
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)

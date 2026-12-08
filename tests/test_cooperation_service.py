@@ -2188,3 +2188,263 @@ def test_a_relayed_recover_citing_release_evidence_gets_no_stopped_hint(h):
     assert refused["error"] == "scope_denied", refused
     assert "kind stopped" not in refused["message"]
 
+
+
+# A revision checked against the caller's own events, not the whole journal (#797).
+
+def _unit(name="unit"):
+    return {"kind": "acquire", "resources": [resource()], "work_unit_id": name, "checkpoint": {"trigger": "unit done"}}
+
+
+def test_an_unrelated_write_and_a_registration_leave_an_acquire_current(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    assert h.acquire(peer, resource("other.py"))["status"] == "ok"
+    h.register("late")  # moves the revision without an event
+    acquired = h.apply(holder, _unit(), expected_revision=seen)
+    assert acquired["status"] == "ok", acquired
+    assert acquired["revision"] == h.read()["revision"] > seen + 1
+
+
+def test_a_stale_acquire_still_meets_a_peers_claim_on_the_same_file(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    assert h.acquire(peer)["status"] == "ok"
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "claim_conflict", refused
+
+
+@pytest.mark.parametrize("kind", ["heartbeat", "checkpoint", "release"])
+def test_an_unrelated_write_leaves_the_holders_own_unit_actions_current(h, kind):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.acquire(holder)["revision"]
+    if kind == "release":  # a release needs a release-ready checkpoint first
+        seen = h.checkpoint(holder)["revision"]
+    assert h.acquire(peer, resource("other.py"))["status"] == "ok"
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    claims = [{"claim_id": c["claim_id"], "expected_revision": c["revision"]}
+              for c in h.read()["claims"] if c["participant_id"] == holder["participant_id"]]
+    action = {"heartbeat": {"kind": "heartbeat"},
+              "checkpoint": {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True},
+              "release": {"kind": "release", "reason": "unit done", "claims": claims}}[kind]
+    result = h.apply(holder, action, expected_revision=seen)
+    assert result["status"] == "ok", result
+
+
+def test_the_callers_own_later_event_keeps_its_older_revision_stale(h):
+    holder = h.register("holder")
+    seen = h.read()["revision"]
+    assert h.acquire(holder)["status"] == "ok"
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    assert refused["revision"] == h.read()["revision"]
+
+
+def test_a_relayed_write_about_the_caller_keeps_its_older_revision_stale(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent, scope=[resource()], communication_mode="parent_relay")
+    seen = h.read()["revision"]
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    assert h.apply(parent, {"kind": "heartbeat"}, **relay)["status"] == "ok"
+    refused = h.apply(parent, {"kind": "heartbeat"}, **relay, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_peer_agreement_naming_the_caller_keeps_its_older_revision_stale(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    assert h.apply(peer, h.proposal([peer, holder], owner=peer))["status"] == "ok"
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_write_by_an_agreement_partner_keeps_an_older_revision_stale(h):
+    holder, peer, other = h.register("holder"), h.register("peer"), h.register("other")
+    assert h.apply(peer, h.proposal([peer, holder], owner=peer))["status"] == "ok"
+    seen = h.read()["revision"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
+    seen = h.read()["revision"]
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_an_agreement_action_still_needs_the_current_revision(h):
+    holder, peer, other = h.register("holder"), h.register("peer"), h.register("other")
+    seen = h.read()["revision"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, h.proposal([holder, peer]), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_revision_ahead_of_the_journal_is_refused(h):
+    holder = h.register("holder")
+    ahead = h.read()["revision"] + 1
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=ahead)
+    assert refused["error"] == "stale_revision", refused
+    assert refused["revision"] == ahead - 1
+
+
+def test_a_revision_older_than_the_checked_window_is_stale(h, monkeypatch):
+    from src.cooperation import service
+    monkeypatch.setattr(service, "STALE_REVISION_WINDOW", 2)
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    for _ in range(2):
+        assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
+    seen = h.read()["revision"]
+    for _ in range(3):
+        assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_collected_events_after_the_revision_keep_it_stale(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    with h.service.store.transaction() as db:
+        # What collect_terminal leaves behind: a prefix of the events is gone,
+        # so the journal can no longer show what happened after ``seen``.
+        first = db.execute("SELECT MIN(cursor) FROM events").fetchone()[0]
+        db.execute("DELETE FROM events WHERE cursor=?", (first,))
+        db.execute("UPDATE repositories SET minimum_cursor=?", (first,))
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_the_relayed_childs_own_later_call_keeps_the_parents_older_revision_stale(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent, scope=[resource()])
+    seen = h.read()["revision"]
+    assert h.apply(child, {"kind": "heartbeat"})["status"] == "ok"
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    refused = h.apply(parent, {"kind": "heartbeat"}, **relay, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_partner_suspected_by_the_coordinator_keeps_an_older_revision_stale(h):
+    holder, partner = h.register("holder"), h.register("partner")
+    assert h.apply(partner, h.proposal([partner, holder], owner=partner))["status"] == "ok"
+    h.now += 100
+    assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    seen = h.read()["revision"]
+    h.now += 50  # the partner's last call is now 150 s old: the coordinator suspects it
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_peers_whole_unit_on_the_same_file_keeps_an_older_acquire_stale(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    assert h.acquire(peer)["status"] == "ok"
+    assert h.checkpoint(peer)["status"] == "ok"
+    assert _release(h, peer)["status"] == "ok"
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    # The same unit on another file leaves the revision current.
+    seen = h.read()["revision"]
+    assert h.acquire(peer, resource("other.py"))["status"] == "ok"
+    assert h.apply(holder, _unit(), expected_revision=seen)["status"] == "ok"
+
+
+def test_a_changed_artifact_a_partner_consumes_keeps_an_older_revision_stale(h):
+    producer, partner, holder = h.register("producer"), h.register("partner"), h.register("holder")
+    assert h.apply(partner, _intent([resource("consumer.py")], [_dependency(producer, partner)]))["status"] == "ok"
+    artifact = _artifact(h, producer)
+    assert h.checkpoint(producer, artifacts=[artifact])["status"] == "ok"
+    assert h.apply(partner, _accept(artifact, partner))["status"] == "ok"
+    assert h.acquire(partner, resource("consumer.py"))["status"] == "ok"
+    assert h.apply(partner, h.proposal([partner, holder], owner=partner))["status"] == "ok"
+    seen = h.read()["revision"]
+    # Suspects the running partner without an event that names it or the agreement.
+    assert h.checkpoint(producer, name="cp2", artifacts=[_artifact(h, producer, head="d" * 40)])["status"] == "ok"
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    # An artifact that only a participant outside the holder's agreements
+    # consumes leaves the revision current.
+    other = h.register("other")
+    assert h.apply(other, _intent([resource("other.py")], [_dependency(producer, other, "theirs")]))["status"] == "ok"
+    seen = h.read()["revision"]
+    assert h.checkpoint(producer, name="cp3", artifacts=[_artifact(h, producer, artifact="theirs")])["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
+
+
+def test_a_unit_handed_over_on_the_same_file_keeps_an_older_acquire_stale(h):
+    old, new, holder = h.register("old"), h.register("new"), h.register("holder")
+    claims = h.acquire(old)["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
+    assert h.ack(old, proposal)["status"] == "ok"
+    assert h.checkpoint(old)["status"] == "ok"
+    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    seen = h.read()["revision"]
+    action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
+              "old_owner": old["participant_id"], "new_owner": new["participant_id"], "old_generation": old["generation"],
+              "new_generation": new["generation"], "checkpoint_id": "cp", "agreement_id": "agreement"}
+    assert h.apply(old, action)["status"] == "ok"
+    assert h.checkpoint(new, name="new-cp")["status"] == "ok"
+    assert _release(h, new)["status"] == "ok"
+    refused = h.apply(holder, _unit("after"), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+@pytest.mark.parametrize("key, refused", [("file.py", True), ("other.py", False)])
+def test_a_relayed_peer_acquire_is_judged_by_what_it_claimed(h, key, refused):
+    parent, holder = h.register("parent"), h.register("holder")
+    child = h.register("child", parent=parent, scope=[resource(), resource("other.py")])
+    seen = h.read()["revision"]
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    # The receipt is stored under the relaying parent, the event's actor.
+    assert h.apply(parent, {**_unit("peer"), "resources": [resource(key)]}, **relay)["status"] == "ok"
+    assert h.apply(parent, {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True}, **relay)["status"] == "ok"
+    claims = [{"claim_id": c["claim_id"], "expected_revision": c["revision"]}
+              for c in h.read()["claims"] if c["participant_id"] == child["participant_id"]]
+    assert h.apply(parent, {"kind": "release", "reason": "unit done", "claims": claims}, **relay)["status"] == "ok"
+    result = h.apply(holder, _unit(), expected_revision=seen)
+    assert result.get("error", result["status"]) == ("stale_revision" if refused else "ok"), result
+
+
+def test_a_peer_acquire_whose_result_retention_collected_keeps_an_older_acquire_stale(h):
+    peer, holder = h.register("peer"), h.register("holder")
+    seen = h.read()["revision"]
+    acquired = h.acquire(peer, resource("other.py"))
+    assert acquired["status"] == "ok"
+    with h.service.store.transaction() as db:
+        # What collect_terminal does to an old receipt: what it claimed is unknown.
+        db.execute("DELETE FROM receipts WHERE participant_id=? AND operation_id=?",
+                   (peer["participant_id"], acquired["event"]["operation_id"]))
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_an_artifact_another_attempt_of_a_partners_task_consumes_leaves_the_revision_current(h):
+    producer, partner, holder = h.register("producer"), h.register("partner"), h.register("holder")
+    assert h.apply(partner, h.proposal([partner, holder], owner=partner))["status"] == "ok"
+    # Another attempt of the partner's task consumes the artifact: a changed
+    # artifact suspects only that attempt, never the holder's partner.
+    retry = h.register("partner", attempt_id="2")
+    dependency = {**_dependency(producer, retry, "theirs"), "consumer_attempt_id": "2"}
+    assert h.apply(retry, _intent([resource("other.py")], [dependency]))["status"] == "ok"
+    seen = h.read()["revision"]
+    assert h.checkpoint(producer, artifacts=[_artifact(h, producer, artifact="theirs")])["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
+
+
+def test_a_peer_acquire_whose_operation_id_a_later_call_reused_keeps_an_older_acquire_stale(h):
+    peer, holder = h.register("peer"), h.register("holder")
+    seen = h.read()["revision"]
+    reused = str(uuid.uuid4())
+    assert h.apply(peer, _unit("first"), operation_id=reused)["status"] == "ok"
+    assert h.checkpoint(peer)["status"] == "ok"
+    assert _release(h, peer)["status"] == "ok"
+    with h.service.store.transaction() as db:
+        # Retention collected the first result while its event stayed behind
+        # an older event it could not collect, so the operation ID is free again.
+        db.execute("DELETE FROM receipts WHERE participant_id=? AND operation_id=?", (peer["participant_id"], reused))
+    later = h.apply(peer, {**_unit("second"), "resources": [resource("other.py")]}, operation_id=reused)
+    assert later["status"] == "ok", later
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
