@@ -17,7 +17,7 @@ from src.cooperation.models import (ACTION_MODELS, PROTOCOL, SCHEMA_REF_TEMPLATE
 
 
 # A regression ceiling, not a client limit: shared definitions and the four rewrites of
-# json_schemas() export 47,558 characters, the per-root copies with titles were 204,893, and a
+# json_schemas() exported 47,558 characters at #787, the per-root copies with titles 204,893, and a
 # figure near this one means some of that came back (#787).
 SCHEMA_EXPORT_CEILING = 60_000
 RESOURCE = {"resource_type": "physical_file", "resource_key": "checkout:src/a.py", "access": "write"}

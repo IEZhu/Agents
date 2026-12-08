@@ -1151,7 +1151,39 @@ def test_a_read_by_quota_keys_keeps_live_pauses_and_the_reviewers_last_word(h):
     spender = publish("spender", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
     h.now = start + 2000
     narrow = h.read(quota_keys=[rabbit["resource_key"]])
-    assert [p["participant_id"] for p in narrow["participants"]] == [waiting, newest, spender]
+    # Most recently seen first, so a first page holds the newest publishers.
+    assert [p["participant_id"] for p in narrow["participants"]] == [spender, newest, waiting]
+
+
+def test_a_read_by_quota_keys_at_a_pause_end_and_on_equal_evidence_times(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+    first, second = h.register("first", scope=[rabbit]), h.register("second", scope=[rabbit])
+    assert h.checkpoint(first, external_quota=[_pause(h, "coderabbitai[bot]", wait=600)])["status"] == "ok"
+    assert h.checkpoint(second, external_quota=[_pause(h, "coderabbitai[bot]", wait=60)])["status"] == "ok"
+    # The second pause ends now, so it is not ahead; of two equal evidence times the
+    # pause stored first stays the newest.
+    h.now = start + 60
+    assert [p["participant_id"] for p in h.read(quota_keys=[rabbit["resource_key"]])["participants"]] == [
+        first["participant_id"]]
+    # The first pause has ended as well, and it is still the reviewer's last word.
+    h.now = start + 600
+    assert [p["participant_id"] for p in h.read(quota_keys=[rabbit["resource_key"]])["participants"]] == [
+        first["participant_id"]]
+
+
+def test_a_read_by_quota_keys_puts_the_live_holder_before_a_lapsed_one(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    dead, live = h.register("dead", scope=[rabbit]), h.register("live", scope=[rabbit])
+    assert h.acquire(dead, rabbit)["status"] == "ok"
+    for _ in range(PAST_WINDOW_MINUTES):
+        h.now += 60
+        assert h.apply(live, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.acquire(live, rabbit)["status"] == "ok"
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [(c["participant_id"], c["quarantined"]) for c in narrow["claims"]] == [
+        (live["participant_id"], False), (dead["participant_id"], True)]
+    assert [p["participant_id"] for p in narrow["participants"]] == [live["participant_id"], dead["participant_id"]]
 
 
 def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):

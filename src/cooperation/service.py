@@ -185,16 +185,18 @@ def _concerning_allowances(snapshots, keys, now):
 
     A session about to spend a reviewer's allowance needs who holds the key,
     who waits for it and what the reviewer said last, not every participant
-    that ever ran. Published observations are never removed and participants
-    never retire, so "every publisher" would grow with each finished round.
-    The observations that still matter are a pause whose next free time is
-    ahead, since its publisher waits for that window, and the newest pause and
-    the newest consumed record of each key, the reviewer's last word. The
-    snapshot keeps the claims on the keys; the participants that hold one, the
-    live ones that declared one as their next unit and the publishers of those
-    observations, with their observations narrowed to the keys; the agreements
-    still open and the ready entries of those participants that name one.
-    Artifacts and dependencies never concern an allowance.
+    that ever ran. Finished participants stay in the journal with the
+    observations they published, so "every publisher" would grow with each
+    finished round. The observations that still matter are a pause whose next
+    free time is ahead, since its publisher waits for that window, and the
+    newest pause and the newest consumed record of each key, the reviewer's
+    last word. The snapshot keeps the claims on the keys, live ones first; the
+    participants that hold one, the live ones that declared one as their next
+    unit and the publishers of those observations, most recently seen first so
+    that a first page holds the current holder and the newest publishers, each
+    with all its observations of the keys; the agreements still open and the
+    ready entries of those participants that name one. Artifacts and
+    dependencies never concern an allowance.
     """
     claims = [claim for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
     kept = {claim["participant_id"] for claim in claims}
@@ -209,8 +211,10 @@ def _concerning_allowances(snapshots, keys, now):
             if slot not in newest or observation["observed_at"] > newest[slot][0]:
                 newest[slot] = (observation["observed_at"], participant["participant_id"])
     kept.update(publisher for _, publisher in newest.values())
-    return {"participants": [_narrowed(participant, keys) for participant in snapshots["participants"]
-                             if participant["participant_id"] in kept],
+    claims.sort(key=lambda claim: (claim["quarantined"], -claim["acquired_at"]))
+    participants = [participant for participant in snapshots["participants"] if participant["participant_id"] in kept]
+    participants.sort(key=lambda participant: -participant["last_seen"])
+    return {"participants": [_narrowed(participant, keys) for participant in participants],
             "agreements": [agreement for agreement in snapshots["agreements"]
                            if agreement["state"] not in TERMINAL_AGREEMENT_STATES
                            and any(_names_allowance(resource, keys) for resource in agreement["terms"]["resources"])],
