@@ -1980,8 +1980,8 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "seconds old:",
                    "make one within the 120 seconds before checkpoint_due, then at least every 120 seconds,",
                    "and run no tool and no wait that would delay the next one.",
-                   "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an "
-                   "accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
+                   "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or one "
+                   "you relay for a child, or an accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
                    "cooperation_receive, cooperation_request_status and cooperation_wait refresh nothing.",
                    "a cooperation_apply retry under the same operation_id, answered from its stored receipt, "
                    "refreshes nothing, while a retried send, ack or request update does:",
