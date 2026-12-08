@@ -477,14 +477,14 @@ Register those keys in the scope passed to `cooperation_register`, then:
    only that allowance's claims, the participants that hold it or wait for
    it, and the participants that published one of its pauses still ahead or
    its newest pause or newest `consumed` record, each with all its
-   observations of the key; follow `next_snapshot_offset` while
-   `snapshot_truncated` is true, compare the observations' `observed_at`
-   yourself, and hold the request while the applicable `next_free_at` is
-   still ahead. An empty answer says only that nobody used that exact key:
-   confirm the key's account part, as above, before reading it as a free
-   reviewer. A session that published a pause releases the key as soon as
-   its round ends, so the next holder inherits the wait rather than a free
-   reviewer, and the claim says nothing about it.
+   observations of the key; follow `next_snapshot_offset` until it is null,
+   compare the observations' `observed_at` yourself, and hold the request
+   while the applicable `next_free_at` is still ahead. An answer that shows
+   nobody but you says only that nobody else used that exact key: confirm
+   the key's account part, as above, before reading it as a free reviewer.
+   A session that published a pause releases the key as soon as its round
+   ends, so the next holder inherits the wait rather than a free reviewer,
+   and the claim says nothing about it.
 3. **When the key is held, do not send the request.** The refusal carries the
    holder, the `resource_key` and, when the holder published one, its
    `next_free_at`. Record both, read any published observation from the
