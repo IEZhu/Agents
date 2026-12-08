@@ -828,7 +828,7 @@ async def cooperation_read(
 
 @mcp.tool(**TOOL_HINTS["cooperation_apply"])
 async def cooperation_apply(
-    request: ta.unparsed_arg("object", "Closed agents-core/cooperation/1 mutation object or raw JSON. Required protocol, repository_id, participant_id, capability, operation_id, expected_revision (integer), expected_generation (integer), action. Optional subject_id is an authorized registered child. action.kind is exactly declare_intent/propose/acknowledge/reject/acquire/heartbeat/checkpoint/release/handoff/accept_artifact/cancel/recover; read agents-core://cooperation/schema for every closed action payload. Retry an ambiguous result with the identical operation_id and body. Maximum 32768 UTF-8 bytes, depth 8; no unknown fields or duplicate keys."),
+    request: ta.unparsed_arg("object", "Closed agents-core/cooperation/1 mutation object or raw JSON. Required protocol, repository_id, participant_id, capability, operation_id, expected_revision (integer), expected_generation (integer), action. Optional subject_id is an authorized registered child; an accepted relayed action is also the relaying parent's own call for liveness. action.kind is exactly declare_intent/propose/acknowledge/reject/acquire/heartbeat/checkpoint/release/handoff/accept_artifact/cancel/recover; read agents-core://cooperation/schema for every closed action payload. Retry an ambiguous result with the identical operation_id and body. Maximum 32768 UTF-8 bytes, depth 8; no unknown fields or duplicate keys."),
     workspace: ta.unparsed_arg("string", ta.WORKSPACE_DESC) = None,
     ctx: Context | None = None,
 ) -> ApplyResponse:
