@@ -1189,9 +1189,13 @@ def test_a_read_by_quota_keys_keeps_the_open_agreements_and_live_waiters_naming_
     assert [a["agreement_id"] for a in narrow["agreements"]] == ["allowance"]
     assert [t["participant_id"] for t in narrow["ready"]] == [waiting["participant_id"]]
     assert [p["participant_id"] for p in narrow["participants"]] == [waiting["participant_id"]]
+    # The other filters still apply, and the queue follows the participants kept.
+    both = h.read(quota_keys=[rabbit["resource_key"]], participant_ids=[owner["participant_id"]])
+    assert (both["participants"], both["ready"]) == ([], [])
     # A session that went quiet while waiting no longer counts as waiting.
     h.now += 3600
-    assert h.read(quota_keys=[rabbit["resource_key"]])["participants"] == []
+    later = h.read(quota_keys=[rabbit["resource_key"]])
+    assert (later["participants"], later["ready"]) == ([], [])
 
 
 def test_a_read_refuses_a_quota_key_that_is_not_an_allowance_key(h):
