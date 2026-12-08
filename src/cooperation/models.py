@@ -399,6 +399,9 @@ class ReadRequest(StrictModel):
     participant_ids: IDList = Field(default_factory=list)
     agreement_ids: IDList = Field(default_factory=list)
     task_ids: IDList = Field(default_factory=list)
+    # External allowance keys, canonicalized as a claim's key is: a read that
+    # names them holds only what concerns those allowances (#697).
+    quota_keys: Annotated[list[QuotaKey], Field(max_length=MAX_ITEMS)] = Field(default_factory=list)
 
 
 class ApplyRequest(StrictModel):
