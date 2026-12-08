@@ -308,8 +308,9 @@ class CooperationService:
           subject, names an agreement a party is required in, or names
           another required participant of such an agreement;
         - is a checkpoint carrying an artifact that such a participant's task
-          consumes: a changed artifact suspects its running consumer and
-          suspends that consumer's agreements without an event of their own;
+          attempt consumes: a changed artifact suspects its running consumer
+          attempt and suspends that consumer's agreements without an event of
+          their own;
         - is, for an acquire, an acquire or handoff whose stored result claims
           a resource that conflicts with the requested ones: the checks at the
           call see a peer's claim only while it is held, so a peer's whole
@@ -328,10 +329,10 @@ class CooperationService:
                       if parties & set(agreement["required_participants"])]
         named = parties.union(*(agreement["required_participants"] for agreement in agreements))
         agreement_ids = {agreement["agreement_id"] for agreement in agreements}
-        tasks = {participant["task_id"] for participant in bodies(db, "participants", repo)
-                 if participant["participant_id"] in named}
+        attempts = {(participant["task_id"], participant["attempt_id"]) for participant in bodies(db, "participants", repo)
+                    if participant["participant_id"] in named}
         consumed = {dependency["artifact_id"] for dependency in bodies(db, "dependencies", repo)
-                    if dependency["consumer_task"] in tasks}
+                    if (dependency["consumer_task"], dependency["consumer_attempt_id"]) in attempts}
         for (body,) in db.execute("SELECT body FROM events WHERE repository_id=? ORDER BY cursor DESC", (repo,)):
             event = json.loads(body)
             if event["revision"] <= expected:

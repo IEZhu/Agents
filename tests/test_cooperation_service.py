@@ -2418,3 +2418,16 @@ def test_a_peer_acquire_whose_result_retention_collected_keeps_an_older_acquire_
                    (peer["participant_id"], acquired["event"]["operation_id"]))
     refused = h.apply(holder, _unit(), expected_revision=seen)
     assert refused["error"] == "stale_revision", refused
+
+
+def test_an_artifact_another_attempt_of_a_partners_task_consumes_leaves_the_revision_current(h):
+    producer, partner, holder = h.register("producer"), h.register("partner"), h.register("holder")
+    assert h.apply(partner, h.proposal([partner, holder], owner=partner))["status"] == "ok"
+    # Another attempt of the partner's task consumes the artifact: a changed
+    # artifact suspects only that attempt, never the holder's partner.
+    retry = h.register("partner", attempt_id="2")
+    dependency = {**_dependency(producer, retry, "theirs"), "consumer_attempt_id": "2"}
+    assert h.apply(retry, _intent([resource("other.py")], [dependency]))["status"] == "ok"
+    seen = h.read()["revision"]
+    assert h.checkpoint(producer, artifacts=[_artifact(h, producer, artifact="theirs")])["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
