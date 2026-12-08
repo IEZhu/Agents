@@ -1158,7 +1158,7 @@ class CooperationService:
             # The relaying parent makes the unit's calls, so the unit's window
             # keeps it live too (#782). Both count from the parent's own calls,
             # and a shorter relayed window never cuts one the parent already has.
-            self._set_window(db, actor, max(due, self._windows(db, repo).get(actor["participant_id"], due)))
+            self._set_window(db, actor, max(due, windows.get(actor["participant_id"], due)))
         if agreement:
             agreement.update(state="active", revision=revision)
             self._save_agreement(db, repo, agreement)
