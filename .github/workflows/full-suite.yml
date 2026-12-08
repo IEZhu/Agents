@@ -1,0 +1,176 @@
+name: Full suite
+
+# Runs the regular test suite, everything `pytest tests/` selects (#410), on Linux, macOS and
+# Windows, with the exclusions below, for every pull request into dev or main and every push to
+# them. The focused workflows run chosen files on each change; this one is the only run of the whole
+# directory, so a green focused run no longer stands in for it.
+#
+# The suite takes about an hour and a half in one process, so each platform runs it in six jobs.
+# Each job collects the whole directory and keeps the tests that the opt-in tests.ci_shard plugin
+# assigns to its index, by a hash of the node ID: every test a platform collects lands in exactly
+# one of its jobs, and together they run what `pytest tests/` selects on that platform
+# (tests/test_ci_shard.py). pytest-xdist is not used.
+#
+# Tests that build the skill and implant stores need the embedding model. The model job downloads it
+# once per platform into the Actions cache, keyed by the files that pin it (src/engine/
+# embedding_prompts.py holds the export revisions), and every shard restores it before the tests
+# run offline. The slow marker's tests are not in this selection; the slow job runs them on Linux.
+#
+# Not every platform runs every file. The local autodev runner supports macOS alone (#210), so on
+# Windows tests/conftest.py leaves out the test files that import its POSIX-only modules, and on
+# Linux the seven runner files whose worker launches assume macOS skip visibly; macOS runs them all.
+# The Windows jobs are informational until #855. tests/README.md describes both exclusions.
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: full-suite-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  model:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Preparing the model only saves the shards a download each: every shard can still download
+    # it itself, so a failed preparation does not fail the run.
+    continue-on-error: true
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Preserve exact source bytes, so the cache key matches the shards'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Restore the embedding model
+        id: model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        if: steps.model.outputs.cache-hit != 'true'
+        with:
+          python-version: '3.11'
+      - name: Download the embedding model into the cache
+        if: steps.model.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          python -m pip install -r requirements.txt
+          python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
+
+  tests:
+    # Waits for the model jobs so a cold key is downloaded once, but runs whatever they concluded:
+    # every job can download the model itself, and one platform's failure must not skip the others.
+    needs: model
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        shard: [0, 1, 2, 3, 4, 5]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    # Windows is informational until #855: its first full run failed in 29 files no workflow had run
+    # there. Its jobs still run on every pull request, but only their test step may fail without
+    # failing the job: continue-on-error on the job would keep the workflow green yet still show each
+    # failed job as a failed check on the pull request. A failed Windows test step leaves a warning and
+    # a summary line instead. A job cancelled by its timeout would still show as cancelled, so the test
+    # step has its own, shorter limit, with room left for the setup before it.
+    env:
+      LANGFUSE_TRACING_ENABLED: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+      AGENTS_TEST_SHARD_COUNT: "6"
+      AGENTS_TEST_SHARD_INDEX: ${{ matrix.shard }}
+    steps:
+      - name: Preserve exact source bytes
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install runtime and test dependencies
+        shell: bash
+        run: python -m pip install -r requirements.txt -e ".[evals]" 'markdown-it-py>=3,<5'
+      - name: Select the Command Line Tools, whose git the autodev stage sandbox allows (#854)
+        if: runner.os == 'macOS'
+        run: |
+          echo "developer directory: $(xcode-select -p)"
+          if [ -x /Library/Developer/CommandLineTools/usr/bin/git ]; then
+            sudo xcode-select -s /Library/Developer/CommandLineTools
+            echo "now: $(xcode-select -p)"
+          fi
+      - name: Restore the embedding model
+        id: model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
+      - name: Download the embedding model
+        if: steps.model.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        shell: bash
+        run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
+      - name: Run this shard of the regular suite
+        id: suite
+        timeout-minutes: 50
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: python -B -m pytest tests/ -p tests.ci_shard -q -p no:cacheprovider -rfEs
+      - name: Flag a failed Windows shard, informational until #855
+        if: runner.os == 'Windows' && steps.suite.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning title=Windows shard ${AGENTS_TEST_SHARD_INDEX}::Its tests failed; Windows is informational until #855, so the job stays green. The failures are in the step above."
+          echo "Windows shard ${AGENTS_TEST_SHARD_INDEX}: tests failed (informational until #855); see the test step's log." >> "$GITHUB_STEP_SUMMARY"
+
+
+  slow:
+    needs: model
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    # Room for a fallback model download (20 minutes) and the slow tests after it.
+    timeout-minutes: 45
+    env:
+      LANGFUSE_TRACING_ENABLED: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
+        with:
+          python-version: '3.11'
+      - name: Install runtime and test dependencies
+        run: python -m pip install -r requirements.txt -e ".[evals]" 'markdown-it-py>=3,<5'
+      - name: Restore the embedding model
+        id: model
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/fastembed
+          key: fastembed-${{ runner.os }}-${{ hashFiles('src/model_migration.py', 'src/engine/embedding_catalog.json', 'src/engine/embedding_prompts.py') }}
+      - name: Download the embedding model
+        if: steps.model.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
+      - name: The slow marker's tests
+        env:
+          HF_HUB_OFFLINE: "1"
+          TRANSFORMERS_OFFLINE: "1"
+        run: python -B -m pytest tests/ -q -p no:cacheprovider -rfEs -m slow

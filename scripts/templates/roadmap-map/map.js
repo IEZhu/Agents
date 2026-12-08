@@ -92,11 +92,19 @@
     return typeof href === "string" && (/^#[\w/-]*$/.test(href) || href.startsWith(GITHUB)) ? href : null;
   }
 
-  // A link when the target is this page or github.com; plain text otherwise.
+  // A link when the target is this page or github.com; plain text otherwise. A github.com
+  // link opens in a new tab: GitHub refuses to load inside a frame, such as the one on
+  // agents-core.ai, and the map stays where the reader left it.
   function link(parent, href, text, className) {
     const safe = safeHref(href);
     const element = el(safe ? "a" : "span", parent, text, className);
-    if (safe) element.href = safe;
+    if (safe) {
+      element.href = safe;
+      if (safe.startsWith(GITHUB)) {
+        element.target = "_blank";
+        element.rel = "noopener noreferrer";
+      }
+    }
     return element;
   }
 
@@ -256,17 +264,18 @@
     const lists = $("wm-lists");
     lists.replaceChildren();
     lists.hidden = !options.lists;
-    for (const [key, label, numbers] of options.lists || []) renderSlot(lists, key, label, numbers);
+    for (const [key, label, numbers, pulls] of options.lists || []) renderSlot(lists, key, label, numbers, pulls || []);
   }
 
-  // A slot of the summary: a label and the issues it names, each a chip that opens the issue.
-  function renderSlot(parent, key, label, numbers) {
+  // A slot of the summary: a label and the issues it names, each a chip that opens the issue, then the
+  // pull requests it names, each a chip that opens the pull request on GitHub.
+  function renderSlot(parent, key, label, numbers, pulls) {
     const list = el("div", parent, null, "wm-list");
     list.dataset.list = key;
     const head = el("span", list, null, "wm-list-label");
     if (key === "run" && numbers.length) el("span", head, null, "wm-pulse").setAttribute("aria-hidden", "true");
     text(head, label);
-    if (!numbers.length) {
+    if (!numbers.length && !pulls.length) {
       el("span", list, "none", "wm-list-none");
       return;
     }
@@ -280,12 +289,23 @@
       el("span", chip, `#${issue.number}`);
     }
     if (numbers.length > 4) el("span", list, `and ${numbers.length - 4} more`, "wm-list-more");
+    const status = STAGES.waiting_for_owner.status;
+    for (const pull of pulls) {
+      const chip = link(list, pull.url, null, "wm-jump");
+      chip.dataset.status = status;
+      chip.title = `Pull request #${pull.number} — ${pull.title} (${pull.why})`;
+      disc(status, chip);
+      el("span", chip, `PR #${pull.number}`);
+    }
   }
 
-  function slots(numbers) {
+  // pulls: the open pull requests into dev that no issue on the map names and that wait only for the
+  // owner's merge (data.owner_pulls); Waiting for you shows them after its issues.
+  function slots(numbers, pulls) {
     const by = (stages) => numbers.filter((number) => stages.includes((issueOf(number) || {}).stage));
-    return [["you", "Waiting for you", by(["waiting_for_owner"])], ["run", "In work", by(["in_progress", "in_review"])],
-      ["next", "Next", by(["next", "ready"])], ["attn", "Blocked", by(["blocked"])]];
+    return [["you", "Waiting for you", by(["waiting_for_owner"]), Array.isArray(pulls) ? pulls : []],
+      ["run", "In work", by(["in_progress", "in_review"])], ["next", "Next", by(["next", "ready"])],
+      ["attn", "Blocked", by(["blocked"])]];
   }
 
   function applyFilter() {
@@ -362,7 +382,7 @@
     const allNumbers = Object.keys(data.issues).map(Number);
     renderSummary({ title: roadmap.title, flag: data.mode === "fixture" ? "fixture" : "live",
       flagClosed: data.mode !== "fixture", ids: ids.join(" · "), counts: mapped,
-      lists: slots(allNumbers.concat(data.unplaced.map((item) => item.number))) });
+      lists: slots(allNumbers.concat(data.unplaced.map((item) => item.number)), data.owner_pulls) });
 
     const scroll = el("div", view, null, "rm-scroll rm-view");
     if (data.mode === "fixture") {

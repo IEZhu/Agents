@@ -355,11 +355,19 @@ a review. Copilot is requested only through the GraphQL mutation
 a cloud session's GraphQL call was answered "GitHub GraphQL is not available from
 Claude Code sessions". For pull requests into `dev` labelled `autodev`, the workflow
 [copilot-review-autodev](../.github/workflows/copilot-review-autodev.yml) asks
-instead, once per head, with the token of a user who has Copilot code review.
-Copilot takes one request per pull request at a time and answers `REQUEST_CONFLICT`
-while one is pending, so a head pushed during a review is asked for by the
-workflow's sweep, every 20 minutes from the default branch's copy of the workflow. It
-needs the environment `copilot-review` (Settings > Environments, deployment branches
+instead, once per head, with the token of a user who has Copilot code review. It
+sweeps the open ones, from the default branch's copy of the workflow, each time a
+Documentation run for a pull request of this repository finishes, so a new head is
+asked for minutes after its push; a sweep every 20 minutes is the fallback, since
+GitHub starts this repository's schedules late or drops them. A Documentation run
+for a push or a fork's pull request starts no sweep, and its run takes a concurrency
+group of its own so that it never replaces a sweep that waits. Copilot takes one
+request per pull request at a time and answers `REQUEST_CONFLICT` while one is
+pending, so a head pushed during a review is asked for by a later sweep. The
+workflow does not use `pull_request_target`: GitHub restricts it on public
+repositories by default, and the workflow's first such run, on 2026-12-06, ended in
+`startup_failure`. It needs the
+environment `copilot-review` (Settings > Environments, deployment branches
 limited to `dev` and `main`) holding the secret `COPILOT_REVIEW_TOKEN`; without the
 secret the job only warns. `tests/test_workflow_permissions.py` keeps that token
 inside that environment.

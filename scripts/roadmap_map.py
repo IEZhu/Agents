@@ -2,11 +2,13 @@
 
 The site is the page under ``scripts/templates/roadmap-map/`` plus ``data.json``, which this
 script derives from the roadmap document and from read-only GitHub REST calls: the open
-issues, the issues closed since the roadmap's snapshot date, the pull requests into ``dev``
-closed up to 90 days before it, the last promotion of ``dev`` to ``main`` and the cloud autodev
-pipeline's marked comments. It refuses a repository that is not public, because the site is. The
-page fetches nothing from GitHub itself. Standard library only, so the Pages workflow needs no
-install step.
+issues, the issues closed since the roadmap's snapshot date, the open pull requests into any
+branch (of which it keeps those into ``dev`` and the autodev ones stacked on them), the pull
+requests into ``dev`` closed up to 90 days before it, the last promotion of ``dev`` to ``main``,
+the cloud autodev pipeline's marked comments, and the check runs and reviews of the open pull
+requests into ``dev`` that no issue on the map accounts for. It refuses a repository that is not public, because the
+site is. The page fetches nothing from GitHub itself. Standard library only, so the Pages workflow
+needs no install step.
 
     # Live, as the workflow runs it (GITHUB_TOKEN read from the environment):
     python scripts/roadmap_map.py --repo IEZhu/Agents --out _site
@@ -42,6 +44,15 @@ COMMENT_DAYS = 14
 # Pull requests merged into dev stay the evidence of a delivered issue until the issue is closed, which
 # can be long after the roadmap's snapshot, so closed pull requests are read this far before it.
 PULL_LOOKBACK_DAYS = 90
+# An open pull request into dev that no issue on the map accounts for waits for the owner once its head
+# is green and both review bots finished on it. At most this many, updated most recently, are checked,
+# with two requests each: the check runs on the head and the reviews.
+OWNER_PULL_CANDIDATES = 6
+CHECK_PASSED = frozenset({"success", "neutral", "skipped"})
+CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and its GitHub App's slug
+# A bot account's fixed login, matched to recognise Copilot's reviews; no login is ever published.
+COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
+HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 
 MARKER = "<!-- autodev -->"
 SELECTION_MARKER = "<!-- autodev:selection -->"
@@ -352,7 +363,9 @@ def pulls_since(snapshot: str) -> str:
     return _iso(start - dt.timedelta(days=PULL_LOOKBACK_DAYS))
 
 
-def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dict:
+def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped=frozenset()) -> dict:
+    """The GitHub reads of one run. mapped: the issue numbers the roadmap places in a wave, which
+    decide, with the open issues read, which pull requests no issue on the map accounts for."""
     base = f"/repos/{repo}"
     since_snapshot = f"{snapshot}T00:00:00Z"
     since_pulls = pulls_since(snapshot)
@@ -375,7 +388,12 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
         "closed_issues": read("closed_issues", f"{base}/issues",
                               {"state": "closed", "since": since_snapshot, "per_page": 100}),
-        "open_pulls": read("open_pulls", f"{base}/pulls", {"state": "open", "base": "dev", "per_page": 100}),
+        # Newest update first, like the closed ones: only PAGE_BOUNDS pages are read, and the pull requests
+        # waiting for the owner are picked from them by their latest update. Every base: an autodev pull
+        # request stacked on another targets that one's branch, and pulls_toward_dev keeps the ones that
+        # reach dev.
+        "open_pulls": read("open_pulls", f"{base}/pulls",
+                           {"state": "open", "sort": "updated", "direction": "desc", "per_page": 100}),
         "closed_pulls": read("closed_pulls", f"{base}/pulls",
                              {"state": "closed", "base": "dev", "sort": "updated", "direction": "desc", "per_page": 100},
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
@@ -388,7 +406,23 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                               {"labels": "autodev:close-report", "state": "all", "sort": "created", "direction": "desc",
                                "per_page": 30}),
         "risks": read("risks", f"{base}/issues", {"labels": "autodev:risk", "state": "open", "per_page": 50}),
+        "check_runs": {},
+        "reviews": {},
     }
+    # Two reads for each pull request the cheap filters leave, before the visibility check below like
+    # every other read. A page that does not hold everything is named on the map like a cut list.
+    candidates, _ = owner_pull_candidates(data, mapped, repo)
+    for pull in candidates:
+        number, head = pull["number"], pull["head"]["sha"]
+        runs = github.item(f"{base}/commits/{head}/check-runs?per_page=100")
+        listed = runs.get("check_runs")
+        if isinstance(listed, list) and isinstance(runs.get("total_count"), int) and runs["total_count"] > len(listed):
+            truncated.append(f"check runs of #{number}")
+        data["check_runs"][head] = runs
+        reviews, more = github.pages(f"{base}/pulls/{number}/reviews", {"per_page": 100}, 1)
+        if more:
+            truncated.append(f"reviews of #{number}")
+        data["reviews"][str(number)] = reviews
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -402,6 +436,9 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
 def read_fixture(path: Path) -> dict:
     fixture = json.loads(path.read_text(encoding="utf-8"))
     data = {name: list(fixture.get(name, [])) for name in PAGE_BOUNDS}
+    # The answers of the two reads per checked pull request: check runs by head, reviews by number.
+    data["check_runs"] = dict(fixture.get("check_runs", {}))
+    data["reviews"] = dict(fixture.get("reviews", {}))
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -570,6 +607,45 @@ def link_pulls(pulls: list[dict], repo: str) -> dict[int, list[dict]]:
     return {issue: [{"pr": pr, "kind": kind} for pr, kind in sorted(found.items())] for issue, found in links.items()}
 
 
+# Branches that are never the base of a stack: a merge of main back into dev has the head main, and
+# a promotion into main would otherwise count as stacked on it.
+UNSTACKED_BRANCHES = frozenset({"dev", "main"})
+
+
+def pulls_toward_dev(pulls: list[dict], repo: str) -> dict[int, int | None]:
+    """The open pull requests that reach dev, each with the number of the one it is stacked on, or None.
+
+    One into dev reaches it. One whose base is the head branch of another that reaches dev, a branch
+    of this repository, is stacked on that one, as the autodev runner stacks a task on the previous
+    one; GitHub retargets it to dev when the lower one merges and its branch is deleted. A pull request
+    into any other branch, such as a promotion into main, is left out, and so is one whose base only
+    shares its name with a fork's branch; dev and main are never a stack's base."""
+    reach: dict[int, int | None] = {}
+    heads: dict[str, int] = {}
+    pending = [pull for pull in pulls if isinstance(pull.get("number"), int) and pull.get("state") == "open"]
+    added = True
+    while added:
+        added = False
+        for pull in pending:
+            if pull["number"] in reach:
+                continue
+            target = (pull.get("base") or {}).get("ref")
+            if target == "dev":
+                below = None
+            elif isinstance(target, str) and target in heads:
+                below = heads[target]
+            else:
+                continue
+            reach[pull["number"]] = below
+            head = pull.get("head") or {}
+            name = (head.get("repo") or {}).get("full_name")
+            if (isinstance(name, str) and name.lower() == repo.lower() and isinstance(head.get("ref"), str)
+                    and head["ref"] not in UNSTACKED_BRANCHES):
+                heads.setdefault(head["ref"], pull["number"])
+            added = True
+    return reach
+
+
 def pull_state(pull: dict) -> str:
     if pull.get("merged_at"):
         return "merged"
@@ -580,7 +656,8 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     """The first rule that matches decides. issue: state, state_reason, labels; links: pull requests.
 
     A link is {"number", "kind": "closes" | "part_of", "state": "open" | "merged" | "closed",
-    "draft", "owner_review": the reason when its pipeline says the review is complete, else ""}.
+    "draft", "owner_review": the reason when its pipeline says the review is complete, else "",
+    "stacked_on": the open pull request it is stacked on, or None}.
     """
     labels = set(issue.get("labels") or [])
 
@@ -602,10 +679,13 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
             return rule(4, f"pull request #{link['number']} is open and {link['owner_review']}")
     ready = [link for link in open_links if not link.get("draft")]
     if ready:
-        return rule(5, f"pull request #{ready[0]['number']} is open for review")
+        below = ready[0].get("stacked_on")
+        return rule(5, f"pull request #{ready[0]['number']} is open for review"
+                       + (f", stacked on #{below}" if below else ""))
     drafts = [link for link in open_links if link.get("draft")]
     if drafts:
-        return rule(6, f"pull request #{drafts[0]['number']} is a draft")
+        below = drafts[0].get("stacked_on")
+        return rule(6, f"pull request #{drafts[0]['number']} is a draft" + (f", stacked on #{below}" if below else ""))
     if "autodev:in-progress" in labels:
         return rule(6, "label autodev:in-progress")
     if "autodev:blocked" in labels:
@@ -638,6 +718,83 @@ def owner_review(state: dict | None, note: dict | None, head: str | None) -> str
             and same_head(note.get("head"), head)):
         return "its newest autodev comment for the current head, which has no state block, says waiting for the owner"
     return ""
+
+
+def issues_read(source: dict) -> dict[int, dict]:
+    """Each issue read, by number, in its most recently updated copy; the issues endpoint lists pull
+    requests too, and those are skipped."""
+    seen: dict[int, dict] = {}
+    for item in source["open_issues"] + source["closed_issues"]:
+        if "pull_request" in item or not isinstance(item.get("number"), int):
+            continue
+        known = seen.get(item["number"])
+        if known is None or (item.get("updated_at") or "") > (known.get("updated_at") or ""):
+            seen[item["number"]] = item
+    return seen
+
+
+def is_unplaced(number: int, item: dict, mapped) -> bool:
+    """An open issue that the roadmap does not place and that is not a close report: the Unplaced row.
+
+    A close report records finished work; it is not a task the roadmap has to place. The issue's own
+    record decides, not the bounded report list, which may not reach an old one; an issue that only
+    carries the label and fails the checks stays visible here."""
+    return number not in mapped and item.get("state") == "open" and close_report_title(item) is None
+
+
+def owner_pull_candidates(source: dict, mapped, repo: str) -> tuple[list[dict], int]:
+    """The open pull requests into dev, not drafts and from this repository's own branches, that link
+    no issue the map shows (one in a wave or in the Unplaced row), updated most recently first and cut
+    at OWNER_PULL_CANDIDATES; and how many the cut left out. Only these get their checks read."""
+    seen = issues_read(source)
+    shown = set(mapped) | {number for number, item in seen.items() if is_unplaced(number, item, mapped)}
+    found = []
+    for pull in source["open_pulls"]:
+        head = pull.get("head") or {}
+        name = (head.get("repo") or {}).get("full_name")
+        # The head is checked before it goes into a request path.
+        if (not isinstance(pull.get("number"), int) or pull.get("state") != "open" or pull.get("draft")
+                or ((pull.get("base") or {}).get("ref")) != "dev"
+                or not isinstance(name, str) or name.lower() != repo.lower()
+                or not isinstance(head.get("sha"), str) or not HEAD_SHA.fullmatch(head["sha"])):
+            continue
+        if shown & set(link_pulls([pull], repo)):
+            continue
+        found.append(pull)
+    found.sort(key=lambda pull: (pull.get("updated_at") or "", pull["number"]), reverse=True)
+    return found[:OWNER_PULL_CANDIDATES], max(0, len(found) - OWNER_PULL_CANDIDATES)
+
+
+def owner_pull_ready(head: str, check_runs, reviews) -> tuple[bool, str]:
+    """Whether a pull request's current head waits only for the owner's merge, and why or why not.
+
+    check_runs: the answer of commits/{head}/check-runs; reviews: the pull request's reviews. At least
+    one check ran and every one completed as success, neutral or skipped; CodeRabbit's check run
+    succeeded; and Copilot reviewed this head with a body: it leaves an empty COMMENTED review when it
+    only replies in a thread. Commit statuses are not read: every check here is a check run."""
+    runs = check_runs.get("check_runs") if isinstance(check_runs, dict) else None
+    if not isinstance(runs, list):
+        return False, "its check runs were not read"
+    runs = [run for run in runs if isinstance(run, dict)]
+    if not runs:
+        return False, "no check ran on its head"
+    total = check_runs.get("total_count")
+    if isinstance(total, int) and total > len(runs):
+        return False, f"its head has {total} check runs, more than the page read"
+    for run in runs:
+        if run.get("status") != "completed":
+            return False, f"check {_text(run.get('name'), 80)} is {_text(run.get('status'), 30)}"
+        if run.get("conclusion") not in CHECK_PASSED:
+            return False, f"check {_text(run.get('name'), 80)} concluded {_text(run.get('conclusion'), 30)}"
+    name, slug = CODERABBIT_CHECK
+    if not any(run.get("name") == name and (run.get("app") or {}).get("slug") == slug
+               and run.get("conclusion") == "success" for run in runs):
+        return False, "CodeRabbit's check run did not succeed on its head"
+    if not any(isinstance(review, dict) and (review.get("user") or {}).get("login") == COPILOT_REVIEWER
+               and review.get("commit_id") == head and (review.get("body") or "").strip()
+               for review in reviews or []):
+        return False, "Copilot has not reviewed its head with a body"
+    return True, f"every check passed or was skipped, and both review bots finished on head {head[:7]}"
 
 
 def _newest(records):
@@ -673,21 +830,17 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     lead_titles = {lead["number"]: lead["title"] for wave in roadmap["waves"] for lead in wave["lead"]}
     notes = list(roadmap["notes"])
 
-    issues_seen: dict[int, dict] = {}
+    issues_seen = issues_read(source)
     open_items = source["open_issues"]
-    for item in open_items + source["closed_issues"]:
-        if "pull_request" in item or not isinstance(item.get("number"), int):
-            continue
-        known = issues_seen.get(item["number"])
-        if known is None or (item.get("updated_at") or "") > (known.get("updated_at") or ""):
-            issues_seen[item["number"]] = item
 
     since = pulls_since(roadmap["snapshot"])
+    toward_dev = pulls_toward_dev(source["open_pulls"], repo)
     pulls: dict[int, dict] = {}
     for pull in source["open_pulls"] + source["closed_pulls"]:
-        if ((pull.get("base") or {}).get("ref")) != "dev":
-            continue
-        if pull.get("state") != "open" and (pull.get("closed_at") or "") < since:
+        if pull.get("state") == "open":
+            if pull.get("number") not in toward_dev:
+                continue
+        elif ((pull.get("base") or {}).get("ref")) != "dev" or (pull.get("closed_at") or "") < since:
             continue
         pulls[pull["number"]] = pull
 
@@ -713,12 +866,15 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             state_view = dict(state["state"], url=state["url"], when=state["updated_at"], gate=state["gate"],
                               kit=state["kit"])
         merged_at = pull.get("merged_at")
+        stacked_on = toward_dev.get(number) if pull.get("state") == "open" else None
         pull_records[number] = {
             "number": number, "title": _text(pull.get("title"), 160), "url": _url(pull.get("html_url"), repo),
             "state": pull_state(pull), "draft": bool(pull.get("draft")), "merged_at": merged_at,
             "released": bool(merged_at and promotion and merged_at < promotion["merged_at"]),
             "branch": _text(((pull.get("head") or {}).get("ref")), 120), "autodev": state_view,
-            "owner_review": owner_review(state, note, (pull.get("head") or {}).get("sha")),
+            # A stacked pull request waits for the one below it, not for the owner's merge.
+            "owner_review": "" if stacked_on else owner_review(state, note, (pull.get("head") or {}).get("sha")),
+            "stacked_on": stacked_on,
             "headline": note["headline"] if note else "",
         }
 
@@ -762,7 +918,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         for link in links.get(number, []):
             pull = pull_records[link["pr"]]
             issue_links.append({"number": pull["number"], "kind": link["kind"], "state": pull["state"],
-                                "draft": pull["draft"], "owner_review": pull["owner_review"]})
+                                "draft": pull["draft"], "owner_review": pull["owner_review"],
+                                "stacked_on": pull["stacked_on"]})
         stage, rule = derive_stage(issue, issue_links)
         title = item.get("title") if item else lead_titles.get(number, f"Issue #{number}")
         return {
@@ -785,10 +942,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
 
     unplaced = []
     for number, item in sorted(issues_seen.items()):
-        # A close report records finished work; it is not a task the roadmap has to place. The
-        # issue's own record decides, not the bounded report list, which may not reach an old one;
-        # an issue that only carries the label and fails the checks stays visible here.
-        if number in places or item.get("state") != "open" or close_report_title(item) is not None:
+        if not is_unplaced(number, item, places):
             continue
         entry = record(number, item)
         entry["wave"] = "unplaced"
@@ -807,6 +961,22 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     unplaced_counts = {stage: 0 for stage in STAGES}
     for issue in unplaced:
         unplaced_counts[issue["stage"]] += 1
+
+    # The pull requests that no issue on the map accounts for and that wait only for the owner's merge.
+    candidates, unchecked = owner_pull_candidates(source, places, repo)
+    owner_pulls = []
+    for pull in candidates:
+        number, head = pull["number"], pull["head"]["sha"]
+        ready, why = owner_pull_ready(head, source["check_runs"].get(head), source["reviews"].get(str(number)))
+        if not ready:
+            continue
+        url = _url(pull.get("html_url"), repo)
+        owner_pulls.append({"number": number, "title": _text(pull.get("title"), 160), "head": head, "why": why,
+                            "url": url if url == f"https://github.com/{repo}/pull/{number}" else None})
+    if unchecked:
+        notes.append(f"Waiting for you checks only the {OWNER_PULL_CANDIDATES} most recently updated open pull "
+                     f"requests into dev that no issue on the map names; {unchecked} more "
+                     f"{'was' if unchecked == 1 else 'were'} not checked.")
 
     label_counts = {label: 0 for label in AUTODEV_LABELS}
     for item in open_items:
@@ -829,6 +999,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         "waves": waves,
         "issues": issues,
         "unplaced": unplaced,
+        "owner_pulls": owner_pulls,
         "counts": {"mapped": totals, "unplaced": unplaced_counts},
         "promotion": promotion,
         "autodev": {
@@ -887,7 +1058,7 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("a live build needs GITHUB_TOKEN in the environment and --repo OWNER/NAME")
             repo = args.repo
             now = _parse_now(args.now)
-            source = read_live(GitHub(token), repo, roadmap["snapshot"], now)
+            source = read_live(GitHub(token), repo, roadmap["snapshot"], now, mapped=set(issue_places(roadmap)))
             mode = "live"
         data = build_data(roadmap, source, repo, now, mode)
         written = write_site(args.out, data)
@@ -897,7 +1068,8 @@ def main(argv: list[str] | None = None) -> int:
     mapped = data["counts"]["mapped"]
     print(f"roadmap_map: {mode} build, {len(data['issues'])} mapped issues "
           f"({', '.join(f'{count} {stage}' for stage, count in mapped.items() if count)}), "
-          f"{len(data['unplaced'])} unplaced, {source['requests']} requests, wrote {len(written)} files to {args.out}")
+          f"{len(data['unplaced'])} unplaced, {len(data['owner_pulls'])} unlinked pull requests waiting for you, "
+          f"{source['requests']} requests, wrote {len(written)} files to {args.out}")
     for note in data["source"]["notes"]:
         print(f"roadmap_map: note: {note}")
     return 0

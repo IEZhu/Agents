@@ -3,6 +3,18 @@ name: Roadmap map
 # Builds the live roadmap map (docs/roadmap-map.md) from docs/roadmap.md and the repository's
 # issues, pull requests and autodev comments, and deploys it to GitHub Pages. GitHub runs a
 # schedule only from the default branch, so the map goes live once this file reaches main.
+#
+# The schedule alone does not keep the map fresh: on 2026-12-06 its 20-minute slots had not fired
+# once in the six hours after this file reached main, while the daily vulnerability scan ran nine
+# hours after its slot. The map therefore also rebuilds on the events that change what it shows:
+# an issue opened, edited, deleted or closed, or its labels changed; a pipeline comment written,
+# edited or deleted; a finished Documentation run, which follows every push to a pull request and
+# to dev or main, a merge included; and CodeRabbit's check run succeeding, often the last step before
+# a pull request waits for the owner. GitHub runs these events, like the schedule, from the default
+# branch's copy of this file, so their runs deploy. A check run that GitHub Actions created starts no
+# workflow, so Copilot's review and the other workflows' checks start none of them; nor does a pull
+# request closed without a merge, or one whose title, body or draft state changes without a push.
+# The schedule or the next event picks that up.
 on:
   schedule:
     - cron: '7,27,47 * * * *'
@@ -14,22 +26,61 @@ on:
       - scripts/roadmap_map.py
       - scripts/templates/roadmap-map/**
       - .github/workflows/roadmap-map.yml
+  issues:
+    types: [opened, edited, deleted, closed, reopened, labeled, unlabeled]
+  issue_comment:
+    types: [created, edited, deleted]
+  workflow_run:
+    workflows: [Documentation]
+    types: [completed]
+  check_run:
+    types: [completed]
 
 permissions:
   contents: read
 
 # One deployment at a time; a run that starts while another deploys waits instead of cancelling it.
 # The group is per ref, so a manual build on another branch never queues ahead of, or replaces, a run
-# of main, the only ref that deploys.
+# of main, the only ref that deploys. A comment that is not the pipeline's (the marker line opens
+# the body and its author belongs to the repository, as scripts/roadmap_map.py trusts it) builds
+# nothing, nor does a cancelled Documentation run, which a newer one replaced, or a check run other
+# than CodeRabbit's that succeeded; such a run takes a group of its own: in the shared group it would
+# replace a build that waits. fromJSON turns the JSON
+# escapes into the line break the marker line ends with, LF or CRLF.
+# Each folded value below has no more-indented line, so YAML joins it into one line.
 concurrency:
-  group: pages-${{ github.ref }}
+  group: >-
+    ${{ ((github.event_name != 'issue_comment' && github.event_name != 'workflow_run'
+    && github.event_name != 'check_run')
+    || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+    || (github.event_name == 'check_run' && github.event.check_run.name == 'CodeRabbit'
+    && github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success')
+    || (github.event_name == 'issue_comment'
+    && (github.event.comment.body == '<!-- autodev -->'
+    || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\n"'))
+    || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\r\n"')))
+    && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association)))
+    && format('pages-{0}', github.ref) || format('roadmap-map-skip-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   build:
+    # The same condition as the concurrency group's.
+    if: >-
+      (github.event_name != 'issue_comment' && github.event_name != 'workflow_run'
+      && github.event_name != 'check_run')
+      || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+      || (github.event_name == 'check_run' && github.event.check_run.name == 'CodeRabbit'
+      && github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success')
+      || (github.event_name == 'issue_comment'
+      && (github.event.comment.body == '<!-- autodev -->'
+      || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\n"'))
+      || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\r\n"')))
+      && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      checks: read
       contents: read
       issues: read
       pull-requests: read

@@ -10,7 +10,7 @@ import pytest
 from src.cooperation import mailbox
 from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
 from src.cooperation.models import parse_send, parse_receive, parse_ack
-from tests.test_cooperation_service import WINDOW, Harness
+from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance
 
 
 @pytest.fixture
@@ -297,6 +297,93 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     states = {p["task_id"]: p for p in h.read()["participants"]}
     # The refresh runs inside the transaction that the refusal rolls back.
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
+
+
+@pytest.mark.parametrize(("call", "refreshes"), [("heartbeat", True), ("send", True), ("replayed_send", True),
+                                               ("replayed_ack", True), ("replayed_request_update", True),
+                                               ("replayed_heartbeat", False), ("receive", False),
+                                               ("request_status", False)])
+def test_only_a_refreshing_call_keeps_an_allowance_holder_past_its_window(h, call, refreshes):
+    """What the registration guidance tells an allowance holder (#539).
+
+    Past its checkpoint_due a holder stays live only while its last refreshing
+    call is under 120 seconds old, so the call has to land before that time.
+    A heartbeat or an accepted send is such a call, and so is a retried send,
+    acknowledgement or request update, which refreshes as the original did; an
+    inbox poll, a request-status read or a heartbeat retried under its
+    operation_id, which is answered from the stored receipt, is not.
+    """
+    from src.cooperation.models import parse_request_status, parse_request_update
+
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[allowance])
+    due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    if call == "request_status":
+        request = send(h, holder, h.register("peer"), kind="request")["message"]
+    if call.startswith("replayed_"):
+        # The original lands 130 seconds before checkpoint_due, so on its own
+        # it keeps the holder live no longer than checkpoint_due itself.
+        h.now = due - 130
+        if call == "replayed_heartbeat":
+            original = h.request(holder, {"kind": "heartbeat"})
+            retry = h.service.apply
+        elif call == "replayed_ack":
+            original = ack_request(holder, send(h, h.register("peer"), holder)["message"])
+            retry = h.service.ack
+        elif call == "replayed_request_update":
+            asked = send(h, h.register("peer"), holder, kind="request")["message"]
+            original = parse_request_update(auth(holder, operation_id=str(uuid.uuid4()), message_id=asked["message_id"],
+                                                 expected_revision=1, state="accepted"))
+            retry = h.service.request_update
+        else:
+            original = send_request(holder, h.register("peer"))
+            retry = h.service.send
+        first = retry(original, holder["identity"])
+        assert first["status"] == "ok"
+    h.now = due - 60
+    if call.startswith("replayed_"):
+        assert retry(original, holder["identity"]) == first
+        seen = {p["task_id"]: p for p in h.read()["participants"]}["holder"]["last_seen"]
+        assert seen == (h.now if refreshes else due - 130)
+    elif call == "heartbeat":
+        assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    elif call == "send":
+        assert send(h, holder, h.register("peer"))["status"] == "ok"
+    elif call == "receive":
+        assert receive(h, holder)["messages"] == []
+    else:
+        read = parse_request_status(auth(holder, message_id=request["message_id"]))
+        assert h.service.request_status(read, holder["identity"])["request"]["state"] == "pending"
+    h.now = due + 1
+    other = h.register("other", scope=[allowance])
+    if refreshes:
+        assert h.acquire(other, allowance).get("error") == "claim_conflict"
+        h.now = due + 61
+    assert h.acquire(other, allowance)["status"] == "ok"
+
+
+def test_a_late_ok_on_a_retried_heartbeat_does_not_keep_the_allowance(h):
+    """Why the guidance says a late ok on a retried heartbeat proves nothing.
+
+    The retry is answered from the stored receipt even after its holder has
+    lapsed, so it says ok while another session already holds the allowance;
+    only a snapshot shows the holder suspected.
+    """
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[allowance])
+    due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
+    h.now = due - 60
+    original = h.request(holder, {"kind": "heartbeat"})
+    first = h.service.apply(original, holder["identity"])
+    assert first["status"] == "ok"
+    # The response is lost, and the retry returns only after the 120 seconds
+    # counted from the original have run out.
+    h.now = due + 61
+    other = h.register("other", scope=[allowance])
+    assert h.acquire(other, allowance)["status"] == "ok"
+    assert h.service.apply(original, holder["identity"]) == first
+    state = {p["task_id"]: p for p in h.read()["participants"]}["holder"]
+    assert (state["status"], state["reason"]) == ("suspect", "heartbeat_overdue")
 
 
 def test_largest_supported_inbox_cursor_has_empty_page(h):
