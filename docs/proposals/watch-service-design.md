@@ -1,6 +1,6 @@
 # Watch service design
 
-**Status:** proposal of 2026-12-07, awaiting the owner's decisions D1 to D10 in [Decisions for the owner](#decisions-for-the-owner); nothing in it is implemented. It condenses a research report of the same day whose source reading was done at `dev` `476305f7`; the source facts cited here were spot-checked at `06a5575a`, the next merge.
+**Status:** proposal of 2026-12-07; the owner decided D1 and D8 on 2026-12-08, and D2 to D7, D9 and D10 await the owner in [Decisions for the owner](#decisions-for-the-owner); nothing in it is implemented. It condenses a research report of the same day whose source reading was done at `dev` `476305f7`; the source facts cited here were spot-checked at `06a5575a`, the next merge.
 
 ## Summary
 
@@ -197,7 +197,7 @@ Agreements whose merge trigger is free text are not integrated; that is stage 2.
 
 ### Security
 
-- The GitHub token stays in the daemon, read from the keychain as `src/schedules/github.py` does, and never reaches results, outcomes, logs or the store. Waiters and hooks hold only the daemon's bearer token, which local clients already read.
+- The GitHub credential is read on each polling cycle from the user's existing `gh` login, else from the environment (D1), is never stored, and never reaches results, outcomes, logs or the store. Waiters and hooks hold only the daemon's bearer token, which local clients already read.
 - The client issues only GETs under `/repos/<repository>/` and follows no redirect; targets are named reads, and a session never passes a URL.
 - Outcomes carry typed fields only: enums, numbers, times, 40-hex SHAs, and logins of trusted bots matched by numeric id (`trusted_bot` in `src/schedules/gate.py`). Comment text is read only through the fixed `WAIT_RULES` patterns in `src/cooperation/quota.py`, only from CodeRabbit's trusted id, and is never quoted. The waiter's line and the hook's context follow a fixed template without the creator's note.
 - A predicate's repository must match a GitHub remote of the registered workspace. Limits: 50 active watches per workspace, 200 per daemon and 100 targets (D7).
@@ -293,7 +293,7 @@ Tests on a fake `Transport`: a 304 with a validator is "not modified"; a 304 wit
 
 ### PR 3: pull-request predicates on a shared budget
 
-Scope: `src/watch/poller.py` and `src/watch/predicates.py`; the `pull` target; `pull_request` (`merged`, `closed`, `head_changed`, `ready_for_review`, `labels`); `pr_closed` for all of a pull request's watches; the timer guard; the first evaluation at creation; the budget and cadence; the repository check against the workspace's remotes; keychain setup; errors and `failed`; per-target 200 and 304 counters.
+Scope: `src/watch/poller.py` and `src/watch/predicates.py`; the `pull` target; `pull_request` (`merged`, `closed`, `head_changed`, `ready_for_review`, `labels`); `pr_closed` for all of a pull request's watches; the timer guard; the first evaluation at creation; the budget and cadence; the repository check against the workspace's remotes; the credential chain of D1 (`gh auth token`, then `GH_TOKEN` or `GITHUB_TOKEN`, then unauthenticated reads of public repositories); errors and `failed`; per-target 200 and 304 counters.
 
 Tests: a 304 does not count against the ceiling; the ceiling stretches the cadence; `retry-after` pauses all polling; a 404 gives `not_found`; three owners share one target; a restart stays conditional; the rule "event no later than the deadline"; a merge before the watch exists fires at once (F1); a merge closes the timer and the other watches (F4, F5); `head_changed` (F18); malformed JSON gives `failed` (F8); a hostile title and labels never reach the outcome.
 
@@ -339,18 +339,18 @@ Nothing is deployed to the owner's server without the owner's explicit go.
 
 ## Decisions for the owner
 
-All ten decisions are pending. Each names the recommended option first.
+D1 and D8 are decided; the other eight are pending, each with the recommended option first.
 
-- **D1, the polling token (pending).** Recommended: a dedicated read-only fine-grained personal access token in its own keychain item, with minimal permissions and revocable on its own. Alternative: autodev's keychain item. Neither adds budget, since the personal 5,000 requests per hour are shared; only a GitHub App installation has a budget of its own, recommended for the hosted coordinator in stage 2. Which permission a fine-grained token needs to read check runs is recalled, not verified, and must be checked when the token is issued.
+- **D1, the polling credential (decided 2026-12-08).** No token of its own, so that anyone starts at once. The service reads the user's existing GitHub CLI login with `gh auth token` on each polling cycle and never stores it; without `gh`, it uses `GH_TOKEN` or `GITHUB_TOKEN` from the environment; without either, it reads public repositories unauthenticated under a small watch cap and says once that private repositories need `gh auth login`. A dedicated read-only token stays an option, not a requirement. The `gh` login shares the user's 5,000 requests per hour with everything else the user runs, so conditional requests and the shared budget (D2) are required. Stage 2 moves polling to a GitHub App at the hosted coordinator, with a budget of its own and webhooks, and no token on the user's machine.
 - **D2, budget numbers (pending).** Recommended: the design study's starting values: a ceiling of 1,000 non-304 answers per hour, a reserve of 1,000 remaining requests, at most 60 requests issued per minute, and a cadence of 30 seconds, then 60 to 300 seconds; revisit after a week of PR 3's 200 and 304 counters.
 - **D3, storage (pending).** Recommended: a separate `watches.sqlite3` and a service enabled by default, so watches work without `AGENTS_COOPERATION_ENABLED` and can move to the hosted coordinator with no foreign keys to cooperation's repository records. Alternative: tables in the cooperation journal behind its flag.
 - **D4, mailbox delivery (pending).** Recommended: a new `watch_resolved` notification kind, an addition to a closed schema whose readers' compatibility PR 8 checks. Alternative: a message to oneself with a body, which changes no schema but makes the recipient its own sender.
 - **D5, who arms watches (pending).** Recommended: automatic arming by the `pr-review` flow and autodev, plus the rule "ready to merge only while a merge watch is active". Alternatives: the rule alone, which leaves the F1 to F6 class on the model's memory; or arming from a hook on `gh pr create` and `git push`, untested and to be evaluated in PR 4.
 - **D6, hooks and turns without a prompt (pending).** Recommended: opt-in for the first week, then on by default if that week supports it; `asyncRewake` may start a turn without a prompt only with outcomes coalesced over 30 seconds and a per-session limit on wakes, because every turn costs tokens and may interrupt the owner.
 - **D7, scope and limits (pending).** Recommended: only GitHub remotes of the registered workspace; 50 active watches per workspace, 200 per daemon, 100 targets; deadlines at most 7 days ahead; an allowlist once the hosted coordinator exists.
-- **D8, platform wake paths (pending).** Recommended: do not move to `mcp` 2.x for MCP Tasks now (a transport rewrite rather than an addition, which excludes Channels on the connection and does not work with `-p` or in the cloud), and do not build on Channels (a preview behind launch flags); revisit after PR 4's telemetry. GitHub Event Streams: optionally join the waitlist and update `gh` to 2.105.0 or later, but connect them only as an accelerator after PR 3 and never as the source of truth.
+- **D8, platform wake paths (decided 2026-12-08 as recommended).** do not move to `mcp` 2.x for MCP Tasks now (a transport rewrite rather than an addition, which excludes Channels on the connection and does not work with `-p` or in the cloud), and do not build on Channels (a preview behind launch flags); revisit after PR 4's telemetry. GitHub Event Streams: optionally join the waitlist and update `gh` to 2.105.0 or later, but connect them only as an accelerator after PR 3 and never as the source of truth.
 - **D9, when no session is open (pending).** Recommended: for watches flagged `notify_owner`, notify the owner with `osascript`, as autodev does, when the outcome has no live channel. Not now: headless resumption with `claude -p --resume` and cloud tasks started by GitHub events, which are autonomous turns with their own cost and permissions and need a decision of their own.
-- **D10, the cloud (pending).** Recommended: the hosted coordinator with webhooks as stage 2's main path and local polling as the fallback; cloud tasks started by GitHub events only for reactions that run in the cloud anyway.
+- **D10, the cloud (pending; the owner returns to it after the watch-service conclusions, and asked on 2026-12-08 that watches work from cloud sessions too, see #886 and #887).** Recommended: the hosted coordinator with webhooks as stage 2's main path and local polling as the fallback; cloud tasks started by GitHub events only for reactions that run in the cloud anyway.
 
 ## Risks
 
@@ -359,7 +359,7 @@ All ten decisions are pending. Each names the recommended option first.
 - Prompt injection through GitHub text, answered by typed fields and fixed templates.
 - The daemon is a single point of failure: nothing is polled while it is down or updating; level-triggered predicates and evaluation before expiry recover.
 - SQLite contention between the poller and tool calls, kept small with short `BEGIN IMMEDIATE` transactions.
-- The token provider reads the macOS keychain, so on Windows only timers would work.
+- The credential comes from `gh` or the environment, so it works wherever `gh` runs; with neither, only public repositories and timers work.
 - Every wake is a turn and costs tokens, which coalescing and a wake limit bound.
 - A deadline the model types may be wrong, which `timeout_seconds` reduces.
 - The `asyncRewake` channel can fail silently (F19), which liveness registration exposes.
@@ -378,7 +378,7 @@ These are marked and not presented as fact:
 - Whether a session's inbox socket accepts a sender that is not its child.
 - Whether Auto-fix reports merges.
 - The design study's estimate: its change frequencies, and, from its memory, that review and comment lists come oldest first, that a 304 carries the rate-limit headers and that `gh pr view` uses GraphQL; also its pagination by the last page through `rel=last`, which needs a test (today's client follows `rel="next"`).
-- The fine-grained token's permission for check runs.
+- Whether unauthenticated conditional requests answered with 304 count against the unauthenticated hourly limit.
 - The Events API's latency.
 
 ## Limits of the research
