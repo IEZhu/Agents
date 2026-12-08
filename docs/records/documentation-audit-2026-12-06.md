@@ -6,7 +6,7 @@ to `main` promotions. The first review covered `origin/dev` at `926827de`, and a
 fixes that promotion's own review asked for; it was tagged `v26.12.06.0757`. The
 [second](#second-promotion) covers `origin/dev` at `b48a6a6c`, with #825, #827, #828,
 #830, #831 and #832; its [delta](#delta-for-834) covers #834, merged at `6d4fd3d7`, and a
-[second delta](#delta-for-845) covers #845, the fixes that promotion's own review asked for, a [third](#delta-for-859) covers #859, the fixes its second review round asked for, and a [fourth](#delta-for-837-to-857-852-and-863) covers the pull requests merged between #845 and #859, the autodev stack among them, and #852, the regular suite on three platforms, and #863, which a later review of the promotion asked for; both merged into `dev` before the promotion. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
+[second delta](#delta-for-845) covers #845, the fixes that promotion's own review asked for, a [third](#delta-for-859) covers #859, the fixes its second review round asked for, and a [fourth](#delta-for-837-to-857-852-and-863) covers the pull requests merged between #845 and #859, the autodev stack among them, and #852, the regular suite on three platforms, and #863, which a later review of the promotion asked for; both merged into `dev` on 2026-12-08, before the promotion's final head `82075867`. It is evidence for those revisions; repeat the [documentation refresh](../../flows/documentation-refresh.md)
 for a later one. The [documentation map](../README.md) lists the current reader
 entry points.
 
