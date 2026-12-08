@@ -61,7 +61,14 @@ Cooperation success responses have top-level `protocol` and `status="ok"`;
 there is no `data` wrapper. Errors have `status="error"`, a string `error` code
 and `message`, with bounded revision/claim diagnostics where relevant. For
 `stale_revision` or `stale_generation`, read current state and reconcile before
-constructing a new operation. A `stale_generation` for a participant that is not
+constructing a new operation. An `acquire`, `heartbeat`, `checkpoint` or
+`release` sent with the revision of the participant's own last call is not
+refused because unrelated sessions wrote since; `stale_revision` on one of them
+means the journal changed about the caller, the child it relays for or an
+agreement either is in, or the revision is too old, so read before retrying,
+and never send a revision ahead of the one received
+([protocol](protocol.md#7-api-and-data-contract)).
+A `stale_generation` for a participant that is not
 live names it in `participant_id`, and its message says why it was suspected,
 such as `heartbeat_overdue`; `recover` restores it. A participant whose last
 checkpoint is release-ready and that holds no claim, intent or open agreement is

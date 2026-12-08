@@ -24,6 +24,14 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 OBSERVATION_SKEW_SECONDS = 300
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
+#: Actions on the caller's own work unit. Their ``expected_revision`` is
+#: checked against the journal events that concern the caller, not against
+#: every write to the journal (#797); every other action keeps the exact check.
+OWN_UNIT_KINDS = frozenset({"acquire", "heartbeat", "checkpoint", "release"})
+#: How many revisions an own-unit action's ``expected_revision`` may lag the
+#: journal. Each event moves the revision by one, so this also bounds the
+#: events one call reads; an older revision is refused as before.
+STALE_REVISION_WINDOW = 256
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -285,6 +293,40 @@ class CooperationService:
         if not row:
             raise CooperationError("workspace_invalid")
         return row[0]
+
+    def _unconcerned_since(self, db, repo, expected, revision, parties):
+        """Whether nothing written after revision ``expected`` concerns ``parties`` (#797).
+
+        The journal revision moves with every write of every participant, so a
+        work-unit action prepared at one revision used to be refused as soon
+        as any other session wrote, although nothing it depends on changed.
+        Its resources, claims and agreements are checked at the call itself
+        (``_claim_conflicts`` before the revision check, then the action's own
+        checks); what the caller can have missed is a change about itself.
+        So an older revision is accepted when no event after it names a party
+        as actor or subject, names an agreement a party is required in, or
+        names a participant that shares such an agreement. A registration
+        moves the revision without an event and concerns only the new
+        participant.
+
+        The exact check stays when the revision is ahead of the journal or
+        more than ``STALE_REVISION_WINDOW`` behind it, and when events after it
+        may have been collected: ``collect_terminal`` removes a prefix of the
+        events and records that in ``minimum_cursor``.
+        """
+        if not revision - STALE_REVISION_WINDOW <= expected < revision:
+            return False
+        agreements = [agreement for agreement in bodies(db, "agreements", repo)
+                      if parties & set(agreement["required_participants"])]
+        named = parties.union(*(agreement["required_participants"] for agreement in agreements))
+        agreement_ids = {agreement["agreement_id"] for agreement in agreements}
+        for (body,) in db.execute("SELECT body FROM events WHERE repository_id=? ORDER BY cursor DESC", (repo,)):
+            event = json.loads(body)
+            if event["revision"] <= expected:
+                return True
+            if event["actor_id"] in named or event["subject_id"] in named or event["agreement_id"] in agreement_ids:
+                return False
+        return db.execute("SELECT minimum_cursor FROM repositories WHERE id=?", (repo,)).fetchone()[0] == 0
 
     def _normalize(self, resources, identity):
         try:
@@ -697,7 +739,10 @@ class CooperationService:
                     resources = self._normalize(action["resources"], CooperationIdentity(**subject["identity"]))
                     self._scope(resources, subject)
                     self._claim_conflicts(db, repo, subject, resources, now)
-                if data["expected_revision"] != revision:
+                if data["expected_revision"] != revision and not (
+                        kind in OWN_UNIT_KINDS and self._unconcerned_since(
+                            db, repo, data["expected_revision"], revision,
+                            {actor["participant_id"], subject["participant_id"]})):
                     raise CooperationError("stale_revision", revision=revision)
                 revision += 1
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
