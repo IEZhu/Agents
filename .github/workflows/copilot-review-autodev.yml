@@ -83,10 +83,12 @@ jobs:
           failed=0
 
           # request <number> <node id> <head sha>: ask Copilot for that head unless it
-          # reviewed it, the head moved on, or a request is already pending. A caller's
+          # reviewed it, the head moved on, the pull request stopped qualifying since it was
+          # listed (closed, a draft, another base, no autodev label), or a request is already
+          # pending. A caller's
           # `|| failed=1` switches errexit off inside, so each API call returns on failure.
           request() {
-            local number=$1 node=$2 head=$3 reviewed state current answer success reason requests
+            local number=$1 node=$2 head=$3 reviewed state current eligible answer success reason requests
             # A review counts only with a body: Copilot's reply in an older thread leaves an
             # empty COMMENTED review on the head. --paginate applies --jq to each page, so the
             # per-page counts are summed.
@@ -100,14 +102,19 @@ jobs:
             state=$(gh api graphql -F pr="$node" -f query='
               query($pr: ID!) {
                 node(id: $pr) { ... on PullRequest {
+                  state isDraft baseRefName labels(first: 100) { nodes { name } }
                   headRefOid reviewRequests(first: 20) { nodes { requestedReviewer { ... on Bot { login } } } } } }
-              }' --jq '.data.node | "\(.headRefOid) \([.reviewRequests.nodes[].requestedReviewer.login // empty] | join(","))"') || return 1
-            current=${state%% *}
+              }' --jq '.data.node | "\(.headRefOid) \(if .state == "OPEN" and (.isDraft | not) and .baseRefName == "dev" and any(.labels.nodes[]; .name == "autodev") then "eligible" else "ineligible" end) \([.reviewRequests.nodes[].requestedReviewer.login // empty] | join(","))"') || return 1
+            read -r current eligible requests <<<"$state"
             if [ "$current" != "$head" ]; then
               echo "#$number: the head moved from $head to $current; the next sweep asks for it"
               return 0
             fi
-            case ",${state#* }," in
+            if [ "$eligible" != eligible ]; then
+              echo "#$number: no longer an open, non-draft autodev pull request into dev; not requested"
+              return 0
+            fi
+            case ",${requests:-}," in
               *,$bot,*) echo "#$number: a Copilot request is pending; the sweep asks for $head once it is done"; return 0 ;;
             esac
             answer=$(gh api graphql -F pr="$node" -f query='

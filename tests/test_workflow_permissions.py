@@ -9,8 +9,10 @@ the default branch's copy with its secrets for any branch or fork, checks nothin
 out; the Copilot review sweep is such a job and runs after each Documentation run
 of one of this repository's pull requests."""
 
+import os
 from pathlib import Path
 import re
+import subprocess
 
 import pytest
 import yaml
@@ -132,6 +134,42 @@ def test_a_job_that_reads_a_token_secret_on_workflow_run_checks_nothing_out(path
 ])
 def test_checks_out_reads_the_steps(job, result):
     assert checks_out(job) is result
+
+
+def _sweep_request_function() -> str:
+    steps = load(COPILOT_SWEEP)["jobs"]["request"]["steps"]
+    script = next(step["run"] for step in steps if "request()" in step.get("run", ""))
+    return re.search(r"^request\(\) \{\n.*?^\}\n", script, re.S | re.M).group(0)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="runs the sweep's bash function")
+@pytest.mark.parametrize("eligible, requested", [("eligible", True), ("ineligible", False)])
+def test_the_sweep_rechecks_eligibility_before_each_request(tmp_path, eligible, requested):
+    # CodeRabbit on #836: a pull request listed as eligible can turn draft, lose the autodev label or
+    # change base before its turn; the lookup right before the request skips it then.
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> "$GH_LOG"\n'
+        'case "$*" in\n'
+        '  *pulls/7/reviews*) echo 0 ;;\n'
+        '  *requestCopilotCodeReview*) echo "true none abc copilot-pull-request-reviewer" ;;\n'
+        '  *isDraft*) echo "abc $ELIGIBLE " ;;\n'
+        "esac\n", encoding="utf-8")
+    gh.chmod(0o755)
+    log = tmp_path / "gh.log"
+    script = (f"set -euo pipefail\nbot=copilot-pull-request-reviewer\nREPO=owner/repo\n"
+              f"{_sweep_request_function()}request 7 NODE abc\n")
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                               "GH_LOG": str(log), "ELIGIBLE": eligible})
+    assert done.returncode == 0, done.stderr
+    calls = log.read_text(encoding="utf-8")
+    query = next(line for line in calls.splitlines() if "isDraft" in line)
+    assert all(field in query for field in ("state", "baseRefName", "labels(first: 100)"))
+    assert ("requestCopilotCodeReview" in calls) is requested
+    assert ("Copilot requested" in done.stdout) is requested
+    assert ("no longer an open, non-draft autodev pull request" in done.stdout) is not requested
 
 
 def test_the_copilot_sweep_runs_after_each_documentation_run_of_a_pull_request():
