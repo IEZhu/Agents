@@ -348,7 +348,10 @@ class CooperationService:
         What an acquire or a handoff claimed is read from its stored result,
         where the coordinator recorded each claim's resource as it normalized
         it at that call, never from the raw request, which would have to be
-        resolved against a checkout that may since have moved or gone.
+        resolved against a checkout that may since have moved or gone. The
+        result counts only when it carries this event: retention can collect a
+        result while its event stays, and a later call may then reuse the
+        operation ID and store its own result under it.
         """
         payload = event["payload"]
         if event["kind"] == "checkpoint" and any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ()):
@@ -357,9 +360,10 @@ class CooperationService:
             return False
         receipt = db.execute("SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
                              (repo, event["actor_id"], event["operation_id"])).fetchone()
-        if receipt is None:
-            return True  # a result retention collected counts as a claim on the same resource
-        claimed = [claim["resource"] for claim in json.loads(receipt[0]).get("claims") or ()]
+        result = json.loads(receipt[0]) if receipt else None
+        if result is None or result["event"]["event_id"] != event["event_id"]:
+            return True  # a result that is not this event's counts as a claim on the same resource
+        claimed = [claim["resource"] for claim in result.get("claims") or ()]
         return any(resources_conflict(requested, held) for requested in resources for held in claimed)
 
     def _normalize(self, resources, identity):

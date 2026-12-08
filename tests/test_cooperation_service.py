@@ -2431,3 +2431,20 @@ def test_an_artifact_another_attempt_of_a_partners_task_consumes_leaves_the_revi
     seen = h.read()["revision"]
     assert h.checkpoint(producer, artifacts=[_artifact(h, producer, artifact="theirs")])["status"] == "ok"
     assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
+
+
+def test_a_peer_acquire_whose_operation_id_a_later_call_reused_keeps_an_older_acquire_stale(h):
+    peer, holder = h.register("peer"), h.register("holder")
+    seen = h.read()["revision"]
+    reused = str(uuid.uuid4())
+    assert h.apply(peer, _unit("first"), operation_id=reused)["status"] == "ok"
+    assert h.checkpoint(peer)["status"] == "ok"
+    assert _release(h, peer)["status"] == "ok"
+    with h.service.store.transaction() as db:
+        # Retention collected the first result while its event stayed behind
+        # an older event it could not collect, so the operation ID is free again.
+        db.execute("DELETE FROM receipts WHERE participant_id=? AND operation_id=?", (peer["participant_id"], reused))
+    later = h.apply(peer, {**_unit("second"), "resources": [resource("other.py")]}, operation_id=reused)
+    assert later["status"] == "ok", later
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
