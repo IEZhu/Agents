@@ -11,12 +11,14 @@ Use Python **3.11 or later**, as required by the package. From the repository ro
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt -e '.[evals]'
+.venv/bin/python -m pip install -r requirements.txt -e '.[evals]' 'markdown-it-py>=3,<5'
 ```
 
 `requirements.txt` includes pytest and pytest-asyncio; the package and `evals`
-extra provide the runtime and evaluation dependencies used by the suite. Reuse
-an existing environment when it already has those dependencies.
+extra provide the runtime and evaluation dependencies used by the suite.
+`markdown-it-py` is for `test_check_docs.py`, which imports the documentation
+checker; without it the whole run stops at collection. Reuse an existing
+environment when it already has those dependencies.
 
 ## Run checks
 
@@ -100,6 +102,33 @@ to the workflow's pytest command: `AGENTS_TEST_SHARD_COUNT=4` with
 `AGENTS_TEST_SHARD_COUNT=2` with index 0 or 1 for a macOS job. The plugin hashes
 each node ID modulo the count, so a count other than the job's selects other tests. Invalid or incomplete settings fail before
 collection. `test_ci_shard.py` checks complete, disjoint and stable coverage.
+
+The [Full suite workflow](../.github/workflows/full-suite.yml) is the one run of
+the whole regular selection, what `pytest tests/` selects, for every pull
+request into `dev` or `main` and every push to them, on Linux, macOS and
+Windows, less the platform exclusions described below. One process takes about an hour and a half (a run on macOS on
+2026-12-07: 14,661 passed, 223 skipped), so each platform runs six jobs with the
+same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index from 0 to
+5: every test a platform collects runs in exactly one of its jobs, and `test_ci_shard.py`
+checks that the workflow names every index. The jobs install `requirements.txt`,
+the `evals` extra and `markdown-it-py`, restore the embedding model that the
+`model` job downloads once per platform into the Actions cache (a job whose
+platform's preparation failed downloads it itself), and then run offline; the
+test step stops at 50 minutes, so a shard that hangs fails rather than cancels
+its job. Its `slow` job runs
+the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
+supports macOS alone (#210 brings the others), so `conftest.py` leaves the test
+files that import its POSIX-only modules out of Windows collection, where they
+cannot be imported, runs its other tests there, and skips, visibly, the seven runner files whose worker launches
+assume macOS on Linux; macOS runs them all. The macOS jobs select the Command
+Line Tools as the developer directory, since the runner's stage sandbox allows
+only their git (#854). Windows jobs are informational until #855: they run on
+every pull request, and a failed Windows test step leaves a warning annotation, a
+line in the run's summary and its log, while the job and the pull request's
+checks stay green. Tests that need a live service, credentials
+or the owner's runtime skip themselves when it is absent, and no job provides
+one. To reproduce one job:
+`AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`.
 
 ### Checks outside pytest
 

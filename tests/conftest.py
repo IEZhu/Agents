@@ -58,13 +58,48 @@ CLIENT_CONFIG_OVERRIDES = (
 )
 
 
+# The local autodev runner, src/schedules, supports macOS alone (#210 brings the other platforms).
+# Three of its modules read POSIX-only signals when they are imported (client_stub, socket_service
+# and supervise), so on Windows the test files that import one of them, directly, through another
+# runner module or through another test module's fixtures, cannot even be collected. These are those files; test_ci_shard.py derives the set
+# from the imports, and every other runner test runs on Windows too.
+_POSIX_ONLY_IMPORTERS = frozenset({
+    "test_autodev_ui.py", "test_flow_execution.py",
+    "test_schedules_automatic.py", "test_schedules_broker.py", "test_schedules_broker_sequence.py",
+    "test_schedules_candidates.py", "test_schedules_codex.py", "test_schedules_heavy.py",
+    "test_schedules_integrity.py", "test_schedules_repos_sequence.py",
+    "test_schedules_preconditions.py", "test_schedules_probes.py", "test_schedules_report.py",
+    "test_schedules_repos.py", "test_schedules_run_state.py", "test_schedules_runner.py",
+    "test_schedules_sequence.py", "test_schedules_socket.py", "test_schedules_stages.py",
+    "test_schedules_supervise.py", "test_schedules_tick.py", "test_schedules_workers.py",
+    "test_schedules_workers_sequence.py",
+})
+# These runner files launch workers the way macOS does, through its session sandbox and process
+# tools, so elsewhere they are skipped, visibly, rather than failed.
+_MACOS_RUNNER_TESTS = frozenset({
+    "test_schedules_automatic.py", "test_schedules_codex.py", "test_schedules_heavy.py",
+    "test_schedules_report.py", "test_schedules_runner.py", "test_schedules_workers.py",
+    "test_schedules_workers_sequence.py",
+})
+
+
 def pytest_ignore_collect(collection_path, config):
     # The enabled v1 backend/capture/spool contract is POSIX-only. Keep its
     # native fixtures out of Windows collection; test_optional_inference_disabled
     # still checks the portable disabled/import boundary on every platform.
-    if os.name != "posix" and collection_path.name.startswith("test_local_inference_"):
+    name = collection_path.name
+    if os.name != "posix" and (name.startswith("test_local_inference_") or name in _POSIX_ONLY_IMPORTERS):
         return True
     return None
+
+
+def pytest_collection_modifyitems(config, items):
+    if sys.platform == "darwin":
+        return
+    skip = pytest.mark.skip(reason="the autodev runner's worker launches assume macOS, its only platform (#210)")
+    for item in items:
+        if item.path.name in _MACOS_RUNNER_TESTS:
+            item.add_marker(skip)
 
 
 def _pin_embedding_model() -> None:
