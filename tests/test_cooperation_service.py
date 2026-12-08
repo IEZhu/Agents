@@ -2364,12 +2364,12 @@ def test_a_changed_artifact_a_partner_consumes_keeps_an_older_revision_stale(h):
     assert h.checkpoint(producer, name="cp2", artifacts=[_artifact(h, producer, head="d" * 40)])["status"] == "ok"
     refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
     assert refused["error"] == "stale_revision", refused
-    # An artifact that nobody the holder shares an agreement with consumes
-    # leaves the revision current.
+    # An artifact that only a participant outside the holder's agreements
+    # consumes leaves the revision current.
     other = h.register("other")
+    assert h.apply(other, _intent([resource("other.py")], [_dependency(producer, other, "theirs")]))["status"] == "ok"
     seen = h.read()["revision"]
-    assert h.checkpoint(producer, name="cp3", artifacts=[_artifact(h, producer, artifact="unread")])["status"] == "ok"
-    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.checkpoint(producer, name="cp3", artifacts=[_artifact(h, producer, artifact="theirs")])["status"] == "ok"
     assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
 
 
