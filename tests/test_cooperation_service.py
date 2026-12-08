@@ -1099,6 +1099,67 @@ def test_a_published_pause_outlives_the_work_unit_that_published_it(h):
         ("paused", pause.next_free_at)]
 
 
+def test_a_read_by_quota_keys_holds_only_what_concerns_that_allowance(h):
+    """#697: the check before spending an allowance is one small read, not the roster."""
+    rabbit, other = _allowance("coderabbitai[bot]"), _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[rabbit])
+    observer = h.register("observer", scope=[rabbit, other])
+    elsewhere = h.register("elsewhere", scope=[other])
+    bystander = h.register("bystander")
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    assert h.acquire(elsewhere, other)["status"] == "ok"
+    assert h.acquire(bystander, resource())["status"] == "ok"
+    assert h.checkpoint(observer, external_quota=[_pause(h, "coderabbitai[bot]"),
+                                                  _pause(h, UNKNOWN_REVIEWER)])["status"] == "ok"
+    full = h.read()
+    assert (len(full["participants"]), len(full["claims"])) == (4, 3) and full["events"]
+    # The spelling another platform surface uses names the same allowance.
+    narrow = h.read(quota_keys=["GitHub.com/IEZhu:CodeRabbitAI"])
+    assert [p["participant_id"] for p in narrow["participants"]] == [holder["participant_id"], observer["participant_id"]]
+    assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"]]
+    observed = narrow["participants"][1]["external_quota"]
+    assert [(o["resource_key"], o["kind"]) for o in observed] == [(rabbit["resource_key"], "paused")]
+    assert (narrow["artifacts"], narrow["dependencies"], narrow["events"]) == ([], [], [])
+    assert narrow["snapshot_counts"]["participants"] == 2 and narrow["snapshot_counts"]["claims"] == 1
+    # The stored participant keeps every observation; only the read narrows it.
+    assert len(_participant(h, observer)["external_quota"]) == 2
+
+
+def test_a_read_by_quota_keys_keeps_the_event_cursor_where_it_was(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    latest = h.read()["snapshot_cursor"]
+    assert latest > 1
+    fresh = h.read(quota_keys=[rabbit["resource_key"]])
+    assert (fresh["next_cursor"], fresh["has_more_events"]) == (max(0, fresh["minimum_cursor"]), True)
+    caught_up = h.read(cursor=1, quota_keys=[rabbit["resource_key"]])
+    assert (caught_up["events"], caught_up["next_cursor"], caught_up["has_more_events"]) == ([], 1, True)
+    assert h.read(cursor=latest, quota_keys=[rabbit["resource_key"]])["has_more_events"] is False
+
+
+def test_a_read_by_quota_keys_keeps_the_agreements_and_queue_entries_that_name_the_allowance(h):
+    rabbit, file = _allowance("coderabbitai[bot]"), resource("src/a.py")
+    owner, peer = h.register("owner", scope=[rabbit, file]), h.register("peer", scope=[rabbit, file])
+    waiting = h.register("waiting", scope=[rabbit])
+    assert h.apply(owner, h.proposal([owner, peer], name="allowance",
+                                     resources=[{**rabbit, "owner": owner["participant_id"]}]))["status"] == "ok"
+    assert h.apply(owner, h.proposal([owner, peer], name="files",
+                                     resources=[{**file, "owner": owner["participant_id"]}]))["status"] == "ok"
+    assert h.apply(waiting, _intent([rabbit]))["status"] == "ok"
+    assert h.apply(peer, _intent([file]))["status"] == "ok"
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [a["agreement_id"] for a in narrow["agreements"]] == ["allowance"]
+    assert [t["participant_id"] for t in narrow["ready"]] == [waiting["participant_id"]]
+    assert [p["participant_id"] for p in narrow["participants"]] == [waiting["participant_id"]]
+
+
+def test_a_read_refuses_a_quota_key_that_is_not_an_allowance_key(h):
+    with pytest.raises(ValueError):
+        h.read(quota_keys=["src/a.py"])
+
+
 def test_a_lapsed_allowance_frees_an_agreement_assignment(h):
     allowance, file = _allowance(UNKNOWN_REVIEWER), resource("src/a.py")
     scope = [allowance, file]

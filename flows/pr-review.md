@@ -473,17 +473,20 @@ Register those keys in the scope passed to `cooperation_register`, then:
    running and resolving findings spend no allowance.
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
-   key from a `cooperation_read` snapshot and hold the request while the
-   applicable `next_free_at` is still ahead. A session that published a pause
-   releases the key as soon as its round ends, so the next holder inherits the
-   wait rather than a free reviewer, and the claim says nothing about it.
+   key from a `cooperation_read` with `quota_keys` naming it, which returns
+   only that allowance's claims, the participants that hold it, wait for it
+   or published an observation for it, and those observations; hold the
+   request while the applicable `next_free_at` is still ahead. A session that
+   published a pause releases the key as soon as its round ends, so the next
+   holder inherits the wait rather than a free reviewer, and the claim says
+   nothing about it.
 3. **When the key is held, do not send the request.** The refusal carries the
    holder, the `resource_key` and, when the holder published one, its
    `next_free_at`. Record both, read any published observation from the
-   participants in a `cooperation_read` snapshot, continue with the other
-   reviewers, and treat that reviewer as unavailable for this round if the
-   recorded time has not passed. Do not wait on another session's claim in a
-   loop.
+   participants with a `cooperation_read` whose `quota_keys` name the key,
+   continue with the other reviewers, and treat that reviewer as unavailable
+   for this round if the recorded time has not passed. Do not wait on another
+   session's claim in a loop.
 4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
    excluding other sessions once its `checkpoint_due` has passed and 120
    seconds have passed since the holder's last call that refreshed its
