@@ -167,32 +167,56 @@ def _names_allowance(resource, keys):
     return resource["resource_type"] == "external_quota" and resource["resource_key"] in keys
 
 
-def _concerning_allowances(snapshots, keys):
+def _observations_of(record, keys):
+    return [observation for observation in (record or {}).get("external_quota", ())
+            if observation["resource_key"] in keys]
+
+
+def _narrowed(participant, keys):
+    """A participant's copy whose observations, its last checkpoint's included, name only the keys."""
+    copy = {**participant, "external_quota": _observations_of(participant, keys)}
+    if participant.get("checkpoint"):
+        copy["checkpoint"] = {**participant["checkpoint"], "external_quota": _observations_of(participant["checkpoint"], keys)}
+    return copy
+
+
+def _concerning_allowances(snapshots, keys, now):
     """Narrow a snapshot to what concerns the requested allowances (#697).
 
     A session about to spend a reviewer's allowance needs who holds the key,
-    who waits for it and which pauses were published for it, not every
-    participant that ever ran: the claims on the keys, the participants that
-    hold one, declared one as their next unit or published an observation for
-    one, with their observations narrowed to those keys, and the agreements and
-    ready entries that name one. Artifacts and dependencies never concern an
-    allowance, so they are left out.
+    who waits for it and what the reviewer said last, not every participant
+    that ever ran. Published observations are never removed and participants
+    never retire, so "every publisher" would grow with each finished round.
+    The observations that still matter are a pause whose next free time is
+    ahead, since its publisher waits for that window, and the newest pause and
+    the newest consumed record of each key, the reviewer's last word. The
+    snapshot keeps the claims on the keys; the participants that hold one, the
+    live ones that declared one as their next unit and the publishers of those
+    observations, with their observations narrowed to the keys; the agreements
+    still open and the ready entries of those participants that name one.
+    Artifacts and dependencies never concern an allowance.
     """
     claims = [claim for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
-    holders = {claim["participant_id"] for claim in claims}
-    participants = []
+    kept = {claim["participant_id"] for claim in claims}
+    newest = {}
     for participant in snapshots["participants"]:
-        observations = [observation for observation in participant.get("external_quota", ())
-                        if observation["resource_key"] in keys]
-        waiting = any(_names_allowance(resource, keys) for resource in participant.get("intent", ()))
-        if observations or waiting or participant["participant_id"] in holders:
-            participants.append({**participant, "external_quota": observations})
-    return {"participants": participants,
+        if participant["status"] == "active" and any(_names_allowance(resource, keys) for resource in participant.get("intent", ())):
+            kept.add(participant["participant_id"])
+        for observation in _observations_of(participant, keys):
+            if observation["kind"] == "paused" and observation["next_free_at"] > now:
+                kept.add(participant["participant_id"])
+            slot = (observation["resource_key"], observation["kind"])
+            if slot not in newest or observation["observed_at"] > newest[slot][0]:
+                newest[slot] = (observation["observed_at"], participant["participant_id"])
+    kept.update(publisher for _, publisher in newest.values())
+    return {"participants": [_narrowed(participant, keys) for participant in snapshots["participants"]
+                             if participant["participant_id"] in kept],
             "agreements": [agreement for agreement in snapshots["agreements"]
-                           if any(_names_allowance(resource, keys) for resource in agreement["terms"]["resources"])],
+                           if agreement["state"] not in TERMINAL_AGREEMENT_STATES
+                           and any(_names_allowance(resource, keys) for resource in agreement["terms"]["resources"])],
             "claims": claims, "artifacts": [], "dependencies": [],
-            "ready": [task for task in snapshots["ready"]
-                      if any(_names_allowance(resource, keys) for resource in task["resources"])]}
+            "ready": [task for task in snapshots["ready"] if task["participant_id"] in kept
+                      and any(_names_allowance(resource, keys) for resource in task["resources"])]}
 
 
 def _error(error):
@@ -722,7 +746,8 @@ class CooperationService:
                 latest = db.execute("SELECT COALESCE(MAX(cursor),0) FROM events WHERE repository_id=?", (repo,)).fetchone()[0]
                 allowances = set(data.get("quota_keys") or ())
                 # A read about allowances is a snapshot only: events would be
-                # most of its size, and its cursor stays where it was.
+                # most of its size, so it returns none, leaves the cursor where
+                # it was and reports no more events; events are read without it.
                 rows = [] if allowances else db.execute(
                     "SELECT cursor,body FROM events WHERE repository_id=? AND cursor>? ORDER BY cursor LIMIT ?",
                     (repo, cursor or 0, data["limit"])).fetchall()
@@ -740,7 +765,7 @@ class CooperationService:
                              "claims": bodies(db, "claims", repo), "artifacts": bodies(db, "artifacts", repo),
                              "dependencies": bodies(db, "dependencies", repo), "ready": self._queue(db, repo, snapshot_time)}
                 if allowances:
-                    snapshots = _concerning_allowances(snapshots, allowances)
+                    snapshots = _concerning_allowances(snapshots, allowances, snapshot_time)
                 counts = {name: len(items) for name, items in snapshots.items()}
                 cycles = self._cycles(self._declared_edges(db, repo))
                 offset, limit = data.get("offset", 0), data["limit"]
@@ -749,7 +774,7 @@ class CooperationService:
                         "revision": self._revision(db, repo), "service_epoch": self.epoch,
                         "minimum_cursor": minimum, "snapshot_cursor": latest, "snapshot_time": snapshot_time,
                         "next_cursor": next_cursor,
-                        "has_more_events": next_cursor < latest if allowances else bool(rows and rows[-1][0] < latest),
+                        "has_more_events": bool(rows and rows[-1][0] < latest),
                         **{name: items[offset:offset + limit] for name, items in snapshots.items()},
                         "snapshot_counts": counts, "snapshot_truncated": more or offset > 0,
                         "snapshot_offset": offset, "next_snapshot_offset": offset + limit if more else None,

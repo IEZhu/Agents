@@ -474,12 +474,13 @@ Register those keys in the scope passed to `cooperation_register`, then:
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
    key from a `cooperation_read` with `quota_keys` naming it, which returns
-   only that allowance's claims, the participants that hold it, wait for it
-   or published an observation for it, and those observations; hold the
-   request while the applicable `next_free_at` is still ahead. A session that
-   published a pause releases the key as soon as its round ends, so the next
-   holder inherits the wait rather than a free reviewer, and the claim says
-   nothing about it.
+   only that allowance's claims, the participants that hold it or wait for
+   it, its pauses still ahead, and its newest pause and newest `consumed`
+   record, with the participants that published them; hold the request while
+   the applicable `next_free_at` is still ahead. A session that published a
+   pause releases the key as soon as its round ends, so the next holder
+   inherits the wait rather than a free reviewer, and the claim says nothing
+   about it.
 3. **When the key is held, do not send the request.** The refusal carries the
    holder, the `resource_key` and, when the holder published one, its
    `next_free_at`. Record both, read any published observation from the
@@ -548,10 +549,10 @@ Register those keys in the scope passed to `cooperation_register`, then:
    before the push (item 1) rather than a claim taken after the fact.
 
 7. **Tell the other session before a shared window opens.** When a
-   `cooperation_read` snapshot shows another participant with a published
-   pause on the same key, so that both sessions wait for the same window,
-   message that participant with `cooperation_send` before the window opens,
-   naming the key, the next free time and both pull requests, and suggest
+   `cooperation_read` with `quota_keys` naming the key shows another
+   participant with a published pause on it, so that both sessions wait for
+   the same window, message that participant with `cooperation_send` before
+   the window opens, naming the key, the next free time and both pull requests, and suggest
    which goes first: the pull request with no review from that reviewer yet,
    otherwise the one whose pause has the earlier `observed_at`. The suggestion
    binds nobody: the key decides, and whoever acquires it first spends the

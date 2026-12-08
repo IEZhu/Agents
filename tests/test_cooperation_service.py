@@ -1105,41 +1105,73 @@ def test_a_read_by_quota_keys_holds_only_what_concerns_that_allowance(h):
     holder = h.register("holder", scope=[rabbit])
     observer = h.register("observer", scope=[rabbit, other])
     elsewhere = h.register("elsewhere", scope=[other])
-    bystander = h.register("bystander")
+    producer, consumer = h.register("producer"), h.register("consumer")
     assert h.acquire(holder, rabbit)["status"] == "ok"
     assert h.acquire(elsewhere, other)["status"] == "ok"
-    assert h.acquire(bystander, resource())["status"] == "ok"
+    assert h.acquire(producer, resource())["status"] == "ok"
+    assert h.checkpoint(producer, artifacts=[_artifact(h, producer)])["status"] == "ok"
+    assert h.apply(consumer, _intent([resource("consumer.py")], [_dependency(producer, consumer)]))["status"] == "ok"
     assert h.checkpoint(observer, external_quota=[_pause(h, "coderabbitai[bot]"),
                                                   _pause(h, UNKNOWN_REVIEWER)])["status"] == "ok"
     full = h.read()
-    assert (len(full["participants"]), len(full["claims"])) == (4, 3) and full["events"]
+    assert (len(full["participants"]), len(full["claims"])) == (5, 3)
+    assert full["events"] and full["artifacts"] and full["dependencies"]
     # The spelling another platform surface uses names the same allowance.
     narrow = h.read(quota_keys=["GitHub.com/IEZhu:CodeRabbitAI"])
     assert [p["participant_id"] for p in narrow["participants"]] == [holder["participant_id"], observer["participant_id"]]
     assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"]]
-    observed = narrow["participants"][1]["external_quota"]
-    assert [(o["resource_key"], o["kind"]) for o in observed] == [(rabbit["resource_key"], "paused")]
+    observed = narrow["participants"][1]
+    assert [(o["resource_key"], o["kind"]) for o in observed["external_quota"]] == [(rabbit["resource_key"], "paused")]
+    # The pause of the other reviewer travelled in the same checkpoint.
+    assert [o["resource_key"] for o in observed["checkpoint"]["external_quota"]] == [rabbit["resource_key"]]
     assert (narrow["artifacts"], narrow["dependencies"], narrow["events"]) == ([], [], [])
     assert narrow["snapshot_counts"]["participants"] == 2 and narrow["snapshot_counts"]["claims"] == 1
     # The stored participant keeps every observation; only the read narrows it.
     assert len(_participant(h, observer)["external_quota"]) == 2
 
 
-def test_a_read_by_quota_keys_keeps_the_event_cursor_where_it_was(h):
+def test_a_read_by_quota_keys_keeps_live_pauses_and_the_reviewers_last_word(h):
+    """Finished publishers never retire, so only observations that still matter come back."""
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+
+    def publish(name, observation):
+        actor = h.register(name, scope=[rabbit])
+        assert h.checkpoint(actor, external_quota=[observation])["status"] == "ok"
+        return actor["participant_id"]
+
+    publish("passed", _pause(h, "coderabbitai[bot]", wait=600))
+    h.now = start + 900
+    waiting = publish("waiting", _pause(h, "coderabbitai[bot]", wait=7200))
+    h.now = start + 1000
+    publish("spent-earlier", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
+    h.now = start + 1800
+    newest = publish("newest", _pause(h, "coderabbitai[bot]", wait=60))
+    h.now = start + 1900
+    spender = publish("spender", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
+    h.now = start + 2000
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [p["participant_id"] for p in narrow["participants"]] == [waiting, newest, spender]
+
+
+def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):
     rabbit = _allowance("coderabbitai[bot]")
     holder = h.register("holder", scope=[rabbit])
     assert h.acquire(holder, rabbit)["status"] == "ok"
     assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
-    latest = h.read()["snapshot_cursor"]
+    full = h.read()
+    latest = full["snapshot_cursor"]
     assert latest > 1
+    # The read without the filter is unchanged: it pages events as before.
+    assert (full["next_cursor"], full["has_more_events"]) == (latest, False)
+    assert h.read(limit=1)["has_more_events"] is True
     fresh = h.read(quota_keys=[rabbit["resource_key"]])
-    assert (fresh["next_cursor"], fresh["has_more_events"]) == (max(0, fresh["minimum_cursor"]), True)
-    caught_up = h.read(cursor=1, quota_keys=[rabbit["resource_key"]])
-    assert (caught_up["events"], caught_up["next_cursor"], caught_up["has_more_events"]) == ([], 1, True)
-    assert h.read(cursor=latest, quota_keys=[rabbit["resource_key"]])["has_more_events"] is False
+    assert (fresh["events"], fresh["next_cursor"], fresh["has_more_events"]) == ([], max(0, fresh["minimum_cursor"]), False)
+    behind = h.read(cursor=1, quota_keys=[rabbit["resource_key"]])
+    assert (behind["events"], behind["next_cursor"], behind["has_more_events"]) == ([], 1, False)
 
 
-def test_a_read_by_quota_keys_keeps_the_agreements_and_queue_entries_that_name_the_allowance(h):
+def test_a_read_by_quota_keys_keeps_the_open_agreements_and_live_waiters_naming_the_allowance(h):
     rabbit, file = _allowance("coderabbitai[bot]"), resource("src/a.py")
     owner, peer = h.register("owner", scope=[rabbit, file]), h.register("peer", scope=[rabbit, file])
     waiting = h.register("waiting", scope=[rabbit])
@@ -1147,12 +1179,19 @@ def test_a_read_by_quota_keys_keeps_the_agreements_and_queue_entries_that_name_t
                                      resources=[{**rabbit, "owner": owner["participant_id"]}]))["status"] == "ok"
     assert h.apply(owner, h.proposal([owner, peer], name="files",
                                      resources=[{**file, "owner": owner["participant_id"]}]))["status"] == "ok"
+    ended = h.apply(owner, h.proposal([owner, peer], name="ended",
+                                      resources=[{**rabbit, "owner": owner["participant_id"]}]))["agreement"]
+    assert h.apply(peer, {"kind": "reject", "agreement_id": "ended", "reason": "not needed",
+                          "proposal_revision": ended["proposal_revision"]})["status"] == "ok"
     assert h.apply(waiting, _intent([rabbit]))["status"] == "ok"
     assert h.apply(peer, _intent([file]))["status"] == "ok"
     narrow = h.read(quota_keys=[rabbit["resource_key"]])
     assert [a["agreement_id"] for a in narrow["agreements"]] == ["allowance"]
     assert [t["participant_id"] for t in narrow["ready"]] == [waiting["participant_id"]]
     assert [p["participant_id"] for p in narrow["participants"]] == [waiting["participant_id"]]
+    # A session that went quiet while waiting no longer counts as waiting.
+    h.now += 3600
+    assert h.read(quota_keys=[rabbit["resource_key"]])["participants"] == []
 
 
 def test_a_read_refuses_a_quota_key_that_is_not_an_allowance_key(h):
