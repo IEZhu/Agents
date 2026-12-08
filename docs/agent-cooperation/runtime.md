@@ -63,10 +63,12 @@ and `message`, with bounded revision/claim diagnostics where relevant. For
 `stale_revision` or `stale_generation`, read current state and reconcile before
 constructing a new operation. An `acquire`, `heartbeat`, `checkpoint` or
 `release` sent with the revision of the participant's own last call is not
-refused because unrelated sessions wrote since; `stale_revision` on one of them
-means the journal changed about the caller, the child it relays for or an
-agreement either is in, or the revision is too old, so read before retrying,
-and never send a revision ahead of the one received
+refused because unrelated sessions wrote since. `stale_revision` on one of
+them means an event after that revision named the caller, the child it relays
+for, an agreement either is or was in or another party of such an agreement,
+changed an artifact one of them consumes, or, for an `acquire`, acquired a
+conflicting resource; or the revision is ahead of the journal or too old. Read
+before retrying, and never send a revision ahead of the one received
 ([protocol](protocol.md#7-api-and-data-contract)).
 A `stale_generation` for a participant that is not
 live names it in `participant_id`, and its message says why it was suspected,

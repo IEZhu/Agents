@@ -2314,3 +2314,53 @@ def test_collected_events_after_the_revision_keep_it_stale(h):
         db.execute("UPDATE repositories SET minimum_cursor=?", (first,))
     refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
     assert refused["error"] == "stale_revision", refused
+
+
+def test_the_relayed_childs_own_later_call_keeps_the_parents_older_revision_stale(h):
+    parent = h.register("parent")
+    child = h.register("child", parent=parent, scope=[resource()])
+    seen = h.read()["revision"]
+    assert h.apply(child, {"kind": "heartbeat"})["status"] == "ok"
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    refused = h.apply(parent, {"kind": "heartbeat"}, **relay, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_partner_suspected_by_the_coordinator_keeps_an_older_revision_stale(h):
+    holder, partner = h.register("holder"), h.register("partner")
+    assert h.apply(partner, h.proposal([partner, holder], owner=partner))["status"] == "ok"
+    h.now += 100
+    assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    seen = h.read()["revision"]
+    h.now += 50  # the partner's last call is now 150 s old: the coordinator suspects it
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+
+
+def test_a_peers_whole_unit_on_the_same_file_keeps_an_older_acquire_stale(h):
+    holder, peer = h.register("holder"), h.register("peer")
+    seen = h.read()["revision"]
+    assert h.acquire(peer)["status"] == "ok"
+    assert h.checkpoint(peer)["status"] == "ok"
+    assert _release(h, peer)["status"] == "ok"
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    # The same unit on another file leaves the revision current.
+    seen = h.read()["revision"]
+    assert h.acquire(peer, resource("other.py"))["status"] == "ok"
+    assert h.apply(holder, _unit(), expected_revision=seen)["status"] == "ok"
+
+
+def test_a_changed_artifact_a_partner_consumes_keeps_an_older_revision_stale(h):
+    producer, partner, holder = h.register("producer"), h.register("partner"), h.register("holder")
+    assert h.apply(partner, _intent([resource("consumer.py")], [_dependency(producer, partner)]))["status"] == "ok"
+    artifact = _artifact(h, producer)
+    assert h.checkpoint(producer, artifacts=[artifact])["status"] == "ok"
+    assert h.apply(partner, _accept(artifact, partner))["status"] == "ok"
+    assert h.acquire(partner, resource("consumer.py"))["status"] == "ok"
+    assert h.apply(partner, h.proposal([partner, holder], owner=partner))["status"] == "ok"
+    seen = h.read()["revision"]
+    # Suspects the running partner without an event that names it or the agreement.
+    assert h.checkpoint(producer, name="cp2", artifacts=[_artifact(h, producer, head="d" * 40)])["status"] == "ok"
+    refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
