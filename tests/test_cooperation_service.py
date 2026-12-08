@@ -2389,3 +2389,32 @@ def test_a_unit_handed_over_on_the_same_file_keeps_an_older_acquire_stale(h):
     assert _release(h, new)["status"] == "ok"
     refused = h.apply(holder, _unit("after"), expected_revision=seen)
     assert refused["error"] == "stale_revision", refused
+
+
+@pytest.mark.parametrize("key, refused", [("file.py", True), ("other.py", False)])
+def test_a_relayed_peer_acquire_is_judged_by_what_it_claimed(h, key, refused):
+    parent, holder = h.register("parent"), h.register("holder")
+    child = h.register("child", parent=parent, scope=[resource(), resource("other.py")])
+    seen = h.read()["revision"]
+    relay = {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+    # The receipt is stored under the relaying parent, the event's actor.
+    assert h.apply(parent, {**_unit("peer"), "resources": [resource(key)]}, **relay)["status"] == "ok"
+    assert h.apply(parent, {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True}, **relay)["status"] == "ok"
+    claims = [{"claim_id": c["claim_id"], "expected_revision": c["revision"]}
+              for c in h.read()["claims"] if c["participant_id"] == child["participant_id"]]
+    assert h.apply(parent, {"kind": "release", "reason": "unit done", "claims": claims}, **relay)["status"] == "ok"
+    result = h.apply(holder, _unit(), expected_revision=seen)
+    assert result.get("error", result["status"]) == ("stale_revision" if refused else "ok"), result
+
+
+def test_a_peer_acquire_whose_result_retention_collected_keeps_an_older_acquire_stale(h):
+    peer, holder = h.register("peer"), h.register("holder")
+    seen = h.read()["revision"]
+    acquired = h.acquire(peer, resource("other.py"))
+    assert acquired["status"] == "ok"
+    with h.service.store.transaction() as db:
+        # What collect_terminal does to an old receipt: what it claimed is unknown.
+        db.execute("DELETE FROM receipts WHERE participant_id=? AND operation_id=?",
+                   (peer["participant_id"], acquired["event"]["operation_id"]))
+    refused = h.apply(holder, _unit(), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
