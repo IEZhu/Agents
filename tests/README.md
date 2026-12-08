@@ -122,8 +122,10 @@ files that import its POSIX-only modules out of Windows collection, where they
 cannot be imported, runs its other tests there, and skips, visibly, the seven runner files whose worker launches
 assume macOS on Linux; macOS runs them all. The macOS jobs select the Command
 Line Tools as the developer directory, since the runner's stage sandbox allows
-only their git (#854). Windows jobs are informational until #855: they run and
-report on every pull request, but their failures do not fail the workflow. Tests that need a live service, credentials
+only their git (#854). Windows jobs are informational until #855: they run on
+every pull request, and a failed Windows test step leaves a warning annotation, a
+line in the run's summary and its log, while the job and the pull request's
+checks stay green. Tests that need a live service, credentials
 or the owner's runtime skip themselves when it is absent, and no job provides
 one. To reproduce one job:
 `AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`.

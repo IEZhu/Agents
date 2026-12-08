@@ -84,11 +84,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 75
     # Windows is informational until #855: its first full run failed in 29 files no workflow had run
-    # there. Its jobs still run and show their failures on every pull request. A job cancelled by its
-    # timeout would still cancel the run, so the test step has its own, shorter limit, with room left
-    # for the setup before it: a Windows shard that runs too long fails its job, which
-    # continue-on-error covers.
-    continue-on-error: ${{ matrix.os == 'windows-latest' }}
+    # there. Its jobs still run on every pull request, but only their test step may fail without
+    # failing the job: continue-on-error on the job would keep the workflow green yet still show each
+    # failed job as a failed check on the pull request. A failed Windows test step leaves a warning and
+    # a summary line instead. A job cancelled by its timeout would still show as cancelled, so the test
+    # step has its own, shorter limit, with room left for the setup before it.
     env:
       LANGFUSE_TRACING_ENABLED: "false"
       PYTHONDONTWRITEBYTECODE: "1"
@@ -126,11 +126,19 @@ jobs:
         shell: bash
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: Run this shard of the regular suite
+        id: suite
         timeout-minutes: 50
+        continue-on-error: ${{ matrix.os == 'windows-latest' }}
         env:
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
         run: python -B -m pytest tests/ -p tests.ci_shard -q -p no:cacheprovider -rfEs
+      - name: Flag a failed Windows shard, informational until #855
+        if: runner.os == 'Windows' && steps.suite.outcome == 'failure'
+        shell: bash
+        run: |
+          echo "::warning title=Windows shard ${AGENTS_TEST_SHARD_INDEX}::Its tests failed; Windows is informational until #855, so the job stays green. The failures are in the step above."
+          echo "Windows shard ${AGENTS_TEST_SHARD_INDEX}: tests failed (informational until #855); see the test step's log." >> "$GITHUB_STEP_SUMMARY"
 
 
   slow:

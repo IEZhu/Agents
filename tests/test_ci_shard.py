@@ -155,10 +155,16 @@ def test_windows_is_informational_and_macos_selects_the_command_line_tools():
     root = Path(__file__).resolve().parents[1]
     job = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
                     Loader=yaml.BaseLoader)["jobs"]["tests"]
-    assert job["continue-on-error"] == "${{ matrix.os == 'windows-latest' }}"
-    # A job cancelled by its own timeout cancels the run whatever continue-on-error says, so the test
-    # step stops first and fails its job instead (#852).
+    # A job that fails under job-level continue-on-error keeps the workflow green but still shows a
+    # failed check on the pull request, so only the test step may fail on Windows.
+    assert "continue-on-error" not in job
     run = next(step for step in job["steps"] if "pytest" in step.get("run", ""))
+    assert run["continue-on-error"] == "${{ matrix.os == 'windows-latest' }}"
+    flag = job["steps"][job["steps"].index(run) + 1]
+    assert flag["if"] == f"runner.os == 'Windows' && steps.{run['id']}.outcome == 'failure'"
+    assert "::warning" in flag["run"] and "GITHUB_STEP_SUMMARY" in flag["run"]
+    # A job cancelled by its own timeout shows as cancelled whatever continue-on-error says, so the
+    # test step stops first (#852).
     # The job's own setup (checkout, installs, a model download on a cache miss) runs before the
     # test step's clock starts, so the job keeps at least 20 minutes beyond it.
     assert int(job["timeout-minutes"]) - int(run["timeout-minutes"]) >= 20
