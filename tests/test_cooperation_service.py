@@ -1980,8 +1980,8 @@ def test_registration_guidance_states_the_claim_holders_order(h):
                    "seconds old:",
                    "make one within the 120 seconds before checkpoint_due, then at least every 120 seconds,",
                    "and run no tool and no wait that would delay the next one.",
-                   "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an "
-                   "accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
+                   "a refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or one "
+                   "you relay for a child, or an accepted cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, "
                    "cooperation_receive, cooperation_request_status and cooperation_wait refresh nothing.",
                    "a cooperation_apply retry under the same operation_id, answered from its stored receipt, "
                    "refreshes nothing, while a retried send, ack or request update does:",
@@ -2139,7 +2139,7 @@ def test_a_lapsed_idle_parent_is_not_revived_by_relaying_for_its_child(h):
     assert h.checkpoint(parent)["status"] == "ok"
     assert _release(h, parent)["status"] == "ok"
     h.now = due + 1
-    # A relay refreshes only the child; the parent's own call revives it.
+    # A relayed call revives nobody; the parent's own call revives it.
     refused = h.apply(parent, {"kind": "heartbeat"}, subject_id=child["participant_id"], expected_generation=child["generation"])
     assert _suspected(refused, parent), refused
     assert h.apply(parent, {"kind": "heartbeat"})["status"] == "ok"
@@ -2448,3 +2448,70 @@ def test_a_peer_acquire_whose_operation_id_a_later_call_reused_keeps_an_older_ac
     assert later["status"] == "ok", later
     refused = h.apply(holder, _unit(), expected_revision=seen)
     assert refused["error"] == "stale_revision", refused
+
+
+# A relayed cooperation_apply counts as the relaying parent's own call (#782).
+
+def _relayed_child(h, parent):
+    return h.register("child", parent=parent, scope=[resource()], communication_mode="parent_relay")
+
+
+def _relay(child):
+    return {"subject_id": child["participant_id"], "expected_generation": child["generation"]}
+
+
+def test_a_relayed_apply_refreshes_the_relaying_parent(h):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    h.now += 100
+    assert h.apply(parent, {"kind": "heartbeat"}, **_relay(child))["status"] == "ok"
+    assert _participant(h, parent)["last_seen"] == _participant(h, child)["last_seen"] == h.now
+    h.now += 100  # 200 s after the parent's registration, 100 s after the relayed call
+    assert _participant(h, parent)["status"] == "active"
+
+
+def test_a_refused_relayed_apply_refreshes_neither_participant(h):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    registered = h.now
+    h.now += 100
+    refused = h.apply(parent, {"kind": "heartbeat"}, subject_id=child["participant_id"],
+                      expected_generation=child["generation"] + 1)
+    assert refused["error"] == "stale_generation", refused
+    assert _participant(h, parent)["last_seen"] == _participant(h, child)["last_seen"] == registered
+
+
+def test_a_relayed_unit_keeps_its_relaying_parent_live_until_its_checkpoint_due(h):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    due = h.apply(parent, _unit(), **_relay(child))["claims"][0]["checkpoint_due"]
+    h.now = due - 1  # far past 120 s after the parent's last call, inside the relayed unit's window
+    checkpoint = {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True}
+    assert h.apply(parent, checkpoint, **_relay(child))["status"] == "ok"
+    claims = [{"claim_id": c["claim_id"], "expected_revision": c["revision"]}
+              for c in h.read()["claims"] if c["participant_id"] == child["participant_id"]]
+    assert h.apply(parent, {"kind": "release", "reason": "unit done", "claims": claims}, **_relay(child))["status"] == "ok"
+
+
+def test_a_relaying_parent_that_stops_calling_is_suspected_once_the_relayed_window_closes(h):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    acquired_at = h.now
+    due = h.apply(parent, _unit(), **_relay(child))["claims"][0]["checkpoint_due"]
+    assert due == acquired_at + 300
+    h.now = due
+    assert _participant(h, parent)["status"] == "active"
+    h.now = due + 1
+    suspect = _participant(h, parent)
+    assert (suspect["status"], suspect["reason"]) == ("suspect", "heartbeat_overdue")
+
+
+def test_a_shorter_relayed_window_never_cuts_the_parents_own(h):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    own = h.acquire(parent, resource("parent.py"))["claims"][0]["checkpoint_due"]
+    h.now += 100
+    short = {**_unit(), "checkpoint": {"trigger": "unit done", "max_interval_seconds": 60}}
+    assert h.apply(parent, short, **_relay(child))["status"] == "ok"
+    h.now = own - 1  # past the relayed window and 120 s after the relayed call, inside the parent's own
+    assert h.checkpoint(parent)["status"] == "ok"

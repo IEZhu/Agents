@@ -52,7 +52,8 @@ REGISTER_GUIDANCE = (
     "stays live only while its last refreshing call is under 120 seconds old: make one within the 120 seconds "
     "before checkpoint_due, then at least every 120 seconds, and run no tool and no wait that would delay the next "
     "one. "
-    "A refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or an accepted "
+    "A refreshing call is an accepted cooperation_apply action for yourself, such as heartbeat, or one you relay "
+    "for a child, or an accepted "
     "cooperation_send, cooperation_ack or cooperation_request_update; cooperation_read, cooperation_receive, "
     "cooperation_request_status and cooperation_wait refresh nothing. "
     "A cooperation_apply retry under the same operation_id, answered from its stored receipt, refreshes nothing, "
@@ -123,7 +124,9 @@ def _live_until(participant, windows):
     ``max_interval_seconds``, at most 300 seconds, counted from the
     participant's own call (the acquire, or for a handoff its last call before
     it), so a participant that stops calling is suspected at most 300 seconds
-    after its last successful call and never sooner than 120.
+    after its last successful call and never sooner than 120. A relayed call is
+    the relaying parent's own call too: it refreshes the parent's
+    ``last_seen``, and a relayed acquire's window covers the parent (#782).
     """
     deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
     due = windows.get(participant["participant_id"])
@@ -787,6 +790,13 @@ class CooperationService:
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
                 subject["last_seen"] = now
                 self._save_participant(db, subject)
+                if actor["participant_id"] != subject["participant_id"]:
+                    # The relaying parent's model composed this call, so it is
+                    # the parent's own act as well, as a relayed send is in the
+                    # mailbox: the participant that holds claims stays live (#782).
+                    relaying = self._participant(db, repo, actor["participant_id"])
+                    relaying["last_seen"] = now
+                    self._save_participant(db, relaying)
                 self._wait_clocks(db, repo, now, revision)
                 if kind in ("checkpoint", "release", "accept_artifact"):
                     self._complete_agreements(db, repo, now, revision)
@@ -1144,6 +1154,11 @@ class CooperationService:
             claims.append(claim)
         subject.update(running=True, ready_since=None, eligible_wait_seconds=0, checkpoint=None)
         self._set_window(db, subject, due)
+        if actor["participant_id"] != subject["participant_id"]:
+            # The relaying parent makes the unit's calls, so the unit's window
+            # keeps it live too (#782). Both count from the parent's own calls,
+            # and a shorter relayed window never cuts one the parent already has.
+            self._set_window(db, actor, max(due, windows.get(actor["participant_id"], due)))
         if agreement:
             agreement.update(state="active", revision=revision)
             self._save_agreement(db, repo, agreement)
