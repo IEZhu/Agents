@@ -8,11 +8,13 @@ name: Roadmap map
 # once in the six hours after this file reached main, while the daily vulnerability scan ran nine
 # hours after its slot. The map therefore also rebuilds on the events that change what it shows:
 # an issue opened, edited, deleted or closed, or its labels changed; a pipeline comment written,
-# edited or deleted; and a finished Documentation run, which follows every push to a pull request
-# and to dev or main, a merge included. GitHub runs these events, like the schedule, from the
-# default branch's copy of this file, so their runs deploy. A pull request closed without a merge,
-# or one whose title, body or draft state changes without a push, starts none of them; the schedule
-# or the next event picks that up.
+# edited or deleted; a finished Documentation run, which follows every push to a pull request and
+# to dev or main, a merge included; and CodeRabbit's check run succeeding, often the last step before
+# a pull request waits for the owner. GitHub runs these events, like the schedule, from the default
+# branch's copy of this file, so their runs deploy. A check run that GitHub Actions created starts no
+# workflow, so Copilot's review and the other workflows' checks start none of them; nor does a pull
+# request closed without a merge, or one whose title, body or draft state changes without a push.
+# The schedule or the next event picks that up.
 on:
   schedule:
     - cron: '7,27,47 * * * *'
@@ -31,6 +33,8 @@ on:
   workflow_run:
     workflows: [Documentation]
     types: [completed]
+  check_run:
+    types: [completed]
 
 permissions:
   contents: read
@@ -39,14 +43,18 @@ permissions:
 # The group is per ref, so a manual build on another branch never queues ahead of, or replaces, a run
 # of main, the only ref that deploys. A comment that is not the pipeline's (the marker line opens
 # the body and its author belongs to the repository, as scripts/roadmap_map.py trusts it) builds
-# nothing, nor does a cancelled Documentation run, which a newer one replaced; such a run takes a
-# group of its own: in the shared group it would replace a build that waits. fromJSON turns the JSON
+# nothing, nor does a cancelled Documentation run, which a newer one replaced, or a check run other
+# than CodeRabbit's that succeeded; such a run takes a group of its own: in the shared group it would
+# replace a build that waits. fromJSON turns the JSON
 # escapes into the line break the marker line ends with, LF or CRLF.
 # Each folded value below has no more-indented line, so YAML joins it into one line.
 concurrency:
   group: >-
-    ${{ ((github.event_name != 'issue_comment' && github.event_name != 'workflow_run')
+    ${{ ((github.event_name != 'issue_comment' && github.event_name != 'workflow_run'
+    && github.event_name != 'check_run')
     || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+    || (github.event_name == 'check_run' && github.event.check_run.name == 'CodeRabbit'
+    && github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success')
     || (github.event_name == 'issue_comment'
     && (github.event.comment.body == '<!-- autodev -->'
     || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\n"'))
@@ -59,8 +67,11 @@ jobs:
   build:
     # The same condition as the concurrency group's.
     if: >-
-      (github.event_name != 'issue_comment' && github.event_name != 'workflow_run')
+      (github.event_name != 'issue_comment' && github.event_name != 'workflow_run'
+      && github.event_name != 'check_run')
       || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')
+      || (github.event_name == 'check_run' && github.event.check_run.name == 'CodeRabbit'
+      && github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success')
       || (github.event_name == 'issue_comment'
       && (github.event.comment.body == '<!-- autodev -->'
       || startsWith(github.event.comment.body, fromJSON('"<!-- autodev -->\n"'))
