@@ -1137,7 +1137,7 @@ def json_schema_closure(name: str) -> dict[str, Any] | None:
     """The export narrowed to one model and everything it reaches, in the same layout.
 
     ``None`` for a name the export does not hold. A caller that needs one request's shape
-    reads 742 to 1,713 characters instead of the whole document's 47,558 (#787), and
+    reads 742 to 1,713 characters instead of the whole document's 47,558 at #787, and
     ApplyRequest with its twelve actions 14,197; the whole document stays the right read
     for the responses, whose closures together are larger than it.
     """
@@ -1164,7 +1164,7 @@ def json_schemas() -> dict[str, Any]:
     ``#/schemas/<Name>`` reference points at, so the document as a whole is the unit a
     reader resolves against. A self-contained root per model repeated each nested
     definition in up to nine roots and cost the resource 204,893 characters against
-    47,558 here, enough for a client to spill the read to a file instead of handing it
+    47,558 here at #787, enough for a client to spill the read to a file instead of handing it
     to the model. The four rewrites above carry it from 72,325 to that figure without
     changing what validates; ``Identifier`` and ``Text`` are definitions of their own
     here, which the models do not have.

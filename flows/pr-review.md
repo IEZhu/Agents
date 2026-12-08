@@ -475,12 +475,16 @@ Register those keys in the scope passed to `cooperation_register`, then:
    and before each explicit request, read the published observations for that
    key from a `cooperation_read` with `quota_keys` naming it, which returns
    only that allowance's claims, the participants that hold it or wait for
-   it, its pauses still ahead, and its newest pause and newest `consumed`
-   record, with the participants that published them; hold the request while
-   the applicable `next_free_at` is still ahead. A session that published a
-   pause releases the key as soon as its round ends, so the next holder
-   inherits the wait rather than a free reviewer, and the claim says nothing
-   about it.
+   it, and the participants that published one of its pauses still ahead or
+   its newest pause or newest `consumed` record, each with all its
+   observations of the key; follow `next_snapshot_offset` while
+   `snapshot_truncated` is true, compare the observations' `observed_at`
+   yourself, and hold the request while the applicable `next_free_at` is
+   still ahead. An empty answer says only that nobody used that exact key:
+   confirm the key's account part, as above, before reading it as a free
+   reviewer. A session that published a pause releases the key as soon as
+   its round ends, so the next holder inherits the wait rather than a free
+   reviewer, and the claim says nothing about it.
 3. **When the key is held, do not send the request.** The refusal carries the
    holder, the `resource_key` and, when the holder published one, its
    `next_free_at`. Record both, read any published observation from the
@@ -507,9 +511,10 @@ Register those keys in the scope passed to `cooperation_register`, then:
    make a fresh `heartbeat` with a new `operation_id` before they run out. If
    that `ok` comes only after those 120 seconds have run out, it proves
    nothing: you may already be suspected and another session may hold the
-   allowance, so send no request under the claim, read a `cooperation_read`
-   snapshot, and when it shows you suspected, `recover`, then acquire again
-   before the next request. The reverse also holds:
+   allowance, so send no request under the claim, read your own record with
+   a `cooperation_read` whose `participant_ids` name only you, and when it
+   shows you suspected, `recover`, then acquire again before the next
+   request. The reverse also holds:
    let the claim lapse while still alive and another session may spend the
    budget you were waiting on.
 5. **Publish and release when the round ends.** Release each reviewer's claim,
