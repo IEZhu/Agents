@@ -885,6 +885,9 @@ def test_the_map_rebuilds_on_the_events_that_change_it():
     assert triggers["issues"]["types"] == ["opened", "edited", "deleted", "closed", "reopened", "labeled", "unlabeled"]
     assert triggers["issue_comment"]["types"] == ["created", "edited", "deleted"]
     assert triggers["workflow_run"] == {"workflows": ["Documentation"], "types": ["completed"]}
+    # CodeRabbit's check run often finishes last before a pull request waits for the owner. GitHub starts
+    # no workflow for a check run that Actions created, so this never fires on the map's own jobs.
+    assert triggers["check_run"] == {"types": ["completed"]}
     # The named workflow exists and runs on every pull request and on pushes to dev and main.
     documentation = load_workflow(ROOT / ".github" / "workflows" / "documentation-quality.yml")
     assert documentation["name"] == "Documentation"
@@ -896,9 +899,13 @@ def test_only_a_pipeline_comment_builds_and_a_skipped_run_never_takes_the_pages_
     # Both values fold into one line, so no expression relies on a line break inside it.
     assert "\n" not in workflow["jobs"]["build"]["if"] and "\n" not in workflow["concurrency"]["group"]
     condition = _words(workflow["jobs"]["build"]["if"])
+    name, slug = rm.CODERABBIT_CHECK
     assert condition.startswith(
-        "(github.event_name != 'issue_comment' && github.event_name != 'workflow_run')"
+        "(github.event_name != 'issue_comment' && github.event_name != 'workflow_run'"
+        " && github.event_name != 'check_run')"
         " || (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion != 'cancelled')"
+        f" || (github.event_name == 'check_run' && github.event.check_run.name == '{name}'"
+        f" && github.event.check_run.app.slug == '{slug}' && github.event.check_run.conclusion == 'success')"
         " || (github.event_name == 'issue_comment' && (")
     # The concurrency group uses the build's own condition: a skipped run gets a group of its own.
     assert _words(workflow["concurrency"]["group"]) == (
