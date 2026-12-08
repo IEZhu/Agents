@@ -192,11 +192,15 @@ def _concerning_allowances(snapshots, keys, now):
     newest pause and the newest consumed record of each key, the reviewer's
     last word. The snapshot keeps the claims on the keys, live ones first; the
     participants that hold one, the live ones that declared one as their next
-    unit and the publishers of those observations, most recently seen first so
-    that a first page holds the current holder and the newest publishers, each
-    with all its observations of the keys; the agreements still open and the
-    ready entries of those participants that name one. Artifacts and
-    dependencies never concern an allowance.
+    unit and the publishers of those observations, each with all its
+    observations of the keys; the agreements still open and the ready entries
+    of those participants that name one. Artifacts and dependencies never
+    concern an allowance. The participants come holders of a live claim first,
+    then by their newest observation of the keys and by registration, newest
+    first: a first page holds the current holder and the newest publishers, and
+    only calls that advance the revision change the order, so pages read at one
+    revision neither repeat nor skip a participant. A mail call refreshes
+    last_seen without a revision, which is why the order does not use it.
     """
     claims = [claim for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
     kept = {claim["participant_id"] for claim in claims}
@@ -213,7 +217,11 @@ def _concerning_allowances(snapshots, keys, now):
     kept.update(publisher for _, publisher in newest.values())
     claims.sort(key=lambda claim: (claim["quarantined"], -claim["acquired_at"]))
     participants = [participant for participant in snapshots["participants"] if participant["participant_id"] in kept]
-    participants.sort(key=lambda participant: -participant["last_seen"])
+    live_holders = {claim["participant_id"] for claim in claims if not claim["quarantined"]}
+    participants.sort(key=lambda participant: (
+        participant["participant_id"] not in live_holders,
+        -max((observation["observed_at"] for observation in _observations_of(participant, keys)), default=0.0),
+        -participant["created_at"]))
     return {"participants": [_narrowed(participant, keys) for participant in participants],
             "agreements": [agreement for agreement in snapshots["agreements"]
                            if agreement["state"] not in TERMINAL_AGREEMENT_STATES

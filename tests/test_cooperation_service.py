@@ -1131,7 +1131,7 @@ def test_a_read_by_quota_keys_holds_only_what_concerns_that_allowance(h):
 
 
 def test_a_read_by_quota_keys_keeps_live_pauses_and_the_reviewers_last_word(h):
-    """Finished publishers never retire, so only observations that still matter come back."""
+    """Finished publishers never retire, so only those whose observations still matter come back."""
     rabbit = _allowance("coderabbitai[bot]")
     start = h.now
 
@@ -1151,8 +1151,23 @@ def test_a_read_by_quota_keys_keeps_live_pauses_and_the_reviewers_last_word(h):
     spender = publish("spender", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
     h.now = start + 2000
     narrow = h.read(quota_keys=[rabbit["resource_key"]])
-    # Most recently seen first, so a first page holds the newest publishers.
+    # Newest evidence first, so a first page holds the newest publishers.
     assert [p["participant_id"] for p in narrow["participants"]] == [spender, newest, waiting]
+
+
+def test_a_read_by_quota_keys_orders_by_evidence_not_by_the_last_call(h):
+    """A mail call moves last_seen without a revision, so paging must not depend on it."""
+    rabbit = _allowance("coderabbitai[bot]")
+    early = h.register("early", scope=[rabbit])
+    assert h.checkpoint(early, name="early", external_quota=[_pause(h, "coderabbitai[bot]", wait=3600)])["status"] == "ok"
+    h.now += 10
+    late = h.register("late", scope=[rabbit])
+    assert h.checkpoint(late, name="late", external_quota=[_pause(h, "coderabbitai[bot]", wait=3600)])["status"] == "ok"
+    h.now += 10
+    assert h.apply(early, {"kind": "heartbeat"})["status"] == "ok"
+    assert _participant(h, early)["last_seen"] > _participant(h, late)["last_seen"]
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [p["participant_id"] for p in narrow["participants"]] == [late["participant_id"], early["participant_id"]]
 
 
 def test_a_read_by_quota_keys_at_a_pause_end_and_on_equal_evidence_times(h):

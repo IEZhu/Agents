@@ -234,8 +234,8 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
     review = " ".join(FlowCatalog().load("pr-review").content.split())
     for phrase in ("read the published observations for that key from a `cooperation_read` with "
                    "`quota_keys` naming it",
-                   "follow `next_snapshot_offset` while `snapshot_truncated` is true",
-                   "An empty answer says only that nobody used that exact key",
+                   "follow `next_snapshot_offset` until it is null",
+                   "An answer that shows nobody but you says only that nobody else used that exact key",
                    "read any published observation from the participants with a `cooperation_read` "
                    "whose `quota_keys` name the key",
                    "When a `cooperation_read` with `quota_keys` naming the key shows another participant "
