@@ -7,8 +7,9 @@ name: Full suite
 #
 # The suite takes about an hour and a half in one process, so each platform runs it in six jobs.
 # Each job collects the whole directory and keeps the tests that the opt-in tests.ci_shard plugin
-# assigns to its index, by a hash of the node ID: every test lands in exactly one job, and the jobs
-# together run what `pytest tests/` selects (tests/test_ci_shard.py). pytest-xdist is not used.
+# assigns to its index, by a hash of the node ID: every test a platform collects lands in exactly
+# one of its jobs, and together they run what `pytest tests/` selects on that platform
+# (tests/test_ci_shard.py). pytest-xdist is not used.
 #
 # Tests that build the skill and implant stores need the embedding model. The model job downloads it
 # once per platform into the Actions cache, keyed by the files that pin it (src/engine/

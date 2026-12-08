@@ -106,10 +106,10 @@ collection. `test_ci_shard.py` checks complete, disjoint and stable coverage.
 The [Full suite workflow](../.github/workflows/full-suite.yml) is the one run of
 the whole regular selection, what `pytest tests/` selects, for every pull
 request into `dev` or `main` and every push to them, on Linux, macOS and
-Windows. One process takes about an hour and a half (a run on macOS on
+Windows, less the platform exclusions described below. One process takes about an hour and a half (a run on macOS on
 2026-12-07: 14,661 passed, 223 skipped), so each platform runs six jobs with the
 same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index from 0 to
-5: every test runs in exactly one job per platform, and `test_ci_shard.py`
+5: every test a platform collects runs in exactly one of its jobs, and `test_ci_shard.py`
 checks that the workflow names every index. The jobs install `requirements.txt`,
 the `evals` extra and `markdown-it-py`, restore the embedding model that the
 `model` job downloads once per platform into the Actions cache (a job whose
