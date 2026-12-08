@@ -1,9 +1,9 @@
 name: Full suite
 
-# Runs the complete regular test suite, everything `pytest tests/` selects (#410), on Linux, macOS
-# and Windows for every pull request into dev or main and every push to them. The focused workflows
-# run chosen files on each change; this one is the only run of the whole directory, so a green
-# focused run no longer stands in for it.
+# Runs the regular test suite, everything `pytest tests/` selects (#410), on Linux, macOS and
+# Windows, with the exclusions below, for every pull request into dev or main and every push to
+# them. The focused workflows run chosen files on each change; this one is the only run of the whole
+# directory, so a green focused run no longer stands in for it.
 #
 # The suite takes about an hour and a half in one process, so each platform runs it in six jobs.
 # Each job collects the whole directory and keeps the tests that the opt-in tests.ci_shard plugin
@@ -14,6 +14,11 @@ name: Full suite
 # once per platform into the Actions cache, keyed by the files that pin it (src/engine/
 # embedding_prompts.py holds the export revisions), and every shard restores it before the tests
 # run offline. The slow marker's tests are not in this selection; the slow job runs them on Linux.
+#
+# Not every platform runs every file. The local autodev runner supports macOS alone (#210), so on
+# Windows tests/conftest.py leaves out the test files that import its POSIX-only modules, and on
+# Linux the seven runner files whose worker launches assume macOS skip visibly; macOS runs them all.
+# The Windows jobs are informational until #855. tests/README.md describes both exclusions.
 on:
   pull_request:
     branches: [dev, main]
