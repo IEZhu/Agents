@@ -2364,3 +2364,28 @@ def test_a_changed_artifact_a_partner_consumes_keeps_an_older_revision_stale(h):
     assert h.checkpoint(producer, name="cp2", artifacts=[_artifact(h, producer, head="d" * 40)])["status"] == "ok"
     refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)
     assert refused["error"] == "stale_revision", refused
+    # An artifact that nobody the holder shares an agreement with consumes
+    # leaves the revision current.
+    other = h.register("other")
+    seen = h.read()["revision"]
+    assert h.checkpoint(producer, name="cp3", artifacts=[_artifact(h, producer, artifact="unread")])["status"] == "ok"
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"}, expected_revision=seen)["status"] == "ok"
+
+
+def test_a_unit_handed_over_on_the_same_file_keeps_an_older_acquire_stale(h):
+    old, new, holder = h.register("old"), h.register("new"), h.register("holder")
+    claims = h.acquire(old)["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
+    assert h.ack(old, proposal)["status"] == "ok"
+    assert h.checkpoint(old)["status"] == "ok"
+    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    seen = h.read()["revision"]
+    action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
+              "old_owner": old["participant_id"], "new_owner": new["participant_id"], "old_generation": old["generation"],
+              "new_generation": new["generation"], "checkpoint_id": "cp", "agreement_id": "agreement"}
+    assert h.apply(old, action)["status"] == "ok"
+    assert h.checkpoint(new, name="new-cp")["status"] == "ok"
+    assert _release(h, new)["status"] == "ok"
+    refused = h.apply(holder, _unit("after"), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused

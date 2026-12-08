@@ -310,10 +310,11 @@ class CooperationService:
         - is a checkpoint carrying an artifact that such a participant's task
           consumes: a changed artifact suspects its running consumer and
           suspends that consumer's agreements without an event of their own;
-        - is an acquire, for an acquire, of a resource that conflicts with the
-          requested ones: the checks at the call see a peer's claim only while
-          it is held, so a peer's whole unit on the same file can fall between
-          the caller's read and its call.
+        - is, for an acquire, an acquire or handoff whose stored result claims
+          a resource that conflicts with the requested ones: the checks at the
+          call see a peer's claim only while it is held, so a peer's whole
+          unit on the same file can fall between the caller's read and its
+          call.
 
         A registration moves the revision without an event and concerns only
         the new participant. The exact check stays when the revision is ahead
@@ -327,8 +328,8 @@ class CooperationService:
                       if parties & set(agreement["required_participants"])]
         named = parties.union(*(agreement["required_participants"] for agreement in agreements))
         agreement_ids = {agreement["agreement_id"] for agreement in agreements}
-        participants = {participant["participant_id"]: participant for participant in bodies(db, "participants", repo)}
-        tasks = {participants[participant_id]["task_id"] for participant_id in named if participant_id in participants}
+        tasks = {participant["task_id"] for participant in bodies(db, "participants", repo)
+                 if participant["participant_id"] in named}
         consumed = {dependency["artifact_id"] for dependency in bodies(db, "dependencies", repo)
                     if dependency["consumer_task"] in tasks}
         for (body,) in db.execute("SELECT body FROM events WHERE repository_id=? ORDER BY cursor DESC", (repo,)):
@@ -336,23 +337,29 @@ class CooperationService:
             if event["revision"] <= expected:
                 return True
             if (event["actor_id"] in named or event["subject_id"] in named or event["agreement_id"] in agreement_ids
-                    or self._touches(event, consumed, resources, participants)):
+                    or self._touches(db, repo, event, consumed, resources)):
                 return False
         return db.execute("SELECT minimum_cursor FROM repositories WHERE id=?", (repo,)).fetchone()[0] == 0
 
-    def _touches(self, event, consumed, resources, participants):
-        """Whether ``event`` changed a consumed artifact or acquired a conflicting resource."""
+    def _touches(self, db, repo, event, consumed, resources):
+        """Whether ``event`` carries a consumed artifact or claimed a conflicting resource.
+
+        What an acquire or a handoff claimed is read from its stored result,
+        where the coordinator recorded each claim's resource as it normalized
+        it at that call, never from the raw request, which would have to be
+        resolved against a checkout that may since have moved or gone.
+        """
         payload = event["payload"]
         if event["kind"] == "checkpoint" and any(artifact["artifact_id"] in consumed for artifact in payload.get("artifacts") or ()):
             return True
-        if not resources or event["kind"] != "acquire":
+        if not resources or event["kind"] not in ("acquire", "handoff"):
             return False
-        owner = participants.get(event["subject_id"] or event["actor_id"])
-        try:
-            acquired = self._normalize(payload["resources"], CooperationIdentity(**owner["identity"]))
-        except (CooperationError, KeyError, TypeError):
-            return True  # an acquire that cannot be read again counts as one on the same resource
-        return any(resources_conflict(requested, held) for requested in resources for held in acquired)
+        receipt = db.execute("SELECT body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?",
+                             (repo, event["actor_id"], event["operation_id"])).fetchone()
+        if receipt is None:
+            return True  # a result retention collected counts as a claim on the same resource
+        claimed = [claim["resource"] for claim in json.loads(receipt[0]).get("claims") or ()]
+        return any(resources_conflict(requested, held) for requested in resources for held in claimed)
 
     def _normalize(self, resources, identity):
         try:

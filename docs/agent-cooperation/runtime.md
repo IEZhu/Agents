@@ -66,7 +66,7 @@ constructing a new operation. An `acquire`, `heartbeat`, `checkpoint` or
 refused because unrelated sessions wrote since. `stale_revision` on one of
 them means an event after that revision named the caller, the child it relays
 for, an agreement either is or was in or another party of such an agreement,
-changed an artifact one of them consumes, or, for an `acquire`, acquired a
+recorded an artifact one of them consumes, or, for an `acquire`, claimed a
 conflicting resource; or the revision is ahead of the journal or too old. Read
 before retrying, and never send a revision ahead of the one received
 ([protocol](protocol.md#7-api-and-data-contract)).
