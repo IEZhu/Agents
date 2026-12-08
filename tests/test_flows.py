@@ -217,6 +217,18 @@ def test_pr_review_coordinates_a_shared_review_window():
     assert "acknowledged by both participants" not in review
 
 
+def test_pr_review_enumerates_the_cases_of_a_concurrent_rule():
+    """One paragraph for two sessions took 11 heads: its outcomes and peer actions were never listed."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("A rule that several sessions or processes act on at the same time, in prose or in code, "
+                   "needs one more pass in that review.",
+                   "List every way each of its steps can end, a refusal, an error and no answer included, "
+                   "and everything another participant can do between two steps",
+                   "Check the rule against each entry.",
+                   "propose a simpler rule instead of adding the clauses"):
+        assert phrase in review, phrase
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())

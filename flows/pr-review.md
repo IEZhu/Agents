@@ -273,6 +273,15 @@ review before it opened, so review only the commits added since. Fix what you
 find and record it in the working list like a bot finding: a bot reports a few
 findings per pass, so each problem left for the bots costs a round.
 
+A rule that several sessions or processes act on at the same time, in prose or in
+code, needs one more pass in that review. List every way each of its steps can
+end, a refusal, an error and no answer included, and everything another
+participant can do between two steps: take the resource, finish first, stop, or
+never read the message. Check the rule against each entry. When many entries
+need a clause of their own, propose a simpler rule instead of adding the clauses.
+An entry the rule leaves open comes back as a finding of its own: one paragraph
+of this flow took 11 pushed heads that way.
+
 The expected setup runs CodeRabbit and Copilot automatically on the initial
 GitHub PR. CodeRabbit does so for pull requests into the default branch and
 into the base branches listed under `reviews.auto_review.base_branches` in
