@@ -350,6 +350,28 @@ def test_an_exit_check_that_fails_only_in_the_sweep_is_raised_after_the_root_is_
     assert root_state(process.pid) == ""
 
 
+def test_a_root_gone_before_the_final_kill_is_still_reaped_and_the_check_error_raised(monkeypatch):
+    # Copilot on #836: when the exit check fails, the sweep treats the root as running; if the root
+    # is gone by the final SIGKILL, that kill must not mask the check's error or skip the reaping.
+    process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], start_new_session=True)
+    real_kill = os.kill
+
+    def broken(pid):
+        raise OSError(5, "exit check failed")
+
+    def kill(pid, number):
+        if pid == process.pid and number == signal.SIGKILL:
+            real_kill(pid, number)
+            raise ProcessLookupError(3, "No such process")
+        real_kill(pid, number)
+    monkeypatch.setattr(supervise, "exited", broken)
+    monkeypatch.setattr(supervise.os, "kill", kill)
+    with pytest.raises(OSError, match="exit check failed"):
+        supervise.terminate_tree(process, grace=0.3, table=lambda: [])
+    assert process.returncode is not None and process.returncode < 0
+    assert root_state(process.pid) == ""
+
+
 def test_a_stop_survives_an_exit_check_that_fails_in_the_sweep(tmp_path, monkeypatch):
     # CodeRabbit on #851: a stop of the supervisor stays the error it raises, even when the sweep's
     # exit check fails; the check's failure becomes a note on it.

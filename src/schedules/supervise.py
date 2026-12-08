@@ -226,7 +226,12 @@ def terminate_tree(process: subprocess.Popen, *, marker: str | None = None, grac
     _signal(final, root, signal.SIGKILL)
     signalled |= set(final)
     if may_run():
-        os.kill(root, signal.SIGKILL)  # unreaped, so still the run's root
+        try:
+            os.kill(root, signal.SIGKILL)  # unreaped, so still the run's root
+        except ProcessLookupError:
+            # A failed exit check said "may run", but the root is gone: still reap it, so the
+            # recorded check error below, not this one, is what the caller sees.
+            pass
     process.wait()
     if failed:
         raise failed[0]
