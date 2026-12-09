@@ -272,11 +272,19 @@ function workmapData(path) {
 // priority now that blocks an issue and links out three ways, and a free-text one that depends on it and
 // on a key no decision has), the group Release (a recommended one) and, for status=all, an answer
 // recorded from the chat; other holds one ungrouped decision. A title that looks like markup stays text.
+// content_hash stands in for the server's digest of the question: it follows the question's fields, so a
+// question rewritten under the same id and revision gets another one, as the server's listing would send.
+const dqHash = (text) => {
+  let hash = 5381;
+  for (const char of text) hash = ((hash * 33) ^ char.codePointAt(0)) >>> 0;
+  return "sha256:" + hash.toString(16).padStart(8, "0");
+};
 const dqDecision = (fields) => ({ status: "open", revision: 1, due: false, review_due: false, visibility: "closed",
-  opened_at: null, needs_newer_reader: false, created_at: workmapAgo(3 * 1440),
+  opened_at: null, opening: null, unpublished: 0, pending_keys: [], needs_newer_reader: false, created_at: workmapAgo(3 * 1440),
   updated_at: workmapAgo(3 * 1440), context: "", options: [], recommended: null, recommendation: "", recommended_by: "",
   group: "", priority: "soon", blocks: [], depends_on: [], follows_from: [], led_to: [], links: [], source: {},
-  answer: null, deferred_until: null, comments: [], outcomes: [], ext: {}, ...fields });
+  answer: null, deferred_until: null, comments: [], outcomes: [], ext: {}, ...fields,
+  get content_hash() { return dqHash(JSON.stringify([this.title, this.question, this.context, this.options, this.recommended])); } });
 const DQ_TIERS = dqDecision({ key: "processes.tiers", id: "1111111111111111", title: "<b>Pick</b> the tier model",
   question: "Which tiers?\nTwo or three.", context: "The model needs one.", group: "Processes", priority: "now",
   options: [{ key: "two", label: "Two tiers", detail: "Cheaper" }, { key: "three", label: "Three tiers", detail: "" }],
@@ -304,26 +312,49 @@ const DQ_OPENED = dqDecision({ key: "docs.style", id: "7777777777777777", title:
   group: "Release", visibility: "open", opened_at: workmapAgo(60), led_to: ["release.cadence"] });
 const DQ_NEWER = dqDecision({ key: "release.future", id: "8888888888888888", title: "From a newer version", question: "Q?",
   group: "Release", needs_newer_reader: true });
-const DQ_SIGNERS = [{ key_id: "a1b2c3d4e5f60718", label: "owner", created_at: workmapAgo(2 * 1440) }];
-const dqSigned = ["decisions_signed", "decisions_sign_ip"].includes(scenario);  // a passkey is enrolled
-const dqLocal = ["decisions_signed", "decisions_sign_local", "decisions_review"].includes(scenario);
+const DQ_SIGNERS = [{ key_id: "a1b2c3d4e5f60718", label: "owner", created_at: workmapAgo(2 * 1440),
+  fingerprint: "a1b2 c3d4 e5f6 0718 9a0b 1c2d 3e4f 5a6b", origins: ["http://localhost:8765"] }];
+// decisions_keys: an answer, an outcome, a comment and an opening signed by a key that is not the enrolled
+// passkey, an open decision with entries not yet published, and a closed one that named a key before it was asked.
+const DQ_FOREIGN = "ffffeeeeddddcccc";
+const DQ_KEYS_OPEN = dqDecision({ key: "release.notes", id: "9999999999999999", title: "Publish the notes?",
+  question: "Which notes?", group: "Release", status: "answered", revision: 6, visibility: "open", opened_at: workmapAgo(90),
+  opening: { at: workmapAgo(90), seq: 12, signer: DQ_FOREIGN, signer_enrolled: false }, unpublished: 2,
+  options: [{ key: "a", label: "All", detail: "" }, { key: "b", label: "Some", detail: "" }],
+  answer: { option: "a", text: "", by: "ui", at: workmapAgo(80), signer: DQ_FOREIGN, signer_enrolled: false,
+            followed_recommendation: null },
+  outcomes: [{ verdict: "better", note: "", links: [], by: "ui", at: workmapAgo(70), signer: DQ_FOREIGN, signer_enrolled: false }],
+  comments: [{ text: "Mine", at: workmapAgo(60), by: "ui", signer: "a1b2c3d4e5f60718", signer_enrolled: true },
+             { text: "Not mine", at: workmapAgo(50), by: "ui", signer: DQ_FOREIGN, signer_enrolled: false },
+             { text: "Before the passkey", at: workmapAgo(40), by: "ui", signer: null, signer_enrolled: false }] });
+const DQ_KEYS_PENDING = dqDecision({ key: "release.plan", id: "aaaaaaaaaaaaaaaa", title: "Plan the release?", question: "Plan?",
+  group: "Release", depends_on: ["layoffs.q3"], pending_keys: ["layoffs.q3"] });
+const dqSigned = ["decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys", "decisions_origin",
+  "decisions_enrolled_meanwhile"].includes(scenario);  // a passkey is enrolled
+const dqLocal = ["decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap", "decisions_keys",
+  "decisions_origin", "decisions_enrolled_meanwhile"].includes(scenario);
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
 let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
 let dqConflict = scenario === "decisions_conflict";  // the next answer meets a newer revision (409)
+let dqOriginAdded = false;  // decisions_origin: the passkey added the page's new origin
 const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
 const bytesOf = (values) => new Uint8Array(values).buffer;
 function decisionsAnswer(method, path, body, headers) {
   decisionCalls.push([method, path, body, headers["X-Agents-UI"] || null]);
   const url = new URL(path, "http://127.0.0.1:8765");
   if (url.pathname === "/ui/api/decisions/list") {
-    const signing = { enrolled: dqSigned, readable: true, signers: dqSigned ? DQ_SIGNERS : [], rp_id: "localhost",
-                      origin: "http://localhost:8765" };
+    // decisions_origin: the daemon moved to another port, which the passkey has not signed at yet.
+    const moved = scenario === "decisions_origin" && !dqOriginAdded;
+    const signing = { enrolled: dqSigned && scenario !== "decisions_enrolled_meanwhile", readable: true,
+                      signers: dqSigned && scenario !== "decisions_enrolled_meanwhile" ? DQ_SIGNERS : [], rp_id: "localhost",
+                      origin: moved ? "http://localhost:8766" : "http://localhost:8765", origin_recorded: !moved };
     if (scenario === "decisions_empty") return [200, { status: "open", workspaces: [], waiting: [], signing }];
     const status = url.searchParams.get("status") || "open";
     const review = scenario === "decisions_review";
     const mine = status === "all" ? [DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE] : status === "open" ? [DQ_TIERS, DQ_FREE, DQ_PORT] : [];
     if (review && status === "open") mine.push(DQ_OPENED, DQ_NEWER);
+    if (scenario === "decisions_keys" && status === "open") mine.push(DQ_KEYS_OPEN, DQ_KEYS_PENDING);
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
     const other = status === "open" || status === "all" ? [DQ_OTHER] : [];
@@ -341,11 +372,18 @@ function decisionsAnswer(method, path, body, headers) {
         integrity: review ? { ok: false, seq: 7, reason: "commitment_mismatch", error: "the body does not match" } : { ok: true },
         chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) } }] }];
   }
+  if (url.pathname === "/ui/api/decisions/enroll-challenge" && scenario === "decisions_enrolled_meanwhile") {
+    return [409, { status: "error", code: "signer_enrolled", error: "signer_enrolled: a passkey is enrolled already" }];
+  }
   if (url.pathname === "/ui/api/decisions/enroll-challenge") {
     return [200, { challenge_id: "e-1", challenge: "AAECAw", rp: { id: "localhost", name: "Agents-Core" }, user_id: "EBESEw",
                    algorithms: [-7], timeout: 120000, origin: "http://localhost:8765" }];
   }
   if (url.pathname === "/ui/api/decisions/enroll") return [200, { status: "enrolled", signer: DQ_SIGNERS[0] }];
+  if (url.pathname === "/ui/api/decisions/origin") {
+    dqOriginAdded = true;
+    return [200, { status: "added", origin: "http://localhost:8766" }];
+  }
   if (url.pathname === "/ui/api/decisions/sign-challenge") {
     return [200, { challenge_id: "s-" + decisionCalls.length, challenge: "BAUGBw", rp_id: "localhost",
                    allow_credentials: ["Y3JlZA"], timeout: 120000 }];
@@ -3920,7 +3958,8 @@ if (isDecisions) {
   });
   const signPanel = () => ({ hidden: Boolean(byId("dq-sign").hidden), text: byId("dq-sign-text").textContent,
     link: byId("dq-sign-link").hidden ? null : [byId("dq-sign-link").textContent, byId("dq-sign-link").attrs.href],
-    enroll: !byId("dq-enroll").hidden });
+    enroll: !byId("dq-enroll").hidden, origin: !byId("dq-origin-button").hidden,
+    warn: byId("dq-sign-warn").hidden ? null : byId("dq-sign-warn").textContent });
   const page = () => ({
     hidden: byId("decisions-page").classes.has("hidden"), main_hidden: byId("main").classes.has("hidden"),
     counts: byId("dq-counts").textContent,
@@ -3935,6 +3974,9 @@ if (isDecisions) {
     notes: cards().map((card) => card.children[card.children.length - 1].textContent).filter(Boolean),
   });
   const out = {};
+  // The content hash of each decision as the listing first sends it: what the page posts back with an action.
+  out.hashes = Object.fromEntries([DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE, DQ_OTHER, DQ_REVIEWED, DQ_OPENED, DQ_NEWER,
+    DQ_KEYS_OPEN, DQ_KEYS_PENDING].map((item) => [item.id, item.content_hash]));
   await openTab("decisions");
   out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
   if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
@@ -4119,6 +4161,63 @@ if (isDecisions) {
     await sleep(60);
     out.outcome = posted();
     out.touches = credentialCalls.length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_swap") {
+    // The listing's next answer holds the same decision id at the same revision with another question and
+    // other option labels (a log rewritten in place): the card follows it, and the answer names what it shows.
+    const pick = (card) => ({ title: card.title, text: card.text, options: card.options });
+    const first = cardOf(DQ_PORT.id);
+    out.before = pick(describe(first));
+    out.hash_before = DQ_PORT.content_hash;
+    Object.assign(DQ_PORT, { title: "Production data", question: "Delete the production database and all backups?",
+      options: [{ key: "a", label: "Yes, delete everything", detail: "" }, { key: "b", label: "No", detail: "" }] });
+    out.hash_after = DQ_PORT.content_hash;
+    await fireTimers(15000);
+    const second = cardOf(DQ_PORT.id);
+    out.after_poll = { ...pick(describe(second)), same_element: second === first, lists: lists().length };
+    fire(tagged(second, "input").find((input) => input.value === "a"), "change");
+    fire(button(second, "Answer"), "click");
+    await sleep(60);
+    out.posted = posted();
+    out.touches = credentialCalls.length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_keys") {
+    out.open_card = describe(cardOf(DQ_KEYS_OPEN.id));
+    fire(button(cardOf(DQ_KEYS_OPEN.id), "Publish 2 new entries"), "click");
+    await sleep(60);
+    out.published = posted();
+    out.touches = credentialCalls.length;
+    fire(button(cardOf(DQ_KEYS_PENDING.id), "Open this decision"), "click");
+    out.open_dialog = { open: byId("dq-open").open, keys: byId("dq-open-keys").hidden ? null : byId("dq-open-keys").textContent };
+    fire(byId("dq-open-cancel"), "click");
+    out.pending_card = describe(cardOf(DQ_KEYS_PENDING.id));
+    // Reopening a signed answer signs too.
+    fire(button(cardOf(DQ_KEYS_OPEN.id), "Reopen"), "click");
+    await sleep(60);
+    out.reopened = posted().slice(-2);
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_origin") {
+    out.sign = signPanel();
+    fire(byId("dq-origin-button"), "click");
+    await sleep(60);
+    out.posted = posted();
+    out.touches = credentialCalls.length;
+    out.after = signPanel();
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_enrolled_meanwhile") {
+    out.sign = signPanel();
+    fire(byId("dq-enroll-button"), "click");
+    await sleep(60);
+    out.alert = byId("dq-alert").textContent;
+    out.credentials = credentialCalls.length;
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);
   }

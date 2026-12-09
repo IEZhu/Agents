@@ -2676,17 +2676,21 @@ def test_an_empty_queue_says_what_fills_it():
 def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
     answered = run("decisions_answer")
     assert (answered["disabled_before"], answered["disabled_after"], answered["free_disabled"]) == (True, False, True)
-    posted = answered["posted"]
+    posted, hashes = answered["posted"], answered["hashes"]
+    # Each action names the content hash of the question as the card showed it.
     assert posted[0] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "1111111111111111", "revision": 1,
+                                                   "content_hash": hashes["1111111111111111"],
                                                    "action": "answer", "option": "three",
                                                    "text": "Three, with a <i>note</i>"}, "1"]
     assert posted[1] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "2222222222222222", "revision": 1,
+                                                   "content_hash": hashes["2222222222222222"],
                                                    "action": "answer", "text": "Call it Relay"}, "1"]
     defer = posted[2][1]
     assert {key: defer[key] for key in ("id", "action", "revision")} == {"id": "3333333333333333", "action": "defer",
                                                                          "revision": 1}
     assert re.fullmatch(r"2099-01-0[123]T\d\d:\d\d:\d\d\.\d{3}Z", defer["until"])
     assert posted[3] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "3333333333333333", "revision": 1,
+                                                   "content_hash": hashes["3333333333333333"],
                                                    "action": "comment", "text": "Ask the owner"}, "1"]
     assert answered["lists_after"] == 5  # the first listing, then one after each action
     assert answered["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
@@ -2699,8 +2703,8 @@ def test_accept_recommendations_confirms_in_the_page_naming_each_decision():
     assert batch["confirm"]["note"].startswith("1 decision will be answered with the recommended option")
     assert batch["cancelled"] == {"open": False, "posted": 0}
     assert batch["accepted"] == {"open": False, "lists": 2, "posted": [
-        ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended",
-                                     "items": [{"id": "1111111111111111", "revision": 1}]}, "1"]]}
+        ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended", "items": [
+            {"id": "1111111111111111", "revision": 1, "content_hash": batch["hashes"]["1111111111111111"]}]}, "1"]]}
     assert batch["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 
@@ -2738,7 +2742,7 @@ def test_the_decisions_script_sets_text_only_and_never_uses_the_browsers_dialogs
 
 def test_at_localhost_the_tab_enrolls_a_passkey_with_the_options_webauthn_needs():
     enrolled = run("decisions_sign_local")
-    assert enrolled["sign"] == {"hidden": False, "enroll": True, "link": None,
+    assert enrolled["sign"] == {"hidden": False, "enroll": True, "link": None, "origin": False, "warn": None,
                                 "text": "Answers here are not signed yet. Enroll a passkey (Touch ID) to sign each answer, "
                                         "so an agent cannot answer for you."}
     assert enrolled["gets"] == [["/ui/api/decisions/enroll-challenge", "1"]]
@@ -2770,9 +2774,13 @@ def test_at_127_0_0_1_the_tab_sends_the_user_to_localhost_to_sign():
 
 def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch():
     signed = run("decisions_signed")
-    assert signed["sign"]["text"].startswith("Your answers are signed with the passkey owner (key a1b2c3d4e5f60718)")
+    assert signed["sign"]["text"] == ("Your answers are signed with the passkey owner (key a1b2c3d4e5f60718, fingerprint "
+                                      "a1b2 c3d4 e5f6 0718 9a0b 1c2d 3e4f 5a6b): each one asks for Touch ID.")
+    assert signed["sign"]["warn"] == ("Touch the sensor only when the prompt comes from this page: any page on localhost "
+                                      "can ask your passkey to sign.")
     challenge, act = signed["answer"]["posted"]
     body = {"workspace": "ws-1", "id": "1111111111111111", "revision": 1, "action": "answer", "text": "With care",
+            "content_hash": signed["hashes"]["1111111111111111"],
             "option": "three", "confidence": 80, "expected": "Lower cost", "review_at": "2027-03-01", "reveal": True}
     assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
     assert act == ["/ui/api/decisions/act", {**body, "signed": {
@@ -2790,8 +2798,8 @@ def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch(
     assert [path for path, _, _ in signed["revealed"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
     assert signed["revealed"][1][1]["action"] == "reveal" and "signed" in signed["revealed"][1][1]
     assert signed["confirm_note"].endswith("One touch of your passkey signs them all.")
-    assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended",
-                                     "items": [{"id": "1111111111111111", "revision": 1}]}
+    assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended", "items": [
+        {"id": "1111111111111111", "revision": 1, "content_hash": signed["hashes"]["1111111111111111"]}]}
     assert signed["batch"][1][0] == "/ui/api/decisions/batch" and set(signed["batch"][1][1]["signed"]) == {
         "challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
     assert signed["touches"] == 4 and signed["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
@@ -2802,11 +2810,11 @@ def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and
     card = review["review"]["cards"]
     assert review["review"]["hidden"] is False and [item["title"] for item in card] == ["Ship weekly?"]
     assert "Review due" in card[0]["chips"] and card[0]["buttons"] == ["processes.tiers", "Record outcome"]
-    assert card[0]["outcomes"][0].startswith("Mixed · seen by watcher")
+    assert card[0]["outcomes"][0].startswith("Mixed · seen by agent watcher")
     assert "Follows from: processes.tiers" in card[0]["meta"] and card[0]["answer"][0].startswith("Answered: Weekly|Unsigned")
     assert review["outcome"] == [["/ui/api/decisions/act", {
         "workspace": "ws-1", "id": "6666666666666666", "revision": 2, "action": "outcome", "verdict": "worse",
-        "note": "Costs grew", "links": []}, "1"]]
+        "note": "Costs grew", "links": [], "content_hash": review["hashes"]["6666666666666666"]}, "1"]]
     assert review["stats"]["lines"] == [
         "agents, Unsigned answers: 4 answered · 75% followed the recommendation · followed: 2 Better than expected, "
         "1 Worse than expected · overridden: 1 As expected · confidence 76.7% against 67% better or as expected (3)"]
@@ -2835,3 +2843,63 @@ def test_the_opening_dialog_says_it_cannot_be_undone_and_the_script_signs_only_a
     assert 'location.hostname === "localhost"' in section and 'userVerification: "required"' in section
     assert "navigator.credentials.get" in section and "navigator.credentials.create" in section
     assert 'attestation: "none"' in section and 'residentKey: "preferred"' in section
+
+
+# --- the security review's fixes in the Decisions tab ------------------------------------------------------
+
+
+def test_a_card_follows_a_question_rewritten_under_the_same_revision_and_posts_what_it_shows():
+    swap = run("decisions_swap")
+    assert swap["before"]["title"] == "Which port?" and swap["hash_before"] != swap["hash_after"]
+    # Same id, same revision, another question: the card is drawn again, never left showing the first one.
+    assert swap["after_poll"] == {"title": "Production data", "text": ["Delete the production database and all backups?"],
+                                  "options": ["Yes, delete everything|Recommended", "No"], "same_element": False,
+                                  "lists": 2}
+    challenge, act = swap["posted"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and act[0] == "/ui/api/decisions/act"
+    assert challenge[1]["content_hash"] == act[1]["content_hash"] == swap["hash_after"]
+    assert swap["touches"] == 1 and swap["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_another_keys_signature_is_a_warning_and_an_open_decision_offers_to_publish_what_followed():
+    keys = run("decisions_keys")
+    card = keys["open_card"]
+    # Only the enrolled passkey's signature is drawn as Signed; every other key's is a warning.
+    assert card["chips"].count("Signed") == 1 and card["chips"].count("Signed by another key") == 3  # answer, comment, opening
+    assert "Unsigned" in card["chips"]  # the comment written before a passkey signed
+    assert card["answer"][0].startswith("Answered: All|Signed by another key|")
+    assert "which is not the passkey enrolled here" in card["answer"][0]
+    assert card["outcomes"][0].startswith("Better than expected · signed by another key")
+    assert any(line.startswith("Opened ") and "2 entries not yet published" in line for line in card["meta"])
+    assert "Publish 2 new entries" in card["buttons"]
+    challenge, act = keys["published"]
+    assert challenge == ["/ui/api/decisions/sign-challenge", {
+        "workspace": "ws-1", "id": "9999999999999999", "revision": 6, "action": "publish",
+        "content_hash": keys["hashes"]["9999999999999999"]}, "1"]
+    assert act[1]["action"] == "publish" and "signed" in act[1] and keys["touches"] == 1
+    # A key named before it was asked is shown in the opening dialog.
+    assert keys["open_dialog"] == {"open": True, "keys": (
+        "Opening also shares these keys, which this decision named before they were asked: layoffs.q3. If one names "
+        "a decision you keep closed, cancel.")}
+    # Reopening a signed answer is signed too.
+    assert [path for path, _, _ in keys["reopened"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
+    assert keys["reopened"][1][1]["action"] == "reopen" and "signed" in keys["reopened"][1][1]
+
+
+def test_after_a_port_move_the_tab_adds_the_new_address_with_one_touch_on_its_own_page():
+    moved = run("decisions_origin")
+    assert moved["sign"]["origin"] is True and moved["sign"]["text"].startswith(
+        "This page is at http://localhost:8766, an address your passkey owner has not signed at")
+    assert moved["sign"]["warn"] == ("Touch the sensor only when the prompt comes from this page: any page on localhost "
+                                     "can ask your passkey to sign.")
+    assert [path for path, _, _ in moved["posted"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/origin"]
+    assert moved["posted"][0][1] == {"action": "origin"} and set(moved["posted"][1][1]["signed"]) == {
+        "challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
+    assert moved["touches"] == 1 and moved["after"]["origin"] is False
+
+
+def test_the_tab_says_so_when_a_passkey_was_enrolled_meanwhile():
+    meanwhile = run("decisions_enrolled_meanwhile")
+    assert meanwhile["sign"]["enroll"] is True and meanwhile["credentials"] == 0
+    assert meanwhile["alert"].startswith("A passkey is enrolled already, and you did not just enroll this one")
+    assert meanwhile["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
