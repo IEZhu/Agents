@@ -38,6 +38,8 @@ REFUSED_KINDS = {errno.ELOOP, errno.ENOTDIR, errno.EISDIR, getattr(errno, "EMLIN
 # another thread creates the same name in the same directory (measured: hundreds of times in
 # 200 rounds of 8 threads, with plain flags too), so a creating open is retried.
 CREATE_ATTEMPTS = 20
+# How often a writer that waits with a time limit asks for a lock another holder keeps.
+LOCK_POLL_SECONDS = 0.05
 # What a creating open writes into the store's own directory, so a repository that does not
 # ignore data/ never stages the records (a work map keeps whole worker results).
 IGNORE_FILE = ".gitignore"
@@ -316,18 +318,42 @@ def store_file(directory, name: str, flags: int, mode: str, *, private: bool):
 
 
 @contextlib.contextmanager
-def exclusive(handle, path: Path):
+def exclusive(handle, path: Path, *, timeout: float | None = None):
     """Serialize writers. POSIX locks the open file itself, so no path is resolved again;
-    Windows, which opened the file by name anyway, locks a sidecar file beside it."""
+    Windows, which opened the file by name anyway, locks a sidecar file beside it. With
+    ``timeout``, a lock another holder keeps longer than that many seconds is refused with
+    ``store_busy`` instead of waited for."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     if fcntl is not None and ANCHORED:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if deadline is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            _retry_until(deadline, lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB))
         try:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return
-    with file_lock(path.with_name(path.name + ".lock")):
+    lock = path.with_name(path.name + ".lock")
+    if deadline is None:
+        with file_lock(lock):
+            yield
+        return
+    with contextlib.ExitStack() as held:
+        _retry_until(deadline, lambda: held.enter_context(file_lock(lock, blocking=False)))
         yield
+
+
+def _retry_until(deadline: float, attempt) -> None:
+    """``attempt`` until it does not raise BlockingIOError, or store_busy once ``deadline`` passed."""
+    while True:
+        try:
+            attempt()
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise StoreError("store_busy", "another process holds the store's lock; try again shortly") from None
+            time.sleep(LOCK_POLL_SECONDS)
 
 
 def read_records(raw: bytes, max_bytes: int, path: Path, *,
