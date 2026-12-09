@@ -243,7 +243,7 @@ def test_an_answer_from_the_chat_needs_the_quote_and_who_recorded_it(store):
     assert result["results"][0]["status"] == "answered"
     answer = record_of(store)["answer"]
     assert answer == {"option": "two", "text": "", "by": "chat", "at": "2027-01-15T08:00:00Z", "signer": None,
-                      "followed_recommendation": True, "quote": "Two tiers, go ahead.",
+                      "signer_enrolled": False, "followed_recommendation": True, "quote": "Two tiers, go ahead.",
                       "recorded_by": "session cb7af497"}
     assert refused(store, [chat]).code == "decision_closed"
     assert refused(store, [ask()]).code == "decision_closed"  # asking on an answered decision
@@ -289,7 +289,7 @@ def test_the_user_answers_defers_comments_and_reopens(store, clock):
     decision = only(store)
     assert decision.status == "answered" and decision.answer == {
         "option": "three", "text": "With a note", "by": "ui", "at": "2027-01-15T08:00:10Z", "signer": None,
-        "followed_recommendation": False}
+        "signer_enrolled": False, "followed_recommendation": False}
     assert refused(store, [{"op": "defer", "id": decision_id, "until": v.iso(START + DAY), "revision": 3}],
                    origin="ui").code == "decision_closed"
     store.apply([{"op": "reopen", "id": decision_id, "revision": 3}], origin="ui")
@@ -299,7 +299,8 @@ def test_the_user_answers_defers_comments_and_reopens(store, clock):
     assert [entry["kind"] for entry in reopened["history"]] == ["ask", "comment", "answer", "reopen"]
     assert reopened["history"][2] == {"kind": "answer", "at": "2027-01-15T08:00:10Z", "seq": 4, "option": "three",
                                       "text": "With a note", "by": "ui", "signer": None}
-    assert reopened["comments"] == [{"text": "Thinking", "at": "2027-01-15T08:00:10Z"}]
+    assert reopened["comments"] == [{"text": "Thinking", "at": "2027-01-15T08:00:10Z", "by": "ui", "signer": None,
+                                     "signer_enrolled": False}]
     assert refused(store, [{"op": "reopen", "id": decision_id, "revision": 4}], origin="ui").code == "invalid_transition"
 
 
@@ -342,7 +343,7 @@ def test_accepting_recommendations_answers_each_open_or_due_one_or_none(store, c
                           {"op": "accept_recommended", "id": ids["b"], "revision": 2}], origin="ui")
     assert [(item["status"], item["change"]) for item in result["results"]] == [("answered", "answered")] * 2
     assert store.get("b").answer == {"option": "two", "text": "", "by": "ui", "at": v.iso(clock.now), "signer": None,
-                                     "followed_recommendation": True}
+                                     "signer_enrolled": False, "followed_recommendation": True}
     assert len({event["header"]["batch"] for event in events(store)[-2:]}) == 1  # written together
     assert refused(store, [{"op": "accept_recommended", "id": ids["a"], "revision": 2}],
                    origin="ui").code == "decision_closed"

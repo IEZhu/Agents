@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 import re
 
-from src.decisions.canonical import canonical
+from src.decisions.canonical import DIGEST, canonical
 from src.safe_store import StoreError
 
 # One tool call; the import command takes a larger array in one write.
@@ -72,14 +72,22 @@ VERDICTS = ("better", "as_expected", "worse", "mixed", "unclear")
 # through the Decisions tab of the web UI. Both record outcomes: the user's, and the consequences an
 # agent observes.
 AGENT_OPS = ("ask", "withdraw", "answer_from_chat", "outcome")
-UI_OPS = ("answer", "defer", "comment", "reopen", "accept_recommended", "outcome", "reveal")
-# The user's actions a passkey signs once a signer is enrolled.
-SIGNED_OPS = ("answer", "accept_recommended", "outcome", "reveal")
+UI_OPS = ("answer", "defer", "comment", "reopen", "accept_recommended", "outcome", "reveal", "publish")
+# The user's actions a passkey signs once a signer is enrolled; a reopening is signed when the answer
+# it takes away is signed, and a deferral never is.
+SIGNED_OPS = ("answer", "accept_recommended", "outcome", "reveal", "publish", "comment")
+REOPEN = "reopen"
 FIELDS = ("title", "question", "context", "options", "recommended", "recommendation", "recommended_by",
           "group", "priority", "blocks", "depends_on", "follows_from", "links", "source")
 # The fields a signed statement's content_hash covers: the question as the user saw it.
 CONTENT_FIELDS = ("title", "question", "context", "options", "recommended", "recommendation", "recommended_by",
                   "group", "priority", "blocks", "depends_on", "links")
+# The fields that name other decisions. An ask names them by key; the log keeps {"id": <uid>} for a
+# decision that exists when the ask is written and {"key": <key>} for one not asked yet, so an opened
+# decision's body never names a closed decision by its key.
+REFERENCE_FIELDS = ("depends_on", "follows_from")
+# A signer's label: one line of 1 to 80 characters, as the enrollment route keeps it.
+SIGNER_LABEL_MAX = 80
 # A new decision's fields where an ask leaves them out; title and question have no default.
 DEFAULTS = {"context": "", "options": [], "recommended": None, "recommendation": "", "recommended_by": "",
             "group": "", "priority": "soon", "blocks": [], "depends_on": [], "follows_from": [], "links": [],
@@ -300,14 +308,48 @@ def question_fields(where: str, value: dict) -> dict:
     return {name: NORMALISERS[name](f"{where}.{name}", value[name]) for name in FIELDS if name in value}
 
 
-def check_decision(where: str, decision_key: str, fields: dict) -> None:
+def references(where: str, value: object, limit: int) -> list[dict]:
+    """The stored form of depends_on or follows_from: each item {"id": <uid>} or {"key": <key>}, and no
+    item twice."""
+    found = []
+    for index, item in enumerate(_list(where, value, limit, "references")):
+        at = f"{where}[{index}]"
+        if not isinstance(item, dict) or len(item) != 1 or not ({"id", "key"} & set(item)):
+            raise refuse("invalid_request", f"{at} is {{id}} or {{key}}")
+        found.append({"id": decision_ref(f"{at}.id", item["id"])} if "id" in item else {"key": key(f"{at}.key", item["key"])})
+    if len({canonical(item) for item in found}) != len(found):
+        raise refuse("invalid_request", f"{where} names a decision twice")
+    return found
+
+
+# The normalisers of the question fields as the log keeps them: the references by id or key.
+STORED_NORMALISERS = {**NORMALISERS,
+                      "depends_on": lambda where, value: references(where, value, DEPENDS_MAX),
+                      "follows_from": lambda where, value: references(where, value, FOLLOWS_MAX)}
+
+
+def names_itself(reference: object, decision_key: str, uid: str | None) -> bool:
+    """Whether a reference, a key as an ask names it or {id}/{key} as the log keeps it, is the decision."""
+    if isinstance(reference, str):
+        return reference == decision_key
+    return isinstance(reference, dict) and (reference.get("key") == decision_key
+                                            or (uid is not None and reference.get("id") == uid))
+
+
+def check_decision(where: str, decision_key: str, fields: dict, uid: str | None = None) -> None:
     """The rules between fields of a whole decision: the recommended key names one of its options,
     and it depends on and follows from no decision twice nor from itself."""
     if fields["recommended"] is not None and fields["recommended"] not in {item["key"] for item in fields["options"]}:
         raise refuse("unknown_option", f"{where}.recommended names no option of this decision")
-    for name in ("depends_on", "follows_from"):
-        if decision_key in fields[name]:
+    for name in REFERENCE_FIELDS:
+        if any(names_itself(reference, decision_key, uid) for reference in fields[name]):
             raise refuse("invalid_request", f"{where}.{name} names the decision itself")
+
+
+def signer_label(where: str, value: object) -> str:
+    """A signer's label, one line: what the enrollment keeps and what a reader of the log holds a
+    signer event's label to."""
+    return line(where, value, SIGNER_LABEL_MAX, required=True)
 
 
 def content(fields: dict) -> dict:
@@ -442,6 +484,15 @@ def since_time(where: str, value: object) -> int:
     return int(parsed.timestamp())
 
 
+def content_hash_of(where: str, value: object) -> str | None:
+    """The content hash of the question as the page showed it, a digest; None when it names none."""
+    if value is None:
+        return None
+    if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
+        raise refuse("invalid_request", f"{where} is the digest of the question as the page showed it")
+    return value
+
+
 def revision(where: str, value: object, *, required: bool) -> int | None:
     if value is None and not required:
         return None
@@ -458,14 +509,16 @@ _AGENT_SHAPES = {
     "answer_from_chat": ("op", "key", "option", "text", "quote", "recorded_by", "revision", "ext"),
     "outcome": ("op", "key", "verdict", "note", "links", "agent", "revision", "ext"),
 }
+# Every operation of the web UI may name the content hash of the question as the page showed it.
 _UI_SHAPES = {
-    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", "revision"),
-    "defer": ("op", "id", "until", "revision"),
-    "comment": ("op", "id", "text", "revision"),
-    "reopen": ("op", "id", "revision"),
-    "accept_recommended": ("op", "id", "revision"),
-    "outcome": ("op", "id", "verdict", "note", "links", "revision"),
-    "reveal": ("op", "id", "revision"),
+    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", "revision", "content_hash"),
+    "defer": ("op", "id", "until", "revision", "content_hash"),
+    "comment": ("op", "id", "text", "revision", "content_hash"),
+    "reopen": ("op", "id", "revision", "content_hash"),
+    "accept_recommended": ("op", "id", "revision", "content_hash"),
+    "outcome": ("op", "id", "verdict", "note", "links", "revision", "content_hash"),
+    "reveal": ("op", "id", "revision", "content_hash"),
+    "publish": ("op", "id", "revision", "content_hash"),
 }
 
 
@@ -497,6 +550,7 @@ def parse_op(op: object, where: str, origin: str) -> dict:
     else:
         found["id"] = decision_ref(f"{where}.id", op.get("id"))
         found["revision"] = revision(f"{where}.revision", op.get("revision"), required=True)
+        found["content_hash"] = content_hash_of(f"{where}.content_hash", op.get("content_hash"))
     if name == "ask":
         found["fields"] = question_fields(where, op)
     elif name == "withdraw":

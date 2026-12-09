@@ -86,7 +86,7 @@ def test_an_answer_takes_a_confidence_an_expectation_and_a_review_date(store, cl
     answer(store, "one", "a", confidence=80, expected="Cheaper runs\nand fewer retries", review_at="2027-03-01")
     one = store.get("one").answer
     assert one | {"at": None} == {"option": "a", "text": "", "by": "ui", "at": None, "signer": None,
-                                  "followed_recommendation": True, "confidence": 80,
+                                  "signer_enrolled": False, "followed_recommendation": True, "confidence": 80,
                                   "expected": "Cheaper runs\nand fewer retries", "review_at": "2027-03-01"}
     answer(store, "two", "b")
     assert store.get("two").answer["followed_recommendation"] is False

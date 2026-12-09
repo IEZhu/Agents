@@ -21,7 +21,7 @@ from src.decisions import validation as v
 from src.decisions.canonical import GENESIS, canonical, commitment, digest, new_salt
 from src.decisions.store import DecisionStore, Signed
 from src.decisions.webauthn import b64url_encode
-from tests.decisions_webauthn import Authenticator
+from tests.decisions_webauthn import ORIGIN, Authenticator
 
 START = 1_800_000_000  # 2027-01-15T08:00:00Z
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,9 +221,10 @@ def signed_answer(store, passkey, key, *, option="a", head=None, registry="ws-1"
                                                     "signature")}
     signature.update(key_id=passkey.key_id, alg="ES256")
     signer = {"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
-              "created_at": v.iso(store.clock())}
+              "created_at": v.iso(store.clock()), "origin": ORIGIN}
     ops = [{"op": "answer", "id": decision.id, "option": option, "revision": decision.revision}]
-    return ops, Signed(signature=signature, statement=statement, items={decision.id: item}, signer=signer)
+    return ops, Signed(signature=signature, statement=statement, items={decision.id: item}, signer=signer,
+                       origin=ORIGIN)
 
 
 def test_the_fold_and_verify_check_every_signature_in_the_log(store, clock, capsys):

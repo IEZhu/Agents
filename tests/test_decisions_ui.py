@@ -222,7 +222,7 @@ async def test_the_user_answers_defers_comments_and_reopens(daemon):
     applied = response.json()
     assert response.status_code == 200 and applied["result"]["status"] == "answered"
     assert applied["decision"]["answer"] | {"at": None} == {"option": "b", "text": "B, with care", "by": "ui",
-                                                            "at": None, "signer": None,
+                                                            "at": None, "signer": None, "signer_enrolled": False,
                                                             "followed_recommendation": False}
     assert (await act(http, workspace=ws, id=decision_id, action="reopen", revision=2)).status_code == 200
     until = v.iso(time.time() + 3 * 24 * 3600)

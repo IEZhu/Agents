@@ -2,14 +2,17 @@
 
 ``decision_signers.json`` in the service directory (``src/daemon/state.py``), never in a workspace:
 the key id, the credential id, the public key (SPKI DER, base64url), the label the user typed, when
-it was enrolled and the signature counter it last showed. The file is replaced whole and atomically
-and is readable by this user only (0600). Each workspace log gets a ``signer`` event of its own the
-first time a key signs there, so a log verifies without this file.
+it was enrolled, the signature counter it last showed, and the origins it signs at: the daemon's
+origin when it was enrolled, then each origin the passkey added with a signed statement in the
+daemon's own page after the port moved. The file is replaced whole and atomically and is readable by
+this user only (0600). Each workspace log gets a ``signer`` event of its own the first time a key
+signs there, and an ``origin`` event the first time it signs there at an added origin, so a log
+verifies without this file.
 
 A passkey is enrolled through the web UI while none is: a second enrollment is refused, since an
 enrolled signer is what makes the user's unsigned answers refused. To replace it, move the file
-aside by hand (docs/decisions.md). A process of the same user can still write this file, so the key
-id each signed answer shows is what the user compares with their own passkey.
+aside by hand (docs/decisions.md). A process of the same user can still write this file, so the
+fingerprint the tab shows is what the user compares with their own passkey's.
 """
 from __future__ import annotations
 
@@ -18,13 +21,38 @@ from pathlib import Path
 import threading
 
 from src.daemon.state import atomic_private
+from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
 from src.safe_store import StoreError
 
 FILE = "decision_signers.json"
 VERSION = 1
-LABEL_MAX = 80
+LABEL_MAX = v.SIGNER_LABEL_MAX
+# The origins one passkey signs at: the one it was enrolled at and those it added since.
+ORIGINS_MAX = 16
+
+
+def origins(record: dict) -> list[str]:
+    """The origins an enrolled passkey signs at, the enrollment's first."""
+    return [entry["origin"] for entry in record["origins"]]
+
+
+def _origin_entry(entry: object, index: int, key: str) -> bool:
+    """The enrollment's origin is ``{origin}``; an added one carries the statement the passkey signed
+    to add it and the public material of that signature, which a log's origin event repeats."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("origin"), str):
+        return False
+    if not webauthn.LOCAL_ORIGIN.fullmatch(entry["origin"]):
+        return False
+    if index == 0:
+        return set(entry) == {"origin"}
+    statement, signature = entry.get("statement"), entry.get("signature")
+    return (set(entry) == {"origin", "statement", "signature"} and statements.well_formed(statement)
+            and statement["kind"] == statements.ORIGIN and statement["key_id"] == key
+            and statement["origin"] == entry["origin"] and isinstance(signature, dict)
+            and set(signature) == {"alg", "authenticator_data", "client_data_json", "credential_id", "key_id", "signature"}
+            and all(isinstance(value, str) for value in signature.values()) and signature["key_id"] == key)
 
 
 def _valid(record: object) -> bool:
@@ -36,11 +64,17 @@ def _valid(record: object) -> bool:
         webauthn.b64url_decode(record.get("credential_id"), webauthn.CREDENTIAL_ID_MAX)
     except webauthn.WebAuthnError:
         return False
-    count = record.get("sign_count")
-    label = record.get("label")
-    return (record.get("key_id") == webauthn.key_id(spki) and isinstance(label, str) and 1 <= len(label) <= LABEL_MAX
-            and v.is_stamp(record.get("created_at")) and isinstance(count, int) and not isinstance(count, bool)
-            and 0 <= count < 2 ** 32)
+    count, label, found = record.get("sign_count"), record.get("label"), record.get("origins")
+    key = webauthn.key_id(spki)
+    try:
+        plain = isinstance(label, str) and v.signer_label("label", label) == label
+    except v.DecisionError:
+        plain = False
+    return (record.get("key_id") == key and plain and v.is_stamp(record.get("created_at"))
+            and isinstance(count, int) and not isinstance(count, bool) and 0 <= count < 2 ** 32
+            and isinstance(found, list) and 1 <= len(found) <= ORIGINS_MAX
+            and all(_origin_entry(entry, index, key) for index, entry in enumerate(found))
+            and len({entry["origin"] for entry in found}) == len(found))
 
 
 class SignerBook:
@@ -71,6 +105,14 @@ class SignerBook:
             raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read")
         return records
 
+    def trusted(self) -> dict[str, list[str]]:
+        """Each enrolled key id with the origins it signs at, for a reader of the logs; none when the
+        file cannot be read, so nothing counts as the enrolled passkey's then."""
+        try:
+            return {record["key_id"]: origins(record) for record in self.signers()}
+        except StoreError:
+            return {}
+
     def by_credential(self, credential_id: str) -> dict | None:
         return next((record for record in self.signers() if record["credential_id"] == credential_id), None)
 
@@ -98,3 +140,22 @@ class SignerBook:
                 if record["key_id"] == key_id and count > record["sign_count"]:
                     record["sign_count"] = count
             self._write(records)
+
+    def add_origin(self, key_id: str, entry: dict) -> None:
+        """Keep an origin a signer added with a signed statement, and that statement for the logs."""
+        with self._lock:
+            records = self.signers()
+            for record in records:
+                if record["key_id"] != key_id:
+                    continue
+                if entry["origin"] in origins(record):
+                    raise StoreError("invalid_request", "the passkey signs at this origin already")
+                if len(record["origins"]) >= ORIGINS_MAX:
+                    raise StoreError("invalid_request", f"a passkey signs at most at {ORIGINS_MAX} origins")
+                updated = {**record, "origins": [*record["origins"], entry]}
+                if not _valid(updated):
+                    raise ValueError("an origin entry is malformed")
+                record["origins"] = updated["origins"]
+                self._write(records)
+                return
+            raise StoreError("no_signer", "no enrolled passkey has this key")
