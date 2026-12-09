@@ -139,6 +139,42 @@ created, revised and left unchanged. Any other operation is refused, the web UI'
 order `decision_view` lists them. Both work on the store directly and need no daemon; the
 workspace is the absolute path of an existing directory.
 
+## The Decisions tab
+
+The Decisions tab of the [web UI](shared-mcp-daemon.md#flow-editor) (`/ui`, after Work map)
+shows the queues of every registered repository in the place of the list and the item. Its
+header counts the open decisions, those of priority now and those that block something, and
+holds a search box (every word in the title, key, question, group or context), a status
+filter (open, answered, deferred, withdrawn, all) and a group filter. The decisions come in
+collapsible sections, one per group (and per repository when more than one has decisions),
+priority now first, then those that block something, then the oldest.
+
+A card shows the title, the group, the priority, its age and source, the question with its
+line breaks, the context (folded when long), the options as radio choices with their
+details, the recommended option marked **Recommended** with the recommendation and who
+recommends it, the links (only `https://` and `claude://` ones become links, opened apart
+from the page; anything else is shown as text), what it blocks, and what it depends on: a key
+the listing holds is a button that scrolls to that card. Every text a session wrote is set as
+text, never as markup.
+
+- **Answer** sends the chosen option and an optional note; a decision without options takes
+  its answer as text.
+- **Own answer** sends a free text in place of the options.
+- **Defer** takes a date, at most 90 days ahead: the decision falls due again at nine in the
+  morning of that day, local time. **Comment** adds a comment for the session that asked.
+- An answered card shows the answer, with a **from chat** badge and the user's words when it
+  was recorded from the chat, and **Reopen**.
+- **Accept recommendations** in a group's heading opens a confirmation in the page listing
+  exactly the decisions it will answer (the open or due ones with a recommended option) and
+  answers them all or none. The page never uses the browser's alert, confirm or prompt.
+
+When a decision changed after the page showed it (a session revised it, or recorded an answer
+from the chat), the server refuses the action with a revision conflict: the card says so and
+is read again as it is now. The tab polls every 15 seconds; a poll that finds a decision
+unchanged keeps its card, and whatever is typed in it. At the bottom, the read-only **Also
+waiting for you** strip counts, per repository, the nodes of its open work maps that need
+attention and links to the Work map tab. The tab works at a width of about 400 pixels.
+
 ## Web UI routes
 
 The daemon serves the queues of the workspaces in its registry to the web UI
@@ -165,6 +201,7 @@ of their own, fold each queue once per change, and name no path in an answer.
 [src/decisions/](../src/decisions/) (`validation.py` the fields and operations, `fold.py` the
 fold and the views, `store.py` the file, `__main__.py` the command line),
 [src/server.py](../src/server.py) (`decision_update`, `decision_view`),
-[src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py) (the routes), and the tests
-`tests/test_decisions_store.py`, `tests/test_decisions_tools.py` and
-`tests/test_decisions_ui.py`.
+[src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py) (the routes),
+[src/daemon/flows_ui.html](../src/daemon/flows_ui.html) (the tab), and the tests
+`tests/test_decisions_store.py`, `tests/test_decisions_tools.py`,
+`tests/test_decisions_ui.py` and the `decisions*` scenarios of `tests/test_flows_ui_page.py`.

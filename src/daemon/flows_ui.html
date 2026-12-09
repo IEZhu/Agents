@@ -353,6 +353,63 @@ details.persona summary { cursor: pointer; }
 .ad-profile legend { padding: 0 0 6px; font-weight: 600; }
 .ad-profile .meta { margin: 8px 0 0; }
 .ad-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* The Decisions tab takes the place of the list and the item, like the Work map; only it scrolls.
+   Its cards stack in one column and every row wraps, so a 400 px window needs no sideways scroll. */
+#decisions-page { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--edge) var(--edge); gap: var(--edge); }
+#decisions-page > * { width: 100%; max-width: 62rem; margin: 0 auto; }
+#decisions-page [hidden] { display: none !important; }
+#decisions-page [tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
+.dq-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.dq-head h2 { margin: 0; font-size: 18px; }
+.dq-counts { margin: 0; color: var(--muted); }
+.dq-filters { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; min-width: 0; }
+.dq-filters input { flex: 1 1 12rem; min-width: 0; }
+.dq-filters select { min-width: 0; max-width: 100%; }
+#dq-body { display: flex; flex-direction: column; gap: var(--edge); }
+#dq-alert { overflow-wrap: anywhere; }
+.dq-empty { margin: 0; padding: 16px; color: var(--muted); background: var(--panel); border-radius: var(--r-block); }
+.dq-section { min-width: 0; padding: 4px 12px 12px; background: var(--panel); border-radius: var(--r-block); }
+.dq-section > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; cursor: pointer; }
+.dq-section > summary h3 { margin: 0; font-size: 15px; }
+.dq-cards { display: flex; flex-direction: column; gap: 10px; }
+/* Agent text keeps its line breaks and breaks anywhere rather than widening the card. */
+.dq-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-card); }
+.dq-card[data-priority="now"] { border-color: var(--st-attn); }
+.dq-card > * { margin: 0; }
+.dq-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.dq-card-head h4 { margin: 0; font-size: 15px; }
+.dq-meta { color: var(--muted); font-size: 12px; }
+.dq-text { white-space: pre-wrap; }
+.dq-context > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.dq-options { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.dq-option { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.dq-option input { flex: none; margin-top: 3px; }
+.dq-option-detail { display: block; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+.chip.dq-recommended { background: var(--st-done-bg); color: var(--st-done); }
+.dq-rec { padding: 8px 10px; background: var(--st-done-bg); border-radius: var(--r-notice); }
+.dq-links, .dq-comments { margin: 0; padding-left: 1.2em; }
+.dq-jump { padding: 0 6px; font-size: 12px; }
+.dq-answer { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 8px 10px;
+  background: var(--chip); border-radius: var(--r-notice); }
+.dq-answer > p { margin: 0; }
+.dq-quote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); white-space: pre-wrap; }
+.dq-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dq-form { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+#decisions-page textarea { flex: none; min-height: 4rem; resize: vertical; }
+.dq-form input[type="date"] { max-width: 100%; }
+.dq-waiting { padding: 12px; background: var(--panel); border-radius: var(--r-block); }
+.dq-waiting h3 { margin: 0 0 6px; font-size: 14px; }
+.dq-waiting ul { margin: 0; padding-left: 1.2em; }
+#dq-confirm { width: min(36rem, calc(100% - 32px)); margin: auto; padding: 16px; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-dialog); }
+#dq-confirm h3 { margin: 0 0 8px; font-size: 15px; }
+#dq-confirm ul { margin: 8px 0 12px; padding-left: 1.2em; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  #decisions-page { padding-top: 8px; }
+  .dq-section { padding: 4px 8px 8px; }
+  .dq-card { padding: 10px; }
+}
 /* ==========================================================================================
    WORK MAP — the read-only view of a task's work map. The visual language (tokens, card
    anatomy, layout direction, motion) is the visual design's; what each mark encodes and what
@@ -1185,6 +1242,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <button data-tab="history" aria-pressed="false">History</button>
     <button data-tab="memory" aria-pressed="false">Memory</button>
     <button data-tab="workmap" aria-pressed="false">Work map</button>
+    <button data-tab="decisions" aria-pressed="false">Decisions</button>
     <a href="/ui/mcp">MCP</a>
   </div>
   <button id="new">New flow</button>
@@ -1321,6 +1379,31 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <pre id="wm-result-text" tabindex="0"></pre>
   </dialog>
 </section>
+<!-- The Decisions tab: the questions sessions put to the user, from every registered repository. -->
+<section id="decisions-page" class="hidden" aria-labelledby="dq-title">
+  <div class="dq-head">
+    <h2 id="dq-title" tabindex="-1">Decisions</h2>
+    <p class="dq-counts" id="dq-counts" aria-live="polite"></p>
+    <div class="dq-filters" role="group" aria-label="Filter the decisions">
+      <input type="search" id="dq-search" placeholder="Search the decisions" aria-label="Search the decisions" autocomplete="off" spellcheck="false">
+      <select id="dq-status" aria-label="Status"><option value="open">Open</option><option value="answered">Answered</option><option value="deferred">Deferred</option><option value="withdrawn">Withdrawn</option><option value="all">All</option></select>
+      <select id="dq-group" aria-label="Group"><option value="">All groups</option></select>
+    </div>
+  </div>
+  <div id="dq-alert" class="notice hidden" role="status"></div>
+  <div id="dq-body"><p class="dq-empty">Loading…</p></div>
+  <aside class="dq-waiting" id="dq-waiting" aria-labelledby="dq-waiting-title" hidden>
+    <h3 id="dq-waiting-title">Also waiting for you</h3>
+    <ul id="dq-waiting-list"></ul>
+  </aside>
+  <!-- Accept recommendations asks here, in the page, and names every decision it will answer. -->
+  <dialog id="dq-confirm" aria-labelledby="dq-confirm-title">
+    <h3 id="dq-confirm-title">Accept the recommendations?</h3>
+    <p class="meta" id="dq-confirm-note"></p>
+    <ul id="dq-confirm-list"></ul>
+    <div class="bar"><button type="button" id="dq-confirm-ok" class="primary">Accept these</button><button type="button" id="dq-confirm-cancel">Cancel</button></div>
+  </dialog>
+</section>
 <section id="landing" class="hidden" aria-labelledby="landing-title">
   <h2 id="landing-title" tabindex="-1">Overview</h2>
   <div id="landing-alert" class="notice hidden" role="status"></div>
@@ -1416,8 +1499,10 @@ function showSignIn() {
   autodev.shown = false;
   $("autodev-page").classList.add("hidden");
   $("autodev-chip").classList.add("hidden");
-  // The Work map too: its map and a stored result shown in it are for a session to see.
+  // The Work map too: its map and a stored result shown in it are for a session to see. And the
+  // Decisions tab: its queues and the answers in them.
   stopWorkmap();
+  stopDecisions();
   $("signin").classList.remove("hidden");
 }
 
@@ -3859,6 +3944,7 @@ $("sync-reload").addEventListener("click", () => {
 // A page in the place of the list and the item (Sync, the landing page): no tab is active.
 function leaveSections() {
   if (state.tab === "workmap") hideWorkmapPage();
+  if (state.tab === "decisions") hideDecisionsPage();
   $("main").classList.add("hidden");
   $("item-actions").classList.add("hidden");
   $("new").classList.add("hidden");
@@ -3872,6 +3958,7 @@ function leaveSections() {
 // was on the page that hid.
 function showSections(focusTab) {
   if (state.tab === "workmap") showWorkmapPage(null).catch(workmapFailed);
+  else if (state.tab === "decisions") showDecisionsPage().catch(decisionsFailed);
   else $("main").classList.remove("hidden");
   for (const button of $("tabs").children) {
     const on = button.dataset.tab === state.tab;
@@ -9656,6 +9743,524 @@ window.addEventListener("hashchange", () => {
   }
 });
 
+// --- Decisions: the questions sessions put to the user, answered here ---------------------------
+// The registered repositories' decision queues (/ui/api/decisions…, decisions_ui.py). Every text a
+// session wrote is set as text, never as markup, and only an https:// or claude:// link becomes an
+// anchor. Accept recommendations asks in a dialog of the page's own, never with the browser's.
+
+const DECISIONS_POLL_MS = 15000;
+const DQ_PRIORITY_WORD = { now: "Now", soon: "Soon", later: "Later" };
+const DQ_STATUS_WORD = { open: "Open", answered: "Answered", deferred: "Deferred", withdrawn: "Withdrawn" };
+const DQ_CONFLICT = "This decision changed meanwhile, so nothing was saved. It is shown as it is now: check it and try again.";
+// `gen` drops a listing another one overtook. `cards` keeps each card while its decision stays the same,
+// so a poll never takes away what the user is typing in it; `collapsed` the sections folded away.
+const dq = { shown: false, gen: 0, data: null, signature: "", timer: null, cards: new Map(), collapsed: new Set(),
+  confirm: null, busy: false };
+
+function dqLinkable(url) {
+  return typeof url === "string" && (url.startsWith("https://") || url.startsWith("claude://"));
+}
+
+// Every word of the query appears in the title, the key, the question, the group or the context.
+function dqMatches(item, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = [item.title, item.key, item.question, item.group, item.context].join("\n").toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+// What a group's Accept recommendations answers: an open or due decision that has a recommended option.
+function dqAcceptable(item) {
+  return Boolean(item.recommended) && (item.status === "open" || item.due);
+}
+
+// The cards as sections, one per repository and group, in the listing's order: priority now first, then
+// the decisions that block something, then the oldest. `group` is null for every group. Pure: the tests
+// call it.
+function dqSections(data, query, group) {
+  const entries = (data.workspaces || []).filter((entry) => (entry.decisions || []).length);
+  const sections = [];
+  for (const entry of entries) {
+    const groups = new Map();
+    for (const item of entry.decisions) {
+      if ((group !== null && item.group !== group) || !dqMatches(item, query)) continue;
+      if (!groups.has(item.group)) groups.set(item.group, []);
+      groups.get(item.group).push(item);
+    }
+    for (const [name, items] of groups) {
+      sections.push({ workspace: entry.workspace, repo: entry.name, group: name, items, many: entries.length > 1 });
+    }
+  }
+  return sections;
+}
+
+function decisionsAlert(message) {
+  $("dq-alert").textContent = message || "";
+  $("dq-alert").classList.toggle("hidden", !message);
+}
+
+function decisionsFailed(error) {
+  if (error.signedOut) return;
+  decisionsAlert(dq.data ? `Could not refresh the decisions (${error.message}). Showing them as they were.`
+    : `The decisions could not be read: ${error.message}`);
+}
+
+async function showDecisionsPage() {
+  dq.shown = true;
+  $("decisions-page").classList.remove("hidden");
+  $("dq-title").focus();
+  await loadDecisions(true);
+  scheduleDecisionsPoll();
+}
+
+function hideDecisionsPage() {
+  dq.shown = false;
+  clearTimeout(dq.timer);
+  dq.timer = null;
+  closeDecisionConfirm();
+  $("decisions-page").classList.add("hidden");
+}
+
+// Signed out: the queues leave the page and the polls stop, as on the Work map.
+function stopDecisions() {
+  dq.gen += 1;
+  hideDecisionsPage();
+  dq.data = null;
+  dq.signature = "";
+  dq.cards = new Map();
+  $("dq-body").replaceChildren();
+  $("dq-waiting-list").replaceChildren();
+  $("dq-confirm-list").replaceChildren();
+  $("dq-counts").textContent = "";
+  $("dq-waiting").hidden = true;
+}
+
+function scheduleDecisionsPoll() {
+  clearTimeout(dq.timer);
+  dq.timer = null;
+  if (!dq.shown || state.signedOut) return;
+  dq.timer = setTimeout(() => loadDecisions().catch(decisionsFailed).finally(scheduleDecisionsPoll), DECISIONS_POLL_MS);
+}
+
+// `force` draws the listing even when it is the one on screen: after an action, or on a new status filter.
+async function loadDecisions(force = false) {
+  const gen = ++dq.gen;
+  const status = $("dq-status").value || "open";
+  let data;
+  try {
+    data = await api("/ui/api/decisions/list?" + new URLSearchParams({ status }).toString());
+  } catch (error) {
+    if (gen === dq.gen) decisionsFailed(error);
+    return;
+  }
+  if (gen !== dq.gen || !dq.shown) return;
+  decisionsAlert("");
+  const signature = JSON.stringify(data);
+  if (!force && signature === dq.signature) return;
+  dq.signature = signature;
+  dq.data = data;
+  renderDecisions();
+}
+
+function dqGroupChoice() {
+  const value = $("dq-group").value || "";
+  return value.startsWith("g:") ? value.slice(2) : null;
+}
+
+function renderDecisionCounts(data) {
+  const total = { open: 0, now: 0, blocking: 0 };
+  for (const entry of data.workspaces || []) {
+    for (const name of Object.keys(total)) total[name] += (entry.counts || {})[name] || 0;
+  }
+  $("dq-counts").textContent = `${total.open} open · ${total.now} priority now · ${total.blocking} blocking something`;
+}
+
+// The group filter lists the groups the listing holds and keeps the one chosen while it still has cards.
+function renderDecisionGroups(data) {
+  const select = $("dq-group"), current = select.value || "";
+  const names = new Set();
+  for (const entry of data.workspaces || []) for (const name of Object.keys(entry.groups || {})) names.add(name);
+  select.replaceChildren();
+  node("option", select, "All groups").value = "";
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) node("option", select, name || "Ungrouped").value = "g:" + name;
+  select.value = [...names].some((name) => "g:" + name === current) ? current : "";
+}
+
+function dqEmptyText(data) {
+  if ((data.workspaces || []).some((entry) => (entry.decisions || []).length)) return "No decision matches the search or the group.";
+  const status = data.status || "open";
+  if (status === "open") return "Nothing waits for your decision. A decision appears here when a session asks one with decision_update.";
+  return status === "all" ? "No decisions yet." : `No ${status} decisions.`;
+}
+
+function renderDecisions() {
+  const data = dq.data;
+  if (!data) return;
+  renderDecisionCounts(data);
+  renderDecisionGroups(data);
+  const body = $("dq-body");
+  body.replaceChildren();
+  const sections = dqSections(data, $("dq-search").value, dqGroupChoice());
+  if (!sections.length) node("p", body, dqEmptyText(data), "dq-empty");
+  const seen = new Set();
+  for (const section of sections) {
+    const key = section.workspace + "/" + section.group;
+    const details = node("details", body, null, "dq-section");
+    details.open = !dq.collapsed.has(key);
+    details.addEventListener("toggle", () => { if (details.open) dq.collapsed.delete(key); else dq.collapsed.add(key); });
+    const summary = node("summary", details);
+    node("h3", summary, section.group || "Ungrouped");
+    if (section.many) node("span", summary, section.repo, "chip");
+    node("span", summary, `${section.items.length} decision${section.items.length === 1 ? "" : "s"}`, "dq-meta");
+    const acceptable = section.items.filter(dqAcceptable);
+    if (acceptable.length) {
+      const accept = node("button", summary, `Accept recommendations (${acceptable.length})`);
+      accept.type = "button";
+      accept.addEventListener("click", (event) => {
+        if (event && event.preventDefault) event.preventDefault();  // a button in a summary does not fold it
+        openDecisionConfirm(section.workspace, acceptable);
+      });
+    }
+    const cards = node("div", details, null, "dq-cards");
+    for (const item of section.items) {
+      seen.add(section.workspace + "/" + item.id);
+      cards.appendChild(decisionCard(section.workspace, item));
+    }
+  }
+  for (const id of [...dq.cards.keys()]) if (!seen.has(id)) dq.cards.delete(id);
+  renderWaiting(data);
+}
+
+// The work-map nodes that need attention, per repository: counts only, and the way to the Work map tab.
+function renderWaiting(data) {
+  const list = $("dq-waiting-list"), waiting = data.waiting || [];
+  list.replaceChildren();
+  for (const entry of waiting) {
+    const item = node("li", list);
+    const plural = entry.nodes === 1 ? "node needs" : "nodes need";
+    node("span", item, `${entry.name}: ${entry.nodes} work-map ${plural} attention in ${entry.maps} map${entry.maps === 1 ? "" : "s"}. `);
+    node("a", item, "Open the Work map").setAttribute("href", "#workmap");
+  }
+  $("dq-waiting").hidden = !waiting.length;
+}
+
+// A card is built again only when its decision changed: a poll keeps what is typed in it.
+function decisionCard(workspace, item) {
+  const id = workspace + "/" + item.id, signature = `${item.revision}|${item.status}|${item.due}`;
+  const kept = dq.cards.get(id);
+  if (kept && kept.signature === signature) return kept.element;
+  const entry = { signature, workspace, item, note: null, element: null };
+  entry.element = buildDecisionCard(entry);
+  dq.cards.set(id, entry);
+  return entry.element;
+}
+
+function dqMetaLine(item) {
+  const parts = [`asked ${workmapCardAge(item.created_at)} ago`];
+  const source = Object.entries(item.source || {}).map(([name, value]) => `${name} ${value}`);
+  if (source.length) parts.push("from " + source.join(", "));
+  if (item.status === "deferred" && item.deferred_until) parts.push(`deferred until ${dateTime(item.deferred_until)}`);
+  if (item.revision > 1) parts.push(`changed ${workmapCardAge(item.updated_at)} ago`);
+  return parts.join(" · ");
+}
+
+function buildDecisionCard(entry) {
+  const { workspace, item } = entry;
+  const card = node("article", null, null, "dq-card");
+  card.dataset.id = item.id;
+  card.dataset.status = item.status;
+  card.dataset.priority = item.priority;
+  card.setAttribute("tabindex", "-1");
+  if (item.due) card.dataset.due = "";
+  const head = node("header", card, null, "dq-card-head");
+  node("h4", head, item.title);
+  node("span", head, DQ_PRIORITY_WORD[item.priority] || item.priority, item.priority === "now" ? "chip warn" : "chip");
+  if (item.due) node("span", head, "Due", "chip warn");
+  else if (item.status !== "open") node("span", head, DQ_STATUS_WORD[item.status] || item.status, "chip");
+  if (item.group) node("span", head, item.group, "chip");
+  node("p", card, dqMetaLine(item), "dq-meta");
+  node("p", card, item.question, "dq-text");
+  if (item.context) {
+    const context = node("details", card, null, "dq-context");
+    context.open = item.context.length <= 400;  // a long background is folded until it is wanted
+    node("summary", context, "Context");
+    node("p", context, item.context, "dq-text");
+  }
+  const live = item.status === "open" || item.status === "deferred";
+  const chosen = { option: null, update: () => {} };
+  if (item.options.length) dqOptions(card, entry, chosen, live);
+  if (item.recommendation || item.recommended_by) dqRecommendation(card, item);
+  if (item.links.length) dqLinks(card, item.links);
+  if (item.blocks.length) node("p", card, "Blocks: " + item.blocks.join("; "), "dq-meta");
+  if (item.depends_on.length) dqDepends(card, workspace, item);
+  if (item.answer) dqAnswer(card, entry);
+  if (item.comments.length) {
+    const list = node("ul", card, null, "dq-comments");
+    for (const comment of item.comments) {
+      const line = node("li", list);
+      node("span", line, comment.text, "dq-text");
+      node("span", line, " " + dateTime(comment.at), "dq-meta");
+    }
+  }
+  if (live) dqActions(card, entry, chosen);
+  else dqForms(card, entry, node("div", card, null, "dq-actions"), { own: false, defer: false });
+  entry.note = node("p", card, "", "dq-meta");
+  entry.note.setAttribute("role", "status");
+  return card;
+}
+
+function dqOptions(card, entry, chosen, live) {
+  const { workspace, item } = entry;
+  const fieldset = node("fieldset", card, null, "dq-options");
+  node("legend", fieldset, "Options", "dq-meta");
+  for (const option of item.options) {
+    const label = node("label", fieldset, null, "dq-option");
+    if (live) {
+      const input = node("input", label);
+      input.type = "radio";
+      input.name = `dq-${workspace}-${item.id}`;
+      input.value = option.key;
+      input.addEventListener("change", () => { chosen.option = option.key; chosen.update(); });
+    }
+    const words = node("span", label);
+    node("span", words, option.label);
+    if (option.key === item.recommended) node("span", words, "Recommended", "chip dq-recommended");
+    if (item.answer && item.answer.option === option.key) node("span", words, "Chosen", "chip");
+    if (option.detail) node("span", words, option.detail, "dq-option-detail");
+  }
+}
+
+function dqRecommendation(card, item) {
+  const box = node("p", card, null, "dq-rec");
+  const option = item.options.find((candidate) => candidate.key === item.recommended);
+  node("strong", box, option ? `Recommended: ${option.label}. ` : "Recommendation: ");
+  if (item.recommendation) node("span", box, item.recommendation, "dq-text");
+  if (item.recommended_by) node("span", box, ` (by ${item.recommended_by})`, "dq-meta");
+}
+
+function dqLinks(card, links) {
+  const list = node("ul", card, null, "dq-links");
+  for (const link of links) {
+    const line = node("li", list);
+    if (dqLinkable(link.url)) {
+      const anchor = node("a", line, link.label);
+      anchor.setAttribute("href", link.url);
+      anchor.setAttribute("rel", "noopener");
+      anchor.setAttribute("target", "_blank");
+      anchor.title = link.url;
+    } else {
+      node("span", line, link.label);
+      node("span", line, " " + link.url, "dq-meta");
+    }
+  }
+}
+
+// A key that names a decision of the same repository in the listing scrolls to its card.
+function dqDepends(card, workspace, item) {
+  const line = node("p", card, null, "dq-meta");
+  node("span", line, "Depends on: ");
+  const entry = ((dq.data && dq.data.workspaces) || []).find((candidate) => candidate.workspace === workspace);
+  item.depends_on.forEach((key, index) => {
+    if (index) node("span", line, ", ");
+    const target = entry && entry.decisions.find((candidate) => candidate.key === key);
+    if (!target) { node("span", line, key); return; }
+    const jump = node("button", line, key, "dq-jump");
+    jump.type = "button";
+    jump.addEventListener("click", () => scrollToDecision(workspace, target.id));
+  });
+}
+
+function scrollToDecision(workspace, id) {
+  const entry = dq.cards.get(workspace + "/" + id);
+  if (!entry) { decisionsAlert("That decision is hidden by the search or the group filter."); return; }
+  entry.element.scrollIntoView({ block: "center", behavior: wmCalm() ? "auto" : "smooth" });
+  entry.element.focus({ preventScroll: true });
+}
+
+function dqAnswer(card, entry) {
+  const { item } = entry, answer = item.answer;
+  const box = node("div", card, null, "dq-answer");
+  const head = node("p", box);
+  const option = item.options.find((candidate) => candidate.key === answer.option);
+  node("strong", head, option ? `Answered: ${option.label}` : "Answered");
+  if (answer.by === "chat") node("span", head, "from chat", "chip warn");
+  node("span", head, " " + dateTime(answer.at), "dq-meta");
+  if (answer.text) node("p", box, answer.text, "dq-text");
+  if (answer.by === "chat") {
+    node("blockquote", box, answer.quote, "dq-quote");
+    node("p", box, `Recorded from the chat by ${answer.recorded_by}`, "dq-meta");
+  }
+  if (item.status === "answered") {
+    const reopen = node("button", box, "Reopen");
+    reopen.type = "button";
+    reopen.addEventListener("click", () => sendDecision(entry, { action: "reopen" }));
+  }
+}
+
+// Answer with the chosen option and an optional note; without options the note is the answer.
+function dqActions(card, entry, chosen) {
+  const { item } = entry;
+  const free = !item.options.length;
+  const note = node("textarea", card);
+  note.rows = 2;
+  note.placeholder = free ? "Your answer" : "Optional note with the answer";
+  note.setAttribute("aria-label", note.placeholder);
+  const row = node("div", card, null, "dq-actions");
+  const answer = node("button", row, "Answer", "primary");
+  answer.type = "button";
+  chosen.update = () => { answer.disabled = free ? !note.value.trim() : !chosen.option; };
+  note.addEventListener("input", () => chosen.update());
+  chosen.update();
+  answer.addEventListener("click", () => {
+    const body = { action: "answer", text: note.value.trim() };
+    if (chosen.option) body.option = chosen.option;
+    sendDecision(entry, body);
+  });
+  dqForms(card, entry, row, { own: !free, defer: true });
+}
+
+// Own answer, Defer and Comment each open a small form under the card's buttons.
+function dqForms(card, entry, row, show) {
+  const forms = [];
+  const toggle = (label, build) => {
+    const button = node("button", row, label);
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    const form = node("div", card, null, "dq-form");
+    form.hidden = true;
+    build(form);
+    forms.push([button, form]);
+    button.addEventListener("click", () => {
+      for (const [other, otherForm] of forms) {
+        const open = other === button && otherForm.hidden;
+        otherForm.hidden = !open;
+        other.setAttribute("aria-expanded", String(open));
+      }
+    });
+  };
+  const textForm = (form, placeholder, label, action) => {
+    const text = node("textarea", form);
+    text.rows = 3;
+    text.placeholder = placeholder;
+    text.setAttribute("aria-label", placeholder);
+    const send = node("button", form, label);
+    send.type = "button";
+    send.addEventListener("click", () => { if (text.value.trim()) sendDecision(entry, { action, text: text.value.trim() }); });
+  };
+  if (show.own) toggle("Own answer", (form) => textForm(form, "Your own answer, in place of the options", "Send answer", "answer"));
+  if (show.defer) {
+    toggle("Defer", (form) => {
+      const day = 24 * 3600 * 1000, pick = (offset) => new Date(Date.now() + offset).toISOString().slice(0, 10);
+      const date = node("input", form);
+      date.type = "date";
+      date.setAttribute("aria-label", "Defer until");
+      date.setAttribute("min", pick(day));
+      date.setAttribute("max", pick(89 * day));
+      const send = node("button", form, "Defer until then");
+      send.type = "button";
+      send.addEventListener("click", () => {
+        const until = new Date(date.value + "T09:00");  // nine in the morning, here
+        if (!date.value || Number.isNaN(until.getTime())) { setDecisionNote(entry, "Pick a date first."); return; }
+        sendDecision(entry, { action: "defer", until: until.toISOString() });
+      });
+    });
+  }
+  toggle("Comment", (form) => textForm(form, "A comment for the session that asked", "Add comment", "comment"));
+}
+
+function setDecisionNote(entry, message) {
+  if (entry && entry.note) entry.note.textContent = message || "";
+}
+
+async function sendDecision(entry, body) {
+  if (dq.busy) return;
+  const { workspace, item } = entry;
+  dq.busy = true;
+  setDecisionNote(entry, "");
+  try {
+    await api("/ui/api/decisions/act", { method: "POST", body: { workspace, id: item.id, revision: item.revision, ...body } });
+  } catch (error) {
+    dq.busy = false;
+    if (error.signedOut) return;
+    if (error.status === 409) await reloadDecision(workspace, item.id, DQ_CONFLICT);
+    else setDecisionNote(entry, error.message);
+    return;
+  }
+  dq.busy = false;
+  await loadDecisions(true);
+}
+
+// After a conflict the card is read again and drawn as the decision is now, with the message on it.
+async function reloadDecision(workspace, id, message) {
+  let data;
+  try {
+    data = await api("/ui/api/decisions/one?" + new URLSearchParams({ workspace, id }).toString());
+  } catch (error) {
+    decisionsFailed(error);
+    return;
+  }
+  const entry = ((dq.data && dq.data.workspaces) || []).find((candidate) => candidate.workspace === workspace);
+  if (!entry || !dq.shown) return;
+  const card = { ...data.decision };
+  delete card.history;  // a card holds every field but the history
+  entry.decisions = entry.decisions.map((candidate) => (candidate.id === id ? card : candidate));
+  dq.signature = "";  // the next listing is drawn whatever it holds
+  renderDecisions();
+  setDecisionNote(dq.cards.get(workspace + "/" + id), message);
+}
+
+function openDecisionConfirm(workspace, items) {
+  dq.confirm = { workspace, items: items.map((item) => ({ id: item.id, revision: item.revision })) };
+  const list = $("dq-confirm-list");
+  list.replaceChildren();
+  for (const item of items) {
+    const line = node("li", list);
+    const option = item.options.find((candidate) => candidate.key === item.recommended);
+    node("strong", line, item.title);
+    node("span", line, ": " + (option ? option.label : item.recommended));
+  }
+  $("dq-confirm-note").textContent = `${items.length} decision${items.length === 1 ? "" : "s"} will be answered with `
+    + "the recommended option, all of them or, if one changed meanwhile, none.";
+  const dialog = $("dq-confirm");
+  if (!dialog.open) dialog.showModal();
+  $("dq-confirm-cancel").focus();
+}
+
+function closeDecisionConfirm() {
+  dq.confirm = null;
+  const dialog = $("dq-confirm");
+  if (dialog.open) dialog.close();
+}
+
+async function acceptDecisions() {
+  const pending = dq.confirm;
+  if (!pending || dq.busy) return;
+  dq.busy = true;
+  try {
+    await api("/ui/api/decisions/batch", { method: "POST",
+      body: { workspace: pending.workspace, action: "accept_recommended", items: pending.items } });
+  } catch (error) {
+    dq.busy = false;
+    closeDecisionConfirm();
+    if (error.signedOut) return;
+    await loadDecisions(true);
+    decisionsAlert(error.status === 409
+      ? "Some of these decisions changed meanwhile, so none was answered. They are shown as they are now: check them and accept again."
+      : error.message);
+    return;
+  }
+  dq.busy = false;
+  closeDecisionConfirm();
+  await loadDecisions(true);
+}
+
+$("dq-confirm-cancel").addEventListener("click", closeDecisionConfirm);
+$("dq-confirm-ok").addEventListener("click", () => { acceptDecisions().catch(decisionsFailed); });
+$("dq-confirm").addEventListener("close", () => { dq.confirm = null; });
+$("dq-status").addEventListener("change", () => { loadDecisions(true).catch(decisionsFailed); });
+$("dq-group").addEventListener("change", renderDecisions);
+$("dq-search").addEventListener("input", renderDecisions);
+
 // --- tabs --------------------------------------------------------------------------------
 
 async function showTab(tab, link) {
@@ -9673,17 +10278,23 @@ async function showTab(tab, link) {
     state.current = null; state.draft = null; setDirty(false);
   }
   if (state.tab === "workmap") hideWorkmapPage();
+  if (state.tab === "decisions") hideDecisionsPage();
   state.tab = tab;
   for (const button of $("tabs").children) {
     button.classList.toggle("active", button.dataset.tab === tab);
     button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
   }
   $("new").classList.toggle("hidden", tab !== "flows");
-  // The Work map tab is a page of its own in place of the list and the item.
-  $("main").classList.toggle("hidden", tab === "workmap");
+  // The Work map and Decisions tabs are pages of their own in place of the list and the item.
+  $("main").classList.toggle("hidden", tab === "workmap" || tab === "decisions");
   if (tab === "workmap") {
     $("item-actions").classList.add("hidden");
     await showWorkmapPage(link);
+    return;
+  }
+  if (tab === "decisions") {
+    $("item-actions").classList.add("hidden");
+    await showDecisionsPage();
     return;
   }
   $("search").value = state.queries[tab];

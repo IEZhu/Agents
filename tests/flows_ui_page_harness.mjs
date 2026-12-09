@@ -18,7 +18,8 @@
 // for "workmap", what the Work map tab summarizes in its slots, draws, opens and polls from a #workmap
 // link, and when it refits, or, for "workmap_signout", that a revoked session stops it, or, for
 // "workmap_routes", how the layout orders and places a map and how its edges run, checked by geometry
-// over synthetic boxes.
+// over synthetic boxes, or, for the "decisions*" scenarios, what the Decisions tab shows (a full and an
+// empty queue) and sends (an answer, a deferral, a comment, the batch acceptance and a revision conflict).
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -71,8 +72,9 @@ const isUi = scenario.startsWith("ui");
 const isSync = scenario.startsWith("sync");
 const isAutodev = scenario.startsWith("autodev");
 const isWorkmap = scenario.startsWith("workmap");
+const isDecisions = scenario.startsWith("decisions");
 let signedIn = ["search", "render", "persona_race", "agents", "history", "history_adopt", "memory", "memory_codex"].includes(scenario) || isUi || isSync
-  || isAutodev || isWorkmap;
+  || isAutodev || isWorkmap || isDecisions;
 const revisions = {};  // sync_notice: a flow's revision after another machine changed it
 const deletedFlows = new Set();  // sync_notice: flows a cycle deleted (GET answers 404)
 const confirms = [];  // every question the page asked with confirm()
@@ -155,6 +157,9 @@ async function fetchStub(path, init = {}) {
     await new Promise((resolve) => heldMaps.push(resolve));  // workmap_choice: answered when released
   }
   if (isWorkmap && path.startsWith("/ui/api/workmap")) return respond(...workmapData(path));
+  if (isDecisions && path.startsWith("/ui/api/decisions")) {
+    return respond(...decisionsAnswer(init.method || "GET", path, init.body ? JSON.parse(init.body) : null, init.headers || {}));
+  }
   if (path.startsWith("/ui/api/flows")) return respond(200, { flows: [], repositories: [] });
   return respond(200, { workspaces: [], items: [] });
 }
@@ -258,6 +263,62 @@ function workmapData(path) {
                    result_sha256: workmapServedSha || (node ? node.result_sha256 : null),
                    text: "<script>alert(1)</script> <b>x</b>" }];
   }
+  return [404, { error: "not_found" }];
+}
+
+// decisions*: two repositories' queues. agents holds the group Processes (a recommended decision of
+// priority now that blocks an issue and links out three ways, and a free-text one that depends on it and
+// on a key no decision has), the group Release (a recommended one) and, for status=all, an answer
+// recorded from the chat; other holds one ungrouped decision. A title that looks like markup stays text.
+const dqDecision = (fields) => ({ status: "open", revision: 1, due: false, created_at: workmapAgo(3 * 1440),
+  updated_at: workmapAgo(3 * 1440), context: "", options: [], recommended: null, recommendation: "", recommended_by: "",
+  group: "", priority: "soon", blocks: [], depends_on: [], links: [], source: {}, answer: null, deferred_until: null,
+  comments: [], ...fields });
+const DQ_TIERS = dqDecision({ key: "processes.tiers", id: "1111111111111111", title: "<b>Pick</b> the tier model",
+  question: "Which tiers?\nTwo or three.", context: "The model needs one.", group: "Processes", priority: "now",
+  options: [{ key: "two", label: "Two tiers", detail: "Cheaper" }, { key: "three", label: "Three tiers", detail: "" }],
+  recommended: "two", recommendation: "Two keep the cost down.", recommended_by: "planner", blocks: ["IEZhu/Agents#899"],
+  links: [{ label: "Plan", url: "https://example.com/plan" }, { label: "Session", url: "claude://claude.ai/code/session_1" },
+          { label: "Script", url: "javascript:alert(1)" }], source: { thread: "t-1", agent: "planner" } });
+const DQ_FREE = dqDecision({ key: "processes.names", id: "2222222222222222", title: "Name the process",
+  question: "What name?", group: "Processes", depends_on: ["processes.tiers", "elsewhere.key"], created_at: workmapAgo(4 * 1440) });
+const DQ_PORT = dqDecision({ key: "release.port", id: "3333333333333333", title: "Which port?", question: "Pick one.",
+  group: "Release", options: [{ key: "a", label: "8765", detail: "" }, { key: "b", label: "9000", detail: "" }], recommended: "a" });
+const DQ_DONE = dqDecision({ key: "processes.owner", id: "4444444444444444", title: "Who owns it?", question: "Who?",
+  group: "Processes", status: "answered", revision: 2, options: [{ key: "me", label: "Me", detail: "" }],
+  answer: { option: "me", text: "", by: "chat", at: workmapAgo(30), quote: "I will own it.", recorded_by: "session 7" } });
+const DQ_OTHER = dqDecision({ key: "other.question", id: "5555555555555555", title: "Other question", question: "Hm?",
+  priority: "later" });
+const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
+let dqConflict = scenario === "decisions_conflict";  // the next answer meets a newer revision (409)
+function decisionsAnswer(method, path, body, headers) {
+  decisionCalls.push([method, path, body, headers["X-Agents-UI"] || null]);
+  const url = new URL(path, "http://127.0.0.1:8765");
+  if (url.pathname === "/ui/api/decisions/list") {
+    if (scenario === "decisions_empty") return [200, { status: "open", workspaces: [], waiting: [] }];
+    const status = url.searchParams.get("status") || "open";
+    const mine = status === "all" ? [DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE] : status === "open" ? [DQ_TIERS, DQ_FREE, DQ_PORT] : [];
+    const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
+    const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
+    const other = status === "open" || status === "all" ? [DQ_OTHER] : [];
+    return [200, { status, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
+      { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine, omitted: 0 },
+      { workspace: "ws-2", name: "other", total: 1, counts: { ...counts, open: 1, answered: 0, now: 0, blocking: 0 },
+        groups: groups(other), decisions: other, omitted: 0 }] }];
+  }
+  if (url.pathname === "/ui/api/decisions/one") {  // what the chat answered meanwhile
+    return [200, { workspace: "ws-1", name: "agents", decision: { ...DQ_TIERS, status: "answered", revision: 2,
+      answer: { option: "two", text: "", by: "chat", at: workmapAgo(1), quote: "Two.", recorded_by: "session 9" },
+      history: [{ op: "ask" }, { op: "answer" }] } }];
+  }
+  if (url.pathname === "/ui/api/decisions/act") {
+    if (dqConflict) {
+      dqConflict = false;
+      return [409, { status: "error", code: "stale_revision", error: "stale_revision: ops[0]: the decision is at revision 2, not 1" }];
+    }
+    return [200, { status: "applied", workspace: body.workspace, result: { id: body.id } }];
+  }
+  if (url.pathname === "/ui/api/decisions/batch") return [200, { status: "applied", workspace: body.workspace, results: [] }];
   return [404, { error: "not_found" }];
 }
 
@@ -929,7 +990,7 @@ const context = vm.createContext({
   Option: function Option(text, value) { return Object.assign(element(), { text, value }); },
 });
 for (const [index, tab] of ["flows", "agents", "rules", "skills", "implants", "history", "memory",
-                            ...(isWorkmap ? ["workmap"] : [])].entries()) {
+                            ...(isWorkmap ? ["workmap"] : []), ...(isDecisions ? ["decisions"] : [])].entries()) {
   const button = element();
   button.dataset.tab = tab;
   if (tab === "flows") button.classes.add("active");  // as the markup has it
@@ -3745,6 +3806,159 @@ if (scenario === "workmap_refit") {
   context.fitWorkmap();
   out.climb = zoom();
   await finish(out);
+}
+
+// decisions*: what the Decisions tab shows and sends, against decisionsAnswer.
+if (isDecisions) {
+  const texts = (element) => [element.textContent, ...(element.children || []).flatMap((child) => (child.nodeType === 3
+    ? [child.textContent] : texts(child)))].filter(Boolean);
+  const walk = (element, test, found = []) => {
+    for (const child of element.children || []) {
+      if (child.nodeType === 3) continue;
+      if (test(child)) found.push(child);
+      walk(child, test, found);
+    }
+    return found;
+  };
+  const classed = (element, name) => walk(element, (child) => String(child.className || "").split(" ").includes(name));
+  const tagged = (element, tag) => walk(element, (child) => child.tag === tag);
+  const cards = () => classed(byId("dq-body"), "dq-card");
+  const cardOf = (id) => cards().find((card) => card.dataset.id === id);
+  const button = (element, label) => tagged(element, "button").find((item) => item.textContent === label);
+  const posted = () => decisionCalls.filter(([method]) => method === "POST").map(([, path, body, header]) => [path, body, header]);
+  const lists = () => decisionCalls.filter(([method, path]) => method === "GET" && path.startsWith("/ui/api/decisions/list"))
+    .map(([, path]) => path);
+  const describe = (card) => ({
+    title: tagged(card, "h4")[0].textContent,
+    chips: classed(card, "chip").map((chip) => chip.textContent),
+    meta: classed(card, "dq-meta").map((meta) => texts(meta).join("")),
+    text: classed(card, "dq-text").map((text) => text.textContent),
+    options: classed(card, "dq-option").map((option) => texts(option).join("|")),
+    radios: tagged(card, "input").filter((input) => input.type === "radio").map((input) => input.value),
+    rec: classed(card, "dq-rec").map((rec) => texts(rec).join("")),
+    anchors: tagged(card, "a").map((anchor) => [anchor.textContent, anchor.attrs.href, anchor.attrs.rel, anchor.attrs.target]),
+    link_texts: classed(card, "dq-links").flatMap((list) => tagged(list, "li").map((line) => texts(line).join(""))),
+    jumps: classed(card, "dq-jump").map((jump) => jump.textContent),
+    answer: classed(card, "dq-answer").map((answer) => texts(answer).join("|")),
+    quote: tagged(card, "blockquote").map((quote) => quote.textContent),
+    buttons: tagged(card, "button").map((item) => item.textContent),
+    context_open: classed(card, "dq-context").map((context) => context.open),
+  });
+  const page = () => ({
+    hidden: byId("decisions-page").classes.has("hidden"), main_hidden: byId("main").classes.has("hidden"),
+    counts: byId("dq-counts").textContent,
+    sections: classed(byId("dq-body"), "dq-section").map((section) => ({
+      title: tagged(section, "h3")[0].textContent, open: section.open,
+      head: texts(tagged(section, "summary")[0]).slice(1),
+      cards: classed(section, "dq-card").map((card) => tagged(card, "h4")[0].textContent) })),
+    empty: classed(byId("dq-body"), "dq-empty").map((item) => item.textContent),
+    waiting: { hidden: Boolean(byId("dq-waiting").hidden), lines: tagged(byId("dq-waiting-list"), "li").map((line) => texts(line).join("")),
+               links: tagged(byId("dq-waiting-list"), "a").map((anchor) => anchor.attrs.href) },
+    groups: byId("dq-group").children.map((option) => [option.textContent, option.value]),
+    notes: cards().map((card) => card.children[card.children.length - 1].textContent).filter(Boolean),
+  });
+  const out = {};
+  await openTab("decisions");
+  out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
+  if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
+  if (scenario === "decisions") {
+    out.tiers = describe(cardOf(DQ_TIERS.id));
+    out.free = describe(cardOf(DQ_FREE.id));
+    out.port = describe(cardOf(DQ_PORT.id));
+    // A dependency that names a listed decision scrolls to its card and focuses it.
+    const target = cardOf(DQ_TIERS.id), before = [target.scrolled, target.focused];
+    fire(button(cardOf(DQ_FREE.id), "processes.tiers"), "click");
+    out.jumped = [target.scrolled - before[0], target.focused - before[1]];
+    // A poll that finds nothing changed keeps every card, and with it what is typed there.
+    target.kept = "marker";
+    await fireTimers(15000);
+    out.polled = { lists: lists().length, kept: cardOf(DQ_TIERS.id).kept === "marker", polls: pendingTimers(15000).length };
+    // The search and the group filter work on the page; the status filter asks again.
+    byId("dq-search").value = "port";
+    fire(byId("dq-search"), "input");
+    out.searched = page().sections.map((section) => [section.title, section.cards]);
+    byId("dq-search").value = "";
+    byId("dq-group").value = "g:Processes";
+    fire(byId("dq-group"), "change");
+    out.grouped = page().sections.map((section) => [section.title, section.cards]);
+    byId("dq-group").value = "";
+    byId("dq-status").value = "all";
+    fire(byId("dq-status"), "change");
+    await sleep(30);
+    out.all = { lists: lists().slice(-1), done: describe(cardOf(DQ_DONE.id)) };
+    // Leaving the tab stops the polls; signing out takes the queues off the page.
+    await openTab("flows");
+    out.left = { hidden: byId("decisions-page").classes.has("hidden"), polls: pendingTimers(15000).filter((t) => !t.cleared).length };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_answer") {
+    const tiers = cardOf(DQ_TIERS.id);
+    const answer = button(tiers, "Answer");
+    out.disabled_before = answer.disabled;
+    const radio = tagged(tiers, "input").find((input) => input.value === "three");
+    fire(radio, "change");
+    const note = tagged(tiers, "textarea")[0];
+    note.value = "  Three, with a <i>note</i>  ";
+    fire(note, "input");
+    out.disabled_after = answer.disabled;
+    fire(answer, "click");
+    await sleep(40);
+    // A decision without options takes its answer as text.
+    const free = cardOf(DQ_FREE.id), text = tagged(free, "textarea")[0];
+    out.free_disabled = button(free, "Answer").disabled;
+    text.value = "Call it Relay";
+    fire(text, "input");
+    fire(button(free, "Answer"), "click");
+    await sleep(40);
+    // Defer opens a date field; the answer goes out as a UTC time.
+    const port = cardOf(DQ_PORT.id);
+    fire(button(port, "Defer"), "click");
+    const form = classed(port, "dq-form").find((item) => !item.hidden);
+    const date = tagged(form, "input")[0];
+    date.value = "2099-01-02";
+    fire(button(form, "Defer until then"), "click");
+    await sleep(40);
+    // Own answer and Comment send a text.
+    fire(button(port, "Comment"), "click");
+    const commentForm = classed(port, "dq-form").find((item) => !item.hidden);
+    tagged(commentForm, "textarea")[0].value = "Ask the owner";
+    fire(button(commentForm, "Add comment"), "click");
+    await sleep(40);
+    out.posted = posted();
+    out.lists_after = lists().length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_batch") {
+    const section = classed(byId("dq-body"), "dq-section")[0];
+    const accept = tagged(section, "button").find((item) => item.textContent.startsWith("Accept recommendations"));
+    out.label = accept.textContent;
+    fire(accept, "click");
+    out.confirm = { open: byId("dq-confirm").open, note: byId("dq-confirm-note").textContent,
+                    items: tagged(byId("dq-confirm-list"), "li").map((line) => texts(line).join("")) };
+    fire(byId("dq-confirm-cancel"), "click");
+    out.cancelled = { open: byId("dq-confirm").open, posted: posted().length };
+    fire(accept, "click");
+    fire(byId("dq-confirm-ok"), "click");
+    await sleep(40);
+    out.accepted = { open: byId("dq-confirm").open, posted: posted(), lists: lists().length };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_conflict") {
+    const before = cardOf(DQ_TIERS.id);
+    fire(tagged(before, "input").find((input) => input.value === "three"), "change");
+    fire(button(before, "Answer"), "click");
+    await sleep(60);
+    const after = cardOf(DQ_TIERS.id);
+    out.conflict = { gets: decisionCalls.filter(([method, path]) => method === "GET" && path.startsWith("/ui/api/decisions/one"))
+                       .map(([, path]) => path),
+                     rebuilt: after !== before, note: after.children[after.children.length - 1].textContent,
+                     card: describe(after) };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
 }
 
 const result = { startup_posts: posts.length };

@@ -745,7 +745,7 @@ def test_the_agents_tab_comes_right_after_flows():
     html, _, _ = page_parts()
     assert re.findall(r'<button data-tab="([a-z]+)"[^>]*>([A-Za-z]+)</button>', html) == [
         ("flows", "Flows"), ("agents", "Agents"), ("rules", "Rules"), ("skills", "Skills"), ("implants", "Implants"),
-        ("history", "History"), ("memory", "Memory")]
+        ("history", "History"), ("memory", "Memory"), ("decisions", "Decisions")]
 
 
 def test_the_agents_tab_lists_display_names_with_their_roles_in_id_order(agents):
@@ -2596,3 +2596,134 @@ def test_the_work_map_script_never_writes_markup_or_style():
     reduced = style[style.index("@media (prefers-reduced-motion: reduce) {\n  .wm-node"):]
     reduced = reduced[:reduced.index("\n}\n")]
     assert '.wm-node[data-status="prepared"] > .wm-disc, .wm-pulse::after, .wm-skel, .wm-node[data-changed] { animation: none; }' in reduced
+
+
+# --- the Decisions tab ----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def decisions_page():
+    return run("decisions")
+
+
+def test_the_decisions_tab_opens_in_place_of_the_list_with_counts_sections_and_the_strip(decisions_page):
+    opened = decisions_page["opened"]
+    assert not opened["hidden"] and opened["main_hidden"] and opened["lists"] == ["/ui/api/decisions/list?status=open"]
+    assert opened["counts"] == "4 open · 1 priority now · 1 blocking something"
+    # One section per repository and group, in the listing's order; each says its repository when there are two.
+    assert [(section["title"], section["cards"]) for section in opened["sections"]] == [
+        ("Processes", ["<b>Pick</b> the tier model", "Name the process"]), ("Release", ["Which port?"]),
+        ("Ungrouped", ["Other question"])]
+    assert opened["sections"][0]["head"] == ["agents", "2 decisions", "Accept recommendations (1)"]
+    assert opened["sections"][2]["head"] == ["other", "1 decision"] and all(item["open"] for item in opened["sections"])
+    assert opened["groups"] == [["All groups", ""], ["Ungrouped", "g:"], ["Processes", "g:Processes"],
+                                ["Release", "g:Release"]]
+    # The read-only Also waiting strip: counts, and the way to the Work map tab.
+    assert opened["waiting"] == {"hidden": False, "links": ["#workmap"],
+                                 "lines": ["agents: 2 work-map nodes need attention in 1 map. Open the Work map"]}
+    assert opened["polls"] == 1 and decisions_page["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_decision_card_shows_what_the_user_needs_to_answer(decisions_page):
+    tiers = decisions_page["tiers"]
+    assert tiers["title"] == "<b>Pick</b> the tier model"  # agent text is text, never markup
+    assert tiers["chips"] == ["Now", "Processes", "Recommended"]
+    assert tiers["text"] == ["Which tiers?\nTwo or three.", "The model needs one.", "Two keep the cost down."]
+    assert tiers["context_open"] == [True] and "asked 3d ago · from thread t-1, agent planner" in tiers["meta"]
+    assert tiers["options"] == ["Two tiers|Recommended|Cheaper", "Three tiers"] and tiers["radios"] == ["two", "three"]
+    assert tiers["rec"] == ["Recommended: Two tiers. Two keep the cost down. (by planner)"]
+    # Only https:// and claude:// become anchors, opened apart from the page; anything else stays text.
+    assert tiers["anchors"] == [["Plan", "https://example.com/plan", "noopener", "_blank"],
+                                ["Session", "claude://claude.ai/code/session_1", "noopener", "_blank"]]
+    assert tiers["link_texts"][-1] == "Script javascript:alert(1)"
+    assert "Blocks: IEZhu/Agents#899" in tiers["meta"]
+    assert tiers["buttons"][:4] == ["Answer", "Own answer", "Defer", "Comment"]
+    free = decisions_page["free"]
+    # A dependency the listing holds is a button to its card; one it does not hold stays text.
+    assert "Depends on: processes.tiers, elsewhere.key" in free["meta"] and free["jumps"] == ["processes.tiers"]
+    assert decisions_page["jumped"] == [1, 1]
+    assert free["buttons"][1:4] == ["Answer", "Defer", "Comment"]  # no options: the text is the answer
+    assert decisions_page["port"]["options"] == ["8765|Recommended", "9000"]
+
+
+def test_an_answer_from_the_chat_shows_its_badge_its_quote_and_reopen(decisions_page):
+    assert decisions_page["all"]["lists"] == ["/ui/api/decisions/list?status=all"]
+    done = decisions_page["all"]["done"]
+    assert "from chat" in done["chips"] and "Answered" in done["chips"] and done["quote"] == ["I will own it."]
+    assert "Recorded from the chat by session 7" in done["meta"]
+    assert done["buttons"] == ["Reopen", "Comment", "Add comment"] and done["radios"] == []
+
+
+def test_polls_keep_the_cards_filters_stay_on_the_page_and_leaving_stops_them(decisions_page):
+    assert decisions_page["polled"] == {"lists": 2, "kept": True, "polls": 1}
+    assert decisions_page["searched"] == [["Release", ["Which port?"]]]
+    assert decisions_page["grouped"] == [["Processes", ["<b>Pick</b> the tier model", "Name the process"]]]
+    assert decisions_page["left"] == {"hidden": True, "polls": 0}
+
+
+def test_an_empty_queue_says_what_fills_it():
+    opened = run("decisions_empty")["opened"]
+    assert opened["sections"] == [] and opened["counts"] == "0 open · 0 priority now · 0 blocking something"
+    assert opened["empty"] == ["Nothing waits for your decision. A decision appears here when a session asks one "
+                               "with decision_update."]
+    assert opened["waiting"]["hidden"] is True and opened["groups"] == [["All groups", ""]]
+
+
+def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
+    answered = run("decisions_answer")
+    assert (answered["disabled_before"], answered["disabled_after"], answered["free_disabled"]) == (True, False, True)
+    posted = answered["posted"]
+    assert posted[0] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "1111111111111111", "revision": 1,
+                                                   "action": "answer", "option": "three",
+                                                   "text": "Three, with a <i>note</i>"}, "1"]
+    assert posted[1] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "2222222222222222", "revision": 1,
+                                                   "action": "answer", "text": "Call it Relay"}, "1"]
+    defer = posted[2][1]
+    assert {key: defer[key] for key in ("id", "action", "revision")} == {"id": "3333333333333333", "action": "defer",
+                                                                         "revision": 1}
+    assert re.fullmatch(r"2099-01-0[123]T\d\d:\d\d:\d\d\.\d{3}Z", defer["until"])
+    assert posted[3] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "3333333333333333", "revision": 1,
+                                                   "action": "comment", "text": "Ask the owner"}, "1"]
+    assert answered["lists_after"] == 5  # the first listing, then one after each action
+    assert answered["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_accept_recommendations_confirms_in_the_page_naming_each_decision():
+    batch = run("decisions_batch")
+    assert batch["label"] == "Accept recommendations (1)"
+    assert batch["confirm"]["open"] is True and batch["confirm"]["items"] == ["<b>Pick</b> the tier model: Two tiers"]
+    assert batch["confirm"]["note"].startswith("1 decision will be answered with the recommended option")
+    assert batch["cancelled"] == {"open": False, "posted": 0}
+    assert batch["accepted"] == {"open": False, "lists": 2, "posted": [
+        ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended",
+                                     "items": [{"id": "1111111111111111", "revision": 1}]}, "1"]]}
+    assert batch["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_revision_conflict_says_so_and_reloads_the_card():
+    conflict = run("decisions_conflict")["conflict"]
+    assert conflict["gets"] == ["/ui/api/decisions/one?workspace=ws-1&id=1111111111111111"]
+    assert conflict["rebuilt"] is True
+    assert conflict["note"] == ("This decision changed meanwhile, so nothing was saved. It is shown as it is now: "
+                                "check it and try again.")
+    assert "from chat" in conflict["card"]["chips"] and conflict["card"]["quote"] == ["Two."]
+
+
+def test_the_decisions_script_sets_text_only_and_never_uses_the_browsers_dialogs():
+    html, script, style = page_parts()
+    section = script[script.index("// --- Decisions"):script.index("// --- tabs")]
+    for word in ("innerHTML", "insertAdjacentHTML", "outerHTML", ".style", "document.write", "alert(", "confirm(",
+                 "prompt("):
+        assert word not in section, word
+    assert 'setAttribute("rel", "noopener")' in section and "/ui/api/decisions/" in section
+    tabs = re.findall(r'<button data-tab="([a-z]+)"', html)
+    assert tabs.index("decisions") == tabs.index("workmap") + 1
+    assert html.index('id="decisions-page"') > html.index('id="workmap-page"')
+    # About 400 px wide: one column of cards, rows that wrap, text that breaks rather than widening a card.
+    top, narrow = css_rules(style)[""], css_rules(style)["(max-width: 760px)"]
+    assert top["#decisions-page"]["overflow-y"] == "auto" and top[".dq-card"]["overflow-wrap"] == "anywhere"
+    assert top[".dq-card"]["min-width"] == "0" and top[".dq-cards"]["flex-direction"] == "column"
+    for selector in (".dq-filters", ".dq-actions", ".dq-card-head", ".dq-head"):
+        assert top[selector]["flex-wrap"] == "wrap", selector
+    assert top[".dq-filters input"]["min-width"] == "0" and top[".dq-text"]["white-space"] == "pre-wrap"
+    assert narrow["#decisions-page"] == {"padding-top": "8px"}
