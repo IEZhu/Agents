@@ -7,20 +7,22 @@ and the code and never repeats the caller's own text.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
-import hashlib
+from datetime import date, datetime, timedelta, timezone
 import re
 
+from src.decisions.canonical import canonical
 from src.safe_store import StoreError
 
-FORMAT_VERSION = 1
 # One tool call; the import command takes a larger array in one write.
 MAX_OPS = 50
 IMPORT_MAX_OPS = 1_000
 KEY = re.compile(r"[a-z0-9._:/-]{1,120}")
-ID = re.compile(r"[0-9a-f]{16}")
-EVENT_ID = re.compile(r"[0-9a-f]{12}")
+# A decision's id: 16 random bytes made at its first ask, never derived from its key.
+UID = re.compile(r"[0-9a-f]{32}")
 OPTION_KEY = re.compile(r"[a-z0-9-]{1,16}")
+DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+# An ext key names the addendum that defines it: ``<addendum id>/<name>``; the core defines none.
+EXT_KEY = re.compile(r"(?!0000/)[0-9]{4}/[a-z0-9][a-z0-9._-]{0,63}")
 # The time every event is stamped with, and the only form a stored time takes.
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 # Plain text keeps tabs and line breaks; every other control character is refused.
@@ -42,6 +44,7 @@ GROUP_MAX = 80
 BLOCKS_MAX = 20
 BLOCK_MAX = 200
 DEPENDS_MAX = 20
+FOLLOWS_MAX = 20
 LINKS_MAX = 20
 LINK_LABEL_MAX = 120
 URL_MAX = 500
@@ -53,18 +56,34 @@ QUOTE_MAX = 1_000
 RECORDED_BY_MAX = 80
 COMMENT_MAX = 2_000
 DEFER_MAX_SECONDS = 90 * 24 * 3600
+EXPECTED_MAX = 1_000
+NOTE_MAX = 2_000
+OUTCOME_LINKS_MAX = 10
+AGENT_MAX = 80
+CONFIDENCE_RANGE = (50, 100)
+REVIEW_MAX_DAYS = 730
+EXT_KEYS_MAX = 16
+EXT_MAX_BYTES = 4_096
 
 PRIORITIES = ("now", "soon", "later")
 STATUSES = ("open", "answered", "deferred", "withdrawn")
+VERDICTS = ("better", "as_expected", "worse", "mixed", "unclear")
 # What an agent asks through decision_update and the import command, and what only the user does,
-# through the Decisions tab of the web UI.
-AGENT_OPS = ("ask", "withdraw", "answer_from_chat")
-UI_OPS = ("answer", "defer", "comment", "reopen", "accept_recommended")
+# through the Decisions tab of the web UI. Both record outcomes: the user's, and the consequences an
+# agent observes.
+AGENT_OPS = ("ask", "withdraw", "answer_from_chat", "outcome")
+UI_OPS = ("answer", "defer", "comment", "reopen", "accept_recommended", "outcome", "reveal")
+# The user's actions a passkey signs once a signer is enrolled.
+SIGNED_OPS = ("answer", "accept_recommended", "outcome", "reveal")
 FIELDS = ("title", "question", "context", "options", "recommended", "recommendation", "recommended_by",
-          "group", "priority", "blocks", "depends_on", "links", "source")
+          "group", "priority", "blocks", "depends_on", "follows_from", "links", "source")
+# The fields a signed statement's content_hash covers: the question as the user saw it.
+CONTENT_FIELDS = ("title", "question", "context", "options", "recommended", "recommendation", "recommended_by",
+                  "group", "priority", "blocks", "depends_on", "links")
 # A new decision's fields where an ask leaves them out; title and question have no default.
 DEFAULTS = {"context": "", "options": [], "recommended": None, "recommendation": "", "recommended_by": "",
-            "group": "", "priority": "soon", "blocks": [], "depends_on": [], "links": [], "source": {}}
+            "group": "", "priority": "soon", "blocks": [], "depends_on": [], "follows_from": [], "links": [],
+            "source": {}}
 
 # The one error type of the queue; codes tell the cases apart.
 DecisionError = StoreError
@@ -72,11 +91,6 @@ DecisionError = StoreError
 
 def refuse(code: str, message: str) -> DecisionError:
     return DecisionError(code, message)
-
-
-def decision_id(key: str) -> str:
-    """The first 16 hexadecimal characters of the SHA-256 of a normalised key."""
-    return hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
 
 
 def iso(seconds: float) -> str:
@@ -154,9 +168,9 @@ def option_key(where: str, value: object) -> str:
 
 
 def decision_ref(where: str, value: object) -> str:
-    """A decision id as the web UI names it: 16 lowercase hexadecimal characters."""
-    if not isinstance(value, str) or not ID.fullmatch(value):
-        raise refuse("invalid_request", f"{where} is a decision id of 16 lowercase hexadecimal characters")
+    """A decision id as the web UI names it: 32 lowercase hexadecimal characters."""
+    if not isinstance(value, str) or not UID.fullmatch(value):
+        raise refuse("invalid_request", f"{where} is a decision id of 32 lowercase hexadecimal characters")
     return value
 
 
@@ -208,11 +222,20 @@ def blocks(where: str, value: object) -> list[str]:
             for index, item in enumerate(_list(where, value, BLOCKS_MAX, "items"))]
 
 
-def depends_on(where: str, value: object) -> list[str]:
-    found = [key(f"{where}[{index}]", item) for index, item in enumerate(_list(where, value, DEPENDS_MAX, "keys"))]
+def _keys(where: str, value: object, limit: int) -> list[str]:
+    found = [key(f"{where}[{index}]", item) for index, item in enumerate(_list(where, value, limit, "keys"))]
     if len(set(found)) != len(found):
         raise refuse("invalid_request", f"{where} names a decision twice")
     return found
+
+
+def depends_on(where: str, value: object) -> list[str]:
+    return _keys(where, value, DEPENDS_MAX)
+
+
+def follows_from(where: str, value: object) -> list[str]:
+    """The decisions this one follows from; the record shows the reverse as led_to."""
+    return _keys(where, value, FOLLOWS_MAX)
 
 
 def url(where: str, value: object) -> str:
@@ -232,9 +255,9 @@ def url(where: str, value: object) -> str:
     return value
 
 
-def links(where: str, value: object) -> list[dict]:
+def links(where: str, value: object, limit: int = LINKS_MAX) -> list[dict]:
     found = []
-    for index, item in enumerate(_list(where, value, LINKS_MAX, "links")):
+    for index, item in enumerate(_list(where, value, limit, "links")):
         at = f"{where}[{index}]"
         if not isinstance(item, dict):
             raise refuse("invalid_request", f"{at} is an object {{label, url}}")
@@ -266,6 +289,7 @@ NORMALISERS = {
     "priority": priority,
     "blocks": blocks,
     "depends_on": depends_on,
+    "follows_from": follows_from,
     "links": links,
     "source": source,
 }
@@ -278,11 +302,45 @@ def question_fields(where: str, value: dict) -> dict:
 
 def check_decision(where: str, decision_key: str, fields: dict) -> None:
     """The rules between fields of a whole decision: the recommended key names one of its options,
-    and it depends on no decision twice nor on itself."""
+    and it depends on and follows from no decision twice nor from itself."""
     if fields["recommended"] is not None and fields["recommended"] not in {item["key"] for item in fields["options"]}:
         raise refuse("unknown_option", f"{where}.recommended names no option of this decision")
-    if decision_key in fields["depends_on"]:
-        raise refuse("invalid_request", f"{where}.depends_on names the decision itself")
+    for name in ("depends_on", "follows_from"):
+        if decision_key in fields[name]:
+            raise refuse("invalid_request", f"{where}.{name} names the decision itself")
+
+
+def content(fields: dict) -> dict:
+    """The question as the user sees it: what a signed statement's content_hash covers."""
+    return {name: fields[name] for name in CONTENT_FIELDS}
+
+
+# --- extensions -----------------------------------------------------------------------------------
+
+
+def ext(where: str, value: object) -> dict:
+    """An ``ext`` object: keys ``<addendum id>/<name>``, any JSON values the canonical form carries,
+    at most 16 keys and 4,096 canonical bytes. It is kept and passed on untouched."""
+    message = (f"{where} is an object of at most {EXT_KEYS_MAX} keys <addendum id>/<name> whose canonical JSON "
+               f"is at most {EXT_MAX_BYTES} bytes")
+    if not isinstance(value, dict) or len(value) > EXT_KEYS_MAX:
+        raise refuse("invalid_request", message)
+    if not all(isinstance(name, str) and EXT_KEY.fullmatch(name) for name in value):
+        raise refuse("invalid_request", f"{where} has a key that is not <addendum id>/<name> (four digits, "
+                                        "not 0000, a slash, then a-z, 0-9 and . _ -)")
+    try:
+        size = len(canonical(value))
+    except (ValueError, RecursionError):
+        raise refuse("invalid_request", f"{where} holds a value canonical JSON cannot carry (a fraction, a large "
+                                        "integer or a lone surrogate)") from None
+    if size > EXT_MAX_BYTES:
+        raise refuse("invalid_request", message)
+    return value
+
+
+def addenda_of(value: dict) -> list[str]:
+    """The addenda an ext object's keys name."""
+    return sorted({name.split("/", 1)[0] for name in value})
 
 
 # --- answers and times ----------------------------------------------------------------------------
@@ -298,6 +356,57 @@ def answer_parts(where: str, op: dict, *, chat: bool) -> dict:
         found["quote"] = text(f"{where}.quote", op.get("quote"), QUOTE_MAX, required=True)
         found["recorded_by"] = line(f"{where}.recorded_by", op.get("recorded_by"), RECORDED_BY_MAX, required=True)
     return found
+
+
+def confidence(where: str, value: object) -> int | None:
+    """How sure the user is that the chosen option is right, in percent: 50 to 100."""
+    if value is None:
+        return None
+    low, high = CONFIDENCE_RANGE
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise refuse("invalid_request", f"{where} is a whole number from {low} to {high}")
+    return value
+
+
+def review_date(where: str, value: object) -> str | None:
+    """A UTC date, YYYY-MM-DD, on which to look at the consequences."""
+    if value is None:
+        return None
+    message = f"{where} is a UTC date such as 2027-06-30"
+    if not isinstance(value, str) or not DATE.fullmatch(value):
+        raise refuse("invalid_request", message)
+    try:
+        date.fromisoformat(value)
+    except ValueError:
+        raise refuse("invalid_request", message) from None
+    return value
+
+
+def review_in_range(review_at: str, stamp: str) -> bool:
+    """A review date after the day of ``stamp`` and at most two years after it."""
+    day = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").date()
+    return day < date.fromisoformat(review_at) <= day + timedelta(days=REVIEW_MAX_DAYS)
+
+
+def review_seconds(review_at: str) -> int:
+    """The first second of a review date, UTC."""
+    return int(datetime.combine(date.fromisoformat(review_at), datetime.min.time(), timezone.utc).timestamp())
+
+
+def quality(where: str, op: dict) -> dict:
+    """The optional confidence, expected outcome and review date given with an answer."""
+    found = {"confidence": confidence(f"{where}.confidence", op.get("confidence")),
+             "expected": text(f"{where}.expected", op.get("expected"), EXPECTED_MAX),
+             "review_at": review_date(f"{where}.review_at", op.get("review_at"))}
+    return {name: value for name, value in found.items() if value not in (None, "")}
+
+
+def outcome_parts(where: str, op: dict) -> dict:
+    """An outcome's verdict, note and links."""
+    if op.get("verdict") not in VERDICTS:
+        raise refuse("invalid_request", f"{where}.verdict is one of {', '.join(VERDICTS)}")
+    return {"verdict": op["verdict"], "note": text(f"{where}.note", op.get("note"), NOTE_MAX),
+            "links": links(f"{where}.links", op.get("links"), OUTCOME_LINKS_MAX)}
 
 
 def utc_time(where: str, value: object) -> int:
@@ -343,15 +452,20 @@ def revision(where: str, value: object, *, required: bool) -> int | None:
 
 # --- operations -----------------------------------------------------------------------------------
 
-_SHAPES = {
-    "ask": ("op", "key", "revision", *FIELDS),
-    "withdraw": ("op", "key", "reason", "revision"),
-    "answer_from_chat": ("op", "key", "option", "text", "quote", "recorded_by", "revision"),
-    "answer": ("op", "id", "option", "text", "revision"),
+_AGENT_SHAPES = {
+    "ask": ("op", "key", "revision", *FIELDS, "ext"),
+    "withdraw": ("op", "key", "reason", "revision", "ext"),
+    "answer_from_chat": ("op", "key", "option", "text", "quote", "recorded_by", "revision", "ext"),
+    "outcome": ("op", "key", "verdict", "note", "links", "agent", "revision", "ext"),
+}
+_UI_SHAPES = {
+    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", "revision"),
     "defer": ("op", "id", "until", "revision"),
     "comment": ("op", "id", "text", "revision"),
     "reopen": ("op", "id", "revision"),
     "accept_recommended": ("op", "id", "revision"),
+    "outcome": ("op", "id", "verdict", "note", "links", "revision"),
+    "reveal": ("op", "id", "revision"),
 }
 
 
@@ -364,18 +478,22 @@ def parse_op(op: object, where: str, origin: str) -> dict:
         raise refuse("invalid_request", f"{where} is an object whose op names the operation")
     name = op["op"]
     if origin == "agent":
-        if name in UI_OPS:
+        if name in UI_OPS and name not in AGENT_OPS:
             raise refuse("ui_only", f"{where}: {name} is the user's own action, taken in the Decisions tab "
                                     "of the web UI")
         if name not in AGENT_OPS:
             raise refuse("invalid_request", f"{where}.op is one of {', '.join(AGENT_OPS)}")
-    elif name not in UI_OPS:
-        raise refuse("invalid_request", f"{where}.op is one of {', '.join(UI_OPS)}")
-    _unknown(where, op, _SHAPES[name])
+        _unknown(where, op, _AGENT_SHAPES[name])
+    else:
+        if name not in UI_OPS:
+            raise refuse("invalid_request", f"{where}.op is one of {', '.join(UI_OPS)}")
+        _unknown(where, op, _UI_SHAPES[name])
     found: dict = {"op": name, "where": where}
     if origin == "agent":
         found["key"] = key(f"{where}.key", op.get("key"))
         found["revision"] = revision(f"{where}.revision", op.get("revision"), required=False)
+        if op.get("ext") is not None:
+            found["ext"] = ext(f"{where}.ext", op["ext"])
     else:
         found["id"] = decision_ref(f"{where}.id", op.get("id"))
         found["revision"] = revision(f"{where}.revision", op.get("revision"), required=True)
@@ -385,6 +503,15 @@ def parse_op(op: object, where: str, origin: str) -> dict:
         found["reason"] = text(f"{where}.reason", op.get("reason"), REASON_MAX)
     elif name in ("answer_from_chat", "answer"):
         found.update(answer_parts(where, op, chat=name == "answer_from_chat"))
+        if name == "answer":
+            found.update(quality(where, op))
+            if not isinstance(op.get("reveal", False), bool):
+                raise refuse("invalid_request", f"{where}.reveal is true or false")
+            found["reveal"] = op.get("reveal", False)
+    elif name == "outcome":
+        found.update(outcome_parts(where, op))
+        if origin == "agent":
+            found["agent"] = line(f"{where}.agent", op.get("agent"), AGENT_MAX, required=True)
     elif name == "defer":
         found["until"] = utc_time(f"{where}.until", op.get("until"))
     elif name == "comment":

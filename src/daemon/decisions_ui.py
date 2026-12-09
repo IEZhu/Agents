@@ -6,13 +6,14 @@ a path from the request, behind the UI session and the page header.
 
 - ``GET /ui/api/decisions/list?status=``: per registered workspace that has a queue (its id and display
   name), the decisions the status shows as cards (every field but the history) in the queue's order,
-  with counts by status and by group. ``status`` is ``open`` (the default, with the deferred decisions
-  now due), ``answered``, ``deferred``, ``withdrawn`` or ``all``. Beside them ``waiting``, the Also
-  waiting strip: per registered workspace, how many nodes of its open work maps need attention, counts
-  only.
+  with counts by status and by group, the answered decisions whose review date has come, counts of
+  the answers per signer, the log's head and whether its chain verifies. ``status`` is ``open`` (the
+  default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
+  ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip: per registered workspace,
+  how many nodes of its open work maps need attention, counts only.
 - ``GET /ui/api/decisions/one?workspace=&id=``: one decision with its history.
-- ``POST /ui/api/decisions/act`` ``{workspace, id, action, option?, text?, until?, revision}``: the
-  user's answer, deferral, comment or reopening of one decision.
+- ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision}``: the user's answer,
+  deferral, comment, reopening, outcome or opening of one decision.
 - ``POST /ui/api/decisions/batch`` ``{workspace, action: accept_recommended, items: [{id, revision}]}``:
   each listed decision answered with its recommended option, all or none.
 
@@ -48,13 +49,15 @@ PREFIX = "/ui/api/decisions"
 # The cards of one workspace a listing sends; the rest are counted in ``omitted``.
 CARDS_MAX = 200
 BODY_MAX = 64 * 1024
-ACTIONS = {"answer": ("option", "text"), "defer": ("until",), "comment": ("text",), "reopen": ()}
-LIST_FILTERS = (*v.STATUSES, "all")
+ACTIONS = {"answer": ("option", "text", "confidence", "expected", "review_at", "reveal"), "defer": ("until",),
+           "comment": ("text",), "reopen": (), "outcome": ("verdict", "note", "links"), "reveal": ()}
+LIST_FILTERS = (*v.STATUSES, "review_due", "all")
 _STATUS = {"stale_revision": 409, "unknown_decision": 404, "store_full": 507, "workspace_invalid": 400,
-           "workspace_required": 400}
+           "workspace_required": 400, "chain_broken": 409, "needs_newer_reader": 409, "already_open": 409}
 # Refusals whose message names no path; any other is answered with a plain sentence instead.
 _PLAIN = {"invalid_request", "invalid_link", "unknown_option", "unknown_decision", "stale_revision",
-          "decision_closed", "invalid_transition", "ui_only"}
+          "decision_closed", "invalid_transition", "ui_only", "chain_broken", "needs_newer_reader", "already_open",
+          "addendum_conflict"}
 _WORDS = {"store_full": "the decision queue is full; archive its file by hand to start a new one"}
 _executor: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
@@ -80,10 +83,11 @@ class DecisionsUIError(Exception):
 
 
 class DecisionsUI:
-    def __init__(self, service, maps: web.FoldCache | None = None):
+    def __init__(self, service, maps: web.FoldCache | None = None, clock=time.time):
         self.service = service
         # The Work map tab's cache when the page serves both: one fold of a map per change.
         self.maps = maps or web.FoldCache()
+        self.clock = clock
 
     async def handle(self, request: Request, path: str):
         query = request.query_params
@@ -183,29 +187,35 @@ class DecisionsUI:
             nodes, maps = nodes + count, maps + bool(count)
         return {"nodes": nodes, "maps": maps} if nodes else None
 
-    # --- routes ------------------------------------------------------------------------------------
+    # --- reads -------------------------------------------------------------------------------------
 
     def listing(self, status: str) -> dict:
         status = status or "open"
         if status not in LIST_FILTERS:
             raise StoreError("invalid_request", f"status is one of {', '.join(LIST_FILTERS)}")
-        now, out, waiting = time.time(), [], []
+        now, out, waiting = self.clock(), [], []
         for identity, root in self._workspaces():
             try:
-                decisions = DecisionStore(root).decisions()
+                state = DecisionStore(root).state()
             except (StoreError, OSError):
                 out.append({"workspace": identity, "name": root.name, "unreadable": True, "total": 0,
-                            "counts": {}, "groups": {}, "decisions": [], "omitted": 0})
-                decisions = None
-            if decisions:
+                            "counts": {}, "groups": {}, "decisions": [], "omitted": 0, "review": [], "stats": {},
+                            "chain_head": None, "integrity": None})
+                state = None
+            if state is not None and (state.decisions or state.head["seq"]):
+                decisions = state.decisions
                 shown = fold.ordered([item for item in decisions.values() if fold.listed(item, status, now)])
                 groups: dict[str, int] = {}
                 for item in shown:
                     groups[item.fields["group"]] = groups.get(item.fields["group"], 0) + 1
+                review = fold.ordered([item for item in decisions.values() if fold.review_due(item, now)])
                 out.append({"workspace": identity, "name": root.name, "total": len(decisions),
-                            "counts": fold.counts(decisions.values(), now), "groups": groups,
-                            "decisions": [fold.card(item, now) for item in shown[:CARDS_MAX]],
-                            "omitted": max(0, len(shown) - CARDS_MAX)})
+                            "counts": fold.counts(state, decisions.values(), now), "groups": groups,
+                            "decisions": [fold.card(state, item, now) for item in shown[:CARDS_MAX]],
+                            "omitted": max(0, len(shown) - CARDS_MAX),
+                            "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
+                            "stats": fold.stats(decisions.values()), "chain_head": dict(state.head),
+                            "integrity": dict(state.integrity)})
             attention = self._attention(root)
             if attention:
                 waiting.append({"workspace": identity, "name": root.name, **attention})
@@ -215,31 +225,31 @@ class DecisionsUI:
 
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)
-        found = store.decisions().get(v.decision_ref("id", decision_id))
+        state = store.state()
+        found = state.decisions.get(v.decision_ref("id", decision_id))
         if found is None:
             raise StoreError("unknown_decision", "no decision has this id")
-        return {"workspace": workspace, "name": store.root.name, "decision": fold.record(found, time.time())}
+        return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock())}
 
-    def act(self, body: dict) -> dict:
+    # --- the user's actions --------------------------------------------------------------------------
+
+    @staticmethod
+    def _act_ops(body: dict, *, extra=()) -> list[dict]:
         action = body.get("action")
         if action not in ACTIONS:
             raise StoreError("invalid_request", f"action is one of {', '.join(ACTIONS)}")
         fields = ACTIONS[action]
-        if set(body) - {"workspace", "id", "action", "revision", *fields}:
+        if set(body) - {"workspace", "id", "action", "revision", *fields, *extra}:
             raise StoreError("invalid_request", f"{action} takes workspace, id, revision"
                                                 + "".join(f", {name}" for name in fields))
-        store = self._store(body.get("workspace"))
-        op = {"op": action, "id": body.get("id"), "revision": body.get("revision"),
-              **{name: body[name] for name in fields if name in body}}
-        result = store.apply([op], origin="ui")["results"][0]
-        decision = store.decisions()[result["id"]]
-        return {"status": "applied", "workspace": body["workspace"], "result": result,
-                "decision": fold.card(decision, time.time())}
+        return [{"op": action, "id": body.get("id"), "revision": body.get("revision"),
+                 **{name: body[name] for name in fields if name in body}}]
 
-    def batch(self, body: dict) -> dict:
+    @staticmethod
+    def _batch_ops(body: dict, *, extra=()) -> list[dict]:
         if body.get("action") != "accept_recommended":
             raise StoreError("invalid_request", "action is accept_recommended")
-        if set(body) - {"workspace", "action", "items"}:
+        if set(body) - {"workspace", "action", "items", *extra}:
             raise StoreError("invalid_request", "accept_recommended takes workspace, action and items")
         items = body.get("items")
         if not isinstance(items, list) or not 1 <= len(items) <= v.MAX_OPS:
@@ -249,6 +259,18 @@ class DecisionsUI:
             if not isinstance(item, dict) or set(item) - {"id", "revision"}:
                 raise StoreError("invalid_request", f"items[{index}] is {{id, revision}}")
             ops.append({"op": "accept_recommended", "id": item.get("id"), "revision": item.get("revision")})
+        return ops
+
+    def act(self, body: dict) -> dict:
+        ops = self._act_ops(body)
+        store = self._store(body.get("workspace"))
+        result = store.apply(ops, origin="ui")["results"][0]
+        state = store.state()
+        return {"status": "applied", "workspace": body["workspace"], "result": result,
+                "decision": fold.card(state, state.decisions[result["id"]], self.clock())}
+
+    def batch(self, body: dict) -> dict:
+        ops = self._batch_ops(body)
         store = self._store(body.get("workspace"))
         return {"status": "applied", "workspace": body["workspace"],
                 "results": store.apply(ops, origin="ui")["results"]}

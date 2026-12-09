@@ -3100,14 +3100,15 @@ def _fit_decision(payload: dict) -> dict:
 
 def _decision_read(store: DecisionStore, key, status, group, since, limit) -> dict:
     now = store.clock()
-    decisions = store.decisions()
+    state = store.state()
+    decisions = state.decisions
     if key is not None:
         if any(value is not None for value in (status, group, since)):
             raise StoreError("invalid_request", "key reads one decision; status, group and since filter a listing")
-        found = decisions.get(decisions_validation.decision_id(decisions_validation.key("key", key)))
+        found = state.get(decisions_validation.key("key", key))
         if found is None:
             raise StoreError("unknown_decision", "no decision has this key")
-        return _fit_decision({"status": "ok", "mode": "decision", "decision": decisions_fold.record(found, now)})
+        return _fit_decision({"status": "ok", "mode": "decision", "decision": decisions_fold.record(state, found, now)})
     after = None if since is None else decisions_validation.since_time("since", since)
     wanted = status or ("answered" if after is not None else "open")
     if wanted not in DECISION_FILTERS:
@@ -3119,9 +3120,9 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit) -> di
                and (group is None or decision.fields["group"].casefold() == group)
                and (after is None or (decision.answer is not None
                                       and decisions_validation.seconds(decision.answer["at"]) >= after))]
-    shown = [decisions_fold.compact(decision, now) for decision in decisions_fold.ordered(matches)[:limit]]
+    shown = [decisions_fold.compact(state, decision, now) for decision in decisions_fold.ordered(matches)[:limit]]
     payload = {"status": "ok", "mode": "list", "total": len(matches), "items": shown,
-               "counts": decisions_fold.counts(decisions.values(), now)}
+               "counts": decisions_fold.counts(state, decisions.values(), now)}
     omitted = _keep_fitting(payload, payload["items"], newest=False)
     if omitted:
         payload["omitted"] = omitted

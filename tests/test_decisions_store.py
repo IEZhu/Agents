@@ -1,4 +1,6 @@
-"""The decision queue's store: every operation, every refusal, the fold and the import command."""
+"""The decision queue's store: every operation, every refusal, the fold and the import command. The
+hash chain, signatures, export and extensions are tests/test_decisions_chain.py's; outcomes, review
+dates and stats tests/test_decisions_quality.py's."""
 from __future__ import annotations
 
 import json
@@ -59,8 +61,19 @@ def lines(store):
     return store.path.read_text(encoding="utf-8").splitlines() if store.path.exists() else []
 
 
+def events(store):
+    """The decision events of the log, without the log's own spec and signer events."""
+    found = [json.loads(line) for line in lines(store)]
+    return [line for line in found if line["header"]["kind"] not in ("spec", "signer")]
+
+
 def only(store, key="processes.tiers"):
     return store.get(key)
+
+
+def record_of(store, key="processes.tiers", now=START):
+    state = store.state()
+    return fold.record(state, state.get(key), now)
 
 
 # --- asking ----------------------------------------------------------------------------------------
@@ -68,10 +81,11 @@ def only(store, key="processes.tiers"):
 
 def test_an_ask_creates_a_decision_with_every_field_and_the_defaults(store):
     result = store.apply([ask(key="  Processes.Tiers ", priority="now")], origin="agent")
-    decision_id = v.decision_id("processes.tiers")
+    decision_id = only(store).id
+    assert v.UID.fullmatch(decision_id)  # random, never derived from the key
     assert result == {"status": "applied", "results": [{"key": "processes.tiers", "id": decision_id, "revision": 1,
                                                         "status": "open", "change": "created"}]}
-    record = fold.record(only(store), START)
+    record = record_of(store)
     assert record["id"] == decision_id and record["status"] == "open" and record["revision"] == 1
     assert record["question"] == "Which tiers?\nThe model needs one."  # line breaks kept
     assert record["options"][0] == {"key": "two", "label": "Two tiers", "detail": "Cheaper"}
@@ -79,13 +93,15 @@ def test_an_ask_creates_a_decision_with_every_field_and_the_defaults(store):
     assert (record["recommended"], record["priority"], record["group"]) == ("two", "now", "Processes")
     assert record["created_at"] == record["updated_at"] == "2027-01-15T08:00:00Z"
     assert record["answer"] is None and record["deferred_until"] is None and record["comments"] == []
-    assert record["history"] == [{"op": "ask", "at": "2027-01-15T08:00:00Z", "event": record["history"][0]["event"],
+    assert record["history"] == [{"kind": "ask", "at": "2027-01-15T08:00:00Z", "seq": 2,
                                   "set": sorted(set(ask()) - {"op", "key"}), "created": True}]
+    assert record["visibility"] == "closed" and record["follows_from"] == [] and record["led_to"] == []
     minimal = store.apply([{"op": "ask", "key": "minimal", "title": "T", "question": "Q"}], origin="agent")
     assert minimal["results"][0]["change"] == "created"
-    created = fold.card(store.get("minimal"), START)
+    created = record_of(store, "minimal")
     assert (created["priority"], created["options"], created["recommended"], created["links"], created["source"]) == (
         "soon", [], None, [], {})
+    assert created["id"] != decision_id
 
 
 def test_asking_again_with_the_same_key_revises_only_the_given_fields(store, clock):
@@ -95,7 +111,7 @@ def test_asking_again_with_the_same_key_revises_only_the_given_fields(store, clo
                           origin="agent")
     assert revised["results"][0] | {"id": None} == {"key": "processes.tiers", "id": None, "revision": 2,
                                                     "status": "open", "change": "revised"}
-    record = fold.record(only(store), clock.now)
+    record = record_of(store, now=clock.now)
     assert (record["priority"], record["context"], record["title"]) == ("now", "New facts", "Pick the tier model")
     assert record["updated_at"] == "2027-01-15T08:01:00Z" and record["created_at"] == "2027-01-15T08:00:00Z"
     assert record["history"][1]["set"] == ["context", "priority"] and record["history"][1]["created"] is False
@@ -207,7 +223,7 @@ def test_withdraw_closes_an_open_or_deferred_decision(store):
     result = store.apply([{"op": "withdraw", "key": "processes.tiers", "reason": "Not needed\nany more"}],
                          origin="agent")
     assert result["results"][0]["status"] == "withdrawn" and result["results"][0]["change"] == "withdrawn"
-    record = fold.record(only(store), START)
+    record = record_of(store)
     assert record["history"][-1]["reason"] == "Not needed\nany more" and record["status"] == "withdrawn"
     assert refused(store, [{"op": "withdraw", "key": "processes.tiers"}]).code == "decision_closed"
     assert refused(store, [{"op": "withdraw", "key": "missing"}]).code == "unknown_decision"
@@ -225,9 +241,10 @@ def test_an_answer_from_the_chat_needs_the_quote_and_who_recorded_it(store):
     assert refused(store, [{**chat, "option": None}]).code == "invalid_request"  # no option and no text
     result = store.apply([chat], origin="agent")
     assert result["results"][0]["status"] == "answered"
-    answer = fold.record(only(store), START)["answer"]
-    assert answer == {"option": "two", "text": "", "by": "chat", "at": "2027-01-15T08:00:00Z",
-                      "quote": "Two tiers, go ahead.", "recorded_by": "session cb7af497"}
+    answer = record_of(store)["answer"]
+    assert answer == {"option": "two", "text": "", "by": "chat", "at": "2027-01-15T08:00:00Z", "signer": None,
+                      "followed_recommendation": True, "quote": "Two tiers, go ahead.",
+                      "recorded_by": "session cb7af497"}
     assert refused(store, [chat]).code == "decision_closed"
     assert refused(store, [ask()]).code == "decision_closed"  # asking on an answered decision
     text_only = store.apply([ask(key="free", options=[], recommended=None),
@@ -243,11 +260,12 @@ def test_the_users_own_actions_are_refused_from_an_agent_with_ui_only(store):
                {"op": "defer", "id": decision_id, "until": v.iso(START + DAY), "revision": 1},
                {"op": "comment", "id": decision_id, "text": "x", "revision": 1},
                {"op": "reopen", "id": decision_id, "revision": 1},
-               {"op": "accept_recommended", "id": decision_id, "revision": 1}):
+               {"op": "accept_recommended", "id": decision_id, "revision": 1},
+               {"op": "reveal", "id": decision_id, "revision": 1}):
         assert refused(store, [op]).code == "ui_only", op["op"]
         # Not even one valid operation beside it is written.
         assert refused(store, [{"op": "ask", "key": "fresh", "title": "T", "question": "Q"}, op]).code == "ui_only"
-    assert store.get("fresh") is None and len(lines(store)) == 1
+    assert store.get("fresh") is None and len(events(store)) == 1
     # And the page sends only its own: an agent's operation from the web UI is refused.
     assert refused(store, [ask()], origin="ui").code == "invalid_request"
 
@@ -270,16 +288,17 @@ def test_the_user_answers_defers_comments_and_reopens(store, clock):
                 origin="ui")
     decision = only(store)
     assert decision.status == "answered" and decision.answer == {
-        "option": "three", "text": "With a note", "by": "ui", "at": "2027-01-15T08:00:10Z"}
+        "option": "three", "text": "With a note", "by": "ui", "at": "2027-01-15T08:00:10Z", "signer": None,
+        "followed_recommendation": False}
     assert refused(store, [{"op": "defer", "id": decision_id, "until": v.iso(START + DAY), "revision": 3}],
                    origin="ui").code == "decision_closed"
     store.apply([{"op": "reopen", "id": decision_id, "revision": 3}], origin="ui")
-    reopened = fold.record(only(store), clock.now)
+    reopened = record_of(store, now=clock.now)
     assert reopened["status"] == "open" and reopened["answer"] is None and reopened["revision"] == 4
     # The earlier answer stays in the history.
-    assert [entry["op"] for entry in reopened["history"]] == ["ask", "comment", "answer", "reopen"]
-    assert reopened["history"][2] | {"event": None} == {"op": "answer", "at": "2027-01-15T08:00:10Z", "event": None,
-                                                        "option": "three", "text": "With a note", "by": "ui"}
+    assert [entry["kind"] for entry in reopened["history"]] == ["ask", "comment", "answer", "reopen"]
+    assert reopened["history"][2] == {"kind": "answer", "at": "2027-01-15T08:00:10Z", "seq": 4, "option": "three",
+                                      "text": "With a note", "by": "ui", "signer": None}
     assert reopened["comments"] == [{"text": "Thinking", "at": "2027-01-15T08:00:10Z"}]
     assert refused(store, [{"op": "reopen", "id": decision_id, "revision": 4}], origin="ui").code == "invalid_transition"
 
@@ -298,9 +317,11 @@ def test_a_deferral_is_in_the_future_and_at_most_90_days_ahead_and_falls_due(sto
     assert fold.listed(decision, "deferred", clock.now)
     clock.now += 2 * DAY
     assert fold.due(decision, clock.now) and fold.listed(decision, "open", clock.now)
-    assert fold.card(decision, clock.now)["due"] is True
-    assert fold.counts([decision], clock.now) == {"open": 1, "answered": 0, "deferred": 1, "withdrawn": 0, "due": 1,
-                                                  "now": 0, "blocking": 1}
+    state = store.state()
+    assert fold.card(state, decision, clock.now)["due"] is True
+    assert fold.counts(state, [decision], clock.now) == {"open": 1, "answered": 0, "deferred": 1, "withdrawn": 0,
+                                                         "due": 1, "now": 0, "blocking": 1, "review_due": 0,
+                                                         "closed": 1, "opened": 0}
     store.apply([{"op": "defer", "id": decision_id, "until": v.iso(clock.now + 90 * DAY), "revision": 2}], origin="ui")
     assert only(store).revision == 3
 
@@ -320,8 +341,9 @@ def test_accepting_recommendations_answers_each_open_or_due_one_or_none(store, c
     result = store.apply([{"op": "accept_recommended", "id": ids["a"], "revision": 1},
                           {"op": "accept_recommended", "id": ids["b"], "revision": 2}], origin="ui")
     assert [(item["status"], item["change"]) for item in result["results"]] == [("answered", "answered")] * 2
-    assert store.get("b").answer == {"option": "two", "text": "", "by": "ui", "at": v.iso(clock.now)}
-    assert len({json.loads(line)["batch"] for line in lines(store)[-2:]}) == 1  # written together
+    assert store.get("b").answer == {"option": "two", "text": "", "by": "ui", "at": v.iso(clock.now), "signer": None,
+                                     "followed_recommendation": True}
+    assert len({event["header"]["batch"] for event in events(store)[-2:]}) == 1  # written together
     assert refused(store, [{"op": "accept_recommended", "id": ids["a"], "revision": 2}],
                    origin="ui").code == "decision_closed"
 
@@ -346,11 +368,13 @@ def test_operations_of_one_call_apply_all_or_nothing(store):
     error = refused(store, [ask(key="first"), ask(key="second"), {"op": "withdraw", "key": "nowhere"}])
     assert error.code == "unknown_decision" and str(error).startswith("ops[2]")
     assert lines(store) == [] and store.decisions() == {}
-    # Each operation sees what the ones before it did.
+    # Each operation sees what the ones before it did; the first write opens the log with the core's spec event.
     result = store.apply([ask(key="first"), {"op": "withdraw", "key": "first", "reason": "dup"}], origin="agent")
     assert [item["status"] for item in result["results"]] == ["open", "withdrawn"]
-    assert len({json.loads(line)["batch"] for line in lines(store)}) == 1
-    assert [json.loads(line)["seq"] for line in lines(store)] == [0, 1]
+    headers = [json.loads(line)["header"] for line in lines(store)]
+    assert [header["kind"] for header in headers] == ["spec", "ask", "withdraw"]
+    assert [header["seq"] for header in headers] == [1, 2, 3]
+    assert {(header["batch"], header["of"]) for header in headers} == {(1, 3)}
     assert refused(store, []).code == "invalid_request"
     assert refused(store, [ask(key=f"k{index}") for index in range(51)]).code == "invalid_request"
     assert refused(store, {"op": "ask"}).code == "invalid_request"
@@ -359,17 +383,20 @@ def test_operations_of_one_call_apply_all_or_nothing(store):
 # --- the file ------------------------------------------------------------------------------------------
 
 
-def test_the_store_is_append_only_jsonl_with_every_events_identity(store, clock):
+def test_the_store_is_append_only_jsonl_of_chained_events(store, clock):
     store.apply([ask()], origin="agent")
     first = store.path.read_text(encoding="utf-8")
     clock.now += 5
     store.apply([{"op": "withdraw", "key": "processes.tiers"}], origin="agent")
     text = store.path.read_text(encoding="utf-8")
-    assert text.startswith(first) and len(text.splitlines()) == 2
-    for line in text.splitlines():
-        event = json.loads(line)
-        assert event["v"] == 1 and event["op"] in ("ask", "withdraw") and event["id"] == v.decision_id("processes.tiers")
-        assert v.STAMP.fullmatch(event["at"]) and v.EVENT_ID.fullmatch(event["event"])
+    assert text.startswith(first) and len(text.splitlines()) == 3
+    for line in events(store):
+        header = line["header"]
+        assert set(line) == {"header", "body", "salt"} and header["v"] == 1
+        assert header["kind"] in ("ask", "withdraw") and header["uid"] == only(store).id
+        assert header["visibility"] == "closed" and header["signature"] is None and header["uses"] == []
+        assert v.STAMP.fullmatch(header["at"]) and header["body_commitment"].startswith("sha256:")
+        assert "key" not in header and "processes.tiers" not in json.dumps(header)  # the key stays in the body
     assert (store.directory / ".gitignore").read_text(encoding="utf-8") == "*\n"
 
 
@@ -392,49 +419,46 @@ def test_the_cap_is_eight_megabytes():
     assert store_module.MAX_STORE_BYTES == 8 * 1024 * 1024
 
 
-def test_malformed_and_foreign_lines_are_skipped(store):
+def test_a_line_that_does_not_parse_is_a_torn_write_and_is_skipped(store):
     store.apply([ask()], origin="agent")
-    good = json.loads(lines(store)[0])
-    other = v.decision_id("other")
-    hostile = [{**good, "v": 2}, {**good, "op": "erase"}, {**good, "at": "yesterday"},
-               {**good, "id": other},  # an event reattached to another decision
-               {**good, "key": "other", "id": other, "fields": {**good["fields"], "title": "  spaced  "}},
-               {**good, "key": "other", "id": other, "fields": {**good["fields"], "priority": "urgent"}},
-               {**good, "key": "other", "id": other, "seq": 1, "of": 1},
-               {k: val for k, val in good.items() if k != "batch"}]
     with store.path.open("a", encoding="utf-8") as handle:
-        handle.write("not json\n[1]\n" + "[" * 100_000 + "\n")
-        for event in hostile:
-            handle.write(json.dumps(event) + "\n")
-    assert list(store.decisions()) == [good["id"]] and only(store).revision == 1
+        handle.write("not json\n" + "[" * 100_000 + "\n" + '{"header": {"seq": 3\n')
+    state = store.state()
+    assert state.ok and list(state.decisions) == [only(store).id] and only(store).revision == 1
     store.apply([ask(key="other")], origin="agent")  # and the store still takes events
-    assert set(store.decisions()) == {good["id"], other}
+    assert {decision.key for decision in store.decisions().values()} == {"processes.tiers", "other"}
+    assert store.state().ok
 
 
 def test_a_torn_last_line_never_swallows_the_next_event(store):
     store.apply([ask(key="a")], origin="agent")
     with store.path.open("a", encoding="utf-8") as handle:
-        handle.write('{"v": 1, "op": "ask", "torn')
+        handle.write('{"header": {"v": 1, "torn')
     store.apply([ask(key="b")], origin="agent")
-    assert {decision.key for decision in store.decisions().values()} == {"a", "b"}
+    assert {decision.key for decision in store.decisions().values()} == {"a", "b"} and store.state().ok
+
+
+def test_a_last_event_without_its_newline_is_read_once_the_next_write_ends_it(store):
+    store.apply([ask(key="a")], origin="agent")
+    store.apply([ask(key="b")], origin="agent")
+    store.path.write_bytes(store.path.read_bytes()[:-1])  # the write that ended b's line was cut there
+    # A reader may be watching a write in progress: the unended line waits.
+    assert {decision.key for decision in store.decisions().values()} == {"a"} and store.state().ok
+    # The writer holds the lock, so no write is in progress: the line counts, and the chain goes on after it.
+    store.apply([ask(key="c")], origin="agent")
+    assert {decision.key for decision in store.decisions().values()} == {"a", "b", "c"} and store.state().ok
 
 
 def test_a_batch_torn_part_way_applies_none_of_its_events(store):
     store.apply([ask(key="a"), ask(key="b"), ask(key="c")], origin="agent")
     raw = store.path.read_bytes()
-    store.path.write_bytes(raw[:raw.rindex(b"\n", 0, len(raw) - 1) + 30])  # the third line torn
-    assert store.decisions() == {}
-    # A batch that lost its head is not applied either.
-    store.path.write_bytes(b"\n".join(raw.split(b"\n")[1:]))
-    assert store.decisions() == {}
-    # A complete batch holding an event the writers refuse applies none of its events.
-    events = [json.loads(line) for line in raw.decode("utf-8").splitlines()]
-    events[1]["fields"]["recommended"] = "four"
-    store.path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-    assert store.decisions() == {}
-    events[1]["fields"]["recommended"] = "two"
-    store.path.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
-    assert {decision.key for decision in store.decisions().values()} == {"a", "b", "c"}
+    store.path.write_bytes(raw[:raw.rindex(b"\n", 0, len(raw) - 1) + 30])  # the third ask torn
+    assert store.decisions() == {} and store.state().ok
+    # The next write goes on after the events that are whole; the torn batch stays unapplied.
+    store.apply([ask(key="d")], origin="agent")
+    state = store.state()
+    assert state.ok and {decision.key for decision in state.decisions.values()} == {"d"}
+    assert state.skipped == [{"seq": 1, "reason": "torn", "events": 3}]
 
 
 def test_two_concurrent_writers_lose_nothing(tmp_path):
@@ -457,9 +481,11 @@ def test_two_concurrent_writers_lose_nothing(tmp_path):
         thread.join()
     assert errors == []
     text = (tmp_path / "data" / "decisions" / "decisions.jsonl").read_text(encoding="utf-8")
-    assert len(text.splitlines()) == 100 and all(json.loads(line)["v"] == 1 for line in text.splitlines())
-    decisions = DecisionStore(tmp_path, cache=None).decisions()
-    assert len(decisions) == 50 and all(item.status == "answered" for item in decisions.values())
+    headers = [json.loads(line)["header"] for line in text.splitlines()]
+    assert len(headers) == 101 and [header["seq"] for header in headers] == list(range(1, 102))
+    state = DecisionStore(tmp_path, cache=None).state()
+    assert state.ok and state.head["seq"] == 101  # every append chained to the one before it
+    assert len(state.decisions) == 50 and all(item.status == "answered" for item in state.decisions.values())
 
 
 def test_the_fold_cache_folds_again_only_after_a_write(tmp_path):
@@ -469,10 +495,11 @@ def test_the_fold_cache_folds_again_only_after_a_write(tmp_path):
     store.apply([ask()], origin="agent")
     first = store.decisions()
     assert store.decisions() is first
+    decision_id = store.get("processes.tiers").id
     store.apply([{"op": "withdraw", "key": "processes.tiers"}], origin="agent")
     second = store.decisions()
-    assert second is not first and second[v.decision_id("processes.tiers")].status == "withdrawn"
-    assert first[v.decision_id("processes.tiers")].status == "open"  # a writer never changes a shared fold
+    assert second is not first and second[decision_id].status == "withdrawn"
+    assert first[decision_id].status == "open"  # a writer never changes a shared fold
 
 
 def test_views_order_priority_now_then_blocking_then_oldest(store, clock):
@@ -485,10 +512,11 @@ def test_views_order_priority_now_then_blocking_then_oldest(store, clock):
     store.apply([ask(key="now", priority="now", blocks=[])], origin="agent")
     assert [item.key for item in fold.ordered(store.decisions().values())] == [
         "now", "soon-blocking", "soon-free", "later"]
-    item = fold.compact(store.get("soon-blocking"), clock.now)
-    assert item == {"key": "soon-blocking", "id": v.decision_id("soon-blocking"), "title": "Pick the tier model",
-                    "group": "Processes", "priority": "soon", "status": "open", "due": False, "recommended": "two",
-                    "updated_at": v.iso(START + 2), "blocks": 1}
+    item = fold.compact(store.state(), store.get("soon-blocking"), clock.now)
+    assert item == {"key": "soon-blocking", "id": store.get("soon-blocking").id, "title": "Pick the tier model",
+                    "group": "Processes", "priority": "soon", "status": "open", "due": False, "review_due": False,
+                    "visibility": "closed", "recommended": "two", "updated_at": v.iso(START + 2), "blocks": 1,
+                    "outcomes": 0}
 
 
 # --- the command line ----------------------------------------------------------------------------------

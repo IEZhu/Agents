@@ -1,37 +1,79 @@
-"""Append-only per-workspace storage of the decision queue.
+"""Append-only per-workspace storage of the decision queue, as a tamper-evident hash chain.
 
 One JSON line per event in ``<workspace>/data/decisions/decisions.jsonl`` (directory 0700, file 0600,
 a ``.gitignore`` holding ``*`` beside it), written only through ``src.safe_store`` while the writer
-holds an exclusive lock on the file, and never rewritten or deleted. Each event carries the format
-version, its kind (``op``), the decision's id and key, its UTC time and an event id, and the
-``batch``, ``seq`` and ``of`` that tie the events of one write together (``fold.py``). The state is
-not stored: it is folded from the events on every read, through ``FoldCache`` when nothing changed.
+holds an exclusive lock on the file, and never rewritten or deleted. A line is a header that can be
+shared, chained to the header before it, and a private body with a fresh salt that the header commits
+to (``chain.py``, docs/decisions-spec/0000-core.md). The state is not stored: it is folded from the
+verified events on every read, through ``FoldCache`` when nothing changed.
 
 The operations of one call are checked in order against the state the earlier ones leave and are
-written together in one append, or the call is refused and nothing is written.
+written together in one append, under the lock, or the call is refused and nothing is written. A log
+whose chain does not verify takes no new event (``chain_broken``); the first write into an empty log
+opens it with the ``spec`` event of the core, the first write that relies on another addendum adds
+its ``spec`` event, and the first signature of a passkey in this log adds its ``signer`` event, all in
+the same append. Before appending, the new lines are checked as a reader will check them.
 """
 from __future__ import annotations
 
 from collections import OrderedDict
 import contextlib
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import secrets
 import threading
 import time
 from typing import Callable
-import uuid
 
 from src import safe_store
+from src.decisions import chain
 from src.decisions import fold as decisions_fold
+from src.decisions import spec
+from src.decisions import statement as statements
 from src.decisions import validation as v
-from src.decisions.fold import Decision
+from src.decisions.canonical import canonical, commitment, digest, new_salt
+from src.decisions.fold import Decision, Folded
 
 DIRECTORY = ("data", "decisions")
 STORE_FILE = "decisions.jsonl"
 # Above this size the store refuses new events with store_full instead of growing without bound.
 MAX_STORE_BYTES = 8 * 1024 * 1024
 ORIGINS = ("agent", "ui")
+
+
+@dataclass
+class Signed:
+    """A passkey's signature over a statement, already checked by the route that received it: the
+    public material for the headers, the statement and each decision's item for the bodies, and the
+    signer for the log's signer event."""
+
+    signature: dict
+    statement: dict
+    items: dict[str, dict]
+    signer: dict
+
+
+def parse_lines(raw: bytes, *, tail_complete: bool) -> list:
+    """Every line of ``raw`` that parses as JSON, in order. A line that does not parse is a write that
+    was torn and is skipped. What follows the last newline is a line still being written, unless
+    ``tail_complete`` says no writer is at work (the writer's own lock)."""
+    if len(raw) > MAX_STORE_BYTES:
+        raise safe_store.UnsafeStore(f"the decision log is larger than {MAX_STORE_BYTES} bytes; archive it by hand")
+    chunks = raw.split(b"\n")
+    tail = chunks.pop()
+    if tail and tail_complete:
+        chunks.append(tail)
+    records = []
+    for chunk in chunks:
+        if not chunk.strip():
+            continue
+        try:
+            records.append(json.loads(chunk.decode("utf-8")))
+        except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
+            continue
+    return records
 
 
 class FoldCache:
@@ -41,13 +83,13 @@ class FoldCache:
 
     def __init__(self, limit: int = 32):
         self.limit = limit
-        self._entries: OrderedDict[str, tuple[tuple, dict[str, Decision]]] = OrderedDict()
+        self._entries: OrderedDict[str, tuple[tuple, Folded]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def decisions(self, store: "DecisionStore") -> dict[str, Decision]:
+    def state(self, store: "DecisionStore") -> Folded:
         stamp = store.stamp()
         if stamp is None:
-            return {}
+            return Folded()
         key = str(store.root)
         with self._lock:
             entry = self._entries.get(key)
@@ -79,15 +121,17 @@ class DecisionStore:
 
     # --- reading -------------------------------------------------------------------------------
 
-    def read(self) -> list:
-        """Every record of the file that parses as JSON, in order; [] while there is no file."""
+    def raw(self) -> bytes:
+        """The file's bytes; empty while there is none."""
         with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
             if directory is None:
-                return []
+                return b""
             with safe_store.store_file(directory, STORE_FILE, os.O_RDONLY, "rb", private=False) as handle:
-                if handle is None:
-                    return []
-                return safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES, self.path)
+                return b"" if handle is None else handle.read(MAX_STORE_BYTES + 1)
+
+    def read(self) -> list:
+        """Every complete record of the file that parses as JSON, in order; [] while there is no file."""
+        return parse_lines(self.raw(), tail_complete=False)
 
     def stamp(self) -> tuple[int, int, int, int] | None:
         """Device, inode, size and modification time of the file itself, never what a link names;
@@ -104,128 +148,282 @@ class DecisionStore:
                 return None
             return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
-    def decisions(self) -> dict[str, Decision]:
-        """Every decision by id. Through the cache the objects are shared: read them, never change them."""
+    def state(self) -> Folded:
+        """The folded queue. Through the cache it is shared: read it, never change it."""
         if self.cache is None:
             return decisions_fold.fold(self.read())
-        return self.cache.decisions(self)
+        return self.cache.state(self)
+
+    def decisions(self) -> dict[str, Decision]:
+        return self.state().decisions
 
     def get(self, key: object) -> Decision | None:
-        return self.decisions().get(v.decision_id(v.key("key", key)))
+        return self.state().get(v.key("key", key))
+
+    def export(self) -> list[dict]:
+        """The shareable projection: every header, and the body and salt of the open decisions' events
+        and of the events that belong to no decision and are open (spec and signer events). A log
+        whose chain does not verify is not exported."""
+        state = decisions_fold.fold(self.read(), keep_events=True)
+        if not state.ok:
+            raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}: "
+                                           f"{state.integrity['reason']}")
+        lines = []
+        for event in state.events:
+            line = {"header": event.header}
+            shared = event.uid in state.opened if event.uid is not None else event.header["visibility"] == "open"
+            if shared:
+                line.update(body=event.body, salt=event.salt)
+            lines.append(line)
+        return lines
 
     # --- writing -------------------------------------------------------------------------------
 
     @contextlib.contextmanager
     def _writing(self):
-        """The open file under its exclusive lock, and the decisions it held when the lock was taken."""
+        """The open file under its exclusive lock, the state it held when the lock was taken, and the
+        verifier that checked it, ready to check what comes next."""
         with safe_store.store_directory(self.root, DIRECTORY, create=True, private=True) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
                 safe_store.exclusive(handle, self.path):
             handle.seek(0)
-            records = safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES, self.path)
-            yield handle, decisions_fold.fold(records)
+            raw = handle.read(MAX_STORE_BYTES + 1)
+            verifier = chain.Verifier()
+            state = decisions_fold.fold(parse_lines(raw, tail_complete=True), verifier=verifier)
+            yield handle, state, verifier
 
-    def apply(self, ops: object, *, origin: str, max_ops: int = v.MAX_OPS) -> dict:
+    def apply(self, ops: object, *, origin: str, max_ops: int = v.MAX_OPS, signed: Signed | None = None,
+              signature_required: bool = False) -> dict:
         """Apply the operations of one call together, or none of them.
 
         ``origin`` is ``agent`` for decision_update and the import command, ``ui`` for the web UI;
         each takes only its own operations. A ``revision`` an operation names is the decision's
         revision as the caller read it, before this call. An ask that changes nothing writes nothing
-        and answers ``unchanged``.
+        and answers ``unchanged``. The user's answers, outcomes and openings carry ``signed`` when a
+        passkey signed them; with ``signature_required`` (a signer is enrolled) one without it is
+        refused with signature_required.
         """
         if origin not in ORIGINS:
             raise ValueError(origin)
         if not isinstance(ops, list) or not 1 <= len(ops) <= max_ops:
             raise v.refuse("invalid_request", f"ops is a list of 1 to {max_ops} operations")
         parsed = [v.parse_op(op, f"ops[{index}]", origin) for index, op in enumerate(ops)]
-        with self._writing() as (handle, decisions):
+        if signed is not None and origin != "ui":
+            raise ValueError("only the web UI's operations are signed")
+        with self._writing() as (handle, state, verifier):
+            if not state.ok:
+                raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']} "
+                                               f"({state.integrity['reason']}); nothing is written until it is "
+                                               "recovered by hand")
+            if state.needs_newer_reader:
+                raise v.refuse("needs_newer_reader", "the decision log holds a critical event of a specification "
+                                                     "addendum this version does not know")
             now = int(self.clock())
-            before = {decision_id: decision.revision for decision_id, decision in decisions.items()}
-            events, results = [], []
+            writer = _Writer(state, now, signed)
+            results = []
             for op in parsed:
-                decision_id = op["id"] if "id" in op else v.decision_id(op["key"])
-                expected = op["revision"]
-                if expected is not None and expected != before.get(decision_id, 0):
-                    raise v.refuse("stale_revision", f"{op['where']}: the decision is at revision "
-                                                     f"{before.get(decision_id, 0)}, not {expected}")
-                planned, change = self._plan(decisions, op, decision_id, now)
-                for event in planned:
-                    event.update(v=v.FORMAT_VERSION, at=v.iso(now), event=uuid.uuid4().hex[:12])
-                    try:
-                        decisions_fold.apply_event(decisions, event)
-                    except v.DecisionError:
-                        raise
-                    except (KeyError, TypeError, ValueError) as error:  # the fold would skip it: never written
-                        raise v.refuse("invalid_request", f"{op['where']}: the queue would skip this write "
-                                                          f"({error})") from None
-                    events.append(event)
-                decision = decisions[decision_id]
-                results.append({"key": decision.key, "id": decision.id, "revision": decision.revision,
-                                "status": decision.status, "change": change})
-            if events:
-                batch = uuid.uuid4().hex[:12]
-                for seq, event in enumerate(events):
-                    event.update(batch=batch, seq=seq, of=len(events))
-                if not all(decisions_fold.well_formed(event) for event in events):
-                    raise v.refuse("invalid_request", "the queue would skip this write")  # never written
-                data = "".join(json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n"
-                               for event in events).encode("utf-8")
-                safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
-        return {"status": "applied" if events else "unchanged", "results": results}
+                results.append(writer.plan(op, signature_required=signature_required))
+            if not writer.events:
+                return {"status": "unchanged", "results": results}
+            lines = writer.lines(state.head)
+            for line in lines:
+                try:
+                    verifier.check(line)
+                except chain.Failure as failure:  # never written: a reader would stop at it
+                    raise v.refuse("invalid_request", f"the log would not verify this write ({failure.reason})") from None
+            data = b"".join(canonical(line) + b"\n" for line in lines)
+            safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
+        return {"status": "applied", "results": results}
 
-    @staticmethod
-    def _plan(decisions: dict[str, Decision], op: dict, decision_id: str, now: int) -> tuple[list[dict], str]:
+
+class _Writer:
+    """The events one call writes, planned against a private draft of the folded state."""
+
+    def __init__(self, state: Folded, now: int, signed: Signed | None):
+        self.state, self.now, self.at, self.signed = state, now, v.iso(now), signed
+        self.before = {uid: decision.revision for uid, decision in state.decisions.items()}
+        self.starts: dict[str, tuple[int, dict] | None] = {}
+        self.events: list[tuple[dict, dict]] = []  # (the header's own fields, the body)
+        self.new_addenda: list[str] = []
+
+    # --- one operation -------------------------------------------------------------------------
+
+    def plan(self, op: dict, *, signature_required: bool) -> dict:
+        state, where = self.state, op["where"]
+        uid = op["id"] if "id" in op else state.keys.get(op["key"])
+        # A signed action is held to what was signed: the question as the user saw it, then its revision.
+        signed_item = self._signed(op, uid, where, signature_required)
+        expected = op["revision"]
+        if signed_item is None and expected is not None and expected != self.before.get(uid, 0):
+            raise v.refuse("stale_revision", f"{where}: the decision is at revision {self.before.get(uid, 0)}, "
+                                             f"not {expected}")
+        if uid is not None and uid in state.newer:
+            raise v.refuse("needs_newer_reader", f"{where}: the decision holds a critical event of a specification "
+                                                 "addendum this version does not know")
+        uses = self._uses(op)
+        planned, change = self._plan(op, uid)
+        for kind, event_uid, body in planned:
+            if event_uid not in self.starts:
+                self.starts[event_uid] = decisions_fold.start_of(state, event_uid)
+            signature = None
+            if signed_item is not None:
+                signature = dict(self.signed.signature)
+                body = {**body, "statement": self.signed.statement, "item": signed_item}
+            visible = kind == "reveal" or event_uid in state.opened
+            # The place is the draft's own; the lines get their final seq when they are chained.
+            header = {"v": chain.HEADER_VERSION, "seq": state.head["seq"] + len(self.events) + 1, "at": self.at,
+                      "kind": kind, "uid": event_uid, "visibility": "open" if visible else "closed",
+                      "signature": signature, "uses": uses}
+            try:
+                decisions_fold.apply_event(state, chain.Event(header, body, None, ""), self.starts[event_uid])
+            except v.DecisionError:
+                raise
+            except chain.Failure:
+                raise v.refuse("statement_mismatch", f"{where}: the signed statement does not match this "
+                                                     "action") from None
+            except (KeyError, TypeError, ValueError) as error:  # the fold would skip it: never written
+                raise v.refuse("invalid_request", f"{where}: the queue would skip this write ({error})") from None
+            self.events.append((header, body))
+        decision = state.decisions[uid if uid is not None else state.keys[op["key"]]]
+        return {"key": decision.key, "id": decision.id, "revision": decision.revision, "status": decision.status,
+                "change": change}
+
+    def _signed(self, op: dict, uid: str | None, where: str, required: bool) -> dict | None:
+        """The item of a signed action, after checking that the decision is still what was signed:
+        first its content, then its revision."""
+        decision = self.state.decisions.get(uid)
+        if op["op"] not in v.SIGNED_OPS or "id" not in op or decision is None:
+            return None  # an unknown decision is refused as such when the operation is planned
+        if self.signed is None:
+            if required:
+                raise v.refuse("signature_required", f"{where}: a passkey is enrolled, so the user's "
+                                                     f"{op['op']} is signed with it")
+            return None
+        item = self.signed.items.get(uid)
+        if item is None:
+            raise v.refuse("statement_mismatch", f"{where}: the signed statement does not name this decision")
+        if item["content_hash"] != statements.content_hash(decision.fields):
+            raise v.refuse("content_changed", f"{where}: the question changed after it was signed; nothing was saved")
+        if item["revision"] != self.before.get(uid, 0) or op["revision"] != item["revision"]:
+            raise v.refuse("stale_revision", f"{where}: the decision is at revision {self.before.get(uid, 0)}, "
+                                             f"not {item['revision']}")
+        return item
+
+    def _uses(self, op: dict) -> list[str]:
+        """The addenda an operation's ext relies on that this writer knows; one new to the log gets
+        its spec event in this write."""
+        found = []
+        for addendum in v.addenda_of(op.get("ext") or {}):
+            if addendum not in spec.ADDENDA:
+                continue  # passed through untouched; this writer does not rely on it
+            introduced = self.state.addenda.get(addendum)
+            if introduced is not None and introduced != spec.ADDENDA[addendum]:
+                raise v.refuse("addendum_conflict", f"{op['where']}.ext: this log introduced addendum {addendum} "
+                                                    "with another hash")
+            if introduced is None:
+                self.state.addenda[addendum] = spec.ADDENDA[addendum]
+                self.new_addenda.append(addendum)
+            found.append(addendum)
+        return found
+
+    def _prefix(self) -> list[tuple[str, dict]]:
+        """The log events this call writes before its own: the core's spec event in an empty log, a spec
+        event per addendum used here first, and the signer event of a passkey new to this log."""
+        found = []
+        if self.state.head["seq"] == 0:
+            found.append(("spec", {"addendum": spec.CORE, "hash": spec.ADDENDA[spec.CORE]}))
+        found.extend(("spec", {"addendum": addendum, "hash": spec.ADDENDA[addendum]}) for addendum in self.new_addenda)
+        if self.signed is not None and self.signed.signer["key_id"] not in self.state.signers:
+            signer = self.signed.signer
+            found.append(("signer", {"key_id": signer["key_id"], "public_key": signer["public_key"],
+                                     "label": signer["label"], "created_at": signer["created_at"], "alg": "ES256"}))
+        return found
+
+    def _plan(self, op: dict, uid: str | None) -> tuple[list[tuple[str, str | None, dict]], str]:
         """The events one operation writes against the draft state, and what it changes. Each event
         is then applied by ``fold.apply_event``, which holds it to the same rules the fold does."""
-        where, name = op["where"], op["op"]
-        decision = decisions.get(decision_id)
+        state, where, name = self.state, op["where"], op["op"]
+        decision = state.decisions.get(uid) if uid is not None else None
+        ext = {"ext": op["ext"]} if "ext" in op else {}
         if name == "ask":
             if decision is None:
                 for required in ("title", "question"):
                     if required not in op["fields"]:
                         raise v.refuse("invalid_request", f"{where}.{required} is required to create a decision")
                 fields = {**v.DEFAULTS, **op["fields"]}
+                uid = secrets.token_hex(16)
             else:
                 if decision.status not in decisions_fold.LIVE:
                     raise v.refuse("decision_closed", f"{where}: the decision is {decision.status}; read its "
                                                       "answer with decision_view, or ask under a new key")
                 fields = {**decision.fields, **op["fields"]}
             v.check_decision(where, op["key"], fields)
-            if decision is not None and fields == decision.fields:
+            if decision is not None and fields == decision.fields and not ext:
                 return [], "unchanged"
-            return [{"op": "ask", "id": decision_id, "key": op["key"], "fields": op["fields"]}], (
+            return [("ask", uid, {"key": op["key"], "fields": op["fields"], **ext})], (
                 "created" if decision is None else "revised")
         if decision is None:
             raise v.refuse("unknown_decision", f"{where}: no decision has this {'key' if 'key' in op else 'id'}")
-        base = {"id": decision_id, "key": decision.key}
         if name == "comment":
-            return [{**base, "op": "comment", "text": op["text"]}], "commented"
+            return [("comment", uid, {"text": op["text"]})], "commented"
         if name == "reopen":
             if decision.status != "answered":
                 raise v.refuse("invalid_transition", f"{where}: only an answered decision is reopened; "
                                                      f"this one is {decision.status}")
-            return [{**base, "op": "reopen"}], "reopened"
+            return [("reopen", uid, {})], "reopened"
+        if name == "reveal":  # the fold refuses a second opening with already_open
+            return [("reveal", uid, {"by": "ui"})], "opened"
+        if name == "outcome":
+            if decision.status != "answered":
+                raise v.refuse("invalid_transition", f"{where}: an outcome follows an answer; this decision is "
+                                                     f"{decision.status}")
+            body = {"verdict": op["verdict"], "note": op["note"], "links": op["links"]}
+            body.update({"by": "agent", "agent": op["agent"], **ext} if "agent" in op else {"by": "ui"})
+            return [("outcome", uid, body)], "outcome"
         # Withdrawing, answering and deferring take an open or deferred decision only.
         if decision.status not in decisions_fold.LIVE:
             raise v.refuse("decision_closed", f"{where}: the decision is {decision.status}")
         if name == "withdraw":
-            return [{**base, "op": "withdraw", "reason": op["reason"]}], "withdrawn"
+            return [("withdraw", uid, {"reason": op["reason"], **ext})], "withdrawn"
         if name == "defer":
-            if not now < op["until"] <= now + v.DEFER_MAX_SECONDS:
+            if not self.now < op["until"] <= self.now + v.DEFER_MAX_SECONDS:
                 raise v.refuse("invalid_request", f"{where}.until is in the future and at most 90 days ahead")
-            return [{**base, "op": "defer", "until": v.iso(op["until"])}], "deferred"
+            return [("defer", uid, {"until": v.iso(op["until"])})], "deferred"
         if name == "accept_recommended":
-            if decision.status == "deferred" and not decisions_fold.due(decision, now):
+            if decision.status == "deferred" and not decisions_fold.due(decision, self.now):
                 raise v.refuse("invalid_transition", f"{where}: the decision is deferred and not yet due")
             if decision.fields["recommended"] is None:
                 raise v.refuse("invalid_transition", f"{where}: the decision has no recommended option")
-            return [{**base, "op": "answer", "by": "ui", "option": decision.fields["recommended"],
-                     "text": ""}], "answered"
+            return [("answer", uid, {"option": decision.fields["recommended"], "text": "", "by": "ui"})], "answered"
         if op["option"] is not None and op["option"] not in {item["key"] for item in decision.fields["options"]}:
             raise v.refuse("unknown_option", f"{where}.option names no option of this decision")
-        event = {**base, "op": "answer", "by": "chat" if name == "answer_from_chat" else "ui",
-                 "option": op["option"], "text": op["text"]}
         if name == "answer_from_chat":
-            event.update(quote=op["quote"], recorded_by=op["recorded_by"])
-        return [event], "answered"
+            return [("answer", uid, {"option": op["option"], "text": op["text"], "by": "chat", "quote": op["quote"],
+                                     "recorded_by": op["recorded_by"], **ext})], "answered"
+        quality = {name: op[name] for name in decisions_fold.QUALITY if name in op}
+        if "review_at" in quality and not v.review_in_range(quality["review_at"], self.at):
+            raise v.refuse("invalid_request", f"{where}.review_at is after today and at most two years ahead")
+        events = [("answer", uid, {"option": op["option"], "text": op["text"], "by": "ui", **quality})]
+        if op.get("reveal"):
+            events.append(("reveal", uid, {"by": "ui"}))
+        return events, "answered"
+
+    # --- the lines -----------------------------------------------------------------------------
+
+    def lines(self, head: dict) -> list[dict]:
+        """Every event of the call, after its log events, chained to ``head`` as one batch."""
+        events = [({"kind": kind, "uid": None, "visibility": "open", "signature": None, "uses": []}, body)
+                  for kind, body in self._prefix()]
+        events.extend(self.events)
+        first, count = head["seq"] + 1, len(events)
+        prev, found = head["hash"], []
+        for index, (partial, body) in enumerate(events):
+            salt = new_salt()
+            header = {"v": chain.HEADER_VERSION, "seq": first + index, "prev": prev, "at": self.at,
+                      "kind": partial["kind"], "uid": partial["uid"], "visibility": partial["visibility"],
+                      "body_commitment": commitment(salt, body), "signature": partial["signature"],
+                      "uses": partial["uses"], "batch": first, "of": count}
+            found.append({"header": header, "body": body, "salt": salt})
+            prev = digest(canonical(header))
+        return found

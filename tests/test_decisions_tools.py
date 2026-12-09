@@ -7,7 +7,6 @@ import json
 import pytest
 
 import src.server as server
-from src.decisions import validation as v
 from src.decisions.store import DecisionStore
 from src.engine import config as engine_config
 from src.result_size import INLINE_LIMIT, shown_size
@@ -60,7 +59,7 @@ async def test_the_update_description_tells_agents_when_to_queue_and_how_to_reco
 @pytest.mark.asyncio
 async def test_the_tools_ask_read_and_record_a_chat_answer(served):
     applied = json.loads(await server.decision_update(ops=[ASK]))
-    decision_id = v.decision_id("processes.tiers")
+    decision_id = DecisionStore(served, cache=None).get("processes.tiers").id
     assert applied["status"] == "applied" and applied["workspace"]["root"] == str(served)
     assert applied["results"] == [{"key": "processes.tiers", "id": decision_id, "revision": 1, "status": "open",
                                    "change": "created"}]
@@ -74,6 +73,7 @@ async def test_the_tools_ask_read_and_record_a_chat_answer(served):
     one = json.loads(await server.decision_view(key="processes.tiers"))
     assert one["mode"] == "decision" and one["decision"]["answer"]["by"] == "chat"
     assert one["decision"]["answer"]["quote"] == "Two, please." and len(one["decision"]["history"]) == 2
+    assert one["decision"]["visibility"] == "closed"
     since = json.loads(await server.decision_view(since="2000-01-01"))
     assert [item["answer"]["by"] for item in since["items"]] == ["chat"]
     assert json.loads(await server.decision_view(since="2999-01-01T00:00:00Z"))["total"] == 0
@@ -189,7 +189,7 @@ async def test_one_long_decision_drops_its_oldest_history_and_comments_then_cuts
              "options": [{"key": f"o{index}", "label": "\\" * 200, "detail": "\\" * 1000} for index in range(8)],
              "recommendation": "\\" * 1000}
     store.apply([heavy], origin="agent")
-    decision_id = v.decision_id("heavy")
+    decision_id = store.get("heavy").id
     for revision in range(1, 31):
         store.apply([{"op": "comment", "id": decision_id, "text": f"{revision} " + "c" * 1990,
                       "revision": revision}], origin="ui")
@@ -201,7 +201,7 @@ async def test_one_long_decision_drops_its_oldest_history_and_comments_then_cuts
     assert payload["decision"]["question"].endswith("…")
     # With room, the newest comments are the ones kept.
     store.apply([{"op": "ask", "key": "light", "title": "Light", "question": "Q"}], origin="agent")
-    light_id = v.decision_id("light")
+    light_id = store.get("light").id
     for revision in range(1, 41):
         store.apply([{"op": "comment", "id": light_id, "text": f"{revision} " + "c" * 1990,
                       "revision": revision}], origin="ui")

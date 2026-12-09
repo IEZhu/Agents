@@ -82,6 +82,11 @@ def service_of(http):
     return http._transport.app.state.service
 
 
+def uid(project, key):
+    """A decision's id: random, made at its first ask, so read from the store."""
+    return DecisionStore(project, cache=None).get(key).id
+
+
 def card_of(listed, workspace, key):
     entry = next(item for item in listed["workspaces"] if item["workspace"] == workspace)
     return next(item for item in entry["decisions"] if item["key"] == key)
@@ -99,8 +104,8 @@ async def listing(http, status=None):
 
 @pytest.mark.asyncio
 async def test_the_reads_need_a_session_and_the_page_header_and_are_not_activity(daemon):
-    http, ids, _, _ = daemon
-    reads = ["/ui/api/decisions/list", f"/ui/api/decisions/one?workspace={ids['project']}&id={v.decision_id(SOON_KEY)}"]
+    http, ids, project, _ = daemon
+    reads = ["/ui/api/decisions/list", f"/ui/api/decisions/one?workspace={ids['project']}&id={uid(project, SOON_KEY)}"]
     for path in reads:
         assert (await http.get(path, headers=UI)).json() == {"error": "session_required"}
     await login(http)
@@ -117,7 +122,7 @@ async def test_the_reads_need_a_session_and_the_page_header_and_are_not_activity
 @pytest.mark.asyncio
 async def test_the_writes_need_the_origin_and_the_header_and_count_as_activity(daemon):
     http, ids, project, _ = daemon
-    body = {"workspace": ids["project"], "id": v.decision_id(SOON_KEY), "action": "comment", "text": "Hm",
+    body = {"workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "comment", "text": "Hm",
             "revision": 1}
     before = (project / "data" / "decisions" / "decisions.jsonl").read_bytes()
     # The checks of every mutation come before the session: a cross-site form never reaches it.
@@ -165,7 +170,7 @@ async def test_the_list_shows_each_workspaces_queue_with_counts_groups_and_the_s
     # Priority now first, then the decisions that block something, then the oldest; no withdrawn one.
     assert [item["key"] for item in mine["decisions"]] == [NOW_KEY, SOON_KEY, PLAIN_KEY]
     assert mine["counts"] == {"open": 3, "answered": 0, "deferred": 0, "withdrawn": 1, "due": 0, "now": 1,
-                              "blocking": 1}
+                              "blocking": 1, "review_due": 0, "closed": 4, "opened": 0}
     assert mine["groups"] == {"Release": 1, "Processes": 1, "": 1} and mine["total"] == 4 and mine["omitted"] == 0
     card = card_of(listed, ids["project"], SOON_KEY)
     assert card["question"] == "Which one?\nPick." and card["options"][1]["detail"] == "More"
@@ -183,18 +188,19 @@ async def test_the_list_shows_each_workspaces_queue_with_counts_groups_and_the_s
 
 @pytest.mark.asyncio
 async def test_one_returns_the_whole_record_with_its_history(daemon):
-    http, ids, _, _ = daemon
+    http, ids, project, _ = daemon
     await login(http)
-    response = await http.get(f"/ui/api/decisions/one?workspace={ids['project']}&id={v.decision_id('old.one')}",
+    response = await http.get(f"/ui/api/decisions/one?workspace={ids['project']}&id={uid(project, 'old.one')}",
                               headers=UI)
     record = response.json()
     assert response.status_code == 200 and record["workspace"] == ids["project"] and record["name"] == "project"
-    assert [entry["op"] for entry in record["decision"]["history"]] == ["ask", "withdraw"]
+    assert [entry["kind"] for entry in record["decision"]["history"]] == ["ask", "withdraw"]
     assert record["decision"]["history"][1]["reason"] == "Not needed"
-    for query, status, code in ((f"workspace={ids['project']}&id={'0' * 16}", 404, "unknown_decision"),
+    for query, status, code in ((f"workspace={ids['project']}&id={'0' * 32}", 404, "unknown_decision"),
                                 (f"workspace={ids['project']}&id=nothex", 400, "invalid_request"),
-                                (f"workspace=not-registered&id={'0' * 16}", 400, "workspace_invalid"),
-                                (f"id={'0' * 16}", 400, "workspace_required")):
+                                (f"workspace={ids['project']}&id={'0' * 16}", 400, "invalid_request"),
+                                (f"workspace=not-registered&id={'0' * 32}", 400, "workspace_invalid"),
+                                (f"id={'0' * 32}", 400, "workspace_required")):
         response = await http.get(f"/ui/api/decisions/one?{query}", headers=UI)
         assert (response.status_code, response.json()["code"]) == (status, code), query
 
@@ -208,15 +214,16 @@ async def act(http, **body):
 
 @pytest.mark.asyncio
 async def test_the_user_answers_defers_comments_and_reopens(daemon):
-    http, ids, _, _ = daemon
+    http, ids, project, _ = daemon
     await login(http)
-    ws, decision_id = ids["project"], v.decision_id(SOON_KEY)
+    ws, decision_id = ids["project"], uid(project, SOON_KEY)
     response = await act(http, workspace=ws, id=decision_id, action="answer", option="b", text="B, with care",
                          revision=1)
     applied = response.json()
     assert response.status_code == 200 and applied["result"]["status"] == "answered"
     assert applied["decision"]["answer"] | {"at": None} == {"option": "b", "text": "B, with care", "by": "ui",
-                                                            "at": None}
+                                                            "at": None, "signer": None,
+                                                            "followed_recommendation": False}
     assert (await act(http, workspace=ws, id=decision_id, action="reopen", revision=2)).status_code == 200
     until = v.iso(time.time() + 3 * 24 * 3600)
     deferred = (await act(http, workspace=ws, id=decision_id, action="defer", until=until, revision=3)).json()
@@ -238,7 +245,7 @@ async def test_the_user_answers_defers_comments_and_reopens(daemon):
 async def test_a_stale_revision_answers_409_and_changes_nothing(daemon):
     http, ids, project, _ = daemon
     await login(http)
-    ws, decision_id = ids["project"], v.decision_id(NOW_KEY)
+    ws, decision_id = ids["project"], uid(project, NOW_KEY)
     DecisionStore(project).apply([{"op": "answer_from_chat", "key": NOW_KEY, "option": "a", "quote": "A",
                                    "recorded_by": "session"}], origin="agent")  # answered meanwhile in the chat
     before = (project / "data" / "decisions" / "decisions.jsonl").read_bytes()
@@ -254,7 +261,7 @@ async def test_accepting_the_recommendations_answers_all_or_none(daemon):
     http, ids, project, _ = daemon
     await login(http)
     ws = ids["project"]
-    soon, now, plain = (v.decision_id(key) for key in (SOON_KEY, NOW_KEY, PLAIN_KEY))
+    soon, now, plain = (uid(project, key) for key in (SOON_KEY, NOW_KEY, PLAIN_KEY))
     before = (project / "data" / "decisions" / "decisions.jsonl").read_bytes()
     for items, status, code in (([{"id": soon, "revision": 1}, {"id": plain, "revision": 1}], 400, "invalid_transition"),
                                 ([{"id": soon, "revision": 1}, {"id": now, "revision": 7}], 409, "stale_revision"),
@@ -272,7 +279,7 @@ async def test_accepting_the_recommendations_answers_all_or_none(daemon):
     assert {item["key"]: item["answer"]["option"] for entry in answered["workspaces"] for item in entry["decisions"]} == {
         SOON_KEY: "a", NOW_KEY: "a"}
     events = (project / "data" / "decisions" / "decisions.jsonl").read_text(encoding="utf-8").splitlines()[-2:]
-    assert len({json.loads(line)["batch"] for line in events}) == 1
+    assert len({json.loads(line)["header"]["batch"] for line in events}) == 1
 
 
 @pytest.mark.asyncio
@@ -281,11 +288,12 @@ async def test_no_answer_names_a_path(daemon, monkeypatch):
     await login(http)
     ws = ids["project"]
     answers = [(await http.get(path, headers=UI)).text for path in (
-        "/ui/api/decisions/list?status=all", f"/ui/api/decisions/one?workspace={ws}&id={v.decision_id(SOON_KEY)}")]
+        "/ui/api/decisions/list?status=all", f"/ui/api/decisions/one?workspace={ws}&id={uid(project, SOON_KEY)}")]
     # A full queue: the store's own message names its file, the route's does not.
     monkeypatch.setattr(store_module, "MAX_STORE_BYTES",
                         (project / "data" / "decisions" / "decisions.jsonl").stat().st_size + 10)
-    full = await act(http, workspace=ws, id=v.decision_id(SOON_KEY), action="comment", text="x" * 500, revision=1)
+    soon = uid(project, SOON_KEY)
+    full = await act(http, workspace=ws, id=soon, action="comment", text="x" * 500, revision=1)
     assert full.status_code == 507 and full.json()["code"] == "store_full"
     answers.append(full.text)
     monkeypatch.undo()
@@ -293,7 +301,7 @@ async def test_no_answer_names_a_path(daemon, monkeypatch):
     directory = project / "data" / "decisions"
     directory.rename(project / "data" / "moved")
     directory.symlink_to(project / "data" / "moved", target_is_directory=True)
-    refused = await act(http, workspace=ws, id=v.decision_id(SOON_KEY), action="comment", text="x", revision=1)
+    refused = await act(http, workspace=ws, id=soon, action="comment", text="x", revision=1)
     assert refused.status_code == 500 and refused.json()["code"] == "unsafe_store"
     answers.append(refused.text)
     listed = await http.get("/ui/api/decisions/list", headers=UI)
