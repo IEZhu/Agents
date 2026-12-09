@@ -238,7 +238,8 @@ def test_the_fold_and_verify_check_every_signature_in_the_log(store, clock, caps
     assert state.ok and state.get("signed.one").answer["signer"] == passkey.key_id
     assert list(state.signers) == [passkey.key_id]
     code, out = verified(store.root, capsys)
-    assert code == 0 and "answers: 2 signed, 0 unsigned from the web UI, 3 from chat" in out
+    assert code == 0 and ("answers: 2 signed (not checked against an enrolled passkey), 0 unsigned from the web "
+                          "UI, 3 from chat") in out
     signed_at = [index for index, line in enumerate(read(store)) if line["header"]["signature"]]
 
     def broken(change) -> dict:
