@@ -139,9 +139,32 @@ created, revised and left unchanged. Any other operation is refused, the web UI'
 order `decision_view` lists them. Both work on the store directly and need no daemon; the
 workspace is the absolute path of an existing directory.
 
+## Web UI routes
+
+The daemon serves the queues of the workspaces in its registry to the web UI
+([src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py)), addressed by the registry's
+workspace id and never by a path from the request:
+
+| Route | What it does |
+|---|---|
+| `GET /ui/api/decisions/list?status=` | Per registered workspace that has a queue, its id and display name, the decisions the status shows (`open` by default, with the due ones) as cards (every field but the history) in the queue's order, up to 200, and counts by status and by group; beside them `waiting`, the Also waiting strip: per registered workspace, how many nodes of its open work maps need attention, counts only |
+| `GET /ui/api/decisions/one?workspace=&id=` | One decision with its history |
+| `POST /ui/api/decisions/act` | `{workspace, id, action, option?, text?, until?, revision}`, `action` being `answer`, `defer`, `comment` or `reopen` |
+| `POST /ui/api/decisions/batch` | `{workspace, action: accept_recommended, items: [{id, revision}]}`, all or none |
+
+They sit behind the UI session like every other route of the page. The reads need the
+page's `X-Agents-UI` header, as the History and Work map tabs' do, and are not activity, so
+an open tab never holds back an automatic update. The writes need a matching `Origin` and
+the header, as every mutation of the page does, and count as activity. A revision that is no
+longer the decision's answers 409 with `stale_revision`, any other refusal 400 with its code
+(404 for an unknown decision, 507 for a full queue). The routes read and write on two threads
+of their own, fold each queue once per change, and name no path in an answer.
+
 ## Sources
 
 [src/decisions/](../src/decisions/) (`validation.py` the fields and operations, `fold.py` the
 fold and the views, `store.py` the file, `__main__.py` the command line),
-[src/server.py](../src/server.py) (`decision_update`, `decision_view`), and the tests
-`tests/test_decisions_store.py` and `tests/test_decisions_tools.py`.
+[src/server.py](../src/server.py) (`decision_update`, `decision_view`),
+[src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py) (the routes), and the tests
+`tests/test_decisions_store.py`, `tests/test_decisions_tools.py` and
+`tests/test_decisions_ui.py`.
