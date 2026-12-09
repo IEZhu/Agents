@@ -224,6 +224,9 @@ def test_f1_no_line_of_a_process_opens_a_closed_decision(setup, capsys, case):
     assert card["visibility"] == "closed", case
     code, text = exported(setup, capsys)
     assert SECRET not in text, case  # refused, or the decision's bodies withheld
+    if case == "torn_reveal":
+        code, out = verified(capsys, "--workspace", str(setup.project))
+        assert code == 0 and "writes not applied: 1" in out and f"seq {added[0]['header']['seq']}: torn" in out
     if case == "unsigned_reveal":
         assert state.ok and [item["reason"] for item in state.skipped] == ["signature_required"]
         code, out = verified(capsys, "--workspace", str(setup.project))
@@ -245,6 +248,19 @@ def test_f1_an_unsigned_event_of_a_core_kind_that_says_open_breaks_the_log(setup
     state = store_of(setup).state()
     assert state.integrity["reason"] == "visibility_without_reveal"
     assert state.visibility(state.get("secret.plan")) == "closed"
+    # Signed, it is a write that does not apply while its decision is closed.
+    lines = lines_of(setup.project)[:-1]
+    write_lines(setup.project, lines)
+    rogue = Authenticator(counter=False)
+    item = statements.item(secret, payload={"comment": {"text": "x"}})
+    statement = statements.build("comment", setup.workspace, [item], store_of(setup).state().head,
+                                 "2026-12-09T00:00:00Z")
+    signer = rogue_signer(lines[-1]["header"], rogue, of=2)
+    append_lines(setup.project, [signer, forge(signer["header"], kind="comment", uid=secret.id, visibility="open",
+                                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                                               body={"text": "x", "statement": statement, "item": item})])
+    state = store_of(setup).state()
+    assert state.ok and [item["reason"] for item in state.skipped] == ["visibility_without_reveal"]
 
 
 def test_f1_verify_lists_every_opening_with_its_signer(setup, capsys):
@@ -271,6 +287,14 @@ def test_f1_a_signed_event_of_an_unknown_kind_is_bound_to_an_item_of_its_decisio
                   batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
                   body={"statement": statement})
     append_lines(setup.project, [signer, event])
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is False and integrity["reason"] == "statement_mismatch"
+    # So it does when the statement is of a kind this reader does not know either.
+    lines = lines_of(setup.project)[:-1]
+    note = {**statement, "kind": "note", "nonce": "1" * 64}
+    write_lines(setup.project, lines)
+    append_lines(setup.project, [forge(lines[-1]["header"], kind="zzz", uid=state.get("secret.plan").id,
+                                       visibility="closed", signature=material(rogue, note), body={"statement": note})])
     integrity = store_of(setup).state().integrity
     assert integrity["ok"] is False and integrity["reason"] == "statement_mismatch"
 
@@ -518,6 +542,38 @@ def test_f5_a_port_move_adds_an_origin_with_one_signed_statement_made_in_the_tab
     assert card["answer"]["signer_enrolled"] is True
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 0 and "origins http://localhost:8765, http://localhost:8766, the enrolled passkey" in out
+    # An origin is added once: a second origin event for one the signer recorded breaks the log.
+    again = statements.build_origin(passkey.key_id, ORIGIN, "2026-12-09T00:00:00Z")
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="origin", uid=None, visibility="open", signature=material(passkey, again),
+                                       body={"key_id": passkey.key_id, "origin": ORIGIN, "statement": again})])
+    assert store_of(setup).state().integrity["reason"] == "signer_invalid"
+
+
+def test_f5_an_origin_event_copied_into_a_log_later_is_not_held_to_the_counter(setup, capsys):
+    """The daemon moves to 8766 and back: the origin statement signed at the move is copied into a second
+    log only when the passkey first signs there at 8766, after later signatures with higher counters."""
+    store_of(setup).apply([ask("one"), ask("two"), ask("three")], origin="agent")
+    passkey = Authenticator()  # one that keeps a counter
+
+    def answer(key, port):
+        setup.service.port = port
+        card = card_of(setup.ui.listing("open"), key)
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
+                "revision": card["revision"], "content_hash": card["content_hash"]}
+        given = setup.ui.sign_challenge(dict(body), SESSION)
+        setup.ui.act({**body, "signed": passkey.assertion(given, origin=f"http://localhost:{port}")}, SESSION)
+
+    enroll(setup.ui, passkey)
+    setup.service.port = 8766
+    given = setup.ui.sign_challenge({"action": "origin"}, SESSION)
+    setup.ui.add_origin({"signed": passkey.assertion(given, origin="http://localhost:8766")}, SESSION)
+    answer("one", 8765)
+    answer("two", 8765)
+    answer("three", 8766)  # the origin event, signed earlier with a lower counter, comes before this answer
+    kinds = [line["header"]["kind"] for line in lines_of(setup.project)]
+    assert kinds[-2:] == ["origin", "answer"]
+    assert store_of(setup).state().ok and verified(capsys, "--workspace", str(setup.project))[0] == 0
 
 
 # --- F6: text added after an opening ---------------------------------------------------------------------------
@@ -571,6 +627,26 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     assert code == 0 and "ROGUE-COMMENT" not in text
 
 
+def test_f6_a_publish_never_covers_what_comes_after_it(setup, capsys):
+    store_of(setup).apply([ask("open.plan")], origin="agent")
+    decision = store_of(setup).get("open.plan")
+    setup.ui.act({"workspace": setup.workspace, "id": decision.id, "action": "reveal", "revision": 1}, SESSION)
+    store_of(setup).apply([{"op": "answer_from_chat", "key": "open.plan", "option": "a", "quote": "A",
+                            "recorded_by": "s"}], origin="agent")
+    store_of(setup).apply([{"op": "outcome", "key": "open.plan", "verdict": "unclear", "agent": "watcher",
+                            "note": "AGENT-NOTE"}], origin="agent")
+    last = lines_of(setup.project)[-1]["header"]
+    # No passkey: an unsigned publish that names a seq after its own, to cover what an agent adds later.
+    append_lines(setup.project, [forge(last, kind="publish", uid=decision.id, visibility="open",
+                                       body={"by": "ui", "through": last["seq"] + 5})])
+    store_of(setup).apply([{"op": "outcome", "key": "open.plan", "verdict": "worse", "agent": "watcher",
+                            "note": "LATER-AGENT-NOTE"}], origin="agent")
+    state = store_of(setup).state()
+    assert state.ok and "refused" in [item["reason"] for item in state.skipped]
+    code, text = exported(setup, capsys)
+    assert code == 0 and "LATER-AGENT-NOTE" not in text and "AGENT-NOTE" not in text
+
+
 # --- F7: closed keys in an open decision's body ------------------------------------------------------------------
 
 
@@ -588,6 +664,16 @@ def test_f7_an_opened_decision_names_the_decisions_it_depends_on_by_id_only(setu
     card = card_of(listing, "public.roadmap")
     assert card["depends_on"] == ["layoffs.q3-plan"] and card["follows_from"] == ["acquire.competitor-x"]
     assert card_of(listing, "acquire.competitor-x")["led_to"] == ["public.roadmap"]
+
+
+def test_f7_a_reference_by_id_names_a_decision_an_earlier_event_made(setup):
+    store_of(setup).apply([ask("one")], origin="agent")
+    last = lines_of(setup.project)[-1]["header"]
+    fields = {"title": "T", "question": "Q", "depends_on": [{"id": "0" * 32}]}
+    append_lines(setup.project, [forge(last, kind="ask", uid="1" * 32, visibility="closed",
+                                       body={"key": "forged.ref", "fields": fields})])
+    state = store_of(setup).state()
+    assert state.ok and state.get("forged.ref") is None and [item["reason"] for item in state.skipped] == ["refused"]
 
 
 def test_f7_a_key_not_asked_yet_is_named_for_the_owner_before_an_opening_shares_it(setup):
@@ -679,6 +765,18 @@ def test_f9_a_signer_label_must_be_one_line_and_verify_escapes_what_it_prints(se
     assert code == 1 and "\x1b" not in out and "\r" not in out and "\\x1b" in out
 
 
+def test_f9_a_signer_file_whose_label_is_not_one_line_is_not_read(setup):
+    passkey = Authenticator()
+    enroll(setup.ui, passkey)
+    path = setup.service.directory / "decision_signers.json"
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["signers"][0]["label"] = "owner\r\x1b[2K"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    with pytest.raises(StoreError) as raised:
+        setup.ui.signers.signers()
+    assert raised.value.code == "signers_unreadable"
+
+
 # --- F10: what one line of a log may make a reader do ------------------------------------------------------------
 
 
@@ -736,6 +834,11 @@ def test_f10_verify_names_the_event_behind_needs_newer_reader(setup, capsys):
     append_lines(setup.project, [introduced, critical])
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 0 and f"needs a newer reader: seq {critical['header']['seq']} (note42, uses 0042)" in out
+    # A critical event of the log itself: the log is not exported by this version.
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="rules42", uid=None, visibility="open", body={"text": "x"},
+                                       extra={"uses": ["0042"], "critical": True})])
+    assert exported(setup, capsys)[0] == 1
 
 
 # --- F11 to F16 --------------------------------------------------------------------------------------------------
