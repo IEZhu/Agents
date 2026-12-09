@@ -181,7 +181,7 @@ def secret_and_other(setup) -> Authenticator:
 
 
 @pytest.mark.parametrize("case", ["unknown_kind", "unsigned_reveal", "torn_reveal", "critical_reveal",
-                                  "replayed_assertion"])
+                                  "replayed_assertion", "rogue_signed_reveal"])
 def test_f1_no_line_of_a_process_opens_a_closed_decision(setup, capsys, case):
     passkey = secret_and_other(setup)
     secret = store_of(setup).get("secret.plan")
@@ -197,12 +197,28 @@ def test_f1_no_line_of_a_process_opens_a_closed_decision(setup, capsys, case):
                            body={"addendum": "0042", "hash": "sha256:" + "1" * 64})
         added = [introduced, forge(introduced["header"], kind="reveal", uid=secret.id, visibility="open", body={"x": 1},
                                    batch=introduced["header"]["seq"], of=2, extra={"uses": ["0042"], "critical": True})]
-    else:  # the owner's own assertion of the answer to the other decision, s rewritten as n - s
+    elif case == "replayed_assertion":  # the owner's own assertion of another answer, s rewritten as n - s
         answer = next(line for line in lines_of(setup.project) if line["header"]["kind"] == "answer")
         added = [forge(last, kind="zzz", uid=secret.id, visibility="open", body={"statement": answer["body"]["statement"]},
                        signature=flipped(answer["header"]["signature"]))]
+    else:  # an opening signed by a key the process made, with a signer event of its own
+        rogue = Authenticator(counter=False)
+        signer = rogue_signer(last, rogue, of=2)
+        state = store_of(setup).state()
+        item = statements.item(secret)
+        statement = statements.build("reveal", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
+        added = [signer, forge(signer["header"], kind="reveal", uid=secret.id, visibility="open",
+                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                               body={"by": "ui", "statement": statement, "item": item})]
     append_lines(setup.project, added)
     state = store_of(setup).state()
+    if case == "rogue_signed_reveal":
+        # Only a reader that knows the enrolled passkey can tell the opening is not the owner's: the
+        # daemon's, the tools' and the export's.
+        from src.decisions.signers import SignerBook
+        from src.decisions.trust import Trust
+        trusted = Trust.of(SignerBook(setup.service.directory).trusted())
+        state = DecisionStore(setup.project, cache=None, trust=trusted).state()
     assert state.visibility(state.get("secret.plan")) == "closed", case
     card = card_of(setup.ui.listing("all"), "secret.plan")
     assert card["visibility"] == "closed", case
@@ -217,6 +233,18 @@ def test_f1_no_line_of_a_process_opens_a_closed_decision(setup, capsys, case):
         assert card["needs_newer_reader"] is True
     if case == "replayed_assertion":
         assert not state.ok and state.integrity["reason"] == "signature_reused"
+    if case == "rogue_signed_reveal":
+        assert state.ok and [item["reason"] for item in state.skipped] == ["signer_not_enrolled"]
+
+
+def test_f1_an_unsigned_event_of_a_core_kind_that_says_open_breaks_the_log(setup):
+    store_of(setup).apply([ask("secret.plan", question=SECRET)], origin="agent")
+    secret = store_of(setup).get("secret.plan")
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="comment", uid=secret.id, visibility="open", body={"text": "x"})])
+    state = store_of(setup).state()
+    assert state.integrity["reason"] == "visibility_without_reveal"
+    assert state.visibility(state.get("secret.plan")) == "closed"
 
 
 def test_f1_verify_lists_every_opening_with_its_signer(setup, capsys):
@@ -313,9 +341,15 @@ def test_f3_an_export_whose_answer_body_differs_from_its_signed_item_fails(setup
     shared = [json.loads(line) for line in text.splitlines()]
     index = next(i for i, line in enumerate(shared) if line["header"]["kind"] == "answer")
     assert "body" in shared[index]
+    original = copy.deepcopy(shared)
     shared[index]["body"]["option"] = "b"
     edited = setup.tmp / "edited.jsonl"
     edited.write_bytes(b"".join(canonical(line) + b"\n" for line in rechain(shared, index)))
+    code, out = verified(capsys, "--shared", str(edited))
+    assert code == 1 and "statement_mismatch" in out
+    # A confidence the statement does not sign, added to the body.
+    original[index]["body"]["confidence"] = 90
+    edited.write_bytes(b"".join(canonical(line) + b"\n" for line in rechain(original, index)))
     code, out = verified(capsys, "--shared", str(edited))
     assert code == 1 and "statement_mismatch" in out
 
@@ -335,6 +369,13 @@ def test_f3_a_signature_rewritten_as_r_n_minus_s_reuses_its_challenge(setup, cap
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 1 and "signature_reused" in out
     assert exported(setup, capsys)[0] == 1  # a log that fails its check is never exported
+    # Within the write the owner signed, the opening carrying the flipped form instead of the same object.
+    lines = lines_of(setup.project)[:-1]
+    reveal = next(index for index, line in enumerate(lines) if line["header"]["kind"] == "reveal")
+    lines[reveal]["header"]["signature"] = flipped(lines[reveal]["header"]["signature"])
+    write_lines(setup.project, rechain(lines, reveal))
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is False and integrity["reason"] == "signature_reused"
 
 
 def test_f3_verify_and_the_export_tell_events_of_writes_that_did_not_apply(setup, capsys):
@@ -437,6 +478,13 @@ def test_f5_a_log_that_recorded_the_daemons_origin_takes_no_assertion_of_another
                                              "item": item})])
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 1 and "signature_invalid: origin" in out
+    # Nor does a second signer event for the same key, with the other port as its origin.
+    lines = lines_of(setup.project)[:-1]
+    write_lines(setup.project, lines)
+    append_lines(setup.project, [forge(lines[-1]["header"], kind="signer", uid=None, visibility="open", body={
+        "key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
+        "created_at": "2026-12-09T00:00:00Z", "alg": "ES256", "origin": "http://localhost:3000"})])
+    assert store_of(setup).state().integrity["reason"] == "signer_invalid"
 
 
 def test_f5_a_port_move_adds_an_origin_with_one_signed_statement_made_in_the_tab(setup, capsys):
@@ -508,6 +556,19 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     code, text = exported(setup, capsys, "third.jsonl")
     assert SECRET in text  # the owner published it
     assert verified(capsys, "--shared", str(setup.tmp / "third.jsonl"))[0] == 0
+    # A comment signed by a key the process made, saying open: never shared on its own.
+    rogue = Authenticator(counter=False)
+    state = store_of(setup).state()
+    decision = state.get("docs.language")
+    item = statements.item(decision, payload={"comment": {"text": "ROGUE-COMMENT"}})
+    statement = statements.build("comment", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, of=2)
+    append_lines(setup.project, [signer, forge(signer["header"], kind="comment", uid=decision.id, visibility="open",
+                                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                                               body={"text": "ROGUE-COMMENT", "statement": statement, "item": item})])
+    assert store_of(setup).state().ok
+    code, text = exported(setup, capsys, "fourth.jsonl")
+    assert code == 0 and "ROGUE-COMMENT" not in text
 
 
 # --- F7: closed keys in an open decision's body ------------------------------------------------------------------
@@ -719,6 +780,25 @@ def test_f12_a_signed_batch_that_lost_one_of_its_answers_fails(setup, capsys):
     write_lines(setup.project, rechain(kept, first))
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 1 and "statement_mismatch" in out
+
+
+def test_f12_a_signed_write_holds_one_event_per_item_never_two_for_one(setup):
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    rogue = Authenticator(counter=False)
+    state = store_of(setup).state()
+    one, two = state.get("one"), state.get("two")
+    items = [statements.item(decision, payload={"answer": {"option": "a", "text": ""}}) for decision in (one, two)]
+    statement = statements.build("accept_recommended", setup.workspace, items, state.head, "2026-12-09T00:00:00Z")
+    signature = material(rogue, statement)
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, of=3)
+    body = {"option": "a", "text": "", "by": "ui", "statement": statement, "item": items[0]}
+    first = forge(signer["header"], kind="answer", uid=one.id, visibility="closed", batch=signer["header"]["seq"], of=3,
+                  signature=signature, body=body)
+    second = forge(first["header"], kind="answer", uid=one.id, visibility="closed", batch=signer["header"]["seq"], of=3,
+                   signature=signature, body=body)
+    append_lines(setup.project, [signer, first, second])
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is False and integrity["reason"] == "statement_mismatch"
 
 
 def test_f12_an_answer_signed_with_its_opening_keeps_both_events(setup, capsys):
