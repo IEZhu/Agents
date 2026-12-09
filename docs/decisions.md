@@ -156,7 +156,8 @@ A process with the file can write a signer event of its own key into a log, and 
 it. So a signature says whose it is only beside the passkey enrolled in this installation:
 the listing, `decision_view` and `verify` say for every signed answer, outcome, opening and
 comment whether that passkey signed it (`signer_enrolled`), the tab draws any other key's
-signature as a warning, **Signed by another key**, never as **Signed**, and an opening or a
+signature as a warning, **Signed by another key**, never as **Signed**, and for every reader
+that knows the enrolled passkey (the daemon, the tools and the export) an opening or a
 publish signed by another key does not apply at all. Once a log holds a signer event, an
 unsigned answer, outcome, opening, publish or comment from the web UI in it does not apply
 (`signature_required`), and `verify` lists it among the writes not applied. A log in which
@@ -284,8 +285,9 @@ decisions of priority now and those that block something, `review_due`, and `clo
 `opened`, each decision's visibility.
 
 With `key` it returns the whole decision with its history, outcomes, comments,
-`follows_from` and `led_to`. With `mode: stats` it returns the stats per signer and the counts. Every answer
-carries `chain_head {seq, hash}`, the log's head, and `integrity`: `{ok: true}`, or
+`follows_from` and `led_to`. With `mode: stats` it returns the stats per signer and the
+counts. Every answer carries `chain_head {seq, hash}`, the log's head, and `integrity`:
+`{ok: true}`, or
 `{ok: false, seq, reason, error}` when the log fails its check (below). Every answer stays
 within the 50,000 characters Claude Code keeps inline ([result size](../src/result_size.py)):
 a listing drops its last items and says how many in `omitted`; one decision drops its oldest
@@ -409,10 +411,11 @@ passkey it invites the user to enroll one, with the name it will carry; with one
 the passkey, its key id and its fingerprint, and says to touch the sensor only when the
 prompt comes from this page; at an address the passkey has not signed at, after the
 daemon's port moved, it offers **Add this address**; at `127.0.0.1` it says **Open at
-localhost to sign** and links there. A banner names a log that fails its check. **Review consequences** lists the answered
-decisions due for a review, each with its answer, its earlier outcomes and a form for the
-outcome. Below the sections, **Answers and outcomes** shows the stats per repository and
-signer, counts only, and the footer shows each log's head.
+localhost to sign** and links there. A banner names a log that fails its check. **Review
+consequences** lists the answered decisions due for a review, each with its answer, its
+earlier outcomes and a form for the outcome. Below the sections, **Answers and outcomes**
+shows the stats per repository and signer, counts only, and the footer shows each log's
+head.
 
 A card shows the title, the priority, its status, a **Closed** or **Open** badge, the group,
 its age and source, the question with its line breaks, the context (folded when long), the
@@ -450,9 +453,9 @@ or its question was rewritten), the server refuses the action with a revision co
 `content_changed`: the card says so and is read again as it is now. A decision marked
 `needs_newer_reader` takes no action. The tab polls every 15 seconds; a poll that finds a
 decision unchanged, its revision, its content hash and its signatures alike, keeps its card,
-and whatever is typed in it. At the bottom, the read-only **Also waiting for you** strip counts,
-per repository, the nodes of its open work maps that need attention and links to the Work
-map tab. The tab works at a width of about 400 pixels.
+and whatever is typed in it. At the bottom, the read-only **Also waiting for you** strip
+counts, per repository, the nodes of its open work maps that need attention and links to the
+Work map tab. The tab works at a width of about 400 pixels.
 
 ## Web UI routes
 
@@ -489,8 +492,8 @@ was signed or shown 409 with `content_changed`; `already_open`, `chain_broken`,
 `needs_newer_reader`, `signer_enrolled`, `no_signer` and `origin_unrecorded` answer 409,
 `signature_required` and `signer_not_enrolled` 403, `challenges_busy` 429, an unknown
 decision 404, a full queue 507, a store the safe-file helpers refuse 500, and any other
-refusal 400 with its code. The routes read and write on two threads of their own, fold each queue once
-per change, and name no path in an answer.
+refusal 400 with its code. The routes read and write on two threads of their own, fold each
+queue once per change, and name no path in an answer.
 
 ## Sources
 
