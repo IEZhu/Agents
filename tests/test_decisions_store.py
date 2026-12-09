@@ -93,8 +93,11 @@ def test_an_ask_creates_a_decision_with_every_field_and_the_defaults(store):
     assert (record["recommended"], record["priority"], record["group"]) == ("two", "now", "Processes")
     assert record["created_at"] == record["updated_at"] == "2027-01-15T08:00:00Z"
     assert record["answer"] is None and record["deferred_until"] is None and record["comments"] == []
-    assert record["history"] == [{"kind": "ask", "at": "2027-01-15T08:00:00Z", "seq": 2,
-                                  "set": sorted(set(ask()) - {"op", "key"}), "created": True}]
+    # Each history entry carries its own text: an ask the fields it set, as an opening would share them.
+    asked = sorted(set(ask()) - {"op", "key"})
+    assert record["history"] == [{"kind": "ask", "at": "2027-01-15T08:00:00Z", "seq": 2, "set": asked,
+                                  "fields": {name: record[name] for name in asked}, "pending_keys": [],
+                                  "created": True, "signer": None, "signer_enrolled": False, "shared": False}]
     assert record["visibility"] == "closed" and record["follows_from"] == [] and record["led_to"] == []
     minimal = store.apply([{"op": "ask", "key": "minimal", "title": "T", "question": "Q"}], origin="agent")
     assert minimal["results"][0]["change"] == "created"
@@ -298,7 +301,8 @@ def test_the_user_answers_defers_comments_and_reopens(store, clock):
     # The earlier answer stays in the history.
     assert [entry["kind"] for entry in reopened["history"]] == ["ask", "comment", "answer", "reopen"]
     assert reopened["history"][2] == {"kind": "answer", "at": "2027-01-15T08:00:10Z", "seq": 4, "option": "three",
-                                      "text": "With a note", "by": "ui", "signer": None}
+                                      "text": "With a note", "by": "ui", "signer": None, "signer_enrolled": False,
+                                      "shared": False}
     assert reopened["comments"] == [{"text": "Thinking", "at": "2027-01-15T08:00:10Z", "by": "ui", "signer": None,
                                      "signer_enrolled": False}]
     assert refused(store, [{"op": "reopen", "id": decision_id, "revision": 4}], origin="ui").code == "invalid_transition"

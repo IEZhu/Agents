@@ -47,6 +47,16 @@ def content_of(project, key):
     return statements.content_hash(DecisionStore(project, cache=None).get(key).fields)
 
 
+def entries_of(project, key):
+    """The entries hash of a decision's applied entries, as the listing sends it and the page posts it back."""
+    return fold.entries_hash(DecisionStore(project, cache=None).get(key))
+
+
+def shown(project, key):
+    """What the page posts back of a card as it drew it: the content hash and the entries hash."""
+    return {"content_hash": content_of(project, key), "entries_hash": entries_of(project, key)}
+
+
 async def enroll(http, passkey, **bent) -> httpx.Response:
     options = (await http.get("/ui/api/decisions/enroll-challenge", headers=UI)).json()
     return await http.post("/ui/api/decisions/enroll", json=passkey.register(options, **bent), headers=UI)
@@ -76,11 +86,11 @@ async def enrolled(daemon):  # noqa: F811
 
 def answer_body(ids, project, key=SOON_KEY, **fields):
     return {"workspace": ids["project"], "id": uid(project, key), "action": "answer", "option": "a", "revision": 1,
-            "content_hash": content_of(project, key), **fields}
+            **shown(project, key), **fields}
 
 
 def item_of(project, key, revision=1):
-    return {"id": uid(project, key), "revision": revision, "content_hash": content_of(project, key)}
+    return {"id": uid(project, key), "revision": revision, **shown(project, key)}
 
 
 # --- enrollment --------------------------------------------------------------------------------------
@@ -176,12 +186,14 @@ async def test_a_signed_answer_carries_its_signature_and_the_log_verifies_alone(
     record = json.loads((service_of(http).directory / SIGNERS_FILE).read_text(encoding="utf-8"))["signers"][0]
     assert record["sign_count"] == passkey.count == 1
     capsys.readouterr()
-    assert cli.main(["verify", "--workspace", str(project), "--signer", passkey.key_id]) == 0
+    # The whole key, never the key id alone: its SHA-256.
+    assert cli.main(["verify", "--workspace", str(project), "--signer", hashlib.sha256(passkey.spki).hexdigest()]) == 0
     out = capsys.readouterr().out
     assert "answers: 1 signed (1 by the enrolled passkey), 0 unsigned from the web UI, 0 from chat" in out
     assert "integrity: ok" in out and "signers: 1\n" in out
-    assert f"  signer {passkey.key_id} owner, fingerprint " in out
-    assert "origins http://localhost:8765, the enrolled passkey" in out
+    # What verify computes first, then the signer event's own label, quoted (N9).
+    assert f"  signer {passkey.key_id}, fingerprint " in out
+    assert 'origins http://localhost:8765, the enrolled passkey, label "owner"' in out
     # A second answer of the same key adds no second signer event.
     second = await signed_act(http, passkey, answer_body(ids, project, NOW_KEY))
     assert second.status_code == 200
@@ -357,11 +369,11 @@ async def test_signed_outcomes_and_an_opening_that_is_once_and_for_good(enrolled
     assert [line["header"]["kind"] for line in lines[-2:]] == ["answer", "reveal"]
     assert [line["header"]["visibility"] for line in lines[-2:]] == ["closed", "open"]
     again = await signed_act(http, passkey, {"workspace": ids["project"], "id": decision, "action": "reveal",
-                                             "revision": 3, "content_hash": content_of(project, SOON_KEY)})
+                                             "revision": 3, **shown(project, SOON_KEY)})
     assert (again.status_code, again.json()["code"]) == (409, "already_open")
     outcome = {"workspace": ids["project"], "id": decision, "action": "outcome", "verdict": "as_expected",
                "note": "It held up.", "links": [{"label": "Run", "url": "https://example.com/run"}], "revision": 3,
-               "content_hash": content_of(project, SOON_KEY)}
+               **shown(project, SOON_KEY)}
     response = await signed_act(http, passkey, outcome)
     assert response.status_code == 200, response.text
     recorded = response.json()["decision"]["outcomes"]
@@ -371,7 +383,7 @@ async def test_signed_outcomes_and_an_opening_that_is_once_and_for_good(enrolled
     # A closed decision opened on its own, from its card.
     other = uid(project, PLAIN_KEY)
     opened = await signed_act(http, passkey, {"workspace": ids["project"], "id": other, "action": "reveal",
-                                              "revision": 1, "content_hash": content_of(project, PLAIN_KEY)})
+                                              "revision": 1, **shown(project, PLAIN_KEY)})
     assert opened.status_code == 200 and opened.json()["decision"]["visibility"] == "open"
     state = DecisionStore(project, cache=None).state()
     assert state.ok and set(state.opened) == {decision, other}

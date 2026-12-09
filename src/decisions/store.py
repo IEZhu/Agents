@@ -17,8 +17,9 @@ the passkey signed when the origin was added, all in the same append. Before app
 are checked as a reader will check them.
 
 A store reads with ``trust``, what its reader knows beyond the log (``trust.py``): which passkey is
-enrolled and which workspace the log belongs to. It decides whether an opening applies, which events
-an export shares and what ``signer_enrolled`` says.
+enrolled and which workspace the log belongs to. It decides which events an export shares and what
+``signer_enrolled`` says, never the folded state. A writer waits for the file's lock at most
+``LOCK_SECONDS`` and then refuses with ``store_busy``.
 """
 from __future__ import annotations
 
@@ -39,6 +40,7 @@ from src.decisions import fold as decisions_fold
 from src.decisions import spec
 from src.decisions import statement as statements
 from src.decisions import validation as v
+from src.decisions import webauthn
 from src.decisions.canonical import canonical, commitment, digest, new_salt
 from src.decisions.fold import Decision, Folded
 from src.decisions.trust import UNKNOWN, Trust
@@ -48,6 +50,19 @@ STORE_FILE = "decisions.jsonl"
 # Above this size the store refuses new events with store_full instead of growing without bound.
 MAX_STORE_BYTES = 8 * 1024 * 1024
 ORIGINS = ("agent", "ui")
+# How long a writer waits for the log's lock, which another process may hold, before store_busy.
+LOCK_SECONDS = 10.0
+
+
+class Unvouched(v.DecisionError):
+    """An export that would share what no reveal or publish of the enrolled passkey vouches for
+    (``fold.unvouched``); ``items`` lists it."""
+
+    def __init__(self, items: list[dict]):
+        super().__init__("unvouched", f"the export would share {len(items)} item{'s' if len(items) != 1 else ''} "
+                                      "the owner did not open; check them with verify, then pass --include-unvouched "
+                                      "to share them anyway")
+        self.items = items
 
 
 @dataclass
@@ -173,12 +188,13 @@ class DecisionStore:
     def get(self, key: object) -> Decision | None:
         return self.state().get(v.key("key", key))
 
-    def export(self) -> list[dict]:
+    def export(self, *, include_unvouched: bool = False) -> list[dict]:
         """The shareable projection: every header, and the body and salt of the events the fold shares
         (``Folded.shared``): the log's own spec, signer and origin events, and the applied events of
-        the open decisions that their opening and publishes cover or that the enrolled passkey signed
-        to be shared. A log whose chain does not verify, or that holds a critical event of the log
-        this version cannot read, is not exported."""
+        the open decisions that a reveal or a publish signed by the enrolled passkey shares. A log
+        whose chain does not verify, or that holds a critical event of the log this version cannot
+        read, is not exported; nor is one that would share what the owner did not open
+        (``fold.unvouched``), unless ``include_unvouched`` says to share it anyway."""
         state = decisions_fold.fold(self.read(), keep_events=True, trust=self.trust)
         if not state.ok:
             raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}: "
@@ -186,6 +202,9 @@ class DecisionStore:
         if state.needs_newer_reader:
             raise v.refuse("needs_newer_reader", "the decision log holds a critical event of a specification addendum "
                                                  "this version does not know; export it with a newer version")
+        found = decisions_fold.unvouched(state)
+        if found and not include_unvouched:
+            raise Unvouched(found)
         lines = []
         for event in state.events:
             line = {"header": event.header}
@@ -196,6 +215,11 @@ class DecisionStore:
 
     # --- writing -------------------------------------------------------------------------------
 
+    def _locked(self, handle):
+        """The file's exclusive lock, waited for at most ``LOCK_SECONDS``: a process that holds it
+        longer gets store_busy, never a writer stuck behind it."""
+        return safe_store.exclusive(handle, self.path, timeout=LOCK_SECONDS)
+
     @contextlib.contextmanager
     def _writing(self):
         """The open file under its exclusive lock, the state it held when the lock was taken, and the
@@ -203,7 +227,7 @@ class DecisionStore:
         with safe_store.store_directory(self.root, DIRECTORY, create=True, private=True) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
-                safe_store.exclusive(handle, self.path):
+                self._locked(handle):
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
             verifier = chain.Verifier(trust=self.trust)
@@ -260,7 +284,12 @@ class _Writer:
     """The events one call writes, planned against a private draft of the folded state."""
 
     def __init__(self, state: Folded, now: int, signed: Signed | None):
-        self.state, self.now, self.at, self.signed = state, now, v.iso(now), signed
+        # A signed write takes its time from its statement: a reader holds a signed event's header to it.
+        self.state, self.now, self.signed = state, now, signed
+        self.at = signed.statement["at"] if signed is not None else v.iso(now)
+        self.public_key = None if signed is None else webauthn.b64url_decode(signed.signer["public_key"],
+                                                                             webauthn.PUBLIC_KEY_MAX)
+        self.challenge = None if signed is None else chain.written_challenge(signed.signature)
         self.before = {uid: decision.revision for uid, decision in state.decisions.items()}
         self.starts: dict[str, tuple[int, dict] | None] = {}
         self.events: list[tuple[dict, dict]] = []  # (the header's own fields, the body)
@@ -271,13 +300,14 @@ class _Writer:
     def plan(self, op: dict, *, signature_required: bool) -> dict:
         state, where = self.state, op["where"]
         uid = op["id"] if "id" in op else state.keys.get(op["key"])
-        # The question as the page showed it, then what was signed, then the revision.
+        # The question as the page showed it, then what was signed, then the revision, then the entries.
         self._content(op, uid, where)
         signed_item = self._signed(op, uid, where, signature_required)
         expected = op["revision"]
         if signed_item is None and expected is not None and expected != self.before.get(uid, 0):
             raise v.refuse("stale_revision", f"{where}: the decision is at revision {self.before.get(uid, 0)}, "
                                              f"not {expected}")
+        self._entries(op, uid, where)
         if uid is not None and uid in state.newer:
             raise v.refuse("needs_newer_reader", f"{where}: the decision holds a critical event of a specification "
                                                  "addendum this version does not know")
@@ -290,14 +320,19 @@ class _Writer:
             if signed_item is not None:
                 signature = dict(self.signed.signature)
                 body = {**body, "statement": self.signed.statement, "item": signed_item}
-            # An opening and a publish are shared; after an opening, so is what the user signs.
-            visible = kind in spec.SHARING_KINDS or (event_uid in state.opened and signature is not None)
+            # An opening and a publish say open; so does what the enrolled passkey signs on a decision it
+            # opened or published, which is then shared at once.
+            current = state.decisions.get(event_uid)
+            visible = kind in spec.SHARING_KINDS or (signature is not None and event_uid in state.opened
+                                                     and current is not None and current.published)
             # The place is the draft's own; the lines get their final seq when they are chained.
             header = {"v": chain.HEADER_VERSION, "seq": state.head["seq"] + len(self.events) + 1, "at": self.at,
                       "kind": kind, "uid": event_uid, "visibility": "open" if visible else "closed",
                       "signature": signature, "uses": uses}
             draft = chain.Event(header, body, None, "", signer_seen=bool(state.signers) or self.signed is not None,
-                                origin=self.signed.origin if signature is not None else None)
+                                origin=self.signed.origin if signature is not None else None,
+                                public_key=self.public_key if signature is not None else None,
+                                challenge=self.challenge if signature is not None else None)
             try:
                 decisions_fold.apply_event(state, draft, self.starts[event_uid])
             except v.DecisionError:
@@ -306,7 +341,8 @@ class _Writer:
                 raise v.refuse("statement_mismatch", f"{where}: the signed statement does not match this "
                                                      "action") from None
             except decisions_fold.Refused as error:  # the fold would skip it: never written
-                code = error.code if error.code in ("signer_not_enrolled", "visibility_without_reveal") else "invalid_request"
+                code = error.code if error.code in ("signer_mismatch", "visibility_without_reveal",
+                                                    "reference_invalid") else "invalid_request"
                 raise v.refuse(code, f"{where}: the queue would skip this write ({error})") from None
             except (KeyError, TypeError, ValueError) as error:
                 raise v.refuse("invalid_request", f"{where}: the queue would skip this write ({error})") from None
@@ -322,6 +358,15 @@ class _Writer:
         if given is not None and decision is not None and given != statements.content_hash(decision.fields):
             raise v.refuse("content_changed", f"{where}: the question changed after the page showed it; nothing was "
                                               "saved")
+
+    def _entries(self, op: dict, uid: str | None, where: str) -> None:
+        """The entries hash an action of the page names is the digest of the decision's applied entries
+        as they are now: an entry rewritten in place leaves the revision and the question as they were."""
+        decision = self.state.decisions.get(uid)
+        given = op.get("entries_hash")
+        if given is not None and decision is not None and given != decisions_fold.entries_hash(decision):
+            raise v.refuse("content_changed", f"{where}: the decision's entries changed after the page showed them; "
+                                              "nothing was saved")
 
     def _signed(self, op: dict, uid: str | None, where: str, required: bool) -> dict | None:
         """The item of a signed action, after checking that the decision is still what was signed:
@@ -383,6 +428,8 @@ class _Writer:
         recorded = known["origins"] if known is not None else [signer["origin"]]
         if self.signed.origin not in recorded:
             proof = self.signed.origin_proof
+            if known is not None and self.signed.origin == signer["origin"]:
+                raise origin_conflict()
             if proof is None or proof["origin"] != self.signed.origin:
                 raise v.refuse("origin_unrecorded", "the passkey has not added this page's origin; add it first")
             found.append(("origin", {"key_id": signer["key_id"], "origin": proof["origin"],
@@ -430,9 +477,10 @@ class _Writer:
                                                      f"this one is {decision.status}")
             return [("reopen", uid, {})], "reopened"
         if name == "reveal":  # the fold refuses a second opening with already_open
-            return [("reveal", uid, {"by": "ui"})], "opened"
+            return [("reveal", uid, {"by": "ui", "entries": opening_entries(decision, where)})], "opened"
         if name == "publish":
-            return [("publish", uid, {"by": "ui", "through": publish_through(state, decision, where)})], "published"
+            through, entries = publish_entries(state, decision, where)
+            return [("publish", uid, {"by": "ui", "through": through, "entries": entries})], "published"
         if name == "outcome":
             if decision.status != "answered":
                 raise v.refuse("invalid_transition", f"{where}: an outcome follows an answer; this decision is "
@@ -465,7 +513,7 @@ class _Writer:
             raise v.refuse("invalid_request", f"{where}.review_at is after today and at most two years ahead")
         events = [("answer", uid, {"option": op["option"], "text": op["text"], "by": "ui", **quality})]
         if op.get("reveal"):
-            events.append(("reveal", uid, {"by": "ui"}))
+            events.append(("reveal", uid, {"by": "ui", "entries": opening_entries(decision, where)}))
         return events, "answered"
 
     # --- the lines -----------------------------------------------------------------------------
@@ -488,10 +536,35 @@ class _Writer:
         return found
 
 
-def publish_through(state: Folded, decision: Decision, where: str = "publish") -> int:
-    """The seq a publish of an open decision names: its latest applied entry, after what is shared."""
+def _written(decision: Decision, where: str) -> list[tuple[int, str]]:
+    """The decision's applied entries; one this call drafted has no header hash yet, and an opening or
+    a publish names entries written before its own write."""
+    if any(not digest for _, digest in decision.entries):
+        raise v.refuse("invalid_request", f"{where}: an opening or a publish names entries written before it; "
+                                          "send it on its own")
+    return list(decision.entries)
+
+
+def opening_entries(decision: Decision, where: str = "reveal") -> list[str]:
+    """What an opening names: the header hash of every applied entry of the decision, in seq order."""
+    return [digest for _, digest in _written(decision, where)]
+
+
+def publish_entries(state: Folded, decision: Decision, where: str = "publish") -> tuple[int, list[str]]:
+    """What a publish of an open decision names: the seq of its latest applied entry, and the header
+    hashes of the applied entries this reader does not share yet, in seq order."""
     if decision.id not in state.opened:
         raise v.refuse("invalid_transition", f"{where}: the decision is closed; open it first")
-    if not state.unpublished(decision):
+    unshared = [(seq, digest) for seq, digest in _written(decision, where) if seq not in decision.shared]
+    if not unshared:
         raise v.refuse("invalid_transition", f"{where}: every entry of the decision is shared already")
-    return decision.entries[-1][0]
+    return unshared[-1][0], [digest for _, digest in unshared]
+
+
+def origin_conflict() -> v.DecisionError:
+    """The log's signer event for the enrolled passkey records other origins than the one it was
+    enrolled at: no signature here can be written into it, and it is mended by hand."""
+    return v.refuse("origin_conflict", "this workspace's decision log holds a signer event for your passkey that "
+                                       "records another address than the one it was enrolled at, so nothing signed "
+                                       "here can be written into it; the log must be mended by hand (see the "
+                                       "decision queue's documentation, The store)")

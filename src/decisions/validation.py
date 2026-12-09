@@ -484,12 +484,13 @@ def since_time(where: str, value: object) -> int:
     return int(parsed.timestamp())
 
 
-def content_hash_of(where: str, value: object) -> str | None:
-    """The content hash of the question as the page showed it, a digest; None when it names none."""
+def content_hash_of(where: str, value: object, what: str = "question") -> str | None:
+    """The content hash of the question (or the entries hash of the decision's entries) as the page
+    showed it, a digest; None when it names none."""
     if value is None:
         return None
     if not isinstance(value, str) or DIGEST.fullmatch(value) is None:
-        raise refuse("invalid_request", f"{where} is the digest of the question as the page showed it")
+        raise refuse("invalid_request", f"{where} is the digest of the {what} as the page showed it")
     return value
 
 
@@ -509,16 +510,18 @@ _AGENT_SHAPES = {
     "answer_from_chat": ("op", "key", "option", "text", "quote", "recorded_by", "revision", "ext"),
     "outcome": ("op", "key", "verdict", "note", "links", "agent", "revision", "ext"),
 }
-# Every operation of the web UI may name the content hash of the question as the page showed it.
+# Every operation of the web UI may name the content hash of the question and the entries hash of the
+# decision's applied entries, as the page showed them.
+_SHOWN = ("revision", "content_hash", "entries_hash")
 _UI_SHAPES = {
-    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", "revision", "content_hash"),
-    "defer": ("op", "id", "until", "revision", "content_hash"),
-    "comment": ("op", "id", "text", "revision", "content_hash"),
-    "reopen": ("op", "id", "revision", "content_hash"),
-    "accept_recommended": ("op", "id", "revision", "content_hash"),
-    "outcome": ("op", "id", "verdict", "note", "links", "revision", "content_hash"),
-    "reveal": ("op", "id", "revision", "content_hash"),
-    "publish": ("op", "id", "revision", "content_hash"),
+    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", *_SHOWN),
+    "defer": ("op", "id", "until", *_SHOWN),
+    "comment": ("op", "id", "text", *_SHOWN),
+    "reopen": ("op", "id", *_SHOWN),
+    "accept_recommended": ("op", "id", *_SHOWN),
+    "outcome": ("op", "id", "verdict", "note", "links", *_SHOWN),
+    "reveal": ("op", "id", *_SHOWN),
+    "publish": ("op", "id", *_SHOWN),
 }
 
 
@@ -551,6 +554,7 @@ def parse_op(op: object, where: str, origin: str) -> dict:
         found["id"] = decision_ref(f"{where}.id", op.get("id"))
         found["revision"] = revision(f"{where}.revision", op.get("revision"), required=True)
         found["content_hash"] = content_hash_of(f"{where}.content_hash", op.get("content_hash"))
+        found["entries_hash"] = content_hash_of(f"{where}.entries_hash", op.get("entries_hash"), "entries")
     if name == "ask":
         found["fields"] = question_fields(where, op)
     elif name == "withdraw":

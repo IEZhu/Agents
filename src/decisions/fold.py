@@ -4,22 +4,28 @@ Every line is first held to the chain (``chain.Verifier``): its link to the head
 body against its commitment, its signature and the statement the signature covers. The first line
 that fails ends the fold: the state is what the events before it made, and ``integrity`` names the
 failing seq, so reads still work while writes are refused (``store.py``). A line the reader cannot
-check for a reason of its own is a failure at its seq too, never an exception.
+check for a reason of its own is a failure at its seq too, never an exception, and the events of its
+write that applied before it are taken back.
 
 The events of one write share ``batch`` (the seq of the first) and ``of`` (how many): a batch applies
 whole or not at all, so a write torn part-way applies none of its events. An event the writers would
 refuse (a field no normaliser leaves as it is, a transition the rules forbid, an unsigned action of
-the user once the log holds a signer event, an opening signed by a key that is not the enrolled
-passkey) is not applied and neither is its batch; ``apply_event`` holds the writer and the fold to
-the same rules. A signed event whose statement does not match the decision it was signed for is not
-refused but a failure of the log, as a broken link is.
+the user once the log holds a signer event, a reopening of a signed answer by another key) is not
+applied and neither is its batch; ``apply_event`` holds the writer and the fold to the same rules. A
+signed event whose statement does not match the decision it was signed for (its key, its revision,
+its question, the entries it names, as the decision was just before the first event of the write
+signed with that statement) is not refused but a failure of the log, as a broken link is.
 
-A decision is open once a reveal of it applied, never from a header alone. Opening shares the
-decision's applied events up to the opening; a later event is shared when it is itself signed in the
-tab by the enrolled passkey, or once a publish covers it. An event of a kind this reader does not
-know changes nothing; one that says open on a decision that is not open, or one that is ``critical``
-and relies on an addendum this reader lacks, marks its decision ``needs_newer_reader``, whose bodies
-are then shared by no export of this version.
+The folded state is the same for every reader of a log: a decision is open once a reveal of it
+applied, whoever signed it, never from a header alone. What a reader shares depends on what it
+knows beyond the log (``trust.py``): a reader that knows the enrolled passkey shares an applied event
+of an open decision when an applied reveal or publish signed by that passkey names the event's header
+hash, signs it with the same statement or is that event, or when the event is itself signed by that
+passkey, says open and follows such a reveal or publish. An opening or a publish the enrolled passkey
+did not sign shares nothing; a reader that knows no enrolled passkey shares no decision's body. An
+event of a kind this reader does not know changes nothing; one that says open on a decision that is
+not open, or one that is ``critical`` and relies on an addendum this reader lacks, marks its decision
+``needs_newer_reader``, whose bodies are then shared by no export of this version.
 """
 from __future__ import annotations
 
@@ -30,7 +36,8 @@ from src.decisions import chain
 from src.decisions import spec
 from src.decisions import statement as statements
 from src.decisions import validation as v
-from src.decisions.canonical import GENESIS, canonical, matches
+from src.decisions import webauthn
+from src.decisions.canonical import GENESIS, canonical, is_digest, matches
 from src.decisions.trust import UNKNOWN, Trust
 
 ANSWER_BY = ("ui", "chat")
@@ -47,8 +54,8 @@ BODY_FIELDS = {
     "comment": {"text", "statement", "item"},
     "reopen": {"statement", "item"},
     "outcome": {"verdict", "note", "links", "by", "agent", "statement", "item", "ext"},
-    "reveal": {"by", "statement", "item"},
-    "publish": {"by", "through", "statement", "item"},
+    "reveal": {"by", "entries", "statement", "item"},
+    "publish": {"by", "through", "entries", "statement", "item"},
 }
 # The kinds a passkey signs; the others never carry a signature.
 SIGNED_KINDS = ("answer", "outcome", "reveal", "publish", "comment", "reopen")
@@ -69,8 +76,8 @@ class Refused(ValueError):
 @dataclass
 class Decision:
     """One decision as its applied events left it. ``fields``, ``answer`` and ``ext`` are replaced,
-    never changed in place, and ``comments``, ``outcomes``, ``history`` and ``entries`` only grow: what
-    ``_snapshot`` relies on."""
+    never changed in place, and ``comments``, ``outcomes``, ``history``, ``entries`` and ``shared`` only
+    grow, each by a new value: what ``_snapshot`` relies on."""
 
     key: str
     id: str
@@ -83,12 +90,13 @@ class Decision:
     deferred_until: str | None = None
     opened_at: str | None = None
     opening: dict | None = None  # the applied reveal: at, seq, signer, signer_enrolled
-    shared_through: int = 0  # the last seq an opening or a publish shares; 0 while closed
     ext: dict = field(default_factory=dict)
     comments: list = field(default_factory=list)
     outcomes: list = field(default_factory=list)
     history: list = field(default_factory=list)
-    entries: list = field(default_factory=list)  # (seq, shared on its own) of every applied event
+    entries: tuple = ()  # (seq, header hash) of every applied event, in seq order
+    shared: frozenset = frozenset()  # the seqs of the entries this reader shares
+    published: bool = False  # an applied reveal or publish signed by the enrolled passkey, for this reader
     pending_keys: tuple = ()  # keys its applied asks named before a decision had them
 
 
@@ -149,23 +157,23 @@ class Folded:
         return list(self._led_to.get(key, []))
 
     def shared(self, event: chain.Event) -> bool:
-        """Whether an export shares the event's body: a log event of a kind this reader knows; an
-        applied event of an open decision up to what its opening and its publishes cover; and an
-        applied event after that which says open and is signed by the enrolled passkey."""
+        """Whether an export shares the event's body: a log event of a kind this reader knows, and an
+        applied event of an open decision that this reader shares (``Decision.shared``): one an applied
+        reveal or publish signed by the enrolled passkey names, signs with its own statement or is, or
+        one that passkey signed and that says open after such a reveal or publish."""
         if event.uid is None:
             return event.kind in spec.LOG_KINDS
         decision = self.decisions.get(event.uid)
         if decision is None or event.uid not in self.opened or event.uid in self.newer:
             return False
-        if event.seq not in self.applied:
-            return False
-        return event.seq <= decision.shared_through or dict(decision.entries).get(event.seq, False)
+        return event.seq in self.applied and event.seq in decision.shared
 
     def unpublished(self, decision: Decision) -> int:
-        """How many applied events of an open decision no export shares yet: what a publish would add."""
+        """How many applied events of an open decision this reader does not share yet: what a publish
+        with the enrolled passkey would add."""
         if decision.id not in self.opened:
             return 0
-        return sum(1 for seq, own in decision.entries if seq > decision.shared_through and not own)
+        return sum(1 for seq, _ in decision.entries if seq not in decision.shared)
 
 
 def addendum_known(state: Folded, addendum: str) -> bool:
@@ -173,12 +181,14 @@ def addendum_known(state: Folded, addendum: str) -> bool:
     return spec.ADDENDA.get(addendum) is not None and state.addenda.get(addendum) == spec.ADDENDA[addendum]
 
 
-def start_of(state: Folded, uid: str | None) -> tuple[int, dict] | None:
-    """A decision's revision and fields when a write begins: what a signed statement names."""
+def start_of(state: Folded, uid: str | None) -> tuple[int, dict, tuple] | None:
+    """A decision's revision, fields and applied entries just before the first event of a write signed
+    with one statement (or, unsigned, before the write's first unsigned event of it): what a statement
+    names, and what an opening or a publish names its entries from."""
     if uid is None:
         return None
     found = state.decisions.get(uid)
-    return (found.revision, found.fields) if found else (0, dict(v.DEFAULTS))
+    return (found.revision, found.fields, found.entries) if found else (0, dict(v.DEFAULTS), ())
 
 
 def due(decision: Decision, now: float) -> bool:
@@ -218,22 +228,33 @@ def _require_live(decision: Decision, what: str) -> None:
 
 
 def _enrolled(state: Folded, event: chain.Event) -> bool | None:
-    """Whether the event is signed by the enrolled passkey at an origin it signs at; None when the
-    reader does not know the enrolled passkeys."""
-    return state.trust.signed_by_enrolled(event.signer, event.origin)
+    """Whether the event is signed by the enrolled passkey (its whole public key) at an origin it signs
+    at; None when the reader does not know the enrolled passkeys."""
+    return state.trust.signed_by_enrolled(event.signer, event.origin, event.public_key)
 
 
-def _signed_item(event: chain.Event, decision: Decision, start: tuple[int, dict]) -> str:
+def _signed_item(event: chain.Event, decision: Decision, start: tuple[int, dict, tuple]) -> str:
     """A signed event's item against the decision it was signed for: its key, the revision and the
-    content when the write began. A mismatch is a failure of the log; what the event records against
-    its item is checked with the chain, whether the event applies or not."""
+    content just before the first event of the write signed with its statement. A mismatch is a
+    failure of the log; what the event records against its item is checked with the chain, whether
+    the event applies or not."""
     item = event.body["item"]
-    revision, fields = start
+    revision, fields, _ = start
     if (item["key"] != decision.key or item["revision"] != revision
             or not matches(item["content_hash"], canonical(v.content(fields)))):
         raise chain.Failure(event.seq, "statement_mismatch", "the statement was signed for another revision or "
                                                              "content of this decision")
     return event.header["signature"]["key_id"]
+
+
+def _named(event: chain.Event, condition: bool, message: str) -> None:
+    """An opening's or a publish's entries: a signed one that names others than the decision's is a
+    failure of the log, as its revision would be; an unsigned one is refused."""
+    if condition:
+        return
+    if event.header["signature"] is not None:
+        raise chain.Failure(event.seq, "statement_mismatch", f"the statement was signed for other entries: {message}")
+    raise Refused(message)
 
 
 def _signature(event: chain.Event, decision: Decision, start, *, allowed: bool) -> str | None:
@@ -266,11 +287,23 @@ def _ext(body: dict) -> dict | None:
 
 
 def _references_known(state: Folded, given: dict) -> None:
-    """A reference by id names a decision an earlier event made."""
+    """A reference by id names a decision an earlier event made; one by key names a key no earlier
+    event gave a decision, so a key a decision has is never written into another's body."""
     for name in v.REFERENCE_FIELDS:
         for reference in given.get(name, []):
-            _require("key" in reference or reference["id"] in state.decisions,
-                     f"{name} names a decision by an id no earlier event made")
+            if "key" in reference:
+                _require(reference["key"] not in state.keys,
+                         f"{name} names by its key a decision an earlier event made", "reference_invalid")
+            else:
+                _require(reference["id"] in state.decisions, f"{name} names a decision by an id no earlier event made",
+                         "reference_invalid")
+
+
+def _asked(state: Folded, given: dict) -> dict:
+    """What an ask set, as the history shows it: each field's own value, and the decisions it names by
+    their keys, so an opening's dialog can draw an earlier wording before it shares it."""
+    return {name: ([state.resolve(reference) for reference in value] if name in v.REFERENCE_FIELDS else value)
+            for name, value in sorted(given.items())}
 
 
 def _ask(state: Folded, event: chain.Event) -> tuple[Decision, dict]:
@@ -285,6 +318,7 @@ def _ask(state: Folded, event: chain.Event) -> tuple[Decision, dict]:
     _references_known(state, given)
     pending = {reference["key"] for name in v.REFERENCE_FIELDS for reference in given.get(name, [])
                if "key" in reference}
+    entry = {"set": sorted(given), "fields": _asked(state, given), "pending_keys": sorted(pending)}
     decision = state.decisions.get(uid)
     if decision is None:
         _require(key not in state.keys, "the key belongs to another decision")
@@ -295,7 +329,7 @@ def _ask(state: Folded, event: chain.Event) -> tuple[Decision, dict]:
         decision = Decision(key=key, id=uid, fields=fields, created_at=at, pending_keys=tuple(sorted(pending)))
         state.decisions[uid] = decision
         state.keys[key] = uid
-        return decision, {"set": sorted(given), "created": True}
+        return decision, {**entry, "created": True}
     _require(decision.key == key, "an ask names its decision's own key")
     _require_live(decision, "ask")
     fields = {**decision.fields, **given}
@@ -303,7 +337,7 @@ def _ask(state: Folded, event: chain.Event) -> tuple[Decision, dict]:
     _require(fields != decision.fields or "ext" in body, "an ask that changes nothing is never written")
     decision.fields = fields
     decision.pending_keys = tuple(sorted(set(decision.pending_keys) | pending))
-    return decision, {"set": sorted(given), "created": False}
+    return decision, {**entry, "created": False}
 
 
 def _answer(state: Folded, event: chain.Event, decision: Decision, start) -> dict:
@@ -357,48 +391,69 @@ def _outcome(state: Folded, event: chain.Event, decision: Decision, start) -> di
     return {name: value for name, value in outcome.items() if name not in ("at", "signer_enrolled")}
 
 
-def _opening_signer(state: Folded, event: chain.Event) -> None:
-    """An opening or a publish signed by a key that is not the enrolled passkey does not apply."""
-    if event.signer is not None and _enrolled(state, event) is False:
-        raise Refused(f"a {event.kind} is signed by a key that is not the enrolled passkey", "signer_not_enrolled")
+def _entry_list(value: object) -> bool:
+    return isinstance(value, list) and all(isinstance(item, str) and is_digest(item) for item in value)
 
 
 def _reveal(state: Folded, event: chain.Event, decision: Decision, start) -> dict:
-    _require(event.body.get("by") == "ui", "only the user opens a decision")
+    """An opening, whoever signed it: it names, by their header hashes in seq order, every applied
+    entry of the decision before its write, which is what it shares when the enrolled passkey signed
+    it."""
+    body = event.body
+    _require(body.get("by") == "ui", "only the user opens a decision")
     _require(event.header["visibility"] == "open", "a reveal's own header is open")
+    _require(_entry_list(body.get("entries")), "a reveal names the entries it shares by their header hashes")
     if decision.id in state.opened:
         raise v.refuse("already_open", "reveal: the decision is open already, and opening is once")
     signer = _signature(event, decision, start, allowed=True)
-    _opening_signer(state, event)
+    _named(event, body["entries"] == [digest for _, digest in start[2]],
+           "a reveal names every applied entry of its decision before its write, in seq order")
     at = event.header["at"]
     state.opened[decision.id] = event.seq
     decision.opened_at = at
     decision.opening = {"at": at, "seq": event.seq, "signer": signer, "signer_enrolled": _enrolled(state, event)}
-    decision.shared_through = event.seq
-    return {"signer": signer}
+    return {"entries": len(body["entries"])}
 
 
 def _publish(state: Folded, event: chain.Event, decision: Decision, start) -> dict:
+    """A publish of an open decision, whoever signed it: it names, by their header hashes in seq order,
+    applied entries of the decision before its write, the last of them at ``through``."""
     body = event.body
     _require(body.get("by") == "ui", "only the user publishes a decision's entries")
     _require(event.header["visibility"] == "open", "a publish's own header is open")
+    _require(_entry_list(body.get("entries")) and body["entries"], "a publish names the entries it shares by their "
+                                                                   "header hashes")
     if decision.id not in state.opened:
         raise v.refuse("invalid_transition", "publish: the decision is closed; open it first")
     through = body.get("through")
-    _require(isinstance(through, int) and not isinstance(through, bool)
-             and decision.shared_through < through < event.seq and through in dict(decision.entries),
-             "a publish names the seq of an entry of its decision after what is shared already")
+    _require(isinstance(through, int) and not isinstance(through, bool), "a publish's through is a seq")
     signer = _signature(event, decision, start, allowed=True)
-    _opening_signer(state, event)
-    decision.shared_through = through
-    return {"through": through, "signer": signer}
+    places = {digest: seq for seq, digest in start[2]}
+    seqs = [places.get(digest) for digest in body["entries"]]
+    _named(event, None not in seqs and seqs == sorted(set(seqs)) and seqs[-1] == through,
+           "a publish names applied entries of its decision before its write, in seq order, the last at through")
+    return {"through": through, "entries": len(seqs)}
 
 
-def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict] | None = None) -> str | None:
+def _reopen(event: chain.Event, decision: Decision, start) -> dict:
+    """A reopening takes the answer away; one of a signed answer is signed by the key that signed it,
+    which every reader of the log can check."""
+    if decision.status != "answered":
+        raise v.refuse("invalid_transition", f"reopen: the decision is {decision.status}, not answered")
+    signer = _signature(event, decision, start, allowed=True)
+    answered_by = decision.answer.get("signer") if decision.answer else None
+    _require(answered_by is None or signer == answered_by,
+             "a reopening of a signed answer is signed by the key that signed the answer", "signer_mismatch")
+    return {"signer": signer}
+
+
+def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple] | None = None) -> str | None:
     """Apply one verified event, or raise before changing anything: Refused or a DecisionError (the
     writers' code) for an event the writers would refuse, chain.Failure for a statement that does not
-    match. ``start`` is the decision's revision and fields when its write began. Returns why an event
-    changed nothing (a kind this reader does not know, or a critical event it cannot read), else None."""
+    match. ``start`` is the decision's revision, fields and entries just before the first event of the
+    write signed with this event's statement (unsigned: its first unsigned event of the decision).
+    Returns why an event changed nothing (a kind this reader does not know, or a critical event it
+    cannot read), else None."""
     header, body = event.header, event.body
     kind, at = header["kind"], header["at"]
     if kind in spec.LOG_KINDS:
@@ -420,7 +475,7 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict] | Non
         decision = state.decisions.get(event.uid)
         if decision is None:
             raise v.refuse("unknown_decision", f"{kind}: no decision has this id")
-        start = start or (decision.revision, decision.fields)
+        start = start or (decision.revision, decision.fields, decision.entries)
         if kind not in SIGNED_KINDS:
             _require(header["signature"] is None, f"a {kind} is never signed")
         if header["signature"] is None and event.signer_seen and _needs_signature(event, decision):
@@ -451,9 +506,7 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict] | Non
             decision.comments = [*decision.comments, {"text": body["text"], "at": at, "by": "ui", "signer": signer,
                                                       "signer_enrolled": _enrolled(state, event)}]
         elif kind == "reopen":
-            if decision.status != "answered":
-                raise v.refuse("invalid_transition", f"reopen: the decision is {decision.status}, not answered")
-            entry = {"signer": _signature(event, decision, start, allowed=True)}
+            entry = _reopen(event, decision, start)
             decision.status, decision.answer = "open", None
         elif kind == "outcome":
             entry = _outcome(state, event, decision, start)
@@ -464,12 +517,29 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict] | Non
     if ext is not None:
         decision.ext = {**decision.ext, **ext}
         entry["ext"] = ext
-    own = header["visibility"] == "open" and (kind in spec.SHARING_KINDS or _enrolled(state, event) is True)
+    enrolled = _enrolled(state, event)
     decision.revision += 1
     decision.updated_at = at
-    decision.history = [*decision.history, {"kind": kind, "at": at, "seq": event.seq, **entry}]
-    decision.entries = [*decision.entries, (event.seq, own)]
+    decision.history = [*decision.history, {"kind": kind, "at": at, "seq": event.seq, **entry,
+                                            "signer": event.signer, "signer_enrolled": enrolled}]
+    decision.entries = (*decision.entries, (event.seq, event.hash))
+    _share(decision, event, enrolled is True)
     return None
+
+
+def _share(decision: Decision, event: chain.Event, enrolled: bool) -> None:
+    """What this reader shares of a decision after one of its events applied: the entries a reveal or a
+    publish signed by the enrolled passkey names, and that event itself; the enrolled passkey's own
+    events that say open once such a reveal or publish applied. The events signed with the same
+    statement as such a reveal or publish are added when their write applied (``apply_batch``)."""
+    if not enrolled:
+        return
+    if event.kind in spec.SHARING_KINDS:
+        named = set(event.body["entries"])
+        decision.shared = decision.shared | {seq for seq, digest in decision.entries if digest in named} | {event.seq}
+        decision.published = True
+    elif event.header["visibility"] == "open" and decision.published:
+        decision.shared = decision.shared | {event.seq}
 
 
 def _snapshot(state: Folded, uid: str | None) -> Callable[[], None]:
@@ -483,13 +553,15 @@ def _snapshot(state: Folded, uid: str | None) -> Callable[[], None]:
                 del state.keys[dropped.key]
         return forget
     kept = (decision.fields, decision.status, decision.revision, decision.updated_at, decision.answer,
-            decision.deferred_until, decision.opened_at, decision.opening, decision.shared_through, decision.ext,
-            decision.comments, decision.outcomes, decision.history, decision.entries, decision.pending_keys)
+            decision.deferred_until, decision.opened_at, decision.opening, decision.ext, decision.comments,
+            decision.outcomes, decision.history, decision.entries, decision.shared, decision.published,
+            decision.pending_keys)
 
     def undo() -> None:
         (decision.fields, decision.status, decision.revision, decision.updated_at, decision.answer,
-         decision.deferred_until, decision.opened_at, decision.opening, decision.shared_through, decision.ext,
-         decision.comments, decision.outcomes, decision.history, decision.entries, decision.pending_keys) = kept
+         decision.deferred_until, decision.opened_at, decision.opening, decision.ext, decision.comments,
+         decision.outcomes, decision.history, decision.entries, decision.shared, decision.published,
+         decision.pending_keys) = kept
         if opened is None:
             state.opened.pop(decision.id, None)
         else:
@@ -499,27 +571,34 @@ def _snapshot(state: Folded, uid: str | None) -> Callable[[], None]:
 
 def apply_batch(state: Folded, batch: list[chain.Event]) -> None:
     """Apply every event of a batch, or none of them: a refused event undoes the ones before it, and
-    so does a chain.Failure, which then ends the fold with the state the earlier batches made."""
+    so does a chain.Failure, which then ends the fold with the state the earlier batches made, and so
+    does any error of the reader's own. A signed event is held to its decision as it was just before
+    the first event of the batch signed with the same statement."""
     undo: list[Callable[[], None]] = []
-    starts: dict[str, tuple[int, dict]] = {}
+    starts: dict[tuple, tuple[int, dict, tuple]] = {}
     unknown, newer = len(state.unknown), set(state.newer)
     passed: dict[int, str] = {}
     try:
         for event in batch:
-            uid = event.uid
-            if uid is not None and uid not in starts:
-                starts[uid] = start_of(state, uid)
-            restore = _snapshot(state, uid)
-            reason = apply_event(state, event, starts.get(uid))
-            undo.append(restore)
+            uid, place = event.uid, (event.uid, event.challenge)
+            if uid is not None and place not in starts:
+                starts[place] = start_of(state, uid)
+            undo.append(_snapshot(state, uid))  # before the event, so one that stops half-way is taken back too
+            reason = apply_event(state, event, starts.get(place))
             if reason is not None:
                 passed[event.seq] = reason
-    except (KeyError, TypeError, ValueError, chain.Failure):
+    except Exception:  # noqa: BLE001 - whatever stops a batch takes back what it applied
         for restore in reversed(undo):
             restore()
         del state.unknown[unknown:]
         state.newer.intersection_update(newer)
         raise
+    for event in batch:  # what a reveal or a publish of the enrolled passkey signs with its own statement
+        if (event.kind in spec.SHARING_KINDS and event.seq not in passed and event.challenge is not None
+                and _enrolled(state, event) is True):
+            decision = state.decisions[event.uid]
+            decision.shared = decision.shared | {other.seq for other in batch if other.uid == event.uid
+                                                 and other.challenge == event.challenge and other.seq not in passed}
     state.applied.update(event.seq for event in batch if event.seq not in passed)
     state.not_applied.update(passed)
 
@@ -535,20 +614,27 @@ def _reader_error(state: Folded, seq: int, error: BaseException) -> None:
 
 
 def _withheld(state: Folded, seen: list[chain.Event]) -> None:
-    """In an export: the events of a decision that the export marks shareable (an event that says
-    open, or one its opening or a publish covers) and that come without their body."""
-    covered: dict[str, int] = {}
+    """In an export: the events of a decision that the export marks shareable for this reader and that
+    come without their body. What a reveal or a publish signed by the enrolled passkey names (its
+    body is there to say so), signs with its own statement or is, and the enrolled passkey's events
+    that say open after it; a reader that knows no enrolled passkey marks nothing shareable."""
+    named: dict[str, set] = {}
+    signed: set = set()
+    first: dict[str, int] = {}
     for event in seen:
-        if event.uid is None or event.body is None or event.seq in state.not_applied:
+        if (event.uid is None or event.body is None or event.seq in state.not_applied
+                or event.kind not in spec.SHARING_KINDS or _enrolled(state, event) is not True):
             continue
-        if event.kind == "reveal":
-            covered[event.uid] = max(covered.get(event.uid, 0), event.seq)
-        elif event.kind == "publish" and isinstance(event.body.get("through"), int):
-            covered[event.uid] = max(covered.get(event.uid, 0), event.body["through"])
+        if _entry_list(event.body.get("entries")):
+            named.setdefault(event.uid, set()).update(event.body["entries"])
+        signed.add((event.uid, event.challenge))
+        first.setdefault(event.uid, event.seq)
     for event in seen:
         if event.uid is None or event.body is not None or event.seq in state.not_applied:
             continue
-        if event.header["visibility"] == "open" or event.seq <= covered.get(event.uid, 0):
+        owner_open = (event.uid in first and event.seq > first[event.uid] and event.header["visibility"] == "open"
+                      and _enrolled(state, event) is True)
+        if event.hash in named.get(event.uid, ()) or (event.uid, event.challenge) in signed or owner_open:
             state.withheld.append({"seq": event.seq, "kind": event.kind, "uid": event.uid})
 
 
@@ -645,17 +731,32 @@ def _copied(answer: dict | None) -> dict | None:
     return None if answer is None else dict(answer)
 
 
+def entries_hash(decision: Decision) -> str:
+    """The digest of the list of the decision's applied entries' header hashes, in seq order."""
+    return statements.entries_hash(digest for _, digest in decision.entries)
+
+
+def history(state: Folded, decision: Decision) -> list[dict]:
+    """The decision's entries, oldest first, each with its own text (an ask the fields it set, a
+    withdrawal its reason, an answer, an outcome or a comment its text, ext as written), its signer,
+    whether the enrolled passkey signed it, and whether this reader shares it."""
+    opened = decision.id in state.opened
+    return [{**entry, "shared": opened and entry["seq"] in decision.shared} for entry in decision.history]
+
+
 def card(state: Folded, decision: Decision, now: float) -> dict:
-    """A decision as the Decisions tab draws it: every field, without the history. ``content_hash`` is
-    the digest of the question as this card shows it, which the page sends back with an action."""
+    """A decision as the Decisions tab draws it: every field and its history. ``content_hash`` is the
+    digest of the question as this card shows it and ``entries_hash`` the digest of its applied
+    entries, both of which the page sends back with an action; ``published`` says whether a reveal or
+    a publish signed by the enrolled passkey shares it."""
     fields = decision.fields
     return {"key": decision.key, "id": decision.id, "status": decision.status, "revision": decision.revision,
-            "content_hash": statements.content_hash(fields),
+            "content_hash": statements.content_hash(fields), "entries_hash": entries_hash(decision),
             "due": due(decision, now), "review_due": review_due(decision, now),
             "visibility": state.visibility(decision), "opened_at": decision.opened_at,
             "opening": None if decision.opening is None else dict(decision.opening),
-            "unpublished": state.unpublished(decision), "pending_keys": list(decision.pending_keys),
-            "needs_newer_reader": decision.id in state.newer,
+            "published": decision.published, "unpublished": state.unpublished(decision),
+            "pending_keys": list(decision.pending_keys), "needs_newer_reader": decision.id in state.newer,
             "created_at": decision.created_at, "updated_at": decision.updated_at,
             "title": fields["title"], "question": fields["question"], "context": fields["context"],
             "options": [dict(item) for item in fields["options"]], "recommended": fields["recommended"],
@@ -667,12 +768,13 @@ def card(state: Folded, decision: Decision, now: float) -> dict:
             "source": dict(fields["source"]), "answer": _copied(decision.answer),
             "deferred_until": decision.deferred_until,
             "comments": [dict(item) for item in decision.comments],
-            "outcomes": [dict(item) for item in decision.outcomes], "ext": dict(decision.ext)}
+            "outcomes": [dict(item) for item in decision.outcomes], "ext": dict(decision.ext),
+            "history": history(state, decision)}
 
 
 def record(state: Folded, decision: Decision, now: float) -> dict:
-    """The whole decision: its card and its events, oldest first (an ask names the fields it set)."""
-    return {**card(state, decision, now), "history": [dict(item) for item in decision.history]}
+    """The whole decision: its card, with its events oldest first (an ask names the fields it set)."""
+    return card(state, decision, now)
 
 
 def compact(state: Folded, decision: Decision, now: float) -> dict:
@@ -687,9 +789,57 @@ def compact(state: Folded, decision: Decision, now: float) -> dict:
         item["answer"] = {name: decision.answer[name] for name in ("option", "by", "at", "signer", "signer_enrolled")}
     if decision.opening is not None:
         item["opening"] = {name: decision.opening[name] for name in ("at", "signer", "signer_enrolled")}
+        item["published"] = decision.published
     if decision.id in state.newer:
         item["needs_newer_reader"] = True
     return item
+
+
+# --- what an export shares that no owner's opening vouches for ----------------------------------------
+
+
+def _vouched_signer(state: Folded, body: dict | None) -> bool:
+    """A signer event the reader vouches for: the enrolled passkey's whole public key, at an origin it
+    signs at, with the label the reader knows it by."""
+    if body is None:
+        return True  # an export that does not share it carries nothing of it
+    try:
+        spki = webauthn.b64url_decode(body.get("public_key"), webauthn.PUBLIC_KEY_MAX)
+    except webauthn.WebAuthnError:
+        return False
+    found = state.trust.key(body.get("key_id"), spki)
+    return (found is not None and found.signs_at(body.get("origin")) and found.label is not None
+            and found.label == body.get("label"))
+
+
+def unvouched(state: Folded) -> list[dict]:
+    """Everything an export of this log shares that no reveal or publish of the enrolled passkey covers
+    and that the core cannot vouch for: the headers of events of a kind this reader does not know or
+    that use an addendum it lacks, header members it does not know, and the bodies of signer and origin
+    events of a key that is not the enrolled passkey (or at an origin it does not sign at, or with
+    another label) and of spec events of an addendum it does not pin. Each item names its seq and what
+    it is; ``label`` is the signer event's own text."""
+    found = []
+    for event in state.events:
+        header, body, seq = event.header, event.body, event.seq
+        if event.kind not in spec.KINDS:
+            found.append({"seq": seq, "what": "kind", "kind": event.kind})
+        lacking = [addendum for addendum in header["uses"] if not addendum_known(state, addendum)]
+        if lacking:
+            found.append({"seq": seq, "what": "uses", "uses": lacking})
+        extra = chain.extra_members(header)
+        if extra:
+            found.append({"seq": seq, "what": "header", "members": extra})
+        if event.kind == "signer" and body is not None and not _vouched_signer(state, body):
+            found.append({"seq": seq, "what": "signer", "key_id": body.get("key_id"), "label": body.get("label"),
+                          "origin": body.get("origin")})
+        elif event.kind == "origin" and body is not None:
+            enrolled = state.trust.key(body.get("key_id"), event.public_key)
+            if enrolled is None or not enrolled.signs_at(body.get("origin")):
+                found.append({"seq": seq, "what": "origin", "key_id": body.get("key_id"), "origin": body.get("origin")})
+        elif event.kind == "spec" and body is not None and not addendum_known(state, body.get("addendum")):
+            found.append({"seq": seq, "what": "spec", "addendum": body.get("addendum"), "hash": body.get("hash")})
+    return found
 
 
 def counts(state: Folded, decisions: Iterable[Decision], now: float) -> dict[str, int]:

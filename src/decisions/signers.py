@@ -24,6 +24,7 @@ from src.daemon.state import atomic_private
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
+from src.decisions.trust import key_digest
 from src.safe_store import StoreError
 
 FILE = "decision_signers.json"
@@ -105,11 +106,15 @@ class SignerBook:
             raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read")
         return records
 
-    def trusted(self) -> dict[str, list[str]]:
-        """Each enrolled key id with the origins it signs at, for a reader of the logs; none when the
-        file cannot be read, so nothing counts as the enrolled passkey's then."""
+    def trusted(self) -> dict[str, dict]:
+        """Each enrolled key id with the SHA-256 of its whole public key, the origins it signs at and
+        its label, for a reader of the logs (``Trust.of``); none when the file cannot be read, so
+        nothing counts as the enrolled passkey's then."""
         try:
-            return {record["key_id"]: origins(record) for record in self.signers()}
+            return {record["key_id"]: {"digest": key_digest(webauthn.b64url_decode(record["public_key_spki"],
+                                                                                   webauthn.PUBLIC_KEY_MAX)),
+                                       "origins": origins(record), "label": record["label"]}
+                    for record in self.signers()}
         except StoreError:
             return {}
 

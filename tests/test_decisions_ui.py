@@ -175,7 +175,9 @@ async def test_the_list_shows_each_workspaces_queue_with_counts_groups_and_the_s
     card = card_of(listed, ids["project"], SOON_KEY)
     assert card["question"] == "Which one?\nPick." and card["options"][1]["detail"] == "More"
     assert card["recommended"] == "a" and card["links"] == [{"label": "Plan", "url": "https://example.com/plan"}]
-    assert card["revision"] == 1 and "history" not in card
+    # The card carries its history, each entry with its own text, and the digest of its entries.
+    assert card["revision"] == 1 and [entry["kind"] for entry in card["history"]] == ["ask"]
+    assert card["history"][0]["fields"]["question"] == "Which one?\nPick." and card["entries_hash"].startswith("sha256:")
     # The Also waiting strip: counts of work-map nodes that need attention, per workspace.
     assert listed["waiting"] == [{"workspace": ids["project"], "name": "project", "nodes": 1, "maps": 1}]
     withdrawn = await listing(http, "withdrawn")

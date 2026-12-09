@@ -18,7 +18,9 @@ from src.decisions import fold
 from src.decisions import spec
 from src.decisions import statement as statements
 from src.decisions import validation as v
+from src.daemon.state import state_dir
 from src.decisions.canonical import GENESIS, canonical, commitment, digest, new_salt
+from src.decisions.signers import SignerBook
 from src.decisions.store import DecisionStore, Signed
 from src.decisions.webauthn import b64url_encode
 from tests.decisions_webauthn import ORIGIN, Authenticator
@@ -307,6 +309,34 @@ def test_a_statement_names_the_head_the_log_had_when_it_was_signed(store, clock)
 # --- the export ---------------------------------------------------------------------------------------------
 
 
+def enrolled_owner() -> Authenticator:
+    """The owner's passkey, enrolled in this installation's signer file as the Decisions tab enrolls it: what
+    an export shares is what that passkey opened or published."""
+    passkey = Authenticator()
+    SignerBook(state_dir()).enroll({"key_id": passkey.key_id, "credential_id": passkey.credential_id,
+                                    "public_key_spki": b64url_encode(passkey.spki), "label": "owner",
+                                    "created_at": "2027-01-15T08:00:00Z", "sign_count": 0,
+                                    "origins": [{"origin": ORIGIN}]})
+    return passkey
+
+
+def owner_opens(store, passkey, key) -> None:
+    """The owner's signed opening of a decision, as the route writes it: its item names every applied entry."""
+    state = store.state()
+    decision = state.get(key)
+    item = statements.item(decision, payload={"reveal": {"entries": [hashed for _, hashed in decision.entries]}})
+    statement = statements.build("reveal", "ws-1", [item], state.head, v.iso(store.clock()))
+    assertion = passkey.assertion({"challenge_id": "c", "challenge": b64url_encode(statements.challenge(statement))})
+    signature = {name: assertion[name] for name in ("credential_id", "authenticator_data", "client_data_json",
+                                                    "signature")}
+    signature.update(key_id=passkey.key_id, alg="ES256")
+    signer = {"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
+              "created_at": "2027-01-15T08:00:00Z", "origin": ORIGIN}
+    store.apply([{"op": "reveal", "id": decision.id, "revision": decision.revision}], origin="ui",
+                signed=Signed(signature=signature, statement=statement, items={decision.id: item}, signer=signer,
+                              origin=ORIGIN))
+
+
 def closed_and_open(store, clock):
     secret = {"title": f"Hire {SECRET}", "question": f"Should we? {SECRET}", "context": SECRET,
               "options": [{"key": "a", "label": SECRET, "detail": SECRET}], "recommended": "a",
@@ -325,7 +355,11 @@ def closed_and_open(store, clock):
 
 def test_the_export_shares_every_header_and_only_open_bodies(store, clock, tmp_path, capsys):
     hire, port = closed_and_open(store, clock)
-    store.apply([{"op": "reveal", "id": port, "revision": 2}], origin="ui")
+    # An opening without the owner's passkey, as one taken before it was enrolled: the decision is open for every
+    # reader, and the export shares nothing of it.
+    store.apply([{"op": "reveal", "id": hire, "revision": 3}], origin="ui")
+    assert store.state().visibility(store.get("secret.hire")) == "open"
+    owner_opens(store, enrolled_owner(), "public.port")
     out = tmp_path / "shared.jsonl"
     assert cli.main(["export", "--workspace", str(store.root), "--out", str(out)]) == 0
     text = out.read_text(encoding="utf-8")
@@ -337,7 +371,7 @@ def test_the_export_shares_every_header_and_only_open_bodies(store, clock, tmp_p
         kind, uid = line["header"]["kind"], line["header"]["uid"]
         assert ("body" in line) == (uid == port or kind in ("spec", "signer")), line["header"]
     code, report = verified(out, capsys, shared=True)
-    assert code == 0 and "events whose body is not shared (closed): 3" in report
+    assert code == 0 and "events whose body is not shared (closed): 4" in report
     # A shared file with an open body changed does not verify; nor does one with a header changed.
     damaged = [json.loads(line) for line in text.splitlines()]
     next(line for line in damaged if line["header"]["uid"] == port)["body"]["fields"]["title"] = "X"
@@ -355,11 +389,12 @@ def test_the_export_shares_every_header_and_only_open_bodies(store, clock, tmp_p
 
 def test_a_decision_opened_later_verifies_against_the_headers_shared_before(store, clock, tmp_path, capsys):
     hire, port = closed_and_open(store, clock)
+    owner = enrolled_owner()
     before = tmp_path / "before.jsonl"
     cli.main(["export", "--workspace", str(store.root), "--out", str(before)])
-    store.apply([{"op": "reveal", "id": hire, "revision": 3}], origin="ui")
+    owner_opens(store, owner, "secret.hire")
     after = tmp_path / "after.jsonl"
-    cli.main(["export", "--workspace", str(store.root), "--out", str(after)])
+    assert cli.main(["export", "--workspace", str(store.root), "--out", str(after)]) == 0
     earlier = [json.loads(line) for line in before.read_text(encoding="utf-8").splitlines()]
     later = [json.loads(line) for line in after.read_text(encoding="utf-8").splitlines()]
     assert [line["header"] for line in later[:len(earlier)]] == [line["header"] for line in earlier]
@@ -441,11 +476,19 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     assert store.state().integrity["reason"] == "prev_mismatch"
     lines[3]["header"]["x9999_tag"] = "t"
     write(store, lines)
-    # The ext key goes out with the opened decision, untouched.
-    store.apply([ask("two")], origin="agent")
-    store.apply([{"op": "reveal", "id": store.get("two").id, "revision": 1}], origin="ui")
+    # The ext key goes out with the decision the owner opened, untouched; what no reader of this version can
+    # vouch for (the event of the unknown kind, its header member, the spec event of 9999) is listed, and the
+    # export shares it only when asked to.
+    owner_opens(store, enrolled_owner(), "one")
     out_file = tmp_path / "shared.jsonl"
-    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out_file)]) == 0
+    capsys.readouterr()
+    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out_file)]) == 1
+    refused = capsys.readouterr().err
+    assert "error: unvouched:" in refused and "seq 4: an event of a kind this reader does not know" in refused
+    assert '"x9999_tag"' in refused and "a spec event of an addendum this reader does not pin" in refused
+    assert not out_file.exists()
+    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out_file), "--include-unvouched"]) == 0
+    assert '"9999/tag":"blue"' in out_file.read_text(encoding="utf-8")
     assert verified(out_file, capsys, shared=True)[0] == 0
 
 

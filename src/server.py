@@ -3027,10 +3027,16 @@ async def decision_update(
 
 
 def _decision_store(root) -> DecisionStore:
-    """A workspace's decision queue, read with the passkey enrolled in this installation: which signer
-    is the owner's (``signer_enrolled``) and which openings apply come from its signer file."""
+    """A workspace's decision queue, read as the daemon reads it: with the passkey enrolled in this
+    installation (which signer is the owner's, ``signer_enrolled``, and what an opening shares) and
+    with the registry id this installation's registry holds for the workspace's root, and the ids it
+    kept from earlier registrations, one of which every statement in the log must name."""
     from src.daemon.state import state_dir
-    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted()))
+    from src.daemon.workspaces import WorkspaceRegistry
+    registry = WorkspaceRegistry(state_dir())
+    identity = registry.identity_of(root)
+    earlier = registry.earlier(identity) if identity else ()
+    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier))
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace

@@ -6,6 +6,7 @@
                                    [--workspace-id <registry id>]
     python -m src.decisions verify --shared <file> [--events] [--signer <key>] [--origin <origin>]
     python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--origin <origin>]
+                                   [--workspace-id <registry id>] [--include-unvouched]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged. ``list`` prints the open
@@ -13,16 +14,22 @@ decisions, the deferred ones that are due included, one line each, in the order 
 them. ``verify`` checks the hash chain, every body against its commitment, every signature with the
 origin it was made at and the statement it signs, and what each signed body records against it; it
 prints what the log holds, which signer is the enrolled passkey, every opening with its signer, the
-writes that did not apply and why, and each failure with its seq, and it exits 1 on a failure.
-``export`` writes the shareable projection: every header, with the bodies of the log's own events and
-of what the owner opened or published only; ``verify --shared`` checks such a file alone and names an
-event it marks shareable that comes without its body.
+writes that did not apply and why, what an export would share that the owner did not open, and each
+failure with its seq, and it exits 1 on a failure. ``export`` writes the shareable projection: every
+header, with the bodies of the log's own events and of what the owner opened or published with the
+enrolled passkey only, and refuses while it would share what the owner did not open unless
+``--include-unvouched`` is given; ``verify --shared`` checks such a file alone and names an event it
+marks shareable that comes without its body.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
-key id, or a file holding its SubjectPublicKeyInfo DER or that DER in base64url), with the origins
-``--origin`` names or else those the log recorded for it. Everything verify prints from the log is
-escaped, so a value in the log cannot rewrite what the terminal shows. All of them work on
-``<workspace>/data/decisions/`` directly; no daemon is needed.
+file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
+of the SHA-256 of that DER: the whole key, never a key id alone), with the origins ``--origin`` names
+or else those the log recorded for it. ``--workspace-id`` names the workspace's registry id, which
+every statement names; without it, verify and export of ``--workspace`` take the id this
+installation's registry holds for that directory, with the ids it kept from earlier registrations.
+Everything verify prints from the log is escaped, and a signer's label comes last and quoted, so a
+value in the log cannot rewrite what the terminal shows nor pass for what verify says. All of them
+work on ``<workspace>/data/decisions/`` directly; no daemon is needed.
 """
 from __future__ import annotations
 
@@ -40,8 +47,8 @@ from src.decisions import webauthn
 from src.decisions.canonical import canonical
 from src.decisions.chain import KEY_ID
 from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, parse_lines
-from src.decisions.trust import ANY_ORIGIN, Trust
+from src.decisions.store import DecisionStore, Unvouched, parse_lines
+from src.decisions.trust import ANY_ORIGIN, KEY_DIGEST, Trust, key_digest
 from src.safe_store import StoreError
 
 # The largest file the import reads; an array of the import's 1,000 largest asks stays far below it.
@@ -138,10 +145,18 @@ def installation_signers() -> SignerBook:
     return SignerBook(state_dir())
 
 
-def signer_key(value: str) -> str:
-    """A key id from --signer: the id itself, or a file holding the SPKI DER or that DER in base64url."""
+SIGNER_HELP = ("--signer is a file with a P-256 SubjectPublicKeyInfo DER, raw or in base64url, or the 64 hexadecimal "
+               "characters of the SHA-256 of that DER; a key id names too little of a key to compare")
+
+
+def signer_key(value: str) -> tuple[str, str]:
+    """The key id and the whole SHA-256 of the public key --signer names: a file holding the SPKI DER or
+    that DER in base64url, or that SHA-256 itself. A key id alone names 64 bits of a key, which a reader
+    never takes as the whole key."""
+    if KEY_DIGEST.fullmatch(value):
+        return value[:16], value
     if KEY_ID.fullmatch(value):
-        return value
+        raise StoreError("invalid_request", SIGNER_HELP)
     path = Path(value)
     with path.open("rb") as handle:
         raw = handle.read(SIGNER_FILE_MAX + 1)
@@ -150,65 +165,122 @@ def signer_key(value: str) -> str:
     for spki in (raw, raw.strip()):
         try:
             webauthn.load_public_key(spki)
-            return webauthn.key_id(spki)
+            return webauthn.key_id(spki), key_digest(spki)
         except webauthn.WebAuthnError:
             pass
     try:
         spki = webauthn.b64url_decode(raw.strip().decode("ascii"), webauthn.PUBLIC_KEY_MAX)
         webauthn.load_public_key(spki)
     except (UnicodeDecodeError, webauthn.WebAuthnError):
-        raise StoreError("invalid_request", "--signer is a key id of 16 hexadecimal characters or a file with a "
-                                            "P-256 SubjectPublicKeyInfo DER, raw or in base64url") from None
-    return webauthn.key_id(spki)
+        raise StoreError("invalid_request", SIGNER_HELP) from None
+    return webauthn.key_id(spki), key_digest(spki)
+
+
+def registered_ids(args: argparse.Namespace) -> tuple[str | None, tuple[str, ...], str]:
+    """The workspace's registry id and its earlier ids: --workspace-id when given, else what this
+    installation's registry holds for the --workspace directory; and where they come from."""
+    given = getattr(args, "workspace_id", None)
+    workspace = getattr(args, "workspace", None)
+    if given:
+        return given, (), "from --workspace-id"
+    if workspace is None:
+        return None, (), ""
+    from src.daemon.state import state_dir
+    from src.daemon.workspaces import WorkspaceRegistry
+    registry = WorkspaceRegistry(state_dir())
+    identity = registry.identity_of(workspace)
+    if identity is None:
+        return None, (), ""
+    return identity, registry.earlier(identity), "from this installation's registry"
 
 
 def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
     """What the reader trusts beyond the log, and a sentence that says where it comes from. Without
     --signer, the installation's signer file; without one, verify checks the log alone while export
-    takes no signed opening as the owner's."""
+    takes no signature as the owner's, and so shares no decision's body."""
     origins = tuple(args.origin or ())
-    workspace = getattr(args, "workspace_id", None)
+    workspace, earlier, _ = registered_ids(args)
     if args.signer:
-        key = signer_key(args.signer)
+        key, digest = signer_key(args.signer)
         given = origins or (ANY_ORIGIN,)
         source = "from --signer" + (", origins from --origin" if origins else ", at any origin the log recorded")
-        return Trust.of({key: given}, workspace), source
+        return Trust.of({key: {"digest": digest, "origins": given}}, workspace, earlier), source
     book = installation_signers()
     if book.enrolled():
         try:
-            records = {record["key_id"]: list(origins) or [entry["origin"] for entry in record["origins"]]
-                       for record in book.signers()}
+            book.signers()
         except StoreError:
-            return Trust.of({}, workspace), "this installation's signer file cannot be read, so no signer counts"
-        return Trust.of(records, workspace), "from this installation's signer file"
+            return Trust.of({}, workspace, earlier), "this installation's signer file cannot be read, so no signer counts"
+        records = {key: {**entry, "origins": list(origins) or entry["origins"]} for key, entry in book.trusted().items()}
+        return Trust.of(records, workspace, earlier), "from this installation's signer file"
     if exporting:
-        return Trust.of({}, workspace), "none: no passkey is enrolled in this installation"
-    return Trust.of(None, workspace), "not given: pass --signer to check which signer is the owner's"
+        return Trust.of({}, workspace, earlier), "none: no passkey is enrolled in this installation"
+    return Trust.of(None, workspace, earlier), "not given: pass --signer to check which signer is the owner's"
 
 
 # --- verify and export ------------------------------------------------------------------------------
 
 
 def _signed_by(state: fold.Folded, event) -> str:
-    """Who signed an event, as verify prints it."""
+    """Who signed an event, as verify prints it: the enrolled passkey's key at an origin it does not
+    sign at is named so, never "another key"."""
     if event.signer is None:
         return "unsigned"
-    enrolled = state.trust.signed_by_enrolled(event.signer, event.origin)
-    word = {True: "the enrolled passkey", False: "another key", None: "not checked against an enrolled passkey"}
-    return f"signed by {event.signer} ({word[enrolled]}) at {event.origin}"
+    enrolled = state.trust.signed_by_enrolled(event.signer, event.origin, event.public_key)
+    if enrolled is False and state.trust.key(event.signer, event.public_key) is not None:
+        word = "the enrolled passkey at an origin it does not sign at"
+    else:
+        word = {True: "the enrolled passkey", False: "another key", None: "not checked against an enrolled passkey"}[
+            enrolled]
+    return f"signed by {event.signer} ({word}) at {event.origin}"
+
+
+def _quoted(text: object) -> str:
+    """A value of the log printed last on its line and quoted, its quotes and backslashes escaped."""
+    return json.dumps(str(text), ensure_ascii=False)
+
+
+def unvouched_lines(items: list[dict]) -> list[str]:
+    """What an export would share that the owner did not open, one line each, its free text last and
+    quoted."""
+    lines = []
+    for item in items:
+        what = item["what"]
+        if what == "kind":
+            line = f"  seq {item['seq']}: an event of a kind this reader does not know, kind {_quoted(item['kind'])}"
+        elif what == "uses":
+            line = f"  seq {item['seq']}: an event that uses an addendum this reader lacks: {' '.join(item['uses'])}"
+        elif what == "header":
+            line = (f"  seq {item['seq']}: header members this reader does not know: "
+                    f"{', '.join(_quoted(name) for name in item['members'])}")
+        elif what == "signer":
+            line = (f"  seq {item['seq']}: a signer event that is not the enrolled passkey's as it was enrolled: key "
+                    f"{item['key_id']}, origin {_quoted(item['origin'])}, label {_quoted(item['label'])}")
+        elif what == "origin":
+            line = (f"  seq {item['seq']}: an origin event of a key or an origin the enrolled passkey does not sign "
+                    f"with: key {item['key_id']}, origin {_quoted(item['origin'])}")
+        else:
+            line = (f"  seq {item['seq']}: a spec event of an addendum this reader does not pin: addendum "
+                    f"{_quoted(item['addendum'])}, hash {_quoted(item['hash'])}")
+        lines.append(line)
+    return lines
 
 
 def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") -> list[str]:
     """What a checked log holds, one line each, and its failure when it has one."""
     tally = {"signed": 0, "enrolled": 0, "unsigned": 0, "chat": 0, "outcomes": 0, "signed_outcomes": 0,
              "agent_outcomes": 0, "publishes": 0, "comments": 0, "closed": 0}
-    openings, listing = [], []
+    openings, listing, anywhere = [], [], []
     withheld = {item["seq"] for item in state.withheld}
+    any_origin = any(ANY_ORIGIN in entry.origins for entry in state.trust.enrolled or ())
     for event in state.events:
         header, body = event.header, event.body
         applied = event.seq not in state.not_applied and (shared or event.seq in state.applied)
         signed = event.signer is not None
-        enrolled = state.trust.signed_by_enrolled(event.signer, event.origin) is True
+        enrolled = state.trust.signed_by_enrolled(event.signer, event.origin, event.public_key) is True
+        if enrolled and any_origin and header["uid"] is not None:
+            # Counted as the enrolled passkey's at any origin the log recorded: the person checks each origin.
+            anywhere.append(f"  seq {event.seq} {header['kind']} at {event.origin}")
         if body is None:
             tally["closed"] += event.seq not in withheld
         elif not applied:
@@ -221,7 +293,9 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") 
             tally["signed_outcomes"] += signed
             tally["agent_outcomes"] += body.get("by") == "agent"
         elif event.kind == "reveal":
-            openings.append(f"  opened {(header['uid'] or '-')[:12]} at seq {event.seq}, {_signed_by(state, event)}")
+            shares = "" if enrolled else ", which shares nothing until the enrolled passkey publishes it"
+            openings.append(f"  opened {(header['uid'] or '-')[:12]} at seq {event.seq}, {_signed_by(state, event)}"
+                            + shares)
         elif event.kind == "publish":
             tally["publishes"] += 1
         elif event.kind == "comment":
@@ -240,17 +314,24 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") 
     lines = [f"log: {head['seq']} events, head {head['seq']} {head['hash']}", f"signers: {len(state.signers)}"]
     for key, signer in sorted(state.signers.items(), key=lambda pair: pair[1]["seq"]):
         spki = webauthn.b64url_decode(signer["public_key"], webauthn.PUBLIC_KEY_MAX)
-        mark = {True: ", the enrolled passkey", False: "", None: ""}[
-            None if not state.trust.knows_enrolled else state.trust.origins(key) is not None]
-        lines.append(f"  signer {key} {signer['label']}, fingerprint {webauthn.fingerprint(spki)}, origins "
-                     f"{', '.join(signer['origins'])}{mark}")
+        mark = ", the enrolled passkey" if state.trust.key(key, spki) is not None else ""
+        # What verify computes first; the label, the signer event's own text, last and quoted.
+        lines.append(f"  signer {key}, fingerprint {webauthn.fingerprint(spki)}, sha256 {key_digest(spki)}, origins "
+                     f"{', '.join(signer['origins'])}{mark}, label {_quoted(signer['label'])}")
     if state.trust.knows_enrolled:
-        named = ", ".join(f"{key} at {', '.join(origins)}" for key, origins in state.trust.enrolled) or "none"
+        named = ", ".join(f"{entry.key_id} (sha256 {entry.digest}) at {', '.join(entry.origins)}"
+                          for entry in state.trust.enrolled) or "none"
         lines.append(f"enrolled passkey: {named} ({source})" if source else f"enrolled passkey: {named}")
     else:
         lines.append(f"enrolled passkey: {source or 'not given'}")
+    if anywhere:
+        lines.append(f"signed events counted as the enrolled passkey's at any origin the log recorded: {len(anywhere)} "
+                     "(check that each origin is the daemon's own page)")
+        lines.extend(anywhere)
     if state.trust.workspace is not None:
-        lines.append(f"workspace: {state.trust.workspace} (every statement must name it)")
+        earlier = state.trust.workspaces[1:]
+        lines.append(f"workspace: {state.trust.workspace}"
+                     + (f", earlier {', '.join(earlier)}" if earlier else "") + " (every statement must name one)")
     lines.append(f"addenda: {', '.join(f'{key} {value}' for key, value in sorted(state.addenda.items())) or 'none'}")
     if shared:
         lines.append(f"events whose body is not shared (closed): {tally['closed']}")
@@ -271,6 +352,9 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") 
     lines.append(f"writes not applied: {len(state.skipped)}")
     lines.extend(f"  seq {item['seq']}: {item['reason']} ({item['events']} event{'s' if item['events'] != 1 else ''})"
                  for item in state.skipped)
+    found = fold.unvouched(state)
+    lines.append(f"what an export shares that the owner did not open (unvouched): {len(found)}")
+    lines.extend(unvouched_lines(found))
     lines.extend(listing)
     if state.ok:
         lines.append("integrity: ok")
@@ -296,9 +380,10 @@ def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = Non
     return state.ok, report(state, shared=True, events=events, source=source)
 
 
-def export(workspace: Path, out: Path, trust: Trust | None = None) -> int:
-    """Write the shareable projection to a new file; returns how many events it holds."""
-    lines = DecisionStore(workspace, cache=None, trust=trust or Trust.of({})).export()
+def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched: bool = False) -> int:
+    """Write the shareable projection to a new file; returns how many events it holds. It refuses
+    (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched``."""
+    lines = DecisionStore(workspace, cache=None, trust=trust or Trust.of({})).export(include_unvouched=include_unvouched)
     data = b"".join(canonical(line) + b"\n" for line in lines)
     descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(descriptor, "wb") as handle:
@@ -307,9 +392,11 @@ def export(workspace: Path, out: Path, trust: Trust | None = None) -> int:
 
 
 def _trust_options(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--signer", help="the owner's passkey: its key id, or a file with its public key")
+    parser.add_argument("--signer", help="the owner's passkey: a file with its public key, or the SHA-256 of it")
     parser.add_argument("--origin", type=_origin, action="append",
                         help="an origin the owner's passkey signs at (repeat for more)")
+    parser.add_argument("--workspace-id", help="the workspace's registry id, which every statement names (by "
+                                               "default the one this installation's registry holds for --workspace)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -325,11 +412,12 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--workspace", type=_workspace)
     source.add_argument("--shared", type=Path, help="an export written by the export command")
     verified.add_argument("--events", action="store_true", help="print every event, one line each")
-    verified.add_argument("--workspace-id", help="the workspace's registry id, which every statement names")
     _trust_options(verified)
     exported = commands.add_parser("export", help="write the shareable projection of the log to a new file")
     exported.add_argument("--workspace", type=_workspace, required=True)
     exported.add_argument("--out", type=Path, required=True)
+    exported.add_argument("--include-unvouched", action="store_true",
+                          help="share what the owner did not open too, after checking it with verify")
     _trust_options(exported)
     args = parser.parse_args(argv)
     try:
@@ -347,7 +435,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if ok else 1
         if args.command == "export":
             trust, _ = trust_of(args, exporting=True)
-            count = export(args.workspace, args.out, trust)
+            try:
+                count = export(args.workspace, args.out, trust, include_unvouched=args.include_unvouched)
+            except Unvouched as refused:
+                print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)
+                raise
             print(f"exported {count} events")
             return 0
         lines = list_lines(args.workspace, time.time())

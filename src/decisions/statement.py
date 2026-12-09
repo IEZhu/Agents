@@ -3,9 +3,9 @@
 A decision statement names its kind, the workspace (the digest of its registry id, never a path), the
 log's head when it was made, the server's time and a random nonce, and one item per decision as the
 digest of that item. Each item names the decision, its key, the revision and the content hash of the
-question as the user saw it, what is signed about it (an answer, an outcome, a comment, the entries a
-publish covers) and a nonce of its own. The challenge the passkey signs is the SHA-256 of the
-statement's canonical bytes.
+question as the user saw it, what is signed about it (an answer, an outcome, a comment, the entries an
+opening or a publish shares, by their header hashes) and a nonce of its own. The challenge the passkey
+signs is the SHA-256 of the statement's canonical bytes.
 
 An item travels as its digest so that opening one decision of a batch, which shares the statement
 and that decision's item, reveals nothing about the others: their digests are of nonced items.
@@ -36,9 +36,11 @@ WRITE_EVENTS = {"answer": ("answer",), "accept_recommended": ("answer",), "outco
                 "reveal": ("reveal",), "publish": ("publish",), "comment": ("comment",), "reopen": ("reopen",)}
 OPENED_ANSWER_EVENTS = ("answer", "reveal")
 # What an item signs about its decision, by the kind of the event that carries it: the item's member
-# and the body's members it holds, which the event's body must repeat.
+# and the body's members it holds, which the event's body must repeat. An opening and a publish name
+# the entries they share by their header hashes, in seq order.
 PAYLOADS = {"answer": ("answer", ("option", "text")), "outcome": ("outcome", ("verdict", "note", "links")),
-            "comment": ("comment", ("text",)), "publish": ("publish", ("through",))}
+            "comment": ("comment", ("text",)), "reveal": ("reveal", ("entries",)),
+            "publish": ("publish", ("through", "entries"))}
 NONCE = re.compile(r"[0-9a-f]{64}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 
@@ -54,6 +56,12 @@ def workspace_digest(registry_id: str) -> str:
 def content_hash(fields: dict) -> str:
     """The digest of the question fields as the user saw them."""
     return value_digest(v.content(fields))
+
+
+def entries_hash(hashes) -> str:
+    """The digest of the list of a decision's applied entries' header hashes, in seq order: what the
+    page keeps with a card as it drew it and sends back with an action."""
+    return value_digest(list(hashes))
 
 
 def item_digest(item: dict) -> str:

@@ -6,6 +6,7 @@ chains its lines by hand. No model, no network and no browser."""
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,10 +74,13 @@ def append_lines(project, lines) -> None:
 
 
 def forge(previous: dict, *, kind: str, uid: str | None, visibility: str, body: dict, signature: dict | None = None,
-          batch: int | None = None, of: int = 1, extra: dict | None = None) -> dict:
-    """One line chained to the header ``previous``, as any process that can write the file makes it."""
+          batch: int | None = None, of: int = 1, extra: dict | None = None, at: str | None = None) -> dict:
+    """One line chained to the header ``previous``, as any process that can write the file makes it; a signed
+    line takes its statement's time, which a reader holds its header to."""
     seq, salt = previous["seq"] + 1, new_salt()
-    header = {"v": 1, "seq": seq, "prev": digest(canonical(previous)), "at": previous["at"], "kind": kind, "uid": uid,
+    statement = body.get("statement") if signature else None
+    at = at or (statement.get("at") if isinstance(statement, dict) else None) or previous["at"]
+    header = {"v": 1, "seq": seq, "prev": digest(canonical(previous)), "at": at, "kind": kind, "uid": uid,
               "visibility": visibility, "body_commitment": commitment(salt, body), "signature": signature,
               "uses": [], "batch": batch or seq, "of": of, **(extra or {})}
     return {"header": header, "body": body, "salt": salt}
@@ -110,7 +114,10 @@ def owner_signs(setup, passkey: Authenticator, key: str, *, option: str = "a", r
     """The owner's answer, signed with one touch at the daemon's page and written as the route writes it."""
     store = store_of(setup)
     decision = store.get(key)
-    item = statements.item(decision, payload={"answer": {"option": option, "text": ""}})
+    payload = {"answer": {"option": option, "text": ""}}
+    if reveal:
+        payload["reveal"] = {"entries": [hashed for _, hashed in decision.entries]}
+    item = statements.item(decision, payload=payload)
     statement = statements.build("answer", setup.workspace, [item], store.state().head, v.iso(store.clock()),
                                  {"reveal": True} if reveal else None)
     signer = {"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
@@ -167,6 +174,21 @@ def card_of(listing: dict, key: str) -> dict:
     return next(card for entry in listing["workspaces"] for card in entry["decisions"] if card["key"] == key)
 
 
+def shown(card: dict) -> dict:
+    """What the page posts back of a card as it drew it."""
+    return {"revision": card["revision"], "content_hash": card["content_hash"], "entries_hash": card["entries_hash"]}
+
+
+def page_act(setup, passkey, key: str, action: str, *, status: str = "all", session: str = SESSION, **fields) -> dict:
+    """One action as the Decisions tab takes it from the card it drew: signed when ``passkey`` is given."""
+    card = card_of(setup.ui.listing(status), key)
+    body = {"workspace": setup.workspace, "id": card["id"], "action": action, **shown(card), **fields}
+    if passkey is None:
+        return setup.ui.act(body, session)
+    given = setup.ui.sign_challenge(dict(body), session)
+    return setup.ui.act({**body, "signed": passkey.assertion(given)}, session)
+
+
 def secret_and_other(setup) -> Authenticator:
     """A closed decision whose question is secret, another one, and the owner's passkey enrolled and signed in
     this log once: the log holds a signer event."""
@@ -205,23 +227,20 @@ def test_f1_no_line_of_a_process_opens_a_closed_decision(setup, capsys, case):
         rogue = Authenticator(counter=False)
         signer = rogue_signer(last, rogue, of=2)
         state = store_of(setup).state()
-        item = statements.item(secret)
+        entries = [hashed for _, hashed in secret.entries]
+        item = statements.item(secret, payload={"reveal": {"entries": entries}})
         statement = statements.build("reveal", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
         added = [signer, forge(signer["header"], kind="reveal", uid=secret.id, visibility="open",
                                batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
-                               body={"by": "ui", "statement": statement, "item": item})]
+                               body={"by": "ui", "entries": entries, "statement": statement, "item": item})]
     append_lines(setup.project, added)
     state = store_of(setup).state()
-    if case == "rogue_signed_reveal":
-        # Only a reader that knows the enrolled passkey can tell the opening is not the owner's: the
-        # daemon's, the tools' and the export's.
-        from src.decisions.signers import SignerBook
-        from src.decisions.trust import Trust
-        trusted = Trust.of(SignerBook(setup.service.directory).trusted())
-        state = DecisionStore(setup.project, cache=None, trust=trusted).state()
-    assert state.visibility(state.get("secret.plan")) == "closed", case
+    # Every reader folds one state (N3, N12): an opening another key signed applies and opens the decision in
+    # the queue, and only what an export shares tells it from the owner's.
+    opened = "open" if case == "rogue_signed_reveal" else "closed"
+    assert state.visibility(state.get("secret.plan")) == opened, case
     card = card_of(setup.ui.listing("all"), "secret.plan")
-    assert card["visibility"] == "closed", case
+    assert card["visibility"] == opened and card["published"] is False, case
     code, text = exported(setup, capsys)
     assert SECRET not in text, case  # refused, or the decision's bodies withheld
     if case == "torn_reveal":
@@ -237,7 +256,8 @@ def test_f1_no_line_of_a_process_opens_a_closed_decision(setup, capsys, case):
     if case == "replayed_assertion":
         assert not state.ok and state.integrity["reason"] == "signature_reused"
     if case == "rogue_signed_reveal":
-        assert state.ok and [item["reason"] for item in state.skipped] == ["signer_not_enrolled"]
+        assert state.ok and state.skipped == [] and card["opening"]["signer"] == rogue.key_id
+        assert card["opening"]["signer_enrolled"] is False and card["unpublished"] == 2  # its ask and the opening
 
 
 def test_f1_an_unsigned_event_of_a_core_kind_that_says_open_breaks_the_log(setup):
@@ -318,8 +338,8 @@ def test_f2_an_answer_signed_by_another_key_is_never_the_owners(setup, capsys):
     assert listed["items"][0]["answer"]["signer_enrolled"] is False
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 0 and "answers: 1 signed (0 by the enrolled passkey)" in out
-    line = next(line for line in out.splitlines() if line.startswith(f"  signer {rogue.key_id} owner, fingerprint "))
-    assert "the enrolled passkey" not in line
+    line = next(line for line in out.splitlines() if line.startswith(f"  signer {rogue.key_id}, fingerprint "))
+    assert "the enrolled passkey" not in line and line.endswith(', label "owner"')
     # The owner's own signature is: the same reader marks it.
     store_of(setup).apply([ask("payments.second")], origin="agent")
     owner_signs(setup, owner, "payments.second")
@@ -404,11 +424,13 @@ def test_f3_a_signature_rewritten_as_r_n_minus_s_reuses_its_challenge(setup, cap
 
 def test_f3_verify_and_the_export_tell_events_of_writes_that_did_not_apply(setup, capsys):
     store_of(setup).apply([ask("open.later")], origin="agent")
+    passkey = Authenticator(counter=False)
+    enroll(setup.ui, passkey)
     decision = store_of(setup).get("open.later")
     last = lines_of(setup.project)[-1]["header"]
     append_lines(setup.project, [forge(last, kind="answer", uid=decision.id, visibility="closed", of=2,
                                        body={"option": "b", "text": "FORGED-ANSWER-TEXT", "by": "ui"})])
-    store_of(setup).apply([{"op": "reveal", "id": decision.id, "revision": 1}], origin="ui")  # no passkey: unsigned
+    page_act(setup, passkey, "open.later", "reveal")  # the owner's opening, which shares what applied
     state = store_of(setup).state()
     assert state.ok and state.visibility(state.get("open.later")) == "open"
     assert state.get("open.later").answer is None
@@ -438,14 +460,14 @@ def test_f4_a_question_rewritten_in_place_is_refused_before_the_touch_and_at_the
     swap_question(setup.project, "dev.port")
     assert store_of(setup).state().ok and card_of(setup.ui.listing("open"), "dev.port")["revision"] == shown["revision"]
     body = {"workspace": setup.workspace, "id": shown["id"], "action": "answer", "option": "a",
-            "revision": shown["revision"], "content_hash": shown["content_hash"]}
+            "revision": shown["revision"], "content_hash": shown["content_hash"], "entries_hash": shown["entries_hash"]}
     with pytest.raises(StoreError) as raised:  # before the user is asked to touch the sensor
         setup.ui.sign_challenge(dict(body), SESSION)
     assert raised.value.code == "content_changed"
     # A challenge given for the question as it was, then the question rewritten: the act refuses it too.
     other = card_of(setup.ui.listing("open"), "dev.host")
     body = {"workspace": setup.workspace, "id": other["id"], "action": "answer", "option": "a",
-            "revision": other["revision"], "content_hash": other["content_hash"]}
+            "revision": other["revision"], "content_hash": other["content_hash"], "entries_hash": other["entries_hash"]}
     given = setup.ui.sign_challenge(dict(body), SESSION)
     swap_question(setup.project, "dev.host")
     with pytest.raises(StoreError) as raised:
@@ -484,7 +506,7 @@ def test_f5_an_assertion_made_at_another_port_is_never_the_enrolled_passkeys(set
     assert card["answer"]["signer"] == passkey.key_id and card["answer"]["signer_enrolled"] is False
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert "answers: 1 signed (0 by the enrolled passkey)" in out and "origins http://localhost:3000" in out
-    code, out = verified(capsys, "--workspace", str(setup.project), "--signer", passkey.key_id,
+    code, out = verified(capsys, "--workspace", str(setup.project), "--signer", hashlib.sha256(passkey.spki).hexdigest(),
                          "--origin", "http://localhost:8765")
     assert "answers: 1 signed (0 by the enrolled passkey)" in out
 
@@ -520,7 +542,7 @@ def test_f5_a_port_move_adds_an_origin_with_one_signed_statement_made_in_the_tab
     moved = "http://localhost:8766"
     two = card_of(setup.ui.listing("open"), "two")
     body = {"workspace": setup.workspace, "id": two["id"], "action": "answer", "option": "a", "revision": 1,
-            "content_hash": two["content_hash"]}
+            "content_hash": two["content_hash"], "entries_hash": two["entries_hash"]}
     with pytest.raises(StoreError) as raised:
         setup.ui.sign_challenge(dict(body), SESSION)
     assert raised.value.code == "origin_unrecorded"
@@ -559,8 +581,7 @@ def test_f5_an_origin_event_copied_into_a_log_later_is_not_held_to_the_counter(s
     def answer(key, port):
         setup.service.port = port
         card = card_of(setup.ui.listing("open"), key)
-        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
-                "revision": card["revision"], "content_hash": card["content_hash"]}
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
         given = setup.ui.sign_challenge(dict(body), SESSION)
         setup.ui.act({**body, "signed": passkey.assertion(given, origin=f"http://localhost:{port}")}, SESSION)
 
@@ -594,7 +615,7 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     assert card["visibility"] == "open" and card["unpublished"] == 1
     # The owner's own comment, signed in the tab, is shared at once.
     body = {"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "SIGNED-LATER-COMMENT",
-            "revision": card["revision"], "content_hash": card["content_hash"]}
+            **shown(card)}
     setup.ui.act({**body, "signed": passkey.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
     assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"
     code, text = exported(setup, capsys, "second.jsonl")
@@ -602,8 +623,7 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     # Publishing the entry that is not shared yet: one touch, naming the seq it covers.
     card = card_of(setup.ui.listing("answered"), "docs.language")
     assert card["unpublished"] == 1
-    body = {"workspace": setup.workspace, "id": card["id"], "action": "publish", "revision": card["revision"],
-            "content_hash": card["content_hash"]}
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "publish", **shown(card)}
     given = setup.ui.sign_challenge(dict(body), SESSION)
     setup.ui.act({**body, "signed": passkey.assertion(given)}, SESSION)
     published = lines_of(setup.project)[-1]
@@ -623,8 +643,13 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
                                                batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
                                                body={"text": "ROGUE-COMMENT", "statement": statement, "item": item})])
     assert store_of(setup).state().ok
+    # The rogue key's signer event is listed as what the owner did not open, so the export asks first (N4).
     code, text = exported(setup, capsys, "fourth.jsonl")
-    assert code == 0 and "ROGUE-COMMENT" not in text
+    assert code == 1 and text == ""
+    capsys.readouterr()
+    assert cli.main(["export", "--workspace", str(setup.project), "--out", str(setup.tmp / "fifth.jsonl"),
+                     "--include-unvouched"]) == 0
+    assert "ROGUE-COMMENT" not in (setup.tmp / "fifth.jsonl").read_text(encoding="utf-8")
 
 
 def test_f6_a_publish_never_covers_what_comes_after_it(setup, capsys):
@@ -655,8 +680,9 @@ def test_f7_an_opened_decision_names_the_decisions_it_depends_on_by_id_only(setu
     store.apply([ask("layoffs.q3-plan", question=SECRET), ask("acquire.competitor-x", question=SECRET),
                  ask("public.roadmap", depends_on=["layoffs.q3-plan"], follows_from=["acquire.competitor-x"])],
                 origin="agent")
-    public = store.get("public.roadmap")
-    setup.ui.act({"workspace": setup.workspace, "id": public.id, "action": "reveal", "revision": 1}, SESSION)
+    passkey = Authenticator(counter=False)
+    enroll(setup.ui, passkey)
+    page_act(setup, passkey, "public.roadmap", "reveal")
     code, text = exported(setup, capsys)
     assert code == 0 and "public.roadmap" in text
     assert "layoffs.q3-plan" not in text and "acquire.competitor-x" not in text and SECRET not in text
@@ -673,7 +699,8 @@ def test_f7_a_reference_by_id_names_a_decision_an_earlier_event_made(setup):
     append_lines(setup.project, [forge(last, kind="ask", uid="1" * 32, visibility="closed",
                                        body={"key": "forged.ref", "fields": fields})])
     state = store_of(setup).state()
-    assert state.ok and state.get("forged.ref") is None and [item["reason"] for item in state.skipped] == ["refused"]
+    assert state.ok and state.get("forged.ref") is None
+    assert [item["reason"] for item in state.skipped] == ["reference_invalid"]
 
 
 def test_f7_a_key_not_asked_yet_is_named_for_the_owner_before_an_opening_shares_it(setup):
@@ -712,14 +739,12 @@ def test_f8_a_reopening_of_a_signed_answer_and_a_comment_from_the_tab_are_signed
                          "revision": 1}, SESSION)["result"]["change"] == "deferred"
     # Signed, both go through, and the card marks the comment as the enrolled passkey's.
     card = card_of(setup.ui.listing("answered"), "deploy.window")
-    body = {"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "Signed note",
-            "revision": card["revision"], "content_hash": card["content_hash"]}
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "Signed note", **shown(card)}
     setup.ui.act({**body, "signed": passkey.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
     card = card_of(setup.ui.listing("answered"), "deploy.window")
     assert card["comments"][-1] | {"at": None} == {"text": "Signed note", "at": None, "by": "ui",
                                                    "signer": passkey.key_id, "signer_enrolled": True}
-    body = {"workspace": setup.workspace, "id": card["id"], "action": "reopen", "revision": card["revision"],
-            "content_hash": card["content_hash"]}
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "reopen", **shown(card)}
     setup.ui.act({**body, "signed": passkey.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
     assert store_of(setup).get("deploy.window").status == "open"
 
@@ -964,9 +989,9 @@ def test_f15_only_the_uncompressed_spki_loads_and_the_tab_shows_128_bits_to_comp
 
 def test_f16_an_export_that_withholds_an_open_decisions_body_says_so(setup, capsys):
     store_of(setup).apply([ask("open.one")], origin="agent")
-    decision = store_of(setup).get("open.one")
-    setup.ui.act({"workspace": setup.workspace, "id": decision.id, "action": "answer", "option": "b", "revision": 1,
-                  "reveal": True}, SESSION)  # no passkey: unsigned
+    passkey = Authenticator(counter=False)
+    enroll(setup.ui, passkey)
+    page_act(setup, passkey, "open.one", "answer", option="b", reveal=True)  # the owner's Publish open
     code, text = exported(setup, capsys)
     lines = [json.loads(line) for line in text.splitlines()]
     answer = next(line for line in lines if line["header"]["kind"] == "answer")
@@ -974,7 +999,7 @@ def test_f16_an_export_that_withholds_an_open_decisions_body_says_so(setup, caps
     del answer["body"], answer["salt"]
     withheld = setup.tmp / "withheld.jsonl"
     withheld.write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
-    code, out = verified(capsys, "--shared", str(withheld))
+    code, out = verified(capsys, "--shared", str(withheld))  # with this installation's signer file
     assert f"(withheld): 1 (seq {answer['header']['seq']})" in out
     assert "answers: 0 signed" in out
 
@@ -985,3 +1010,4 @@ def test_f17_the_tab_and_the_documents_say_what_stays_a_limit():
     page = (ROOT / "src" / "daemon" / "flows_ui.html").read_text(encoding="utf-8")
     script = page[page.index("// --- Decisions"):page.index("// --- tabs")]
     assert 'code === "signer_enrolled"' in script and "you did not just enroll this one" in script
+

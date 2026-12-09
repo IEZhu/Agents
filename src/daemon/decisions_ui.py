@@ -13,11 +13,12 @@ a path from the request, behind the UI session and the page header.
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
   attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
   origins it signs at and the origin of this page.
-- ``GET /ui/api/decisions/one?workspace=&id=``: one decision with its history.
-- ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision, content_hash?, signed?}``: the
-  user's answer, deferral, comment, reopening, outcome, opening or publish of one decision.
+- ``GET /ui/api/decisions/one?workspace=&id=``: one decision with its history (every card carries it).
+- ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision, content_hash?, entries_hash?,
+  signed?}``: the user's answer, deferral, comment, reopening, outcome, opening or publish of one decision.
 - ``POST /ui/api/decisions/batch`` ``{workspace, action: accept_recommended, items: [{id, revision,
-  content_hash?}], signed?}``: each listed decision answered with its recommended option, all or none.
+  content_hash?, entries_hash?}], signed?}``: each listed decision answered with its recommended option, all
+  or none.
 - ``GET /ui/api/decisions/enroll-challenge`` and ``POST /ui/api/decisions/enroll``: a passkey enrolled
   with navigator.credentials.create, while none is.
 - ``POST /ui/api/decisions/sign-challenge``: the statement an action would sign, and its challenge for
@@ -31,12 +32,15 @@ the page asks for a challenge, the user touches the sensor, and the act or batch
 assertion (the challenge this session was given, single use and at most two minutes old, the origin
 ``http://localhost:<port>`` of this daemon, which the passkey must sign at, the relying party, user
 presence and verification, the counter and the signature) before the store checks that each decision
-is still what was signed. The page names the content hash of each question as it showed it, and a
-question that changed since is refused with content_changed. A challenge lives in memory only, at
-most a few per session. The POSTs and the enrollment challenge need the UI session, a matching Origin
+is still what was signed. The page names the content hash of each question and the entries hash of
+each decision's applied entries as it showed them, and a decision that changed since is refused with
+content_changed, before the touch and at the act. A challenge lives in memory only, at most a few per
+session. The POSTs and the enrollment challenge need the UI session, a matching Origin
 and the ``X-Agents-UI`` header where every mutation of the page does (``flows_ui.py``); the reads are
-the page's polls and are not activity. No answer names a path, and one workspace whose queue cannot be
-read never keeps the others from the listing.
+the page's polls and are not activity. The reads run on threads of their own, so a write that waits
+for a log's lock (at most ``store.LOCK_SECONDS``, then ``store_busy``) never holds the listing back. No
+answer names a path, and one workspace whose queue cannot be read never keeps the others from the
+listing.
 """
 from __future__ import annotations
 
@@ -59,7 +63,7 @@ from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
 from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, Signed, publish_through
+from src.decisions.store import DecisionStore, Signed, opening_entries, origin_conflict, publish_entries
 from src.decisions.trust import Trust
 from src.safe_store import StoreError
 from src.workmap import web
@@ -90,26 +94,26 @@ _STATUS = {"stale_revision": 409, "content_changed": 409, "unknown_decision": 40
            "workspace_invalid": 400, "workspace_required": 400, "signature_required": 403, "signer_enrolled": 409,
            "no_signer": 409, "chain_broken": 409, "needs_newer_reader": 409, "already_open": 409,
            "signers_unreadable": 500, "origin_unrecorded": 409, "challenges_busy": 429,
-           "signer_not_enrolled": 403}
+           "signer_mismatch": 409, "origin_conflict": 409, "store_busy": 503}
 # Refusals whose message names no path; any other is answered with a plain sentence instead.
 _PLAIN = {"invalid_request", "invalid_link", "unknown_option", "unknown_decision", "stale_revision",
           "decision_closed", "invalid_transition", "ui_only", "content_changed", "signature_required",
           "signature_invalid", "statement_mismatch", "challenge_unknown", "challenge_expired", "challenge_used",
           "signer_enrolled", "no_signer", "chain_broken", "needs_newer_reader", "already_open",
-          "addendum_conflict", "signers_unreadable", "origin_unrecorded", "challenges_busy", "signer_not_enrolled",
-          "visibility_without_reveal"}
+          "addendum_conflict", "signers_unreadable", "origin_unrecorded", "challenges_busy", "signer_mismatch",
+          "visibility_without_reveal", "origin_conflict", "store_busy", "reference_invalid"}
 _WORDS = {"store_full": "the decision queue is full; archive its file by hand to start a new one"}
-_executor: ThreadPoolExecutor | None = None
+_executors: dict[str, ThreadPoolExecutor] = {}
 _executor_lock = threading.Lock()
 
 
-def _pool() -> ThreadPoolExecutor:
-    """The decision routes' own two threads, made on first use and shared by the process."""
-    global _executor
+def _pool(kind: str = "write") -> ThreadPoolExecutor:
+    """The decision routes' own threads, made on first use and shared by the process: two for the
+    writes, which may wait for a log's lock, and two for the reads, which never wait behind them."""
     with _executor_lock:
-        if _executor is None:
-            _executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="agents-decisions")
-        return _executor
+        if kind not in _executors:
+            _executors[kind] = ThreadPoolExecutor(max_workers=2, thread_name_prefix=f"agents-decisions-{kind}")
+        return _executors[kind]
 
 
 def is_decisions_path(path: str) -> bool:
@@ -206,7 +210,7 @@ class DecisionsUI:
         if path in reads:
             if request.method != "GET":
                 return self._json({"error": "method_not_allowed"}, 405, headers={"Allow": "GET"})
-            work = reads[path]
+            work, pool = reads[path], _pool("read")
         elif path in writes:
             if request.method != "POST":
                 return self._json({"error": "method_not_allowed"}, 405, headers={"Allow": "POST"})
@@ -214,11 +218,11 @@ class DecisionsUI:
                 body = await self._body(request)
             except DecisionsUIError as error:
                 return self._refusal(error.code, str(error), error.status)
-            work = lambda: writes[path](body, session)  # noqa: E731
+            work, pool = (lambda: writes[path](body, session)), _pool("write")  # noqa: E731
         else:
             return self._json({"error": "not_found"}, 404)
         try:
-            answer = await asyncio.get_running_loop().run_in_executor(_pool(), work)
+            answer = await asyncio.get_running_loop().run_in_executor(pool, work)
         except DecisionsUIError as error:
             return self._refusal(error.code, str(error), error.status)
         except StoreError as error:  # DecisionError and WorkmapError are StoreError
@@ -272,9 +276,11 @@ class DecisionsUI:
         return found
 
     def _trust(self, identity: str) -> Trust:
-        """What the daemon's folds know beyond a log: the passkey enrolled here with the origins it signs
-        at, and the workspace's registry id, which every statement in its log names."""
-        return Trust.of(self.signers.trusted(), identity)
+        """What the daemon's folds know beyond a log: the passkey enrolled here (its whole public key, the
+        origins it signs at and its label), and the workspace's registry id with the ids the registry kept
+        from its earlier registrations, one of which every statement in its log names."""
+        earlier = getattr(self.service.registry, "earlier", None)
+        return Trust.of(self.signers.trusted(), identity, earlier(identity) if earlier else ())
 
     def _store(self, workspace: object) -> DecisionStore:
         if not isinstance(workspace, str):
@@ -324,7 +330,7 @@ class DecisionsUI:
         for key, signer in sorted(state.signers.items(), key=lambda pair: pair[1]["seq"]):
             spki = webauthn.b64url_decode(signer["public_key"], webauthn.PUBLIC_KEY_MAX)
             found.append({"key_id": key, "label": signer["label"], "fingerprint": webauthn.fingerprint(spki),
-                          "origins": list(signer["origins"]), "enrolled": state.trust.origins(key) is not None})
+                          "origins": list(signer["origins"]), "enrolled": state.trust.key(key, spki) is not None})
         return found
 
     # --- reads -------------------------------------------------------------------------------------
@@ -385,11 +391,11 @@ class DecisionsUI:
         if action not in ACTIONS:
             raise StoreError("invalid_request", f"action is one of {', '.join(ACTIONS)}")
         fields = ACTIONS[action]
-        if set(body) - {"workspace", "id", "action", "revision", "content_hash", *fields, *extra}:
-            raise StoreError("invalid_request", f"{action} takes workspace, id, revision, content_hash"
+        if set(body) - {"workspace", "id", "action", "revision", "content_hash", "entries_hash", *fields, *extra}:
+            raise StoreError("invalid_request", f"{action} takes workspace, id, revision, content_hash, entries_hash"
                                                 + "".join(f", {name}" for name in fields))
         return [{"op": action, "id": body.get("id"), "revision": body.get("revision"),
-                 **{name: body[name] for name in (*fields, "content_hash") if name in body}}]
+                 **{name: body[name] for name in (*fields, "content_hash", "entries_hash") if name in body}}]
 
     @staticmethod
     def _batch_ops(body: dict, *, extra=()) -> list[dict]:
@@ -399,13 +405,14 @@ class DecisionsUI:
             raise StoreError("invalid_request", "accept_recommended takes workspace, action and items")
         items = body.get("items")
         if not isinstance(items, list) or not 1 <= len(items) <= v.MAX_OPS:
-            raise StoreError("invalid_request", f"items is a list of 1 to {v.MAX_OPS} {{id, revision, content_hash}}")
+            raise StoreError("invalid_request", f"items is a list of 1 to {v.MAX_OPS} {{id, revision, content_hash, "
+                                                "entries_hash}")
         ops = []
         for index, item in enumerate(items):
-            if not isinstance(item, dict) or set(item) - {"id", "revision", "content_hash"}:
-                raise StoreError("invalid_request", f"items[{index}] is {{id, revision, content_hash}}")
+            if not isinstance(item, dict) or set(item) - {"id", "revision", "content_hash", "entries_hash"}:
+                raise StoreError("invalid_request", f"items[{index}] is {{id, revision, content_hash, entries_hash}}")
             ops.append({"op": "accept_recommended", "id": item.get("id"), "revision": item.get("revision"),
-                        **({"content_hash": item["content_hash"]} if "content_hash" in item else {})})
+                        **{name: item[name] for name in ("content_hash", "entries_hash") if name in item}})
         return ops
 
     @staticmethod
@@ -515,8 +522,10 @@ class DecisionsUI:
 
     def sign_challenge(self, body: dict, session: str) -> dict:
         """The statement an action would sign, kept for this session with the operations it covers. The
-        page names the content hash of each question as it showed it; one that changed since is
-        refused before the user is asked to touch the sensor."""
+        page names the content hash of each question and the entries hash of each decision as it showed
+        them; a decision that changed since is refused before the user is asked to touch the sensor, and
+        so is a signature the log could not take (a reopening of an answer another key signed, or a log
+        whose signer event for the passkey records another address)."""
         action = body.get("action")
         if action == ORIGIN_ACTION:
             return self._origin_challenge(body, session)
@@ -538,19 +547,29 @@ class DecisionsUI:
         state = store.state()
         if not state.ok:
             raise StoreError("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}")
+        self._origin_held(signers, state)
         items, extra = [], {}
         for op in parsed:
             decision = state.decisions.get(op["id"])
             if decision is None:
                 raise StoreError("unknown_decision", "no decision has this id")
-            if op["content_hash"] is None:
-                raise StoreError("invalid_request", "content_hash names the question as the page showed it")
+            if op["content_hash"] is None or op["entries_hash"] is None:
+                raise StoreError("invalid_request", "content_hash and entries_hash name the decision as the page "
+                                                    "showed it")
             if op["content_hash"] != statements.content_hash(decision.fields):
                 raise StoreError("content_changed", "the question changed after the page showed it; nothing was asked "
                                                     "of the passkey")
             if op["revision"] != decision.revision:
                 raise StoreError("stale_revision", f"the decision is at revision {decision.revision}, "
                                                    f"not {op['revision']}")
+            if op["entries_hash"] != fold.entries_hash(decision):
+                raise StoreError("content_changed", "the decision's entries changed after the page showed them; "
+                                                    "nothing was asked of the passkey")
+            if op["op"] == "reopen" and decision.answer and decision.answer.get("signer") not in (
+                    None, *(record["key_id"] for record in signers)):
+                raise StoreError("signer_mismatch", "this answer was signed by another key than your passkey, and only "
+                                                    "the key that signed an answer reopens it; ask the decision again "
+                                                    "under a new key instead")
             items.append(statements.item(decision, payload=self._payload(op, decision, state)))
         first = parsed[0]
         if action == "answer":
@@ -574,16 +593,31 @@ class DecisionsUI:
         if items is None:
             return {}
         if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict) or set(items[0]) - {
-                "id", "revision", "content_hash"}:
-            raise StoreError("invalid_request", "items is one {id, revision, content_hash} for this action")
-        return {name: items[0][name] for name in ("id", "revision", "content_hash") if name in items[0]}
+                "id", "revision", "content_hash", "entries_hash"}:
+            raise StoreError("invalid_request", "items is one {id, revision, content_hash, entries_hash} for this "
+                                                "action")
+        return {name: items[0][name] for name in ("id", "revision", "content_hash", "entries_hash") if name in items[0]}
+
+    def _origin_held(self, signers: list[dict], state: fold.Folded) -> None:
+        """A log whose signer event for the enrolled passkey records other origins than the daemon's,
+        which is the one the passkey was enrolled at, takes no signature made here: refused before the
+        touch, since only mending the log by hand helps."""
+        for record in signers:
+            logged = state.signers.get(record["key_id"])
+            if logged is None or self.origin in logged["origins"]:
+                continue
+            if self.origin == signer_book.origins(record)[0]:
+                raise origin_conflict()
 
     @staticmethod
     def _payload(op: dict, decision: fold.Decision, state: fold.Folded) -> dict | None:
-        """What the item signs about its decision: the answer, the outcome, the comment, or the entries
-        a publish covers."""
+        """What the item signs about its decision: the answer (and, opened with it, the entries the
+        opening shares), the outcome, the comment, or the entries an opening or a publish shares."""
         if op["op"] == "answer":
-            return {"answer": {"option": op["option"], "text": op["text"]}}
+            found = {"answer": {"option": op["option"], "text": op["text"]}}
+            if op.get("reveal"):
+                found["reveal"] = {"entries": opening_entries(decision)}
+            return found
         if op["op"] == "accept_recommended":
             if decision.fields["recommended"] is None:
                 raise StoreError("invalid_transition", "the decision has no recommended option")
@@ -592,8 +626,11 @@ class DecisionsUI:
             return {"outcome": {name: op[name] for name in ("verdict", "note", "links")}}
         if op["op"] == "comment":
             return {"comment": {"text": op["text"]}}
+        if op["op"] == "reveal":
+            return {"reveal": {"entries": opening_entries(decision)}}
         if op["op"] == "publish":
-            return {"publish": {"through": publish_through(state, decision)}}
+            through, entries = publish_entries(state, decision)
+            return {"publish": {"through": through, "entries": entries}}
         return None
 
     # --- origins ------------------------------------------------------------------------------------

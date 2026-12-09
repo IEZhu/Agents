@@ -3,48 +3,96 @@
 A log holds the signer events of every key that signed in it, and a process of the same user can
 write one for a key of its own. Whose key is the owner's comes from outside the log: the passkey
 enrolled in this installation (``decision_signers.json``, ``signers.py``) with the origins it signs
-at, or the ``--signer`` and ``--origin`` a person gives ``verify``. The registry id of the workspace
-says which workspace a statement must name. A reader that knows neither checks the log alone and
-says so.
+at and the label it was enrolled with, or the public key and the ``--origin`` a person gives
+``verify``. A reader compares the whole public key, never the 64-bit key id alone. The registry ids
+of the workspace (the one it has now and those the registry kept when it was registered again under
+another path) say which workspace a statement must name. A reader that knows neither checks the
+log alone and says so.
+
+Trust decides only what a reader shares and what ``signer_enrolled`` says, never the folded state:
+every reader of one log folds the same decisions.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import re
+
+# The SHA-256 of a public key's SubjectPublicKeyInfo DER, in lowercase hexadecimal.
+KEY_DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def key_digest(spki: bytes) -> str:
+    """What a reader compares: the whole SHA-256 of a public key's SPKI DER."""
+    return hashlib.sha256(spki).hexdigest()
+
+
+@dataclass(frozen=True)
+class Enrolled:
+    """One enrolled passkey: its key id, the SHA-256 of its whole public key, the origins it signs at
+    and, when the reader knows it, the label it was enrolled with."""
+
+    key_id: str
+    digest: str
+    origins: tuple[str, ...]
+    label: str | None = None
+
+    def signs_at(self, origin: str | None) -> bool:
+        return origin in self.origins or ANY_ORIGIN in self.origins
 
 
 @dataclass(frozen=True)
 class Trust:
-    """``enrolled``: each enrolled key id with the origins it signs at, or None when the reader does not
-    know the enrolled passkeys; an empty tuple means none is enrolled. ``workspace``: the registry id of
-    the workspace, or None."""
+    """``enrolled``: each enrolled passkey, or None when the reader does not know the enrolled
+    passkeys; an empty tuple means none is enrolled. ``workspaces``: the registry id of the workspace
+    first, then the earlier ids the registry keeps for it; empty when the reader knows none."""
 
-    enrolled: tuple[tuple[str, tuple[str, ...]], ...] | None = None
-    workspace: str | None = None
+    enrolled: tuple[Enrolled, ...] | None = None
+    workspaces: tuple[str, ...] = ()
 
     @classmethod
-    def of(cls, enrolled: dict[str, object] | None = None, workspace: str | None = None) -> "Trust":
-        """From a mapping of key id to its origins (None when not known)."""
+    def of(cls, enrolled: dict[str, dict] | None = None, workspace: str | None = None,
+           earlier: tuple[str, ...] | list[str] = ()) -> "Trust":
+        """From a mapping of key id to ``{digest, origins, label?}`` (None when not known), the
+        workspace's registry id and its earlier ids."""
+        ids = tuple(dict.fromkeys(item for item in (workspace, *earlier) if item)) if workspace else ()
         if enrolled is None:
-            return cls(None, workspace)
-        return cls(tuple(sorted((key, tuple(sorted(origins))) for key, origins in enrolled.items())), workspace)
+            return cls(None, ids)
+        found = tuple(sorted(Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"))
+                             for key, entry in enrolled.items()))
+        return cls(found, ids)
+
+    @property
+    def workspace(self) -> str | None:
+        return self.workspaces[0] if self.workspaces else None
 
     @property
     def knows_enrolled(self) -> bool:
         return self.enrolled is not None
 
-    def origins(self, key: str) -> tuple[str, ...] | None:
-        """The origins an enrolled key signs at; None when the key is not enrolled or not known."""
-        return None if self.enrolled is None else dict(self.enrolled).get(key)
+    def key(self, key: str | None, spki: bytes | None) -> Enrolled | None:
+        """The enrolled passkey a log's signer is, compared by its whole public key; None when it is
+        none of them or the reader does not know the enrolled passkeys."""
+        if self.enrolled is None or key is None or spki is None:
+            return None
+        digest = key_digest(spki)
+        return next((entry for entry in self.enrolled if entry.key_id == key and entry.digest == digest), None)
 
-    def signed_by_enrolled(self, key: str | None, origin: str | None) -> bool | None:
-        """Whether a signature of ``key`` made at ``origin`` is the enrolled passkey's: False for no
-        signature, None when the reader does not know the enrolled passkeys."""
+    def origins(self, key: str | None, spki: bytes | None) -> tuple[str, ...] | None:
+        """The origins an enrolled passkey signs at; None when the key is not enrolled or not known."""
+        found = self.key(key, spki)
+        return None if found is None else found.origins
+
+    def signed_by_enrolled(self, key: str | None, origin: str | None, spki: bytes | None) -> bool | None:
+        """Whether a signature of ``key`` (whose public key is ``spki``) made at ``origin`` is the
+        enrolled passkey's: False for no signature, None when the reader does not know the enrolled
+        passkeys."""
         if key is None:
             return False
         if self.enrolled is None:
             return None
-        origins = dict(self.enrolled).get(key)
-        return origins is not None and (origin in origins or ANY_ORIGIN in origins)
+        found = self.key(key, spki)
+        return found is not None and found.signs_at(origin)
 
 
 # A key given without its origins: any origin the log recorded for it counts, which verify says.
