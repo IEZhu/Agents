@@ -2656,7 +2656,10 @@ def test_an_answer_from_the_chat_shows_its_badge_its_quote_and_reopen(decisions_
 
 def test_polls_keep_the_cards_filters_stay_on_the_page_and_leaving_stops_them(decisions_page):
     assert decisions_page["polled"] == {"lists": 2, "kept": True, "polls": 1}
-    assert decisions_page["searched"] == [["Release", ["Which port?"]]]
+    # Another decision changed: its card is built again, and the unchanged one keeps the text typed in it.
+    assert decisions_page["changed"] == {"kept": True, "text": "half a note", "port_rebuilt": True,
+                                         "port_title": "Which port, finally?"}
+    assert decisions_page["searched"] == [["Release", ["Which port, finally?"]]]
     assert decisions_page["grouped"] == [["Processes", ["<b>Pick</b> the tier model", "Name the process"]]]
     assert decisions_page["left"] == {"hidden": True, "polls": 0}
 

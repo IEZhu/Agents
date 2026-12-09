@@ -3869,10 +3869,18 @@ if (isDecisions) {
     const target = cardOf(DQ_TIERS.id), before = [target.scrolled, target.focused];
     fire(button(cardOf(DQ_FREE.id), "processes.tiers"), "click");
     out.jumped = [target.scrolled - before[0], target.focused - before[1]];
-    // A poll that finds nothing changed keeps every card, and with it what is typed there.
+    // A poll that finds nothing changed draws nothing again.
     target.kept = "marker";
+    tagged(target, "textarea")[0].value = "half a note";
     await fireTimers(15000);
     out.polled = { lists: lists().length, kept: cardOf(DQ_TIERS.id).kept === "marker", polls: pendingTimers(15000).length };
+    // One that finds another decision changed draws the page again: that card is built anew, and every
+    // unchanged one is kept, with what is typed in it.
+    const port = cardOf(DQ_PORT.id);
+    Object.assign(DQ_PORT, { revision: 2, title: "Which port, finally?" });
+    await fireTimers(15000);
+    out.changed = { kept: cardOf(DQ_TIERS.id) === target, text: tagged(cardOf(DQ_TIERS.id), "textarea")[0].value,
+                    port_rebuilt: cardOf(DQ_PORT.id) !== port, port_title: tagged(cardOf(DQ_PORT.id), "h4")[0].textContent };
     // The search and the group filter work on the page; the status filter asks again.
     byId("dq-search").value = "port";
     fire(byId("dq-search"), "input");
