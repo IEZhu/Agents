@@ -2627,7 +2627,7 @@ def test_the_decisions_tab_opens_in_place_of_the_list_with_counts_sections_and_t
 def test_a_decision_card_shows_what_the_user_needs_to_answer(decisions_page):
     tiers = decisions_page["tiers"]
     assert tiers["title"] == "<b>Pick</b> the tier model"  # agent text is text, never markup
-    assert tiers["chips"] == ["Now", "Processes", "Recommended"]
+    assert tiers["chips"] == ["Now", "Closed", "Processes", "Recommended"]  # every decision starts closed
     assert tiers["text"] == ["Which tiers?\nTwo or three.", "The model needs one.", "Two keep the cost down."]
     assert tiers["context_open"] == [True] and "asked 3d ago · from thread t-1, agent planner" in tiers["meta"]
     assert tiers["options"] == ["Two tiers|Recommended|Cheaper", "Three tiers"] and tiers["radios"] == ["two", "three"]
@@ -2637,7 +2637,7 @@ def test_a_decision_card_shows_what_the_user_needs_to_answer(decisions_page):
                                 ["Session", "claude://claude.ai/code/session_1", "noopener", "_blank"]]
     assert tiers["link_texts"][-1] == "Script javascript:alert(1)"
     assert "Blocks: IEZhu/Agents#899" in tiers["meta"]
-    assert tiers["buttons"][:4] == ["Answer", "Own answer", "Defer", "Comment"]
+    assert tiers["buttons"][:5] == ["Answer", "Own answer", "Defer", "Comment", "Open this decision"]
     free = decisions_page["free"]
     # A dependency the listing holds is a button to its card; one it does not hold stays text.
     assert "Depends on: processes.tiers, elsewhere.key" in free["meta"] and free["jumps"] == ["processes.tiers"]
@@ -2651,7 +2651,8 @@ def test_an_answer_from_the_chat_shows_its_badge_its_quote_and_reopen(decisions_
     done = decisions_page["all"]["done"]
     assert "from chat" in done["chips"] and "Answered" in done["chips"] and done["quote"] == ["I will own it."]
     assert "Recorded from the chat by session 7" in done["meta"]
-    assert done["buttons"] == ["Reopen", "Comment", "Add comment"] and done["radios"] == []
+    assert done["buttons"] == ["Reopen", "Add outcome", "Comment", "Open this decision", "Record outcome",
+                               "Add comment"] and done["radios"] == []
 
 
 def test_polls_keep_the_cards_filters_stay_on_the_page_and_leaving_stops_them(decisions_page):
@@ -2730,3 +2731,107 @@ def test_the_decisions_script_sets_text_only_and_never_uses_the_browsers_dialogs
         assert top[selector]["flex-wrap"] == "wrap", selector
     assert top[".dq-filters input"]["min-width"] == "0" and top[".dq-text"]["white-space"] == "pre-wrap"
     assert narrow["#decisions-page"] == {"padding-top": "8px"}
+
+
+# --- signing, review, stats and visibility in the Decisions tab -------------------------------------------
+
+
+def test_at_localhost_the_tab_enrolls_a_passkey_with_the_options_webauthn_needs():
+    enrolled = run("decisions_sign_local")
+    assert enrolled["sign"] == {"hidden": False, "enroll": True, "link": None,
+                                "text": "Answers here are not signed yet. Enroll a passkey (Touch ID) to sign each answer, "
+                                        "so an agent cannot answer for you."}
+    assert enrolled["gets"] == [["/ui/api/decisions/enroll-challenge", "1"]]
+    assert enrolled["credentials"] == [["create", {
+        "challenge": [0, 1, 2, 3], "rp": {"id": "localhost", "name": "Agents-Core"},
+        "user": {"id": [16, 17, 18, 19], "name": "Alex", "displayName": "Alex"},
+        "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
+        "authenticatorSelection": {"userVerification": "required", "residentKey": "preferred"},
+        "attestation": "none", "timeout": 120000}]]
+    # The credential goes back base64url, without padding, as the server reads it.
+    assert enrolled["posted"] == [["/ui/api/decisions/enroll", {
+        "challenge_id": "e-1", "label": "Alex", "credential_id": "Y3JlZA", "public_key": "MFkB",
+        "public_key_algorithm": -7, "client_data_json": "e30", "authenticator_data": "BAUG"}, "1"]]
+    assert enrolled["lists"] == 2 and enrolled["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_at_127_0_0_1_the_tab_sends_the_user_to_localhost_to_sign():
+    ip = run("decisions_sign_ip")
+    assert ip["sign"]["link"] == ["Open at localhost to sign", "http://localhost:8765/ui#decisions"]
+    assert ip["sign"]["enroll"] is False and "never at an IP address" in ip["sign"]["text"]
+    # Without a passkey to hand the answer goes unsigned, and the server's signature_required is explained.
+    answered = ip["answered"]
+    assert answered["credentials"] == 0 and answered["posted"][0][1]["action"] == "answer"
+    assert "signed" not in answered["posted"][0][1]
+    assert answered["note"] == ("This needs your passkey, so nothing was saved. Open http://localhost:8765/ui#decisions "
+                                "and do it there: a passkey signs only at localhost.")
+    assert ip["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch():
+    signed = run("decisions_signed")
+    assert signed["sign"]["text"].startswith("Your answers are signed with the passkey owner (key a1b2c3d4e5f60718)")
+    challenge, act = signed["answer"]["posted"]
+    body = {"workspace": "ws-1", "id": "1111111111111111", "revision": 1, "action": "answer", "text": "With care",
+            "option": "three", "confidence": 80, "expected": "Lower cost", "review_at": "2027-03-01", "reveal": True}
+    assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
+    assert act == ["/ui/api/decisions/act", {**body, "signed": {
+        "challenge_id": "s-2", "credential_id": "Y3JlZA", "authenticator_data": "AQID", "client_data_json": "e30",
+        "signature": "MAY"}}, "1"]
+    assert signed["answer"]["credentials"] == [["get", {
+        "challenge": [4, 5, 6, 7], "rpId": "localhost", "userVerification": "required", "timeout": 120000,
+        "allowCredentials": [{"type": "public-key", "id": [99, 114, 101, 100]}]}]]
+    # Touch ID cancelled: the challenge was asked for, nothing else was sent, and the card says so.
+    assert signed["cancelled"] == {"note": "The passkey did not sign (cancelled or timed out), so nothing was saved.",
+                                   "posted": 3}
+    # Opening asks in the page's own dialog first; Cancel sends nothing.
+    assert signed["open_dialog"] == {"open": True, "name": "Name the process", "posted": 3}
+    assert signed["open_cancelled"] == {"open": False, "posted": 3}
+    assert [path for path, _, _ in signed["revealed"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
+    assert signed["revealed"][1][1]["action"] == "reveal" and "signed" in signed["revealed"][1][1]
+    assert signed["confirm_note"].endswith("One touch of your passkey signs them all.")
+    assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended",
+                                     "items": [{"id": "1111111111111111", "revision": 1}]}
+    assert signed["batch"][1][0] == "/ui/api/decisions/batch" and set(signed["batch"][1][1]["signed"]) == {
+        "challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
+    assert signed["touches"] == 4 and signed["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and_integrity():
+    review = run("decisions_review")
+    card = review["review"]["cards"]
+    assert review["review"]["hidden"] is False and [item["title"] for item in card] == ["Ship weekly?"]
+    assert "Review due" in card[0]["chips"] and card[0]["buttons"] == ["processes.tiers", "Record outcome"]
+    assert card[0]["outcomes"][0].startswith("Mixed · seen by watcher")
+    assert "Follows from: processes.tiers" in card[0]["meta"] and card[0]["answer"][0].startswith("Answered: Weekly|Unsigned")
+    assert review["outcome"] == [["/ui/api/decisions/act", {
+        "workspace": "ws-1", "id": "6666666666666666", "revision": 2, "action": "outcome", "verdict": "worse",
+        "note": "Costs grew", "links": []}, "1"]]
+    assert review["stats"]["lines"] == [
+        "agents, Unsigned answers: 4 answered · 75% followed the recommendation · followed: 2 Better than expected, "
+        "1 Worse than expected · overridden: 1 As expected · confidence 76.7% against 67% better or as expected (3)"]
+    assert review["integrity"] == {"hidden": False, "text": (
+        "The decision log of other fails its check at event 7 (commitment_mismatch): its decisions are shown as they "
+        "were before that event, and it takes no change until it is recovered by hand.")}
+    assert review["footer"] == ("Decision logs: agents: 42 events, head sha256:abababababababab… · "
+                                "other: 9 events, head sha256:cdcdcdcdcdcdcdcd…")
+    # Closed and open badges, and the button that opens one only on a closed card.
+    assert "Open" in review["opened_card"]["chips"] and "Open this decision" not in review["opened_card"]["buttons"]
+    assert "Closed" in review["tiers"]["chips"] and "Open this decision" in review["tiers"]["buttons"]
+    assert "Led to: release.cadence" in review["opened_card"]["meta"]
+    # A decision a newer version changed takes no action here.
+    assert "Needs a newer version" in review["newer_card"]["chips"] and review["newer_card"]["buttons"] == []
+    assert review["only_open"] == [["Release", ["Docs in English?"]]]
+    assert ["Release", ["Which port?", "From a newer version"]] in review["only_closed"]
+    assert review["touches"] == 0 and review["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_the_opening_dialog_says_it_cannot_be_undone_and_the_script_signs_only_at_localhost():
+    html, script, _ = page_parts()
+    dialog = html[html.index('<dialog id="dq-open"'):html.index("</dialog>", html.index('<dialog id="dq-open"'))]
+    assert "This cannot be undone: an open decision never becomes closed again." in dialog
+    assert "Open it for good" in dialog and 'id="dq-open-cancel"' in dialog
+    section = script[script.index("// --- Decisions"):script.index("// --- tabs")]
+    assert 'location.hostname === "localhost"' in section and 'userVerification: "required"' in section
+    assert "navigator.credentials.get" in section and "navigator.credentials.create" in section
+    assert 'attestation: "none"' in section and 'residentKey: "preferred"' in section

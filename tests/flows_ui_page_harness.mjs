@@ -19,7 +19,9 @@
 // link, and when it refits, or, for "workmap_signout", that a revoked session stops it, or, for
 // "workmap_routes", how the layout orders and places a map and how its edges run, checked by geometry
 // over synthetic boxes, or, for the "decisions*" scenarios, what the Decisions tab shows (a full and an
-// empty queue) and sends (an answer, a deferral, a comment, the batch acceptance and a revision conflict).
+// empty queue) and sends (an answer, a deferral, a comment, the batch acceptance and a revision conflict),
+// and how it enrolls a passkey and signs with it against a stubbed navigator.credentials, at localhost and
+// at 127.0.0.1, with the review, stats, visibility and integrity parts of the tab.
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
@@ -270,10 +272,11 @@ function workmapData(path) {
 // priority now that blocks an issue and links out three ways, and a free-text one that depends on it and
 // on a key no decision has), the group Release (a recommended one) and, for status=all, an answer
 // recorded from the chat; other holds one ungrouped decision. A title that looks like markup stays text.
-const dqDecision = (fields) => ({ status: "open", revision: 1, due: false, created_at: workmapAgo(3 * 1440),
+const dqDecision = (fields) => ({ status: "open", revision: 1, due: false, review_due: false, visibility: "closed",
+  opened_at: null, needs_newer_reader: false, created_at: workmapAgo(3 * 1440),
   updated_at: workmapAgo(3 * 1440), context: "", options: [], recommended: null, recommendation: "", recommended_by: "",
-  group: "", priority: "soon", blocks: [], depends_on: [], links: [], source: {}, answer: null, deferred_until: null,
-  comments: [], ...fields });
+  group: "", priority: "soon", blocks: [], depends_on: [], follows_from: [], led_to: [], links: [], source: {},
+  answer: null, deferred_until: null, comments: [], outcomes: [], ext: {}, ...fields });
 const DQ_TIERS = dqDecision({ key: "processes.tiers", id: "1111111111111111", title: "<b>Pick</b> the tier model",
   question: "Which tiers?\nTwo or three.", context: "The model needs one.", group: "Processes", priority: "now",
   options: [{ key: "two", label: "Two tiers", detail: "Cheaper" }, { key: "three", label: "Three tiers", detail: "" }],
@@ -289,22 +292,68 @@ const DQ_DONE = dqDecision({ key: "processes.owner", id: "4444444444444444", tit
   answer: { option: "me", text: "", by: "chat", at: workmapAgo(30), quote: "I will own it.", recorded_by: "session 7" } });
 const DQ_OTHER = dqDecision({ key: "other.question", id: "5555555555555555", title: "Other question", question: "Hm?",
   priority: "later" });
+// decisions_review: an answered decision whose review date has come, one opened by the user, one a newer
+// version changed, and a second log that fails its check.
+const DQ_REVIEWED = dqDecision({ key: "release.cadence", id: "6666666666666666", title: "Ship weekly?", question: "Cadence?",
+  group: "Release", status: "answered", revision: 2, review_due: true, follows_from: ["processes.tiers"],
+  options: [{ key: "w", label: "Weekly", detail: "" }, { key: "m", label: "Monthly", detail: "" }], recommended: "w",
+  answer: { option: "w", text: "", by: "ui", at: workmapAgo(40 * 1440), signer: null, followed_recommendation: true,
+            confidence: 80, expected: "Fewer hotfixes", review_at: "2026-11-01" },
+  outcomes: [{ verdict: "mixed", note: "Early days", links: [], by: "agent", agent: "watcher", at: workmapAgo(20 * 1440), signer: null }] });
+const DQ_OPENED = dqDecision({ key: "docs.style", id: "7777777777777777", title: "Docs in English?", question: "Which language?",
+  group: "Release", visibility: "open", opened_at: workmapAgo(60), led_to: ["release.cadence"] });
+const DQ_NEWER = dqDecision({ key: "release.future", id: "8888888888888888", title: "From a newer version", question: "Q?",
+  group: "Release", needs_newer_reader: true });
+const DQ_SIGNERS = [{ key_id: "a1b2c3d4e5f60718", label: "owner", created_at: workmapAgo(2 * 1440) }];
+const dqSigned = ["decisions_signed", "decisions_sign_ip"].includes(scenario);  // a passkey is enrolled
+const dqLocal = ["decisions_signed", "decisions_sign_local", "decisions_review"].includes(scenario);
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
+const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
+let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
 let dqConflict = scenario === "decisions_conflict";  // the next answer meets a newer revision (409)
+const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
+const bytesOf = (values) => new Uint8Array(values).buffer;
 function decisionsAnswer(method, path, body, headers) {
   decisionCalls.push([method, path, body, headers["X-Agents-UI"] || null]);
   const url = new URL(path, "http://127.0.0.1:8765");
   if (url.pathname === "/ui/api/decisions/list") {
-    if (scenario === "decisions_empty") return [200, { status: "open", workspaces: [], waiting: [] }];
+    const signing = { enrolled: dqSigned, readable: true, signers: dqSigned ? DQ_SIGNERS : [], rp_id: "localhost",
+                      origin: "http://localhost:8765" };
+    if (scenario === "decisions_empty") return [200, { status: "open", workspaces: [], waiting: [], signing }];
     const status = url.searchParams.get("status") || "open";
+    const review = scenario === "decisions_review";
     const mine = status === "all" ? [DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE] : status === "open" ? [DQ_TIERS, DQ_FREE, DQ_PORT] : [];
+    if (review && status === "open") mine.push(DQ_OPENED, DQ_NEWER);
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
     const other = status === "open" || status === "all" ? [DQ_OTHER] : [];
-    return [200, { status, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
-      { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine, omitted: 0 },
+    const stats = review ? { unsigned: { answered: 4, followed: 3, overridden: 1, no_recommendation: 0, followed_share: 0.75,
+      outcomes: { followed: { better: 2, as_expected: 0, worse: 1, mixed: 0, unclear: 0 },
+                  overridden: { better: 0, as_expected: 1, worse: 0, mixed: 0, unclear: 0 },
+                  no_recommendation: { better: 0, as_expected: 0, worse: 0, mixed: 0, unclear: 0 } },
+      calibration: { measured: 3, mean_confidence: 76.7, good_share: 0.667 } } } : {};
+    return [200, { status, signing, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
+      { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine, omitted: 0,
+        review: review ? [DQ_REVIEWED] : [], stats, integrity: { ok: true },
+        chain_head: { seq: 42, hash: "sha256:" + "ab".repeat(32) } },
       { workspace: "ws-2", name: "other", total: 1, counts: { ...counts, open: 1, answered: 0, now: 0, blocking: 0 },
-        groups: groups(other), decisions: other, omitted: 0 }] }];
+        groups: groups(other), decisions: other, omitted: 0, review: [], stats: {},
+        integrity: review ? { ok: false, seq: 7, reason: "commitment_mismatch", error: "the body does not match" } : { ok: true },
+        chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) } }] }];
+  }
+  if (url.pathname === "/ui/api/decisions/enroll-challenge") {
+    return [200, { challenge_id: "e-1", challenge: "AAECAw", rp: { id: "localhost", name: "Agents-Core" }, user_id: "EBESEw",
+                   algorithms: [-7], timeout: 120000, origin: "http://localhost:8765" }];
+  }
+  if (url.pathname === "/ui/api/decisions/enroll") return [200, { status: "enrolled", signer: DQ_SIGNERS[0] }];
+  if (url.pathname === "/ui/api/decisions/sign-challenge") {
+    return [200, { challenge_id: "s-" + decisionCalls.length, challenge: "BAUGBw", rp_id: "localhost",
+                   allow_credentials: ["Y3JlZA"], timeout: 120000 }];
+  }
+  if (scenario === "decisions_sign_ip" && url.pathname === "/ui/api/decisions/act" && !body.signed
+      && ["answer", "outcome", "reveal"].includes(body.action)) {
+    return [403, { status: "error", code: "signature_required",
+                   error: "signature_required: ops[0]: a passkey is enrolled, so the user's answer is signed with it" }];
   }
   if (url.pathname === "/ui/api/decisions/one") {  // what the chat answered meanwhile
     return [200, { workspace: "ws-1", name: "agents", decision: { ...DQ_TIERS, status: "answered", revision: 2,
@@ -950,6 +999,27 @@ function browserSelect(select) {
     get: () => (options().find((option) => option.chosen) || { value: "" }).value, set: () => {} });
 }
 if (isWorkmap) browserSelect(byId("wm-map"));
+// A passkey for the decisions* scenarios: navigator.credentials as Chrome has it, answering with fixed bytes.
+const fakeCredential = () => ({
+  rawId: bytesOf([99, 114, 101, 100]),
+  response: { clientDataJSON: bytesOf([123, 125]), authenticatorData: bytesOf([1, 2, 3]), signature: bytesOf([48, 6]),
+              getPublicKey: () => bytesOf([48, 89, 1]), getPublicKeyAlgorithm: () => -7,
+              getAuthenticatorData: () => bytesOf([4, 5, 6]) } });
+const navigatorStub = { credentials: {
+  create: async ({ publicKey }) => {
+    credentialCalls.push(["create", { ...publicKey, challenge: plainBytes(publicKey.challenge),
+                                      user: { ...publicKey.user, id: plainBytes(publicKey.user.id) } }]);
+    return fakeCredential();
+  },
+  get: async ({ publicKey }) => {
+    credentialCalls.push(["get", { ...publicKey, challenge: plainBytes(publicKey.challenge),
+                                   allowCredentials: publicKey.allowCredentials.map((item) => ({ ...item, id: plainBytes(item.id) })) }]);
+    if (rejectNextGet) {
+      rejectNextGet = false;
+      throw Object.assign(new Error("The operation either timed out or was not allowed."), { name: "NotAllowedError" });
+    }
+    return fakeCredential();
+  } } };
 const documentStub = {
   getElementById: byId, createElement: (tag) => element("", tag),
   createElementNS: (namespace, tag) => Object.assign(element("", tag), { namespace }),
@@ -960,7 +1030,9 @@ const documentStub = {
 };
 const context = vm.createContext({
   document: documentStub,
+  ...(isDecisions ? { navigator: navigatorStub, btoa, atob } : {}),
   window: {
+    ...(isDecisions ? { PublicKeyCredential: function PublicKeyCredential() {} } : {}),
     addEventListener(type, handler) { (windowHandlers[type] = windowHandlers[type] || []).push(handler); },
     matchMedia: (query) => ({ matches: query.includes("reduced-motion") ? scenario.includes("reduced")
                                                                     : scenario.includes("narrow") || narrowNow }),
@@ -981,7 +1053,7 @@ const context = vm.createContext({
                 : ["workmap", "workmap_refit", "workmap_present", "workmap_resize"].includes(scenario) ? "#workmap"
                 : ["workmap_signout", "workmap_picker"].includes(scenario) ? "#workmap/ws-1/task%3A1"
                 : ["workmap_retry", "workmap_choice"].includes(scenario) ? "#workmap/ws-2/task%3A2" : "",
-              pathname: "/ui" },
+              pathname: "/ui", ...(isDecisions ? { hostname: dqLocal ? "localhost" : "127.0.0.1", port: "8765" } : {}) },
   history: { replaceState(...args) { replacedUrls.push(args); } },
   fetch: fetchStub, alert(message) { alerts.push(message); }, confirm: (question) => { confirms.push(question); return confirmAnswer; },
   prompt: (question, suggested) => { prompts.push([question, suggested]); return suggested; },
@@ -3843,7 +3915,12 @@ if (isDecisions) {
     quote: tagged(card, "blockquote").map((quote) => quote.textContent),
     buttons: tagged(card, "button").map((item) => item.textContent),
     context_open: classed(card, "dq-context").map((context) => context.open),
+    outcomes: classed(card, "dq-outcomes").flatMap((list) => tagged(list, "li").map((line) => texts(line).join(""))),
+    note: card.children[card.children.length - 1].textContent,
   });
+  const signPanel = () => ({ hidden: Boolean(byId("dq-sign").hidden), text: byId("dq-sign-text").textContent,
+    link: byId("dq-sign-link").hidden ? null : [byId("dq-sign-link").textContent, byId("dq-sign-link").attrs.href],
+    enroll: !byId("dq-enroll").hidden });
   const page = () => ({
     hidden: byId("decisions-page").classes.has("hidden"), main_hidden: byId("main").classes.has("hidden"),
     counts: byId("dq-counts").textContent,
@@ -3951,6 +4028,97 @@ if (isDecisions) {
     fire(byId("dq-confirm-ok"), "click");
     await sleep(40);
     out.accepted = { open: byId("dq-confirm").open, posted: posted(), lists: lists().length };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_sign_local") {
+    out.sign = signPanel();
+    byId("dq-sign-label").value = " Alex ";
+    fire(byId("dq-enroll-button"), "click");
+    await sleep(60);
+    out.credentials = credentialCalls;
+    out.gets = decisionCalls.filter(([method, path]) => method === "GET" && path.includes("enroll"))
+      .map(([, path, , header]) => [path, header]);
+    out.posted = posted();
+    out.lists = lists().length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_sign_ip") {
+    out.sign = signPanel();
+    const tiers = cardOf(DQ_TIERS.id);
+    fire(tagged(tiers, "input").find((input) => input.value === "three"), "change");
+    fire(button(tiers, "Answer"), "click");
+    await sleep(40);
+    out.answered = { note: describe(cardOf(DQ_TIERS.id)).note, posted: posted(), credentials: credentialCalls.length };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_signed") {
+    out.sign = signPanel();
+    const tiers = cardOf(DQ_TIERS.id);
+    const inputs = tagged(tiers, "input");
+    fire(inputs.find((input) => input.value === "three"), "change");
+    inputs.find((input) => input.type === "number").value = "80";
+    inputs.find((input) => input.type === "date" && !input.attrs["aria-label"]).value = "2027-03-01";
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    const [note, expected] = tagged(tiers, "textarea");
+    note.value = " With care ";
+    fire(note, "input");
+    expected.value = " Lower cost ";
+    fire(button(tiers, "Answer"), "click");
+    await sleep(60);
+    out.answer = { posted: posted(), credentials: credentialCalls.slice() };
+    // Touch ID cancelled: nothing is posted after the challenge, and the card says so.
+    rejectNextGet = true;
+    const port = cardOf(DQ_PORT.id);
+    fire(tagged(port, "input").find((input) => input.value === "a"), "change");
+    fire(button(port, "Answer"), "click");
+    await sleep(60);
+    out.cancelled = { note: describe(cardOf(DQ_PORT.id)).note, posted: posted().length };
+    // Open this decision: the page's own dialog first; Cancel sends nothing, Open signs the opening.
+    fire(button(cardOf(DQ_FREE.id), "Open this decision"), "click");
+    out.open_dialog = { open: byId("dq-open").open, name: byId("dq-open-name").textContent, posted: posted().length };
+    fire(byId("dq-open-cancel"), "click");
+    out.open_cancelled = { open: byId("dq-open").open, posted: posted().length };
+    fire(button(cardOf(DQ_FREE.id), "Open this decision"), "click");
+    fire(byId("dq-open-ok"), "click");
+    await sleep(60);
+    out.revealed = posted().slice(-2);
+    // Accept recommendations: one statement, one touch.
+    const section = classed(byId("dq-body"), "dq-section")[0];
+    fire(tagged(section, "button").find((item) => item.textContent.startsWith("Accept recommendations")), "click");
+    out.confirm_note = byId("dq-confirm-note").textContent;
+    fire(byId("dq-confirm-ok"), "click");
+    await sleep(60);
+    out.batch = posted().slice(-2);
+    out.touches = credentialCalls.length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_review") {
+    out.review = { hidden: Boolean(byId("dq-review").hidden), cards: classed(byId("dq-review-list"), "dq-card").map(describe) };
+    out.integrity = { hidden: byId("dq-integrity").classes.has("hidden"), text: byId("dq-integrity").textContent };
+    out.stats = { hidden: Boolean(byId("dq-stats").hidden), lines: tagged(byId("dq-stats-list"), "li").map((line) => line.textContent) };
+    out.footer = byId("dq-footer").textContent;
+    out.sign = signPanel();
+    out.opened_card = describe(cardOf(DQ_OPENED.id));
+    out.newer_card = describe(cardOf(DQ_NEWER.id));
+    out.tiers = describe(cardOf(DQ_TIERS.id));
+    for (const choice of ["open", "closed"]) {
+      byId("dq-visibility").value = choice;
+      fire(byId("dq-visibility"), "change");
+      out[`only_${choice}`] = page().sections.map((section) => [section.title, section.cards]);
+    }
+    byId("dq-visibility").value = "";
+    fire(byId("dq-visibility"), "change");
+    const reviewCard = classed(byId("dq-review-list"), "dq-card")[0];
+    tagged(reviewCard, "select")[0].value = "worse";
+    tagged(reviewCard, "textarea")[0].value = " Costs grew ";
+    fire(button(reviewCard, "Record outcome"), "click");
+    await sleep(60);
+    out.outcome = posted();
+    out.touches = credentialCalls.length;
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);
   }
