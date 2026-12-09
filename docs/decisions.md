@@ -16,12 +16,14 @@ answer is then marked as given in the chat everywhere it is shown. When an agent
 a decision led to, it records an `outcome`.
 
 The log is a tamper-evident hash chain: every event's header names the hash of the header
-before it and commits to the event's private body, so a change anywhere is found. Once the
-user enrolls a passkey, their answers are signed with it (Touch ID), so an answer in the
-log proves the person answered and not a process that drove the web UI. Every decision
-starts closed; the user can open one, once and for good, and an export then shares its
-bodies beside the headers of everything else. The exact format is the
-[decision log specification](decisions-spec/0000-core.md).
+before it and commits to the event's private body, so a change to an event is found by
+every later link. A rewritten and re-linked tail verifies on its own: what catches it is a
+head noted earlier, or a later signature of the owner's passkey over a head that the
+rewrite changed. Once the user enrolls a passkey, their answers are signed with it (Touch
+ID), so an answer in the log proves the person answered and not a process that drove the
+web UI. Every decision starts closed; the user can open one, once and for good, and an
+export then shares its bodies up to the opening beside the headers of everything else. The
+exact format is the [decision log specification](decisions-spec/0000-core.md).
 
 ## A decision
 
@@ -56,19 +58,34 @@ bytes. It is kept and returned untouched; only an addendum of the specification 
 meaning.
 
 The queue derives the rest: `status` (`open`, `answered`, `deferred` or `withdrawn`),
-`revision` (the number of the decision's events), `created_at` and `updated_at`, `answer`,
-`deferred_until`, `due` (deferred and that time has passed: a due decision is listed with
-the open ones), `review_due` (below), `visibility` (`closed` or `open`) and `opened_at`,
-`led_to` (the keys of the decisions whose `follows_from` names this one, computed on every
-read), `comments` (`[{text, at}]`), `outcomes`, `ext` (the members every event's `ext` set,
-the later ones replacing the earlier), `needs_newer_reader` (below) and `history`, the
+`revision` (the number of the decision's events), `content_hash` (the digest of the question
+as it is now, which the web UI sends back with an action), `created_at` and `updated_at`,
+`answer`, `deferred_until`, `due` (deferred and that time has passed: a due decision is
+listed with the open ones), `review_due` (below), `visibility` (`closed` or `open`),
+`opened_at` and `opening` (`{at, seq, signer, signer_enrolled}`), `unpublished` (how many
+events of an open decision no export shares yet, below), `pending_keys` (keys the decision
+named before those decisions were asked, below), `led_to` (the keys of the decisions whose
+`follows_from` names this one, computed on every read), `comments` (`[{text, at, by,
+signer, signer_enrolled}]`), `outcomes`, `ext` (the members every event's `ext` set, the
+later ones replacing the earlier), `needs_newer_reader` (below) and `history`, the
 decision's events, oldest first, each with its `kind`, `at` and `seq`; an ask's entry names
 the fields it set.
 
-An `answer` is `{option, text, by, at, signer, followed_recommendation}`, plus `confidence`,
-`expected` and `review_at` when the user gave them, and for a chat answer `quote` and
-`recorded_by`. `by` is `ui` or `chat`; `signer` is the key id of the passkey that signed it,
-or null; `followed_recommendation` is true or false, or null when nothing was recommended.
+An `answer` is `{option, text, by, at, signer, signer_enrolled, followed_recommendation}`,
+plus `confidence`, `expected` and `review_at` when the user gave them, and for a chat answer
+`quote` and `recorded_by`. `by` is `ui` or `chat`; `signer` is the key id of the passkey
+that signed it, or null; `signer_enrolled` is true only when the passkey enrolled in this
+installation signed it at an origin it signs at, false when it is unsigned or signed by
+another key, and null for a reader that knows no enrolled passkey; `followed_recommendation`
+is true or false, or null when nothing was recommended. An outcome carries `signer` and
+`signer_enrolled` the same way, and `by: agent` with the agent's name for one an agent saw;
+a comment's `by` is `ui`, the Decisions tab.
+
+`depends_on` and `follows_from` are given and shown as keys. The log keeps each as the id of
+the decision it names when that decision exists when the ask is written, so an opened
+decision never names a closed one by its key; a key no decision has yet is kept as written,
+and the card lists it in `pending_keys`, which the opening dialog names before it shares
+them.
 
 ## Operations
 
@@ -88,12 +105,17 @@ imports as it is.
 | `answer_from_chat {key, option? or text?, quote, recorded_by, revision?, ext?}` | an agent | Records the answer the user gave in the chat: `quote` 1 to 1000 characters, the user's words verbatim, and `recorded_by` 1 to 80, the session or agent recording it, are required. The answer is marked `by: chat` and is never signed |
 | `outcome {key, verdict, note?, links?, agent, revision?, ext?}` | an agent | Records what an answered decision led to, as an agent saw it: `verdict` `better`, `as_expected`, `worse`, `mixed` or `unclear`; `note` 0 to 2000 characters; `links` 0 to 10, `https://` and `claude://` only; `agent` 1 to 80 characters names who saw it |
 | `answer {option? and/or text?, confidence?, expected?, review_at?, reveal?, revision}` | the web UI | The user's answer: an option of the decision, a text of 1 to 2000 characters, or both. `confidence` 50 to 100 (how sure, in percent, that the option is right), `expected` 0 to 1000 characters (what the user expects to happen), `review_at` a UTC date after today and at most 730 days ahead (when to look at the consequences), `reveal: true` (Publish open) also opens the decision in the same write |
-| `defer {until, revision}` | the web UI | Defers the decision to a UTC ISO time in the future, at most 90 days ahead |
-| `comment {text, revision}` | the web UI | A comment of 1 to 2000 characters, on a decision in any status |
-| `reopen {revision}` | the web UI | An answered decision goes back to open; the earlier answer stays in its history |
+| `defer {until, revision}` | the web UI | Defers the decision to a UTC ISO time in the future, at most 90 days ahead; never signed |
+| `comment {text, revision}` | the web UI | A comment of 1 to 2000 characters, on a decision in any status; signed once a passkey is enrolled |
+| `reopen {revision}` | the web UI | An answered decision goes back to open; the earlier answer stays in its history. Signed when the answer it takes away was signed |
 | `accept_recommended` over listed ids | the web UI | Answers each listed decision with its recommended option; each must be open, or deferred and due, and have one; all or none |
 | `outcome {verdict, note?, links?, revision}` | the web UI | The user's outcome of an answered decision |
 | `reveal {revision}` | the web UI | Opens the decision, once and for good (below) |
+| `publish {revision}` | the web UI | Shares what was added to an open decision since its opening or its last publish: the entries up to the decision's latest event (below) |
+
+Every operation of the web UI may also name `content_hash`, the digest of the question as
+the page showed it; a question that is no longer that one is refused with
+`content_changed`, and the page always sends it.
 
 An answer needs an option of that decision or a non-empty text, or both. The web UI's
 operations are refused from `decision_update` and from the import with `ui_only`: an agent
@@ -105,57 +127,91 @@ text: `invalid_request` (a shape or a limit), `invalid_link`, `unknown_option` (
 option or the recommended key names no option of the decision), `unknown_decision`,
 `stale_revision`, `decision_closed`, `invalid_transition` (reopening a decision that is not
 answered, accepting one that is deferred and not due or has no recommendation, an outcome
-of a decision that is not answered), `ui_only`, `already_open`, `signature_required`,
-`content_changed`, `statement_mismatch`, `chain_broken`, `needs_newer_reader`,
-`addendum_conflict`, `store_full` and `unsafe_store`; the tools add the workspace codes
-below.
+of a decision that is not answered, publishing one that is closed or has nothing new),
+`ui_only`, `already_open`, `signature_required`, `signer_not_enrolled`,
+`visibility_without_reveal`, `origin_unrecorded`, `content_changed`, `statement_mismatch`,
+`chain_broken`, `needs_newer_reader`, `addendum_conflict`, `store_full` and `unsafe_store`;
+the tools add the workspace codes below.
 
 `decision_update` answers `{status, results: [{key, id, revision, status, change}],
 workspace}`: `status` is `applied`, or `unchanged` when nothing was written, and each
 result's `change` is `created`, `revised`, `unchanged`, `withdrawn`, `answered` or
-`outcome`; the web UI's actions also answer `commented`, `deferred`, `reopened` and
-`opened`.
+`outcome`; the web UI's actions also answer `commented`, `deferred`, `reopened`, `opened`
+and `published`.
 
 ## Signed answers
 
 The daemon signs a browser of its own OS user in to the web UI without a code, so any
 process of that user can drive the UI's routes: a press of a button there does not prove
 the owner pressed it. A WebAuthn passkey with user verification does. Once a passkey is
-enrolled, the user's answers, accepted recommendations, outcomes and openings in the web UI
-are signed with it, and an unsigned one is refused with `signature_required`; without one,
-they are taken and marked unsigned, and the tab invites the user to enroll. Answers an agent
-records from the chat are never signed and stay marked as from the chat. Agents and the MCP
-tools never sign and never answer as the web UI.
+enrolled, the user's answers, accepted recommendations, outcomes, openings, publishes and
+comments in the web UI, and a reopening of a signed answer, are signed with it, and an
+unsigned one is refused with `signature_required`; so it is once the workspace's log holds a
+signer event, even while the signer file is missing. A deferral is never signed. Without a
+passkey, the actions are taken and marked unsigned, and the tab invites the user to enroll.
+Answers an agent records from the chat are never signed and stay marked as from the chat.
+Agents and the MCP tools never sign and never answer as the web UI.
+
+A process with the file can write a signer event of its own key into a log, and sign with
+it. So a signature says whose it is only beside the passkey enrolled in this installation:
+the listing, `decision_view` and `verify` say for every signed answer, outcome, opening and
+comment whether that passkey signed it (`signer_enrolled`), the tab draws any other key's
+signature as a warning, **Signed by another key**, never as **Signed**, and an opening or a
+publish signed by another key does not apply at all. Once a log holds a signer event, an
+unsigned answer, outcome, opening, publish or comment from the web UI in it does not apply
+(`signature_required`), and `verify` lists it among the writes not applied. A log in which
+the passkey has not signed yet holds no signer event, so there an unsigned opening written
+straight into the file still applies, as one taken before the passkey was enrolled does:
+one signed answer in a workspace closes that for its log.
 
 - **Enrollment.** At `http://localhost:<daemon port>/ui`, the Decisions tab asks for a name
   for the passkey (`owner` by default) and creates an ES256 passkey for the relying party
   `localhost` with user verification required. The daemon checks the registration (its
   type, challenge, origin, relying party, user presence and verification, the algorithm and
-  the P-256 key) and keeps the signer, `{key_id, credential_id, public_key_spki, label,
-  created_at, sign_count}`, in `decision_signers.json` of its private state directory
-  (0600, replaced atomically), never in a workspace. The key id is the first 16 hexadecimal
-  characters of the SHA-256 of the public key. One passkey is enrolled through the page;
-  while one is, another is refused with `signer_enrolled`.
-- **Signing.** The page asks for the statement of the action and its challenge, the user
-  touches the sensor, and the assertion goes with the action. The statement names the
-  workspace (the digest of its registry id), each decision's key, revision and the hash of
-  its question as shown, the answer, the log's head, the server's time and a nonce; the
-  challenge is the SHA-256 of its canonical bytes. A challenge is single use, lives two
-  minutes and belongs to the UI session that asked for it. The daemon checks the assertion
-  (the challenge, its type and the origin `http://localhost:<port>`, the relying party, user
-  presence and verification, a signature counter that increases when it is not zero, and the
-  ECDSA P-256 signature with the enrolled key), then that each decision still has the content
+  the P-256 key, only in the uncompressed form) and keeps the signer, `{key_id,
+  credential_id, public_key_spki, label, created_at, sign_count, origins}`, in
+  `decision_signers.json` of its private state directory (0600, replaced atomically), never
+  in a workspace. `origins` starts with the daemon's origin. The key id is the first 16
+  hexadecimal characters of the SHA-256 of the public key; the tab shows a fingerprint of
+  128 bits of the same hash, which is what the user compares with their passkey. One passkey
+  is enrolled through the page; while one is, another is refused with `signer_enrolled`, and
+  the tab says so when the user's own enrollment meets one.
+- **Signing.** The page asks for the statement of the action and its challenge, naming each
+  decision's revision and the content hash of its question as the card shows it; a question
+  that changed since is refused with `content_changed` before the user is asked to touch
+  anything. The user touches the sensor, and the assertion goes with the action. The
+  statement names the workspace (the digest of its registry id), each decision's key,
+  revision and the hash of its question as shown, the answer, the log's head, the server's
+  time and a nonce; the challenge is the SHA-256 of its canonical bytes. A challenge is
+  single use, lives two minutes and belongs to the UI session that asked for it; a session
+  keeps its own newest few, and no session's challenges push out another's. The daemon
+  checks the assertion (the challenge, its type and the origin `http://localhost:<port>`,
+  which the enrolled passkey must sign at, the relying party, user presence and
+  verification, a signature counter that increases when it is not zero, and the ECDSA P-256
+  signature with the enrolled key), then that each decision still has the content
   (`content_changed`) and the revision (`stale_revision`) the statement names, and writes.
   A batch is one statement and one touch.
 - **In the log.** A signed event's header holds the public signature material and its body
   the statement, so each log verifies alone: the first time a key signs in a workspace, a
-  `signer` event with its public key goes into that workspace's log. `python -m
-  src.decisions verify` checks every signature again.
+  `signer` event with its public key and the origin it was enrolled at goes into that
+  workspace's log. Every assertion of that key in the log must carry an origin it recorded
+  there. `python -m src.decisions verify` checks every signature again.
+
+Every page of the machine shares the relying party `localhost`, whatever its port: a page
+another process serves at `http://localhost:3000` can ask the same passkey to sign. The
+origin in the signed client data is what tells the daemon's page from such a page, so the
+daemon takes an assertion only at its own origin, a log's reader only at an origin the
+signer recorded, and the tab tells the user to touch the sensor only when the prompt comes
+from the daemon's own page. When the daemon's port moves, the tab says the passkey has not
+signed at the new address and offers **Add this address**: one touch there signs an origin
+statement, which the daemon keeps with the signer and copies into each log, as an `origin`
+event, the first time the key signs there at that address. Until then the page signs
+nothing (`origin_unrecorded`).
 
 WebAuthn refuses IP addresses, so a page at `http://127.0.0.1:<port>/ui` cannot sign: the
 tab says so and links to the same page at `localhost`, where the daemon's sign-in works the
 same way. A process of the same OS user can still write the signer file or enroll the
-first passkey before the user does, so the key id each signed answer shows is what the user
+first passkey before the user does, so the fingerprint the tab shows is what the user
 compares with their own passkey's.
 
 ## Outcomes and reviews
@@ -185,23 +241,38 @@ Every decision starts **closed**: its header can be shared, its body cannot. Onl
 can **open** a decision, only from the Decisions tab, with **Open this decision**, whose
 confirmation in the page says that it cannot be undone, or with **Publish open** in the
 answer form, which writes the answer and the opening together, all or nothing. Once a
-passkey is enrolled, an opening is signed like an answer. Opening is irreversible: a second
-opening is refused with `already_open`, and nothing makes a decision closed again. It covers
-the whole decision: every earlier and later event of it may then be shared, and anyone can
-check those bodies against the headers. Signer and spec events are always open.
+passkey is enrolled, an opening is signed like an answer, and only an opening the enrolled
+passkey signed counts. A decision is open once its opening applied, never because a header
+says so. Opening is irreversible: a second opening is refused with `already_open`, and
+nothing makes a decision closed again.
+
+An opening covers the decision as it is then: every event of it up to the opening may be
+shared, and anyone can check those bodies against the headers. What is added later is
+shared when the user signs it in the tab with the enrolled passkey (an answer, an outcome, a
+comment), or when the user publishes it: **Publish** on the card, one touch, shares every
+entry up to the decision's latest one and names its seq. An agent's outcome, an answer
+recorded from the chat and an unsigned action added after the opening stay private until
+then, and the card says how many entries are not yet published. The decision stays open
+throughout. Signer, origin and spec events are always open.
 
 The **export** writes the shareable projection: every header, and the body and salt only of
-the open decisions' events and of the signer and spec events. A closed decision's key,
-question and answer appear nowhere in it, and a statement shows the other decisions of a
-signed batch only as the digests of their items. An export made after a decision was opened
-has the same headers as one made before, so the bodies it adds verify against the headers
-shared first. `verify --shared` checks an export alone.
+the signer, origin and spec events and of what each open decision shares as above, from the
+events that applied. A closed decision's key, question and answer appear nowhere in it: an
+open decision names the decisions it depends on or follows from by their ids, never by
+their keys, unless a key was written before its decision was asked, and the opening dialog
+names such keys first. A statement shows the other decisions of a signed batch only as the
+digests of their items. An export made after a decision was opened has the same headers as
+one made before, so the bodies it adds verify against the headers shared first. `verify
+--shared` checks an export alone, and names every event the export marks shareable that
+comes without its body as withheld.
 
 ## Reading the queue
 
 `decision_view` without a key lists compact items: key, id, title, group, priority, status,
-due, review_due, visibility, recommended, `answer {option, by, at, signer}` when answered,
-`outcomes` (how many), `updated_at` and `blocks` (the number of items it blocks). They come
+due, review_due, visibility, recommended, `answer {option, by, at, signer, signer_enrolled}`
+when answered, `opening {at, signer, signer_enrolled}` when opened, `outcomes` (how many),
+`updated_at` and `blocks` (the number of items it blocks). Both tools read with the passkey
+enrolled in this installation, so `signer_enrolled` says whether it signed. They come
 priority `now` first, then the decisions that block something, then the oldest. `status`
 is `open` (the default, which includes the deferred decisions now due), `answered`,
 `deferred`, `withdrawn`, `review_due` or `all`; `group` keeps one group; `since`, an ISO
@@ -212,8 +283,8 @@ counting the due ones, plus `due`, `now` and `blocking`, which count the open an
 decisions of priority now and those that block something, `review_due`, and `closed` and
 `opened`, each decision's visibility.
 
-With `key` it returns the whole decision with its history, outcomes, `follows_from` and
-`led_to`. With `mode: stats` it returns the stats per signer and the counts. Every answer
+With `key` it returns the whole decision with its history, outcomes, comments,
+`follows_from` and `led_to`. With `mode: stats` it returns the stats per signer and the counts. Every answer
 carries `chain_head {seq, hash}`, the log's head, and `integrity`: `{ok: true}`, or
 `{ok: false, seq, reason, error}` when the log fails its check (below). Every answer stays
 within the 50,000 characters Claude Code keeps inline ([result size](../src/result_size.py)):
@@ -241,15 +312,21 @@ body, the public signature material of a signed event, the addenda it `uses`, an
 and `of` that tie the events of one call together; the body holds everything else, with a
 fresh 32-byte salt ([specification](decisions-spec/0000-core.md)). A log opens with the `spec`
 event of the core specification. The state is folded from the verified events on every read
-and never stored; a fold cache keyed on the file's device, inode, size and modification time
-makes a read of an unchanged queue one `stat`.
+and never stored; a fold cache keyed on the file's device, inode, size, modification and
+change time makes a read of an unchanged queue one `stat`. The change time is what an edit
+in place that puts the modification time back cannot restore.
 
 The fold checks the whole chain: each header's link to the one before it, each body against
-its commitment, every signer and signature, and the statement each signature covers. A line
-that does not parse is a write that was torn and is skipped; a write torn part-way applies
-none of its events, and the next write goes on after the events that are whole. An event the
-writers would refuse (a field no normaliser leaves as it is, a transition the rules forbid)
-is not applied, and neither is the rest of its write.
+its commitment, every signer with the origins it signs at, every signature and the reuse of
+its challenge, the statement each signature covers, what each signed event records against
+the item it signs, and that each signed write holds one event per item of its statement. A
+line that does not parse is a write that was torn and is skipped; a write torn part-way
+applies none of its events, and the next write goes on after the events that are whole. An
+event the writers would refuse (a field no normaliser leaves as it is, a transition the
+rules forbid, an unsigned action of the user once the log holds a signer event) is not
+applied, and neither is the rest of its write. A line the reader cannot check for a reason
+of its own is a failure at its seq (`reader_error`), and the daemon's listing shows one
+workspace's failure without keeping the others from the page.
 
 When the chain fails its check, at the first event that does not hold, reads still work and
 show the state the events before it made, with `integrity: {ok: false, seq, reason}` in
@@ -271,17 +348,19 @@ chain says from which event which rules apply. A reader keeps working across ext
 hashes header fields it does not know as written, lists events of kinds it does not know
 without letting them change the state, passes `ext` through, and marks a decision
 `needs_newer_reader` when an event it cannot read says it is `critical`; a writer of this
-version then refuses to act on that decision. Every hash names its algorithm (`sha256:…`),
-so a later addendum can add another one for new events.
+version then refuses to act on that decision, and no export of this version shares its
+bodies. An event of a kind it does not know that says it opens a decision is an opening it
+cannot check: it marks that decision `needs_newer_reader` too. Every hash names its
+algorithm (`sha256:…`), so a later addendum can add another one for new events.
 
 ## Import, list, verify and export from the command line
 
 ```bash
 python -m src.decisions import questions.json --workspace /absolute/path/to/repo
 python -m src.decisions list --workspace /absolute/path/to/repo
-python -m src.decisions verify --workspace /absolute/path/to/repo [--events]
-python -m src.decisions export --workspace /absolute/path/to/repo --out shared.jsonl
-python -m src.decisions verify --shared shared.jsonl [--events]
+python -m src.decisions verify --workspace /absolute/path/to/repo [--events] [--signer <key>] [--origin <origin>] [--workspace-id <id>]
+python -m src.decisions export --workspace /absolute/path/to/repo --out shared.jsonl [--signer <key>] [--origin <origin>]
+python -m src.decisions verify --shared shared.jsonl [--events] [--signer <key>] [--origin <origin>]
 ```
 
 `import` reads a JSON array of ask operations (each an object whose `op` is `ask` or left
@@ -289,15 +368,30 @@ out), applies them all or none, up to 1,000 in one write, and prints how many de
 created, revised and left unchanged. Any other operation is refused, the web UI's with
 `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
 order `decision_view` lists them. `verify` checks the chain, every body against its
-commitment, every signer and signature, and each statement against its event and the
-decision it was signed for; it prints the log's head, its signers and addenda, the signed
-answers, the unsigned answers from the web UI, the answers from chat, the outcomes, the
-openings and the unknown events, with `--events` one line per event, and the failure with
-its seq, and it exits 1 on a failure. `export` writes the shareable projection to a new file
-(it never overwrites one) and refuses a log that fails its check; `verify --shared` checks
-such a file alone: the chain, the commitments of the bodies it holds and every signature.
-All of them work on the store directly and need no daemon; the workspace is the absolute
-path of an existing directory.
+commitment, every signer with its origins, every signature and the reuse of its challenge,
+and each statement against its event and the decision it was signed for. It prints the
+log's head; its signers, each with its fingerprint, its origins and whether it is the
+enrolled passkey; the enrolled passkey and where it came from; its addenda; the applied
+signed answers (how many by the enrolled passkey), the unsigned answers from the web UI and
+the answers from chat; the outcomes; every opening with its signer; the publishes and
+comments; the unknown events; the events that need a newer reader; the writes not applied,
+each with its seq and reason; with `--events` one line per event, marked when it did not
+apply; and the failure with its seq. It exits 1 on a failure. Everything it prints from the
+log is escaped, so a label or a value in the log cannot move the terminal's cursor or
+rewrite a line.
+
+The enrolled passkey is the one in this installation's signer file. `--signer` names
+another: a key id, or a file with its public key (SPKI DER, raw or in base64url); `--origin`
+names the origins it signs at (repeat it), else any origin the log recorded for it counts.
+Without either and without a signer file, `verify` checks the log alone and says so.
+`--workspace-id` takes the workspace's registry id, which every statement must name, as the
+daemon's own reads do. `export` writes the shareable projection to a new file (it never
+overwrites one) and refuses a log that fails its check; it shares an opening only when the
+enrolled passkey signed it, or, in a log that holds no signer event, when it is unsigned.
+`verify --shared` checks such a file alone: the chain, the commitments of the bodies it
+holds, every signature and what each signed body records, and it names the events the file
+marks shareable that come without their body. All of them work on the store directly and
+need no daemon; the workspace is the absolute path of an existing directory.
 
 ## The Decisions tab
 
@@ -312,8 +406,10 @@ priority now first, then those that block something, then the oldest.
 
 Under the header, the signing panel says how answers are signed: at `localhost` without a
 passkey it invites the user to enroll one, with the name it will carry; with one it names
-the passkey and its key id; at `127.0.0.1` it says **Open at localhost to sign** and links
-there. A banner names a log that fails its check. **Review consequences** lists the answered
+the passkey, its key id and its fingerprint, and says to touch the sensor only when the
+prompt comes from this page; at an address the passkey has not signed at, after the
+daemon's port moved, it offers **Add this address**; at `127.0.0.1` it says **Open at
+localhost to sign** and links there. A banner names a log that fails its check. **Review consequences** lists the answered
 decisions due for a review, each with its answer, its earlier outcomes and a form for the
 outcome. Below the sections, **Answers and outcomes** shows the stats per repository and
 signer, counts only, and the footer shows each log's head.
@@ -332,11 +428,15 @@ that scrolls to that card. Every text a session wrote is set as text, never as m
 - **Own answer** sends a free text in place of the options.
 - **Defer** takes a date, at most 90 days ahead: the decision falls due again at nine in the
   morning of that day, local time. **Comment** adds a comment for the session that asked.
-- An answered card shows the answer, marked **Signed** with the passkey that signed it,
-  **Unsigned**, or **from chat** with the user's words, then its confidence, review date and
-  expectation, its outcomes, **Reopen** and **Add outcome**.
-- **Open this decision** opens a confirmation in the page that says the opening shares the
-  whole decision and cannot be undone, and opens it only when confirmed.
+- An answered card shows the answer, marked **Signed** when the enrolled passkey signed it,
+  **Signed by another key** with a warning when any other key did, **Unsigned**, or **from
+  chat** with the user's words, then its confidence, review date and expectation, its
+  outcomes (an agent's marked with its name), **Reopen** and **Add outcome**. Comments and
+  the opening are marked the same way.
+- **Open this decision** opens a confirmation in the page that says what the opening shares
+  and that it cannot be undone, names any key the decision wrote before that decision was
+  asked, and opens it only when confirmed. An open card says how many entries are not yet
+  published and offers **Publish**.
 - **Accept recommendations** in a group's heading opens a confirmation in the page listing
   exactly the decisions it will answer (the open or due ones with a recommended option) and
   answers them all or none, with one touch of the passkey when one is enrolled.
@@ -344,11 +444,13 @@ that scrolls to that card. Every text a session wrote is set as text, never as m
 The page never uses the browser's alert, confirm or prompt. With a passkey enrolled, an
 action that signs asks for Touch ID; a cancelled prompt saves nothing and the card says so,
 and at `127.0.0.1` the server's `signature_required` is shown with the link to `localhost`.
-When a decision changed after the page showed it (a session revised it, or recorded an
-answer from the chat), the server refuses the action with a revision conflict: the card says
-so and is read again as it is now. A decision marked `needs_newer_reader` takes no action.
-The tab polls every 15 seconds; a poll that finds a decision unchanged keeps its card, and
-whatever is typed in it. At the bottom, the read-only **Also waiting for you** strip counts,
+Every action names the content hash of the question as the card shows it. When a decision
+changed after the page showed it (a session revised it, recorded an answer from the chat,
+or its question was rewritten), the server refuses the action with a revision conflict or
+`content_changed`: the card says so and is read again as it is now. A decision marked
+`needs_newer_reader` takes no action. The tab polls every 15 seconds; a poll that finds a
+decision unchanged, its revision, its content hash and its signatures alike, keeps its card,
+and whatever is typed in it. At the bottom, the read-only **Also waiting for you** strip counts,
 per repository, the nodes of its open work maps that need attention and links to the Work
 map tab. The tab works at a width of about 400 pixels.
 
@@ -360,30 +462,34 @@ workspace id and never by a path from the request:
 
 | Route | What it does |
 |---|---|
-| `GET /ui/api/decisions/list?status=` | Per registered workspace that has a queue, its id and display name, the decisions the status shows (`open` by default, with the due ones; or `answered`, `deferred`, `withdrawn`, `review_due`, `all`) as cards (every field but the history) in the queue's order, up to 200, counts by status and by group, `review` (the cards due for a review), `stats`, `chain_head` and `integrity`; beside them `waiting`, the Also waiting strip (how many nodes of each workspace's open work maps need attention, counts only), and `signing` (`enrolled`, the signers' key ids, labels and enrollment times, `rp_id` and the `origin` a passkey signs at) |
+| `GET /ui/api/decisions/list?status=` | Per registered workspace that has a queue, its id and display name, the decisions the status shows (`open` by default, with the due ones; or `answered`, `deferred`, `withdrawn`, `review_due`, `all`) as cards (every field but the history, with `content_hash`) in the queue's order, up to 200, counts by status and by group, `review` (the cards due for a review), `stats`, `signers` (the log's signers, each with its fingerprint, its origins and whether it is the enrolled passkey), `chain_head` and `integrity`; beside them `waiting`, the Also waiting strip (how many nodes of each workspace's open work maps need attention, counts only), and `signing` (`enrolled`, the signers' key ids, fingerprints, labels, enrollment times and origins, `rp_id`, the `origin` of this page and `origin_recorded`, whether the passkey signs there). A workspace whose queue cannot be read is listed as unreadable, and the others still are |
 | `GET /ui/api/decisions/one?workspace=&id=` | One decision with its history |
-| `POST /ui/api/decisions/act` | `{workspace, id, action, …, revision, signed?}`, `action` being `answer` (`option`, `text`, `confidence`, `expected`, `review_at`, `reveal`), `defer` (`until`), `comment` (`text`), `reopen`, `outcome` (`verdict`, `note`, `links`) or `reveal` |
-| `POST /ui/api/decisions/batch` | `{workspace, action: accept_recommended, items: [{id, revision}], signed?}`, all or none |
+| `POST /ui/api/decisions/act` | `{workspace, id, action, …, revision, content_hash?, signed?}`, `action` being `answer` (`option`, `text`, `confidence`, `expected`, `review_at`, `reveal`), `defer` (`until`), `comment` (`text`), `reopen`, `outcome` (`verdict`, `note`, `links`), `reveal` or `publish` |
+| `POST /ui/api/decisions/batch` | `{workspace, action: accept_recommended, items: [{id, revision, content_hash?}], signed?}`, all or none |
 | `GET /ui/api/decisions/enroll-challenge` | A registration challenge for this session: `{challenge_id, challenge, rp, user_id, algorithms, timeout, origin}`; `signer_enrolled` while a passkey is enrolled |
 | `POST /ui/api/decisions/enroll` | `{challenge_id, label, credential_id, public_key, public_key_algorithm, client_data_json, authenticator_data}` from `navigator.credentials.create` |
-| `POST /ui/api/decisions/sign-challenge` | The body the action will send (`act`'s or `batch`'s, without `signed`), for `answer`, `accept_recommended`, `outcome` or `reveal`: answers `{challenge_id, challenge, statement, rp_id, allow_credentials, timeout}`, the challenge being the SHA-256 of the statement's canonical bytes; `no_signer` without an enrolled passkey |
+| `POST /ui/api/decisions/sign-challenge` | The body the action will send (`act`'s or `batch`'s, without `signed`), for `answer`, `accept_recommended`, `outcome`, `reveal`, `publish`, `comment` or `reopen`, with the `content_hash` of each question as the page showed it (`content_changed` when it changed since): answers `{challenge_id, challenge, statement, rp_id, allow_credentials, timeout}`, the challenge being the SHA-256 of the statement's canonical bytes; `no_signer` without an enrolled passkey, `origin_unrecorded` at an origin it does not sign at. With `{action: origin}` alone, the origin statement that adds this page's origin to the enrolled passkey |
+| `POST /ui/api/decisions/origin` | `{signed}`: the assertion over the origin statement, made at this page's origin; the passkey signs there from then on |
 
 `signed` is `{challenge_id, credential_id, authenticator_data, client_data_json, signature}`,
 base64url without padding as `navigator.credentials.get` returned them; the action must be
 the one the challenge was given for (`statement_mismatch`). Challenges are kept in memory
 only, single use (`challenge_used`), two minutes (`challenge_expired`) and per UI session
-(another session's is `challenge_unknown`); a failed check of an assertion or a registration
-is `signature_invalid`, naming the check.
+(another session's is `challenge_unknown`); a session keeps its newest eight, and a new one
+past that drops the session's own oldest, never another session's (with 1,024 waiting in
+all, `challenges_busy`). A failed check of an assertion or a registration is
+`signature_invalid`, naming the check.
 
 They sit behind the UI session like every other route of the page. The reads need the
 page's `X-Agents-UI` header, as the History and Work map tabs' do, and are not activity, so
 an open tab never holds back an automatic update. The writes need a matching `Origin` and
 the header, as every mutation of the page does, and count as activity. A revision that is no
 longer the decision's answers 409 with `stale_revision`, and a question that changed after it
-was signed 409 with `content_changed`; `already_open`, `chain_broken`, `needs_newer_reader`,
-`signer_enrolled` and `no_signer` answer 409, `signature_required` 403, an unknown decision
-404, a full queue 507, a store the safe-file helpers refuse 500, and any other refusal 400
-with its code. The routes read and write on two threads of their own, fold each queue once
+was signed or shown 409 with `content_changed`; `already_open`, `chain_broken`,
+`needs_newer_reader`, `signer_enrolled`, `no_signer` and `origin_unrecorded` answer 409,
+`signature_required` and `signer_not_enrolled` 403, `challenges_busy` 429, an unknown
+decision 404, a full queue 507, a store the safe-file helpers refuse 500, and any other
+refusal 400 with its code. The routes read and write on two threads of their own, fold each queue once
 per change, and name no path in an answer.
 
 ## Sources
@@ -391,11 +497,13 @@ per change, and name no path in an answer.
 [src/decisions/](../src/decisions/) (`validation.py` the fields and operations, `canonical.py`
 canonical JSON and digests, `chain.py` the header checks and the chain, `webauthn.py` the
 passkey checks, `statement.py` the signed statements, `spec.py` the pinned addenda,
-`fold.py` the fold and the views, `store.py` the file and the export, `signers.py` the
-enrolled passkeys, `__main__.py` the command line), [src/server.py](../src/server.py)
+`trust.py` what a reader knows beyond the log, `fold.py` the fold, what an opening shares
+and the views, `store.py` the file and the export, `signers.py` the enrolled passkeys and
+their origins, `__main__.py` the command line), [src/server.py](../src/server.py)
 (`decision_update`, `decision_view`), [src/daemon/decisions_ui.py](../src/daemon/decisions_ui.py)
 (the routes), [src/daemon/flows_ui.html](../src/daemon/flows_ui.html) (the tab), the
 [specification](decisions-spec/0000-core.md), and the tests `tests/test_decisions_store.py`,
 `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`,
 `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`,
-`tests/test_decisions_ui.py` and the `decisions*` scenarios of `tests/test_flows_ui_page.py`.
+`tests/test_decisions_ui.py`, `tests/test_decisions_integrity.py` (the security review's
+findings, one scenario each) and the `decisions*` scenarios of `tests/test_flows_ui_page.py`.
