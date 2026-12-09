@@ -1,0 +1,211 @@
+"""decision_update and decision_view over the registered workspace: registration, hints, answers
+encoded once, the workspace refusals the work-map tools give, and answers kept inline."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+import src.server as server
+from src.decisions import validation as v
+from src.decisions.store import DecisionStore
+from src.engine import config as engine_config
+from src.result_size import INLINE_LIMIT, shown_size
+from tests.test_workspace_mismatch import assert_mismatch, http_context, repositories  # noqa: F401 (a fixture)
+
+TOOLS = ("decision_update", "decision_view")
+ASK = {"op": "ask", "key": "processes.tiers", "title": "Pick the tier model", "question": "Which tiers?",
+       "options": [{"key": "two", "label": "Two"}, {"key": "three", "label": "Three"}], "recommended": "two",
+       "group": "Processes", "links": [{"label": "Plan", "url": "https://example.com/plan"}]}
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    yield tmp_path
+    engine_config._reset_client_repo_root_cache()
+
+
+async def listed():
+    return {tool.name: tool for tool in await server.mcp.list_tools()}
+
+
+@pytest.mark.asyncio
+async def test_both_tools_are_registered_with_their_hints():
+    tools = await listed()
+    update, view = tools["decision_update"].annotations, tools["decision_view"].annotations
+    assert (update.readOnlyHint, update.destructiveHint, update.idempotentHint, update.openWorldHint) == (
+        False, False, False, False)
+    assert (view.readOnlyHint, view.openWorldHint) == (True, False)
+    assert set(TOOLS) <= set(server.TOOL_HINTS) and set(TOOLS) <= server.SINGLE_ENCODED_TOOLS
+    for name in TOOLS:
+        assert tools[name].title and len(tools[name].description) < 1_200, name
+        assert "workspace" in tools[name].inputSchema["properties"], name
+        assert tools[name].meta is None or "anthropic/maxResultSizeChars" not in tools[name].meta, name
+
+
+@pytest.mark.asyncio
+async def test_the_update_description_tells_agents_when_to_queue_and_how_to_record_a_chat_answer():
+    description = " ".join((await listed())["decision_update"].description.split())
+    for phrase in ("When a question needs the user's decision and has options or context, put it in the queue",
+                   "a recommendation and links, and name it in your chat answer",
+                   "Read answers with decision_view",
+                   "Record a user's chat answer only with answer_from_chat and their words verbatim",
+                   "ui_only", "workspace_mismatch"):
+        assert phrase in description, phrase
+
+
+@pytest.mark.asyncio
+async def test_the_tools_ask_read_and_record_a_chat_answer(served):
+    applied = json.loads(await server.decision_update(ops=[ASK]))
+    decision_id = v.decision_id("processes.tiers")
+    assert applied["status"] == "applied" and applied["workspace"]["root"] == str(served)
+    assert applied["results"] == [{"key": "processes.tiers", "id": decision_id, "revision": 1, "status": "open",
+                                   "change": "created"}]
+    listing = json.loads(await server.decision_view())
+    assert listing["mode"] == "list" and listing["total"] == 1 and listing["counts"]["open"] == 1
+    assert listing["items"][0]["key"] == "processes.tiers" and listing["items"][0]["recommended"] == "two"
+    recorded = json.loads(await server.decision_update(ops=[{
+        "op": "answer_from_chat", "key": "processes.tiers", "option": "two", "quote": "Two, please.",
+        "recorded_by": "session-1", "revision": 1}]))
+    assert recorded["results"][0]["status"] == "answered"
+    one = json.loads(await server.decision_view(key="processes.tiers"))
+    assert one["mode"] == "decision" and one["decision"]["answer"]["by"] == "chat"
+    assert one["decision"]["answer"]["quote"] == "Two, please." and len(one["decision"]["history"]) == 2
+    since = json.loads(await server.decision_view(since="2000-01-01"))
+    assert [item["answer"]["by"] for item in since["items"]] == ["chat"]
+    assert json.loads(await server.decision_view(since="2999-01-01T00:00:00Z"))["total"] == 0
+    assert json.loads(await server.decision_view())["total"] == 0  # nothing open any more
+    assert json.loads(await server.decision_view(status="all", group="processes"))["total"] == 1
+    assert json.loads(await server.decision_view(status="all", group="Other"))["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_refusals_are_error_payloads_with_a_code(served):
+    for ops, code in (([{"op": "answer", "id": "0" * 16, "option": "two", "revision": 1}], "ui_only"),
+                      ([{**ASK, "links": [{"label": "L", "url": "http://x"}]}], "invalid_link"),
+                      ([{"op": "withdraw", "key": "missing"}], "unknown_decision"),
+                      ("not a list", "invalid_request")):
+        payload = json.loads(await server.decision_update(ops=ops))
+        assert payload["status"] == "error" and payload["code"] == code and payload["error"], code
+    assert not (served / "data" / "decisions" / "decisions.jsonl").exists() or not (
+        served / "data" / "decisions" / "decisions.jsonl").read_text(encoding="utf-8")
+    for call, code in (({"key": "missing"}, "unknown_decision"), ({"status": "pending"}, "invalid_request"),
+                       ({"key": "x", "status": "open"}, "invalid_request"),
+                       ({"since": "yesterday"}, "invalid_request"),
+                       ({"since": "2026-01-01", "status": "open"}, "invalid_request")):
+        payload = json.loads(await server.decision_view(**call))
+        assert payload["status"] == "error" and payload["code"] == code, call
+
+
+@pytest.mark.asyncio
+async def test_both_answers_reach_the_client_encoded_once(served):
+    for name, arguments in (("decision_update", {"ops": [ASK]}), ("decision_view", {}),
+                            ("decision_view", {"key": "processes.tiers"})):
+        content, structured = await server.mcp.call_tool(name, arguments)
+        assert structured == json.loads(content[0].text) and "result" not in structured, name
+        assert structured["status"] in ("applied", "ok"), structured
+
+
+@pytest.mark.asyncio
+async def test_the_shared_service_keeps_the_result_wrapper(served, monkeypatch):
+    monkeypatch.setenv("AGENTS_TRANSPORT", "http")
+    content, structured = await server.mcp.call_tool("decision_view", {})
+    assert structured == {"result": content[0].text}
+
+
+# --- the workspace, as the work-map tools resolve and refuse it ----------------------------------
+
+
+@pytest.mark.asyncio
+async def test_decision_update_refuses_another_workspace_and_writes_nothing(repositories):  # noqa: F811
+    registered, other, inside = repositories
+    ctx = http_context(registered)
+    refused = json.loads(await server.decision_update(ops=[ASK], ctx=ctx, workspace=str(other)))
+    assert_mismatch(refused, registered, other)
+    assert not (registered / "data" / "decisions").exists() and not (other / "data" / "decisions").exists()
+    for named in (str(registered), str(inside), None):
+        applied = json.loads(await server.decision_update(ops=[{**ASK, "key": f"k-{len(str(named))}"}], ctx=ctx,
+                                                          workspace=named))
+        assert applied["status"] == "applied" and applied["workspace"]["root"] == str(registered)
+        assert "workspace_note" not in applied
+
+
+@pytest.mark.asyncio
+async def test_decision_view_reads_the_registered_queue_and_notes_another_workspace(repositories):  # noqa: F811
+    registered, other, _inside = repositories
+    ctx = http_context(registered)
+    await server.decision_update(ops=[ASK], ctx=ctx)
+    for call in ({"key": "processes.tiers"}, {}):
+        viewed = json.loads(await server.decision_view(ctx=ctx, workspace=str(other), **call))
+        assert viewed["status"] == "ok" and viewed["workspace"]["root"] == str(registered)
+        note = viewed["workspace_note"]
+        assert str(other) in note and str(registered) in note and "ignored" in note
+    assert not (other / "data").exists()
+
+
+@pytest.mark.asyncio
+async def test_the_two_stores_refuse_an_unresolved_workspace_alike(tmp_path, monkeypatch):
+    for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
+        monkeypatch.delenv(name, raising=False)
+    engine_config._reset_client_repo_root_cache()
+
+    async def failing(*_args, **_kwargs):
+        raise server.WorkspaceError("workspace_required")
+    monkeypatch.setattr(server, "resolve_client_context", failing)
+    decision = json.loads(await server.decision_update(ops=[ASK]))
+    workmap = json.loads(await server.workmap_update(task_id="t", ops=[{"op": "close"}]))
+    assert decision["code"] == workmap["code"] == "workspace"
+    assert {key for key in decision if key != "error"} == {key for key in workmap if key != "error"}
+    engine_config._reset_client_repo_root_cache()
+
+
+# --- answers stay inline -----------------------------------------------------------------------------
+
+
+def budget_ok(answer: str) -> bool:
+    return shown_size(answer) <= INLINE_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_a_long_listing_is_cut_to_fit_and_counts_what_it_left_out(served):
+    store = DecisionStore(served)
+    for start in range(0, 100, 50):
+        store.apply([{"op": "ask", "key": f"k{index:03d}", "title": '"' * 160, "question": "q",
+                      "group": '"' * 80} for index in range(start, start + 50)], origin="agent")
+    answer = await server.decision_view(limit=100)
+    payload = json.loads(answer)
+    assert budget_ok(answer) and payload["total"] == 100
+    assert payload["omitted"] > 0 and len(payload["items"]) + payload["omitted"] == 100
+    assert [item["key"] for item in payload["items"]] == [f"k{index:03d}" for index in range(len(payload["items"]))]
+
+
+@pytest.mark.asyncio
+async def test_one_long_decision_drops_its_oldest_history_and_comments_then_cuts_texts(served):
+    store = DecisionStore(served)
+    heavy = {"op": "ask", "key": "heavy", "title": "\\" * 160, "question": "\\" * 4000, "context": "\\" * 4000,
+             "options": [{"key": f"o{index}", "label": "\\" * 200, "detail": "\\" * 1000} for index in range(8)],
+             "recommendation": "\\" * 1000}
+    store.apply([heavy], origin="agent")
+    decision_id = v.decision_id("heavy")
+    for revision in range(1, 31):
+        store.apply([{"op": "comment", "id": decision_id, "text": f"{revision} " + "c" * 1990,
+                      "revision": revision}], origin="ui")
+    answer = await server.decision_view(key="heavy")
+    payload = json.loads(answer)
+    assert budget_ok(answer)
+    assert payload["omitted"]["history"] == 31 and payload["omitted"]["comments"] == 30
+    assert payload["cut"] and "question" in payload["cut"]
+    assert payload["decision"]["question"].endswith("…")
+    # With room, the newest comments are the ones kept.
+    store.apply([{"op": "ask", "key": "light", "title": "Light", "question": "Q"}], origin="agent")
+    light_id = v.decision_id("light")
+    for revision in range(1, 41):
+        store.apply([{"op": "comment", "id": light_id, "text": f"{revision} " + "c" * 1990,
+                      "revision": revision}], origin="ui")
+    light = json.loads(await server.decision_view(key="light"))
+    comments = light["decision"]["comments"]
+    assert comments and comments[-1]["text"].startswith("40 ") and "cut" not in light
+    assert light["omitted"]["history"] > 0 and light["omitted"]["comments"] == 40 - len(comments)

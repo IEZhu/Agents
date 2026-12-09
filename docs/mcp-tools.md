@@ -61,6 +61,20 @@ owner-registered checkout grant. Stdio has its own root-selection rules. See
 | `claim_lookup` | Read one claim with its newest verdicts, or list claims by text and state (`supported`, `stale`, `contested`, `uncertain`, `refuted`) with the probability it holds now, its due date and the importance levels it can be reused for; read-only | [Validated claims](validated-claims.md) |
 | `log_interaction` | Record the exact composed answer (without the time line) and the verbatim request, both with secrets and capability values replaced by safe references and prohibited personal details omitted, together with the retained persona attribution, before delivery; the caller reads `history.state` for `durably_accepted`, because a failed write or a key conflict returns an error instead. An optional closed `record` keeps the turn's numbers; an invalid one is refused and nothing is written; `journal=false` keeps the turn out of the journal, also for a Stop hook that logs turns, on a server that knows the parameter: only a `history.status` of `withheld` says nothing was written, and an older server writes the turn | [Call and results](memory-acceptance.md#the-log_interaction-call), [routing protocol](routing_flow.md), [turn records](turn-records.md) |
 
+## Decisions for the user
+
+A question that needs the user's decision goes into the workspace's decision queue with
+its options, a recommendation and links, and the user answers it in the Decisions tab of
+the [web UI](shared-mcp-daemon.md#flow-editor). The tools resolve the workspace as the
+work-map tools do: `decision_update` refuses a `workspace` argument outside the registered
+root with `workspace_mismatch` and then writes nothing, and `decision_view` answers for
+the registered workspace and adds `workspace_note`.
+
+| Tool | Purpose and boundary | Reference |
+|---|---|---|
+| `decision_update` | Ask, revise or withdraw a decision, or record an answer the user gave in the chat (`answer_from_chat`, with the user's words verbatim and who recorded them); 1 to 50 operations applied together or not at all; append-only. The user's own actions (answer, defer, comment, reopen, accept recommendations) belong to the web UI and are refused with `ui_only` | [Decision queue](decisions.md) |
+| `decision_view` | List the open decisions (with the deferred ones now due), the answered, deferred or withdrawn ones, or those answered since a time, priority now first; or read one decision with its history; read-only | [Decision queue](decisions.md#reading-the-queue) |
+
 ## Reusable flows and user rules
 
 Flow mutations concern personal/repository copies or overlays. Editing a built-in

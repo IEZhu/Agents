@@ -75,6 +75,10 @@ from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
+from src.decisions import fold as decisions_fold
+from src.decisions import validation as decisions_validation
+from src.decisions.store import DecisionStore
+from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
                                    WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
@@ -172,7 +176,7 @@ from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
 # and one still holding the former schema would reject anything without "result".
 SINGLE_ENCODED_TOOLS = frozenset({
     "route_and_load", "get_agent_context", "refresh_persona_context", "log_interaction", "describe_repo",
-    "workmap_view", "workmap_update", "workmap_submit",
+    "workmap_view", "workmap_update", "workmap_submit", "decision_update", "decision_view",
 })
 
 
@@ -678,6 +682,10 @@ TOOL_HINTS = {
     # invalid one counted toward the limit while the node still takes one.
     "workmap_submit": tool_hints("Submit a work-map result", read_only=False, destructive=False,
                                  idempotent=False),
+    # Appends events to the workspace's decision queue; nothing is overwritten or deleted.
+    "decision_update": tool_hints("Update the decision queue", read_only=False, destructive=False,
+                                  idempotent=False),
+    "decision_view": tool_hints("View the decision queue", read_only=True),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
     "local_context_grant": tool_hints("Grant local context access", read_only=False, destructive=False, idempotent=False),
@@ -2836,17 +2844,24 @@ async def claim_lookup(
 async def _workmap_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
                         work) -> str:
     """Run ``work(store)`` in the registered workspace's work-map store and answer as JSON."""
+    return await _store_call(tool, ctx, workspace, writing=writing, make_store=WorkmapStore, work=work)
+
+
+async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
+                      make_store, work) -> str:
+    """Run ``work(make_store(root))`` in the registered workspace's store and answer as JSON: the
+    work-map and the decision tools resolve and refuse a workspace alike."""
     try:
         client = await resolve_client_context(ctx, workspace)
         root = client.require_root()
         if writing:
-            # A map of another repository must not land in this one's store (#576).
+            # A map or a decision of another repository must not land in this one's store (#576).
             client.require_workspace_match()
-        result = await asyncio.get_running_loop().run_in_executor(None, work, WorkmapStore(root))
+        result = await asyncio.get_running_loop().run_in_executor(None, work, make_store(root))
         result.update(_workspace_report(client, root))
         debug_log(tool, "res", {key: result[key] for key in ("status", "mode", "revision") if key in result})
         return to_json(result)
-    except WorkmapError as error:
+    except StoreError as error:  # WorkmapError and DecisionError are StoreError
         payload = {"status": "error", "code": error.code, "error": str(error)}
         debug_log(tool, "error", payload)
         return to_json(payload)
@@ -2974,6 +2989,182 @@ async def workmap_view(
                                       "since": since, "detail": detail})
     return await _workmap_call("workmap_view", ctx, workspace, writing=False,
                                work=lambda store: _workmap_read(store, task_id, node, since, detail, budget))
+
+
+@mcp.tool(**TOOL_HINTS["decision_update"])
+async def decision_update(
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+                         items={"type": "object"}),
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Queue a question for the user's decision, or record the answer they gave in the chat.
+
+    When a question needs the user's decision and has options or context, put it in the queue
+    with options, a recommendation and links, and name it in your chat answer; the user
+    answers in the Decisions tab of the local web UI. Read answers with decision_view. Record a
+    user's chat answer only with answer_from_chat and their words verbatim.
+
+    ops: ask {key, title, question, context?, options? [{key, label, detail?}], recommended?,
+    recommendation?, recommended_by?, group?, priority? (now, soon, later), blocks?,
+    depends_on?, links? [{label, url: https:// or claude://}], source?, revision?} creates or
+    revises an open decision; withdraw {key, reason?, revision?}; answer_from_chat {key,
+    option? or text?, quote, recorded_by, revision?}. The user's own actions are ui_only.
+
+    Append-only in data/decisions/. A workspace outside the registered root is refused with
+    workspace_mismatch, and nothing is written.
+
+    Returns JSON: {status (applied or unchanged), results [{key, id, revision, status,
+    change}], workspace}. Errors: {status: error, code, error}.
+    """
+    debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
+    return await _store_call("decision_update", ctx, workspace, writing=True, make_store=DecisionStore,
+                             work=lambda store: store.apply(ops, origin="agent"))
+
+
+# What decision_view returns stays under Claude Code's inline limit with room for the workspace
+# report; what does not fit is dropped and counted, and a text field cut to fit is named.
+DECISION_RESULT_BUDGET = INLINE_LIMIT - 5_000
+DECISION_LIST_MAX = 100
+DECISION_LIST_DEFAULT = 30
+DECISION_FILTERS = (*decisions_validation.STATUSES, "all")
+# A text cut to fit keeps at least this many characters; the longest one is halved first.
+DECISION_CUT_FLOOR = 40
+
+
+def _decision_fits(payload: dict) -> bool:
+    return shown_size(to_json(payload)) <= DECISION_RESULT_BUDGET
+
+
+def _keep_fitting(payload: dict, items: list, *, newest: bool) -> int:
+    """Shorten ``items`` in place to the most that keep ``payload`` within the budget: its head, or
+    with ``newest`` its tail. Returns how many were dropped; a binary search, so a long list is
+    serialized a few times rather than once per entry."""
+    full = list(items)
+
+    def fits(count: int) -> bool:
+        items[:] = (full[len(full) - count:] if newest else full[:count]) if count else []
+        return _decision_fits(payload)
+
+    if fits(len(full)):
+        return 0
+    low, high = 0, len(full) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    fits(low)
+    return len(full) - low
+
+
+def _decision_texts(record: dict):
+    """Where a decision keeps free text the user wrote or an agent did, as (name, holder, key)."""
+    for name in ("title", "question", "context", "recommendation", "recommended_by", "group"):
+        yield name, record, name
+    for index, option in enumerate(record["options"]):
+        yield f"options[{index}].label", option, "label"
+        yield f"options[{index}].detail", option, "detail"
+    for index in range(len(record["blocks"])):
+        yield f"blocks[{index}]", record["blocks"], index
+    for index, link in enumerate(record["links"]):
+        yield f"links[{index}].label", link, "label"
+    for name in record["source"]:
+        yield f"source.{name}", record["source"], name
+    for name in ("text", "quote", "recorded_by"):
+        if record["answer"] and name in record["answer"]:
+            yield f"answer.{name}", record["answer"], name
+
+
+def _fit_decision(payload: dict) -> dict:
+    """One whole decision within the budget: the oldest history entries go first, then the oldest
+    comments, then the longest texts are cut in half until it fits."""
+    record = payload["decision"]
+    omitted = {name: _keep_fitting(payload, record[name], newest=True) for name in ("history", "comments")}
+    omitted = {name: count for name, count in omitted.items() if count}
+    if omitted:
+        payload["omitted"] = omitted
+    cut = set()
+    while not _decision_fits(payload):
+        places = [place for place in _decision_texts(record) if len(place[1][place[2]]) > DECISION_CUT_FLOOR]
+        if not places:
+            break
+        name, holder, key = max(places, key=lambda place: len(place[1][place[2]]))
+        holder[key] = holder[key][:len(holder[key]) // 2] + "…"
+        cut.add(name)
+    if cut:
+        payload["cut"] = sorted(cut)
+    return payload
+
+
+def _decision_read(store: DecisionStore, key, status, group, since, limit) -> dict:
+    now = store.clock()
+    decisions = store.decisions()
+    if key is not None:
+        if any(value is not None for value in (status, group, since)):
+            raise StoreError("invalid_request", "key reads one decision; status, group and since filter a listing")
+        found = decisions.get(decisions_validation.decision_id(decisions_validation.key("key", key)))
+        if found is None:
+            raise StoreError("unknown_decision", "no decision has this key")
+        return _fit_decision({"status": "ok", "mode": "decision", "decision": decisions_fold.record(found, now)})
+    after = None if since is None else decisions_validation.since_time("since", since)
+    wanted = status or ("answered" if after is not None else "open")
+    if wanted not in DECISION_FILTERS:
+        raise StoreError("invalid_request", f"status is one of {', '.join(DECISION_FILTERS)}")
+    if after is not None and wanted not in ("answered", "all"):
+        raise StoreError("invalid_request", "since lists answered decisions; leave status out, or pass answered or all")
+    group = None if group is None else " ".join(group.split()).casefold()
+    matches = [decision for decision in decisions.values() if decisions_fold.listed(decision, wanted, now)
+               and (group is None or decision.fields["group"].casefold() == group)
+               and (after is None or (decision.answer is not None
+                                      and decisions_validation.seconds(decision.answer["at"]) >= after))]
+    shown = [decisions_fold.compact(decision, now) for decision in decisions_fold.ordered(matches)[:limit]]
+    payload = {"status": "ok", "mode": "list", "total": len(matches), "items": shown,
+               "counts": decisions_fold.counts(decisions.values(), now)}
+    omitted = _keep_fitting(payload, payload["items"], newest=False)
+    if omitted:
+        payload["omitted"] = omitted
+    return payload
+
+
+@mcp.tool(**TOOL_HINTS["decision_view"])
+async def decision_view(
+    key: ta.opt_str("Optional key of one decision: the whole record with its history.") = None,
+    status: ta.opt_str("open (the default, with the deferred ones now due), answered, deferred, withdrawn "
+                       "or all.") = None,
+    group: ta.opt_str("Optional group to keep, such as Processes.") = None,
+    since: ta.opt_str("Optional ISO time: the decisions answered since then.") = None,
+    limit: Annotated[int, Field(description="Decisions to list, 1 to 100.")] = DECISION_LIST_DEFAULT,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Read this workspace's decision queue: what waits for the user, and their answers.
+
+    - No key: compact items (key, id, title, group, priority, status, due, recommended,
+      answer {option, by, at}, updated_at, blocks), priority now first, then those that block
+      something, then the oldest. status: open (the default, with the deferred ones now due),
+      answered, deferred, withdrawn or all; group keeps one group; since (an ISO time) lists
+      the decisions answered since then; limit 1 to 100, default 30.
+    - key: the whole decision with its history. answer.by is chat for an answer recorded from
+      the chat, with the user's words in quote.
+
+    It reads the workspace this session is registered for; a workspace argument outside it is
+    not followed, and workspace_note says so.
+
+    Returns JSON: {status: ok, mode (list or decision), total, items, counts, or decision,
+    omitted?, workspace}. Errors: {status: error, code, error}.
+    """
+    clean = {name: (" ".join(value.split()) or None) if isinstance(value, str) else value
+             for name, value in (("key", key), ("status", status), ("group", group), ("since", since))}
+    if clean["status"] is not None:
+        clean["status"] = clean["status"].lower()
+    limit = max(1, min(limit, DECISION_LIST_MAX))
+    debug_log("decision_view", "req", {"key": clean["key"] is not None, "status": clean["status"],
+                                       "since": clean["since"] is not None, "limit": limit})
+    return await _store_call("decision_view", ctx, workspace, writing=False, make_store=DecisionStore,
+                             work=lambda store: _decision_read(store, clean["key"], clean["status"], clean["group"],
+                                                               clean["since"], limit))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---
