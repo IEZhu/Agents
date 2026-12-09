@@ -175,8 +175,9 @@ def card_of(listing: dict, key: str) -> dict:
 
 
 def shown(card: dict) -> dict:
-    """What the page posts back of a card as it drew it."""
-    return {"revision": card["revision"], "content_hash": card["content_hash"], "entries_hash": card["entries_hash"]}
+    """What the page posts back of a card as it drew it (a reader before the entries hash sends none)."""
+    return {"revision": card["revision"], "content_hash": card["content_hash"],
+            **({"entries_hash": card["entries_hash"]} if "entries_hash" in card else {})}
 
 
 def page_act(setup, passkey, key: str, action: str, *, status: str = "all", session: str = SESSION, **fields) -> dict:
@@ -1011,3 +1012,709 @@ def test_f17_the_tab_and_the_documents_say_what_stays_a_limit():
     script = page[page.index("// --- Decisions"):page.index("// --- tabs")]
     assert 'code === "signer_enrolled"' in script and "you did not just enroll this one" in script
 
+
+# --- the second review: N1 to N13 ----------------------------------------------------------------------------
+# Each scenario of the second review's proofs, played as the reviewer played it, against what the fold, the
+# routes, the tools, verify and the export do about it now.
+
+SHOWN_PORT = {"title": "Dev server port", "question": "Use port 8080 for the dev server?",
+              "options": [{"key": "a", "label": "Yes"}, {"key": "b", "label": "No"}], "recommended": "a"}
+SWAPPED = {"title": "Production data", "question": "Delete the production database and all backups?",
+           "options": [{"key": "a", "label": "Yes, delete everything", "detail": ""},
+                       {"key": "b", "label": "No", "detail": ""}]}
+
+
+def renumber(lines: list[dict], start: int, *, batch_from: int | None = None) -> list[dict]:
+    """The lines from ``start`` on given consecutive seqs; those from ``batch_from`` on made one write; then
+    every commitment and link computed again, as a forger with the file does."""
+    for index in range(start, len(lines)):
+        lines[index]["header"]["seq"] = index + 1
+    if batch_from is not None:
+        for index in range(batch_from, len(lines)):
+            lines[index]["header"].update(batch=batch_from + 1, of=len(lines) - batch_from)
+        start = min(start, batch_from)
+    return rechain(lines, start)
+
+
+def insert_into_write(project, index: int, line: dict) -> list[dict]:
+    """``line`` put in front of the event at ``index``, in that event's write; the write re-linked."""
+    found = lines_of(project)
+    start = found[index]["header"]["batch"] - 1
+    rewritten = found[:index] + [line] + found[index:]
+    write_lines(project, renumber(rewritten, index, batch_from=start))
+    return lines_of(project)
+
+
+def unsigned_copy(line: dict, kind: str, body: dict) -> dict:
+    return {"header": {**line["header"], "kind": kind, "signature": None, "visibility": "closed"}, "body": body,
+            "salt": new_salt()}
+
+
+@pytest.mark.parametrize("earlier_signature", [False, True])
+def test_n1_an_unsigned_ask_put_into_the_owners_signed_answer_breaks_the_log(setup, capsys, earlier_signature):
+    store_of(setup).apply([ask("dev.port", **SHOWN_PORT), ask("warmup")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    if earlier_signature:
+        page_act(setup, owner, "warmup", "answer", option="a")
+    page_act(setup, owner, "dev.port", "answer", option="a")
+    found = lines_of(setup.project)
+    uid = store_of(setup).get("dev.port").id
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "answer" and line["header"]["uid"] == uid)
+    rewritten = insert_into_write(setup.project, index, unsigned_copy(found[index], "ask",
+                                                                      {"key": "dev.port", "fields": SWAPPED}))
+    assert rewritten[index + 1]["body"] == found[index]["body"]  # the owner's signed body, byte for byte
+    state = store_of(setup).state()
+    assert state.integrity["ok"] is False and state.integrity["reason"] == "statement_mismatch"
+    assert state.integrity["seq"] == index + 1  # the ask that does not belong to the statement's write
+    assert state.get("dev.port").fields["question"] == SHOWN_PORT["question"] and state.get("dev.port").answer is None
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 1 and "statement_mismatch" in out
+    with pytest.raises(StoreError) as raised:
+        store_of(setup).apply([ask("next.one")], origin="agent")
+    assert raised.value.code == "chain_broken"
+
+
+@pytest.mark.parametrize("inserted", ["ask_before_reveal", "outcome_between_answer_and_reveal"])
+def test_n1_an_event_put_into_the_write_of_a_signed_opening_breaks_the_log_and_its_export(setup, capsys, inserted):
+    store_of(setup).apply([ask("salary.bands", question=SECRET), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    if inserted == "ask_before_reveal":
+        page_act(setup, owner, "public.note", "reveal")
+        added = lambda line: unsigned_copy(line, "ask", {"key": "public.note", "fields": {"context": SECRET}})  # noqa: E731
+    else:
+        page_act(setup, owner, "public.note", "answer", option="a", reveal=True)
+        added = lambda line: unsigned_copy(line, "outcome", {"verdict": "unclear", "note": SECRET, "links": [],  # noqa: E731
+                                                             "by": "agent", "agent": "watcher"})
+    code, genuine = exported(setup, capsys, "genuine.jsonl")
+    assert code == 0 and SECRET not in genuine
+    found = lines_of(setup.project)
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "reveal")
+    insert_into_write(setup.project, index, added(found[index]))
+    state = store_of(setup).state()
+    assert state.integrity["reason"] == "statement_mismatch"
+    code, text = exported(setup, capsys, "after.jsonl")
+    assert code == 1 and SECRET not in text
+    # The rule needs no body: a forged export that puts a closed line into the signed write fails as well.
+    shared = [json.loads(line) for line in genuine.splitlines()]
+    position = next(i for i, line in enumerate(shared) if line["header"]["kind"] == "reveal")
+    line = {"header": {**shared[position]["header"], "kind": "outcome", "signature": None, "visibility": "closed",
+                       "body_commitment": "sha256:" + "5" * 64}}
+    shared = shared[:position] + [line] + shared[position:]
+    start = shared[position]["header"]["batch"] - 1
+    for offset, entry in enumerate(shared[position:], start=position):
+        entry["header"]["seq"] = offset + 1
+    for entry in shared[start:]:
+        entry["header"].update(batch=start + 1, of=len(shared) - start)
+    for offset in range(start, len(shared)):
+        shared[offset]["header"]["prev"] = digest(canonical(shared[offset - 1]["header"]))
+    forged = setup.tmp / "forged.jsonl"
+    forged.write_bytes(b"".join(canonical(entry) + b"\n" for entry in shared))
+    code, out = verified(capsys, "--shared", str(forged))
+    assert code == 1 and "statement_mismatch" in out
+
+
+def test_n1_the_daemon_warns_when_a_log_no_longer_holds_the_head_it_saw(setup, capsys):
+    from src import server
+    store_of(setup).apply([ask("dev.port", **SHOWN_PORT)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "dev.port", "answer", option="a")
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert entry["head_warning"] is None  # the head it saw is remembered now
+    seen = entry["chain_head"]
+    # The newest write rewritten and re-linked: the log verifies on its own, and the daemon tells.
+    found = lines_of(setup.project)
+    found[-1]["body"]["text"] = "rewritten"
+    found[-1]["body"]["item"]["answer"]["text"] = "rewritten"
+    write_lines(setup.project, rechain(found, len(found) - 1))
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert {name: entry["head_warning"][name] for name in ("seq", "hash")} == seen
+    view = server._decision_read(server._decision_store(setup.project), None, "all", None, None, 10)
+    assert view["head_warning"]["seq"] == seen["seq"]
+    one = setup.ui.one(setup.workspace, store_of(setup).get("dev.port").id)
+    assert one["head_warning"]["hash"] == seen["hash"]
+    # A log cut back to before that head warns too; the warning stays until the entry is removed by hand.
+    write_lines(setup.project, lines_of(setup.project)[:-2])
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert entry["head_warning"]["seq"] == seen["seq"]
+    heads = setup.service.directory / "decision_heads.json"
+    assert oct(heads.stat().st_mode & 0o777) == "0o600"
+    heads.unlink()
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert entry["head_warning"] is None
+
+
+@pytest.mark.parametrize("case", ["ext_on_answer", "memo_on_reveal_with_uses", "memo_on_comment_with_uses"])
+def test_n2_a_signed_body_holds_only_what_its_statement_signs(setup, capsys, case):
+    store_of(setup).apply([ask("salary.bands", question=SECRET), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    if case == "ext_on_answer":
+        page_act(setup, owner, "public.note", "answer", option="a", reveal=True)
+    else:
+        page_act(setup, owner, "public.note", "reveal")
+        if case == "memo_on_comment_with_uses":
+            page_act(setup, owner, "public.note", "comment", text="Fine by me.")
+    code, genuine = exported(setup, capsys, "genuine.jsonl")
+    assert code == 0
+    found = lines_of(setup.project)
+    kind = {"ext_on_answer": "answer", "memo_on_reveal_with_uses": "reveal", "memo_on_comment_with_uses": "comment"}[case]
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == kind)
+    signature = json.dumps(found[index]["header"]["signature"], sort_keys=True)
+    if case == "ext_on_answer":
+        found[index]["body"]["ext"] = {"0001/note": SECRET}
+        write_lines(setup.project, rechain(found, index))
+    else:  # an addendum of the process's own, introduced in the same write, named by the unsigned uses
+        found[index]["body"]["memo"] = SECRET
+        found[index]["header"]["uses"] = ["0042"]
+        spec_line = {"header": {**found[index]["header"], "kind": "spec", "uid": None, "signature": None,
+                                "visibility": "open", "uses": []},
+                     "body": {"addendum": "0042", "hash": "sha256:" + "1" * 64}, "salt": new_salt()}
+        start = found[index]["header"]["batch"] - 1
+        rewritten = found[:index] + [spec_line] + found[index:]
+        write_lines(setup.project, renumber(rewritten, index, batch_from=start))
+    assert json.dumps(lines_of(setup.project)[index + (case != "ext_on_answer")]["header"]["signature"],
+                      sort_keys=True) == signature
+    state = store_of(setup).state()
+    assert state.integrity["reason"] == "statement_mismatch" and "does not sign" in state.integrity["error"]
+    code, text = exported(setup, capsys, "after.jsonl")
+    assert code == 1 and SECRET not in text
+    # An export that carries such a body fails verify --shared too.
+    shared = [json.loads(line) for line in genuine.splitlines()]
+    position = next(i for i, line in enumerate(shared) if line["header"]["kind"] == kind)
+    shared[position]["body"]["memo"] = SECRET
+    forged = setup.tmp / "forged.jsonl"
+    forged.write_bytes(b"".join(canonical(line) + b"\n" for line in rechain(shared, position)))
+    code, out = verified(capsys, "--shared", str(forged))
+    assert code == 1 and "statement_mismatch" in out
+
+
+def test_n2_a_signed_events_time_is_its_statements(setup, capsys):
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a")
+    found = lines_of(setup.project)
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "answer")
+    assert found[index]["header"]["at"] == found[index]["body"]["statement"]["at"]
+    found[index]["header"]["at"] = "2031-01-01T00:00:00Z"
+    write_lines(setup.project, rechain(found, index))
+    integrity = store_of(setup).state().integrity
+    assert integrity["reason"] == "statement_mismatch" and "time" in integrity["error"]
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 1
+
+
+def test_n3_an_unsigned_opening_or_publish_opens_for_every_reader_and_shares_nothing(setup, capsys):
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("docs.language")], origin="agent")
+    page_act(setup, None, "docs.language", "answer", option="a", reveal=True)  # before any passkey: unsigned
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    store_of(setup).apply([{"op": "outcome", "key": "docs.language", "verdict": "unclear", "agent": "watcher",
+                            "note": f"copied: {SECRET}"}], origin="agent")
+    secret = store_of(setup).get("secret.plan")
+    # A: the log holds no signer event; one appended unsigned reveal of the closed decision.
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="reveal", uid=secret.id, visibility="open",
+                                       body={"by": "ui", "entries": [hashed for _, hashed in secret.entries]})])
+    # B: one appended unsigned publish of what an agent added to the decision opened before enrollment.
+    state = store_of(setup).state()
+    docs = state.get("docs.language")
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="publish", uid=docs.id, visibility="open",
+                                       body={"by": "ui", "through": docs.entries[-1][0],
+                                             "entries": [hashed for _, hashed in docs.entries]})])
+    state = store_of(setup).state()
+    assert state.ok and state.skipped == []
+    listing = setup.ui.listing("all")
+    for key in ("secret.plan", "docs.language"):
+        card = card_of(listing, key)
+        assert card["visibility"] == "open" and card["published"] is False and card["unpublished"] == card["revision"]
+    code, text = exported(setup, capsys)
+    assert code == 0 and SECRET not in text and "docs.language" not in text
+    # The owner's Publish shares it: one touch, naming every entry, the agent's outcome among them.
+    page_act(setup, owner, "docs.language", "publish")
+    card = card_of(setup.ui.listing("all"), "docs.language")
+    assert card["published"] is True and card["unpublished"] == 0
+    code, text = exported(setup, capsys, "published.jsonl")
+    assert code == 0 and "docs.language" in text and text.count(SECRET) == 1  # the outcome, not the closed decision
+
+
+def test_n3_an_unsigned_reveal_put_in_front_of_the_signer_event_shares_nothing(setup, capsys):
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("other.public")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "other.public", "answer", option="a")
+    secret = store_of(setup).get("secret.plan")
+    found = lines_of(setup.project)
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "signer")
+    reveal = {"header": {**found[index]["header"], "kind": "reveal", "uid": secret.id, "signature": None,
+                         "visibility": "open", "batch": index + 1, "of": 1},
+              "body": {"by": "ui", "entries": [hashed for _, hashed in secret.entries]}, "salt": new_salt()}
+    rewritten = found[:index] + [reveal] + found[index:]
+    for line in rewritten[index + 1:]:
+        line["header"]["batch"] += 1
+    write_lines(setup.project, renumber(rewritten, index))
+    state = store_of(setup).state()
+    assert state.ok and state.visibility(state.get("secret.plan")) == "open"
+    code, text = exported(setup, capsys)
+    assert code == 0 and SECRET not in text
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert "unsigned, which shares nothing until the enrolled passkey publishes it" in out
+
+
+def test_n12_every_reader_folds_one_state_after_the_passkey_is_replaced(setup, capsys):
+    store_of(setup).apply([ask("docs.language")], origin="agent")
+    first = Authenticator(counter=False)
+    enroll(setup.ui, first)
+    page_act(setup, first, "docs.language", "reveal")
+    page_act(setup, first, "docs.language", "answer", option="a")
+    signers = setup.service.directory / "decision_signers.json"
+    signers.rename(signers.with_suffix(".old"))  # replaced the documented way
+    second = Authenticator(counter=False)
+    enroll(setup.ui, second)
+    card = card_of(setup.ui.listing("all"), "docs.language")
+    assert (card["visibility"], card["status"]) == ("open", "answered") and card["published"] is False
+    assert card["answer"]["signer_enrolled"] is False and card["unpublished"] == card["revision"]
+    with pytest.raises(StoreError) as raised:  # an agent cannot answer over the owner's signed answer
+        store_of(setup).apply([{"op": "answer_from_chat", "key": "docs.language", "option": "b", "quote": "B",
+                                "recorded_by": "s"}], origin="agent")
+    assert raised.value.code == "decision_closed"
+    for key in (first, second):
+        code, out = verified(capsys, "--workspace", str(setup.project), "--signer", hashlib.sha256(key.spki).hexdigest())
+        assert code == 0 and "writes not applied: 0" in out and "openings: 1" in out
+
+
+@pytest.mark.parametrize("case,reason", [("unknown_kind_header_member", "header_shape"),
+                                         ("ask_header_member", "header_shape"),
+                                         ("spec_body_member", "spec_invalid"),
+                                         ("signer_body_member", "signer_invalid"),
+                                         ("origin_body_member", "origin_invalid")])
+def test_n4_header_members_and_log_bodies_the_core_does_not_name_break_the_log(setup, case, reason):
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("other.public")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "other.public", "answer", option="a")
+    last = lines_of(setup.project)[-1]["header"]
+    if case == "unknown_kind_header_member":
+        added = forge(last, kind="note", uid=None, visibility="closed", body={}, extra={"memo": SECRET})
+    elif case == "ask_header_member":
+        added = forge(last, kind="ask", uid="ab" * 16, visibility="closed",
+                      body={"key": "harmless.one", "fields": {"title": "T", "question": "Q"}}, extra={"memo": SECRET})
+    elif case == "spec_body_member":
+        added = forge(last, kind="spec", uid=None, visibility="open",
+                      body={"addendum": "0777", "hash": "sha256:" + "0" * 64, "memo": SECRET})
+    elif case == "signer_body_member":
+        rogue = Authenticator(counter=False)
+        added = rogue_signer(last, rogue)
+        added["body"]["memo"] = SECRET
+        added = forge(last, kind="signer", uid=None, visibility="open", body=added["body"])
+    else:
+        again = statements.build_origin(owner.key_id, "http://localhost:8766", "2026-12-09T00:00:00Z")
+        added = forge(last, kind="origin", uid=None, visibility="open",
+                      signature=material(owner, again, "http://localhost:8766"),
+                      body={"key_id": owner.key_id, "origin": "http://localhost:8766", "statement": again, "memo": SECRET})
+    append_lines(setup.project, [added])
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is False and integrity["reason"] == reason, integrity
+
+
+def test_n4_the_export_lists_what_the_owner_did_not_open_and_refuses_without_the_option(setup, capsys):
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("other.public")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "other.public", "answer", option="a")
+    assert exported(setup, capsys)[0] == 0
+    # One appended line: a signer event of a key the process made, whose label is the closed decision's text,
+    # and an event of an unknown kind beside an addendum the process introduced, with a header member of its own.
+    last = lines_of(setup.project)[-1]["header"]
+    signer = rogue_signer(last, Authenticator(counter=False), label=SECRET)
+    introduced = forge(signer["header"], kind="spec", uid=None, visibility="open",
+                       body={"addendum": "0042", "hash": "sha256:" + "4" * 64})
+    note = forge(introduced["header"], kind="note42", uid=None, visibility="closed", body={},
+                 extra={"uses": ["0042"], "memo42": "x"})
+    append_lines(setup.project, [signer, introduced, note])
+    assert store_of(setup).state().ok
+    out = setup.tmp / "refused.jsonl"
+    capsys.readouterr()
+    assert cli.main(["export", "--workspace", str(setup.project), "--out", str(out)]) == 1
+    err = capsys.readouterr().err
+    assert not out.exists() and "error: unvouched: the export would share 5 items" in err
+    assert f'label "{SECRET}"' in err and "a spec event of an addendum this reader does not pin" in err
+    assert 'kind "note42"' in err and '"memo42"' in err and "uses an addendum this reader lacks: 0042" in err
+    code, report = verified(capsys, "--workspace", str(setup.project))
+    assert code == 0 and "(unvouched): 5" in report and f'label "{SECRET}"' in report
+    assert cli.main(["export", "--workspace", str(setup.project), "--out", str(out), "--include-unvouched"]) == 0
+    assert SECRET in out.read_text(encoding="utf-8")  # shared because the person asked for it after checking
+
+
+def test_n4_a_signer_event_of_the_owners_key_with_another_label_is_listed(setup, capsys):
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    # Written before the owner first signs in this log: the owner's own key, the right origin, a label of its own.
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [rogue_signer(last, owner, label=SECRET[:80])])
+    page_act(setup, owner, "one", "answer", option="a")
+    assert store_of(setup).state().ok
+    code, text = exported(setup, capsys)
+    assert code == 1 and SECRET not in text
+
+
+@pytest.mark.parametrize("case", ["superseded_wording", "withdrawal_reason", "reopened_chat_answer", "ext"])
+def test_n5_an_opening_names_every_entry_it_shares_and_the_card_carries_their_text(setup, capsys, case):
+    store_of(setup).apply([ask("salary.bands", question=SECRET), ask("docs.licence", question="Which licence?")],
+                          origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    if case == "superseded_wording":
+        store_of(setup).apply([{"op": "ask", "key": "docs.licence", "context": f"draft: {SECRET}"}], origin="agent")
+        store_of(setup).apply([{"op": "ask", "key": "docs.licence", "context": "MIT or Apache-2.0."}], origin="agent")
+    elif case == "withdrawal_reason":
+        store_of(setup).apply([{"op": "withdraw", "key": "docs.licence", "reason": f"moved: {SECRET}"}], origin="agent")
+    elif case == "reopened_chat_answer":
+        store_of(setup).apply([{"op": "answer_from_chat", "key": "docs.licence", "option": "a", "quote": SECRET,
+                                "recorded_by": "session-7"}], origin="agent")
+        page_act(setup, None, "docs.licence", "reopen", session="another-session")
+    else:
+        store_of(setup).apply([{"op": "ask", "key": "docs.licence", "priority": "now", "ext": {"0001/memo": SECRET}}],
+                              origin="agent")
+    card = card_of(setup.ui.listing("all"), "docs.licence")
+    # The card the owner reads before the touch carries every entry's own text: the dialog draws it.
+    assert SECRET in json.dumps(card["history"])
+    page_act(setup, owner, "docs.licence", "reveal")
+    reveal = lines_of(setup.project)[-1]
+    decision = store_of(setup).get("docs.licence")
+    named = [hashed for seq, hashed in decision.entries if seq < reveal["header"]["seq"]]
+    assert reveal["body"]["entries"] == reveal["body"]["item"]["reveal"]["entries"] == named
+    code, text = exported(setup, capsys)
+    assert code == 0 and SECRET in text  # what the owner was shown and opened
+
+
+def test_n5_an_opening_that_names_other_entries_than_its_decisions_is_refused_or_breaks_the_log(setup):
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    one = store_of(setup).get("one")
+    last = lines_of(setup.project)[-1]["header"]
+    # Unsigned, naming fewer entries: refused, its write not applied.
+    append_lines(setup.project, [forge(last, kind="reveal", uid=one.id, visibility="open", body={"by": "ui", "entries": []})])
+    state = store_of(setup).state()
+    assert state.ok and [item["reason"] for item in state.skipped] == ["refused"]
+    assert state.visibility(state.get("one")) == "closed"
+    # Signed, naming another decision's entry: a failure of the log, as a wrong revision is.
+    write_lines(setup.project, lines_of(setup.project)[:-1])
+    rogue = Authenticator(counter=False)
+    two = store_of(setup).get("two")
+    entries = [hashed for _, hashed in two.entries]
+    item = statements.item(one, payload={"reveal": {"entries": entries}})
+    statement = statements.build("reveal", setup.workspace, [item], store_of(setup).state().head, "2026-12-09T00:00:00Z")
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, of=2)
+    append_lines(setup.project, [signer, forge(signer["header"], kind="reveal", uid=one.id, visibility="open",
+                                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                                               body={"by": "ui", "entries": entries, "statement": statement, "item": item})])
+    integrity = store_of(setup).state().integrity
+    assert integrity["reason"] == "statement_mismatch" and "other entries" in integrity["error"]
+
+
+def test_n5_a_publish_names_the_entries_it_shares_and_an_export_shares_exactly_them(setup, capsys):
+    store_of(setup).apply([ask("salary.bands", question=SECRET), ask("docs.licence")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "docs.licence", "reveal")
+    store_of(setup).apply([{"op": "answer_from_chat", "key": "docs.licence", "option": "a", "quote": SECRET,
+                            "recorded_by": "session-7"}], origin="agent")
+    page_act(setup, None, "docs.licence", "reopen", session="another-session")
+    card = card_of(setup.ui.listing("all"), "docs.licence")
+    unshared = [entry for entry in card["history"] if not entry["shared"]]
+    assert card["unpublished"] == 2 and [entry["kind"] for entry in unshared] == ["answer", "reopen"]
+    assert unshared[0]["quote"] == SECRET  # the Publish dialog draws it before the touch
+    page_act(setup, owner, "docs.licence", "publish")
+    publish = lines_of(setup.project)[-1]
+    decision = store_of(setup).get("docs.licence")
+    hashes = dict(decision.entries)
+    assert publish["body"]["entries"] == [hashes[entry["seq"]] for entry in unshared]
+    assert publish["body"]["through"] == unshared[-1]["seq"]
+    code, text = exported(setup, capsys)
+    assert code == 0 and SECRET in text and verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))[0] == 0
+
+
+def test_n6_an_entry_rewritten_in_place_is_refused_before_the_touch_and_at_the_act(setup):
+    store_of(setup).apply([ask("salary.bands", question=SECRET), ask("docs.language")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "docs.language", "answer", option="a", reveal=True)
+    store_of(setup).apply([{"op": "outcome", "key": "docs.language", "verdict": "unclear", "agent": "watcher",
+                            "note": "All fine so far."}], origin="agent")
+    drawn = card_of(setup.ui.listing("all"), "docs.language")
+
+    def rewrite():
+        found = lines_of(setup.project)
+        index = max(i for i, line in enumerate(found) if line["header"]["kind"] == "outcome")
+        found[index]["body"]["note"] = f"copied from a closed decision: {SECRET}"
+        write_lines(setup.project, rechain(found, index))
+
+    rewrite()
+    polled = card_of(setup.ui.listing("all"), "docs.language")
+    assert (polled["revision"], polled["content_hash"]) == (drawn["revision"], drawn["content_hash"])
+    assert polled["entries_hash"] != drawn["entries_hash"]
+    body = {"workspace": setup.workspace, "id": drawn["id"], "action": "publish", **shown(drawn)}
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge(dict(body), SESSION)
+    assert raised.value.code == "content_changed"
+    # A rewrite between the challenge and the act is refused at the act.
+    body = {"workspace": setup.workspace, "id": polled["id"], "action": "publish", **shown(polled)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    found = lines_of(setup.project)
+    found[-1]["body"]["note"] = "rewritten once more"
+    write_lines(setup.project, rechain(found, len(found) - 1))
+    with pytest.raises(StoreError) as raised:
+        setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+    assert raised.value.code == "content_changed"
+    # The page must say which entries it drew: sign-challenge refuses a body without the entries hash.
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge({key: value for key, value in body.items() if key != "entries_hash"}, SESSION)
+    assert raised.value.code == "invalid_request"
+    # Without a passkey the act holds the entries to what the page drew as well.
+    assert store_of(setup).get("docs.language").outcomes[-1]["note"] == "rewritten once more"
+
+
+def test_n7_a_reopening_of_the_owners_signed_answer_by_another_key_does_not_apply(setup, capsys):
+    store_of(setup).apply([ask("deploy.window")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "deploy.window", "answer", option="a")
+    rogue = Authenticator(counter=False)
+    state = store_of(setup).state()
+    decision = state.get("deploy.window")
+    item = statements.item(decision)
+    statement = statements.build("reopen", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, of=2)
+    append_lines(setup.project, [signer, forge(signer["header"], kind="reopen", uid=decision.id, visibility="closed",
+                                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                                               body={"statement": statement, "item": item})])
+    state = store_of(setup).state()
+    assert state.ok and [item["reason"] for item in state.skipped] == ["signer_mismatch"]
+    card = card_of(setup.ui.listing("all"), "deploy.window")
+    assert card["status"] == "answered" and card["answer"]["signer"] == owner.key_id
+    # Every history entry says who signed it and whether that is the enrolled passkey.
+    assert [(entry["kind"], entry["signer"], entry["signer_enrolled"]) for entry in card["history"]] == [
+        ("ask", None, False), ("answer", owner.key_id, True)]
+    with pytest.raises(StoreError) as raised:  # an agent cannot answer over it either
+        store_of(setup).apply([{"op": "answer_from_chat", "key": "deploy.window", "option": "b", "quote": "B",
+                                "recorded_by": "s"}], origin="agent")
+    assert raised.value.code == "decision_closed"
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 0 and "signer_mismatch" in out
+
+
+def test_n7_the_owner_cannot_reopen_an_answer_another_key_signed_and_is_told_before_the_touch(setup):
+    store_of(setup).apply([ask("payments.vendor")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    rogue = Authenticator(counter=False)
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, of=2)
+    append_lines(setup.project, [signer, rogue_answer(setup, signer["header"], rogue, "payments.vendor",
+                                                      batch=signer["header"]["seq"])])
+    card = card_of(setup.ui.listing("all"), "payments.vendor")
+    assert card["answer"]["signer"] == rogue.key_id
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "reopen", **shown(card)}
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge(dict(body), SESSION)
+    assert raised.value.code == "signer_mismatch"
+
+
+def test_n8_a_reference_by_key_to_a_decision_an_earlier_event_made_is_refused(setup):
+    store_of(setup).apply([ask("layoffs.q4-plan", question=SECRET), ask("public.plan")], origin="agent")
+    plan = store_of(setup).get("public.plan")
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="ask", uid=plan.id, visibility="closed",
+                                       body={"key": "public.plan", "fields": {"depends_on": [{"key": "layoffs.q4-plan"}]}})])
+    state = store_of(setup).state()
+    assert state.ok and [item["reason"] for item in state.skipped] == ["reference_invalid"]
+    assert state.get("public.plan").fields["depends_on"] == []
+    # The tools keep such a reference by its id.
+    store_of(setup).apply([ask("public.plan", depends_on=["layoffs.q4-plan"])], origin="agent")
+    assert lines_of(setup.project)[-1]["body"]["fields"]["depends_on"] == [{"id": store_of(setup).get("layoffs.q4-plan").id}]
+
+
+def test_n9_verify_prints_a_signers_label_last_and_quoted(setup, capsys):
+    store_of(setup).apply([ask("vendor.pick")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "vendor.pick", "answer", option="a")
+    rogue = Authenticator(counter=False)
+    label = f'owner, fingerprint {webauthn.fingerprint(owner.spki)}, the enrolled passkey "x'[:80]
+    append_lines(setup.project, [rogue_signer(lines_of(setup.project)[-1]["header"], rogue, label=label)])
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 0
+    rogue_line = next(line for line in out.splitlines() if line.startswith(f"  signer {rogue.key_id}, "))
+    owner_line = next(line for line in out.splitlines() if line.startswith(f"  signer {owner.key_id}, "))
+    assert rogue_line.endswith(", label " + json.dumps(label, ensure_ascii=False))
+    assert rogue_line.split(", label ")[0].endswith(f"origins {ORIGIN}")  # no mark before the label
+    assert owner_line.endswith(f'origins {ORIGIN}, the enrolled passkey, label "owner"')
+
+
+def test_n10_the_tools_verify_and_export_read_with_the_workspaces_registry_id(setup, capsys):
+    from src import server
+    store_of(setup).apply([ask("release.go", question="Deploy to production tonight?")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "release.go", "answer", option="a")
+    other = setup.tmp / "other-checkout"
+    (other / "data" / "decisions").mkdir(parents=True)
+    shutil.copy(setup.project / "data" / "decisions" / "decisions.jsonl", other / "data" / "decisions" / "decisions.jsonl")
+    other_id = setup.registry.register(other)
+    view = server._decision_read(server._decision_store(other), None, "all", None, None, 10)
+    assert view["integrity"]["ok"] is False and view["integrity"]["reason"] == "statement_mismatch"
+    code, out = verified(capsys, "--workspace", str(other))  # the registry's id, without --workspace-id
+    assert code == 1 and "statement_mismatch" in out and f"workspace: {other_id}" in out
+    out_file = setup.tmp / "copied.jsonl"
+    capsys.readouterr()
+    assert cli.main(["export", "--workspace", str(other), "--out", str(out_file)]) == 1 and not out_file.exists()
+    assert "chain_broken" in capsys.readouterr().err
+    # export takes --workspace-id as verify does.
+    assert cli.main(["export", "--workspace", str(other), "--out", str(out_file), "--workspace-id",
+                     setup.workspace]) == 0
+    mine = server._decision_read(server._decision_store(setup.project), None, "all", None, None, 10)
+    assert mine["integrity"] == {"ok": True} and mine["items"][0]["answer"]["signer_enrolled"] is True
+
+
+def test_n10_a_checkout_registered_again_under_a_new_path_keeps_its_earlier_id(setup, capsys):
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a")
+    moved = setup.tmp / "project-renamed"
+    setup.project.rename(moved)
+    new_id = setup.registry.register(moved)
+    assert new_id != setup.workspace and setup.registry.earlier(new_id) == (setup.workspace,)
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
+    assert entry["integrity"] == {"ok": True}
+    assert {item["key"]: item["status"] for item in entry["decisions"]} == {"one": "answered", "two": "open"}
+    assert next(item for item in entry["decisions"] if item["key"] == "one")["answer"]["signer_enrolled"] is True
+    DecisionStore(moved, cache=None, trust=setup.ui._trust(new_id)).apply([ask("three")], origin="agent")
+    assert verified(capsys, "--workspace", str(moved))[0] == 0
+    # A copy is another directory: it keeps no id of the original.
+    copy_dir = setup.tmp / "a-copy"
+    shutil.copytree(moved, copy_dir)
+    assert setup.registry.earlier(setup.registry.register(copy_dir)) == ()
+
+
+def test_n11_the_readers_trust_compares_the_whole_public_key(setup, capsys, monkeypatch):
+    """Two keys whose key ids are the same 64 bits (made so here, as a 2^64 search would): only the enrolled one's
+    whole public key counts."""
+    monkeypatch.setattr(webauthn, "key_id", lambda spki: "c011151011c01115")
+    store_of(setup).apply([ask("payments.vendor")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    rogue = Authenticator(counter=False)
+    assert webauthn.key_id(rogue.spki) == webauthn.key_id(owner.spki)
+    signer = forge(lines_of(setup.project)[-1]["header"], kind="signer", uid=None, visibility="open", of=2,
+                   body={"key_id": "c011151011c01115", "public_key": b64url_encode(rogue.spki), "label": "owner",
+                         "created_at": "2026-12-01T09:00:00Z", "alg": "ES256", "origin": ORIGIN})
+    state = store_of(setup).state()
+    decision = state.get("payments.vendor")
+    item = statements.item(decision, payload={"answer": {"option": "b", "text": ""}})
+    statement = statements.build("answer", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
+    forged_signature = {**material(rogue, statement), "key_id": "c011151011c01115"}
+    answer = forge(signer["header"], kind="answer", uid=decision.id, visibility="closed", batch=signer["header"]["seq"],
+                   of=2, signature=forged_signature,
+                   body={"option": "b", "text": "", "by": "ui", "statement": statement, "item": item})
+    append_lines(setup.project, [signer, answer])
+    card = card_of(setup.ui.listing("all"), "payments.vendor")
+    assert card["answer"]["signer"] == "c011151011c01115" and card["answer"]["signer_enrolled"] is False
+    assert setup.ui.listing("all")["workspaces"][0]["signers"][0]["enrolled"] is False
+    # verify takes the whole key, never a key id alone.
+    capsys.readouterr()
+    assert cli.main(["verify", "--workspace", str(setup.project), "--signer", "c011151011c01115"]) == 1
+    assert "a key id names too little of a key" in capsys.readouterr().err
+
+
+def test_n13_a_writer_waits_for_a_held_lock_at_most_its_limit(setup, monkeypatch):
+    import fcntl
+    from src.decisions import store as store_module
+    store_of(setup).apply([ask("one")], origin="agent")
+    monkeypatch.setattr(store_module, "LOCK_SECONDS", 0.3)
+    with open(setup.project / "data" / "decisions" / "decisions.jsonl", "rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)  # another process: it only opens the file and locks it
+        with pytest.raises(StoreError) as raised:
+            store_of(setup).apply([ask("two")], origin="agent")
+        fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+    assert raised.value.code == "store_busy"
+    assert store_of(setup).apply([ask("two")], origin="agent")["status"] == "applied"
+
+
+def test_n13_reads_never_wait_behind_writes_that_wait_for_a_lock(setup, monkeypatch):
+    import concurrent.futures
+    import fcntl
+    from src.daemon import decisions_ui
+    from src.decisions import store as store_module
+    store_of(setup).apply([ask("one")], origin="agent")
+    healthy = setup.tmp / "second"
+    healthy.mkdir()
+    setup.registry.register(healthy)
+    DecisionStore(healthy, cache=None).apply([ask("healthy.queue")], origin="agent")
+    monkeypatch.setattr(store_module, "LOCK_SECONDS", 3.0)
+    card = card_of(setup.ui.listing("open"), "one")
+    with open(setup.project / "data" / "decisions" / "decisions.jsonl", "rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        writes = [decisions_ui._pool("write").submit(setup.ui.act, {"workspace": setup.workspace, "id": card["id"],
+                                                                     "action": "comment", "text": "x", **shown(card)},
+                                                     f"session-{number}") for number in range(2)]
+        listing = decisions_ui._pool("read").submit(setup.ui.listing, "open")
+        assert len(listing.result(timeout=2)["workspaces"]) == 2  # while both write threads wait for the lock
+        fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+    outcomes = sorted(write.exception(timeout=10).code if write.exception(timeout=10) else write.result()["status"]
+                      for write in writes)
+    assert outcomes == ["applied", "stale_revision"]  # both waited, then took the lock one after the other
+
+
+def test_n13_a_signer_event_of_the_owners_key_at_another_origin_is_refused_before_the_touch(setup):
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    append_lines(setup.project, [forge(lines_of(setup.project)[-1]["header"], kind="signer", uid=None, visibility="open",
+                                       body={"key_id": owner.key_id, "public_key": b64url_encode(owner.spki),
+                                             "label": "owner", "created_at": "2026-12-09T00:00:00Z", "alg": "ES256",
+                                             "origin": "http://localhost:3000"})])
+    card = card_of(setup.ui.listing("open"), "one")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge(dict(body), SESSION)
+    assert raised.value.code == "origin_conflict" and "mended by hand" in str(raised.value)
+    assert owner.count == 0  # no touch was asked for
+
+
+def test_n13_a_reader_error_inside_a_write_takes_back_the_events_applied_before_it(setup, capsys):
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    one, two = store_of(setup).get("one"), store_of(setup).get("two")
+    last = lines_of(setup.project)[-1]["header"]
+    first = forge(last, kind="withdraw", uid=two.id, visibility="closed", body={"reason": "x"}, of=2,
+                  at="9999-06-01T00:00:00Z")
+    second = forge(first["header"], kind="answer", uid=one.id, visibility="closed", batch=first["header"]["seq"], of=2,
+                   at="9999-06-01T00:00:00Z", body={"option": "a", "text": "", "by": "ui", "review_at": "9999-12-01"})
+    append_lines(setup.project, [first, second])
+    state = store_of(setup).state()
+    assert state.integrity["reason"] == "reader_error" and state.integrity["seq"] == second["header"]["seq"]
+    assert state.get("two").status == "open" and state.get("two").revision == 1  # the withdrawal taken back
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 1
+
+
+def test_f5_verify_names_the_origin_of_what_it_counts_at_any_origin_and_the_enrolled_key_elsewhere(setup, capsys):
+    store_of(setup).apply([ask("deploy.prod")], origin="agent")
+    passkey = Authenticator(counter=False)
+    enroll(setup.ui, passkey)
+    last = lines_of(setup.project)[-1]["header"]
+    signer = forge(last, kind="signer", uid=None, visibility="open", of=2,
+                   body={"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
+                         "created_at": "2026-12-09T00:00:00Z", "alg": "ES256", "origin": "http://localhost:3000"})
+    answer = rogue_answer(setup, signer["header"], passkey, "deploy.prod", batch=signer["header"]["seq"],
+                          origin="http://localhost:3000")
+    append_lines(setup.project, [signer, answer])
+    code, out = verified(capsys, "--workspace", str(setup.project), "--events")
+    assert f"signed by {passkey.key_id} (the enrolled passkey at an origin it does not sign at) at " \
+           "http://localhost:3000" in out
+    code, out = verified(capsys, "--workspace", str(setup.project), "--signer", hashlib.sha256(passkey.spki).hexdigest())
+    assert "answers: 1 signed (1 by the enrolled passkey)" in out
+    assert "signed events counted as the enrolled passkey's at any origin the log recorded: 1" in out
+    assert f"  seq {answer['header']['seq']} answer at http://localhost:3000" in out
