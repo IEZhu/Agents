@@ -144,13 +144,23 @@ class FlowsUI:
     def _sign(self, key: bytes, payload: str) -> str:
         return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
 
-    def _new_cookie(self, key: bytes | None = None) -> str | None:
-        """Sign with ``key`` (the one that authenticated the request) so a renewal never crosses a revocation."""
+    def _new_cookie(self, key: bytes | None = None, session: str | None = None) -> str | None:
+        """Sign with ``key`` (the one that authenticated the request) so a renewal never crosses a revocation.
+
+        The middle part names the session: a sign-in makes a new one, and a renewal keeps it, so what
+        is bound to a session (the Decisions tab's signing challenges) outlives the sliding renewals.
+        """
         key = key or read_session_key(self.service.directory)
         if key is None:
             return None
-        payload = f"{int(self.clock())}.{secrets.token_urlsafe(12)}"
+        payload = f"{int(self.clock())}.{session or secrets.token_urlsafe(12)}"
         return f"{payload}.{self._sign(key, payload)}"
+
+    @staticmethod
+    def _session_id(request: Request) -> str:
+        """The session a valid cookie names: its middle part, kept by every renewal."""
+        parts = request.cookies.get(COOKIE, "").split(".")
+        return parts[1] if len(parts) == 3 else ""
 
     def _session(self, request: Request) -> bytes | None:
         """A cookie is valid when signed with the current key and renewed within SESSION_TTL.
@@ -234,9 +244,11 @@ class FlowsUI:
             self.service.inflight += 1
         if active:
             self.service.last_activity = time.monotonic()
+        session = self._session_id(request)
+        scope["agents_ui_session"] = session
         try:
             response = await self._api(request, path)
-            renewed = await asyncio.to_thread(self._new_cookie, session_key)
+            renewed = await asyncio.to_thread(self._new_cookie, session_key, session)
             if renewed:
                 self._set_cookie(response, renewed)  # sliding window
         finally:
