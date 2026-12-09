@@ -74,6 +74,10 @@ class WorkspaceRegistry:
         self.directory = Path(directory)
         self.path = self.directory / "workspaces.json"
         self.checkout_path = self.directory / "checkout-access.json"
+        # Each id's directory (device, inode and, where the platform keeps one, birth time) and the ids
+        # the same directory had before it was registered again under another path: a decision log's
+        # statements name the id it had when they were signed.
+        self.lineage_path = self.directory / "workspace-lineage.json"
 
     def register(self, root, *, physical_root=None):
         root = Path(root).expanduser().resolve(strict=True)
@@ -85,6 +89,7 @@ class WorkspaceRegistry:
         private_dir(self.directory)
         with file_lock(self.directory / "workspaces.lock"):
             records = read_json(self.path, {})
+            created = False
             for identity, saved in records.items():
                 if saved == str(root):
                     self.resolve(identity)
@@ -95,6 +100,12 @@ class WorkspaceRegistry:
                     raise WorkspaceError("workspace_invalid")
                 records[identity] = str(root)
                 write_json(self.path, records)
+                created = True
+            try:
+                self._note_lineage(identity, root, records, created)
+            except (ValueError, OSError, TypeError) as error:
+                # Earlier ids only widen what a decision log's reader accepts; registration never fails on them.
+                logger.warning("Workspace lineage unavailable: %s", type(error).__name__)
             try:
                 self._grant_checkout(identity, physical)
             except (ValueError, OSError) as error:
@@ -103,6 +114,68 @@ class WorkspaceRegistry:
                 # in cooperation_roots; never substitute the memory root on failure.
                 logger.warning("Cooperation checkout grant unavailable: %s", type(error).__name__)
             return identity
+
+    @staticmethod
+    def _directory_mark(root):
+        """What tells one directory from another across a rename: its device and inode, and its birth
+        time where the platform keeps one, so an inode a deleted directory left is not taken for it."""
+        info = os.stat(root)
+        return [info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)
+                or int(getattr(info, "st_birthtime", 0) * 1_000_000_000) or None]
+
+    def _note_lineage(self, identity, root, records, created):
+        """Called only under the registration lock. A new id for a directory that was registered before
+        under another path, which the registry no longer resolves, keeps that earlier id and its own
+        earlier ones."""
+        lineage = read_json(self.lineage_path, {})
+        if not isinstance(lineage, dict):
+            raise ValueError("lineage")
+        mark = self._directory_mark(root)
+        entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
+        earlier = [item for item in entry.get("earlier", []) if isinstance(item, str)]
+        if created:
+            for other, saved in lineage.items():
+                if (other == identity or not isinstance(saved, dict) or saved.get("dir") != mark
+                        or records.get(other) in (None, str(root))):
+                    continue
+                try:
+                    self.resolve(other)
+                    continue  # still a live registration of its own
+                except WorkspaceError:
+                    earlier = sorted({*earlier, other, *(item for item in saved.get("earlier", [])
+                                                         if isinstance(item, str))})
+        if entry.get("dir") == mark and entry.get("earlier", []) == earlier:
+            return
+        lineage[identity] = {"dir": mark, "earlier": earlier}
+        write_json(self.lineage_path, lineage)
+
+    def identity_of(self, root):
+        """The registry id of the workspace at ``root``, or None when it is not registered."""
+        try:
+            wanted = str(Path(root).resolve(strict=True))
+            records = read_json(self.path, {})
+        except (ValueError, OSError):
+            return None
+        found = [identity for identity, saved in (records if isinstance(records, dict) else {}).items()
+                 if saved == wanted]
+        if len(found) != 1:
+            return None
+        try:
+            self.resolve(found[0])
+        except WorkspaceError:
+            return None
+        return found[0]
+
+    def earlier(self, identity):
+        """The ids the workspace had before it was registered again under another path."""
+        try:
+            lineage = read_json(self.lineage_path, {})
+        except (ValueError, OSError):
+            return ()
+        entry = lineage.get(identity) if isinstance(lineage, dict) else None
+        if not isinstance(entry, dict) or not isinstance(entry.get("earlier"), list):
+            return ()
+        return tuple(item for item in entry["earlier"] if isinstance(item, str))
 
     def _grant_checkout(self, identity, physical):
         """Called only under the registration lock, never from an MCP tool."""
