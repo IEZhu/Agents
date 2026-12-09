@@ -20,8 +20,12 @@ DIRECTORY = Path(__file__).resolve().parents[2] / "docs" / "decisions-spec"
 
 # The event kinds the core defines. A kind a reader does not know stays in the chain, is verified
 # by hash and signature and changes nothing in the folded state.
-DECISION_KINDS = ("ask", "withdraw", "answer", "defer", "comment", "reopen", "outcome", "reveal")
-LOG_KINDS = ("signer", "spec")
+DECISION_KINDS = ("ask", "withdraw", "answer", "defer", "comment", "reopen", "outcome", "reveal", "publish")
+LOG_KINDS = ("signer", "spec", "origin")
+# The log events a signer signs: an origin it adds. The others are never signed.
+SIGNED_LOG_KINDS = ("origin",)
+# The events that open a decision's entries: the opening itself, and a later publish of what followed.
+SHARING_KINDS = ("reveal", "publish")
 KINDS = DECISION_KINDS + LOG_KINDS
 
 

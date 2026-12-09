@@ -6,6 +6,10 @@ the SHA-256 of that id opens the authenticator data, and the client data names a
 The flags must say the user was present (UP) and verified (UV), which on a Mac is a Touch ID press.
 Only ES256 (COSE -7) is accepted: an ECDSA signature over P-256 with SHA-256, in DER, over the
 authenticator data followed by the SHA-256 of the client data JSON.
+
+The relying party ``localhost`` is shared by every port of the machine, so the origin in the client
+data is what tells the daemon's own page from any other local page: the route holds it to the
+daemon's origin, and a log's reader to the origins recorded for the signer.
 """
 from __future__ import annotations
 
@@ -15,7 +19,7 @@ import hashlib
 import json
 import re
 
-from cryptography.exceptions import InvalidSignature
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
@@ -26,8 +30,10 @@ ALG_NAME = "ES256"
 FLAG_UP = 0x01
 FLAG_UV = 0x04
 FLAG_AT = 0x40
-# Any port of http://localhost: what a log is checked against, where the daemon's port is not known.
+# The form of an origin a passkey signs at: http://localhost, with a port or without.
 LOCAL_ORIGIN = re.compile(r"http://localhost(:[0-9]{1,5})?")
+# The hexadecimal characters of a key's fingerprint: 128 bits, what a person compares.
+FINGERPRINT_HEX = 32
 B64URL = re.compile(r"[A-Za-z0-9_-]*")
 # Byte limits of what a page posts; a real credential, client data or signature is far smaller.
 CREDENTIAL_ID_MAX = 1_023
@@ -67,21 +73,32 @@ def key_id(spki: bytes) -> str:
     return hashlib.sha256(spki).hexdigest()[:16]
 
 
+def fingerprint(spki: bytes) -> str:
+    """What a person compares to tell one passkey from another: 128 bits of the SHA-256 of its SPKI DER,
+    in groups of four hexadecimal characters."""
+    found = hashlib.sha256(spki).hexdigest()[:FINGERPRINT_HEX]
+    return " ".join(found[index:index + 4] for index in range(0, FINGERPRINT_HEX, 4))
+
+
 def load_public_key(spki: bytes) -> ec.EllipticCurvePublicKey:
-    """A P-256 public key from its SubjectPublicKeyInfo DER."""
+    """A P-256 public key from its SubjectPublicKeyInfo DER: only the uncompressed form that serialising
+    the key gives back, so one key has one key id. Whatever the parser raises for bytes it cannot
+    take is a WebAuthnError."""
     try:
         key = serialization.load_der_public_key(spki)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, UnsupportedAlgorithm):
         raise WebAuthnError("public_key", "the public key is not a SubjectPublicKeyInfo DER") from None
     if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
         raise WebAuthnError("public_key", "the public key is not on the P-256 curve")
+    if key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != spki:
+        raise WebAuthnError("public_key", "the public key is not the uncompressed SubjectPublicKeyInfo DER of its point")
     return key
 
 
-def client_data(raw: bytes, *, kind: str, challenge: bytes | None, origin: str | None) -> dict:
+def client_data(raw: bytes, *, kind: str, challenge: bytes | None, origin: str | tuple | None) -> dict:
     """The client data JSON, held to its type, challenge and origin. ``challenge`` None skips the
-    challenge (a closed event read from an export); ``origin`` None accepts any port of
-    http://localhost."""
+    challenge (a closed event read from an export); ``origin`` is the one origin a route takes, or
+    the origins a log recorded for a signer; None takes any origin of the form http://localhost."""
     try:
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError, RecursionError):
@@ -92,13 +109,35 @@ def client_data(raw: bytes, *, kind: str, challenge: bytes | None, origin: str |
         raise WebAuthnError("type", f"the client data type is not {kind}")
     if challenge is not None and value["challenge"] != b64url_encode(challenge):
         raise WebAuthnError("challenge", "the client data names another challenge")
-    if origin is not None and value["origin"] != origin:
+    if isinstance(origin, str) and value["origin"] != origin:
         raise WebAuthnError("origin", "the client data names another origin")
-    if origin is None and not LOCAL_ORIGIN.fullmatch(value["origin"]):
+    if isinstance(origin, tuple) and value["origin"] not in origin:
+        raise WebAuthnError("origin", "the client data names an origin not recorded for this signer")
+    if not LOCAL_ORIGIN.fullmatch(value["origin"]):
         raise WebAuthnError("origin", "the client data names an origin that is not http://localhost")
     if value.get("crossOrigin") is True or "topOrigin" in value:
         raise WebAuthnError("origin", "the client data comes from a frame of another origin")
     return value
+
+
+def challenge_of(raw: bytes) -> str | None:
+    """The challenge a client data JSON names, as written; None when it names none."""
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    found = value.get("challenge") if isinstance(value, dict) else None
+    return found if isinstance(found, str) else None
+
+
+def origin_of(raw: bytes) -> str | None:
+    """The origin a client data JSON names, as written; None when it names none."""
+    try:
+        value = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    found = value.get("origin") if isinstance(value, dict) else None
+    return found if isinstance(found, str) else None
 
 
 def authenticator_data(raw: bytes) -> tuple[int, int]:
@@ -128,16 +167,18 @@ def credential_of(raw: bytes) -> bytes:
 def verify_signature(spki: bytes, auth_data: bytes, client_data_json: bytes, signature: bytes) -> None:
     """ECDSA P-256 with SHA-256 over the authenticator data and the hash of the client data."""
     signed = auth_data + hashlib.sha256(client_data_json).digest()
+    key = load_public_key(spki)
     try:
-        load_public_key(spki).verify(signature, signed, ec.ECDSA(hashes.SHA256()))
-    except InvalidSignature:
+        key.verify(signature, signed, ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ValueError):
         raise WebAuthnError("signature", "the signature does not verify with the signer's public key") from None
 
 
 def check_assertion(spki: bytes, auth_data: bytes, client_data_json: bytes, signature: bytes, *,
-                    challenge: bytes | None, origin: str | None, last_count: int | None) -> int:
+                    challenge: bytes | None, origin: str | tuple | None, last_count: int | None) -> int:
     """An assertion's every check; returns its signature counter. ``last_count`` is the counter the
-    signer last showed: a non-zero counter must exceed it, as WebAuthn asks (§7.2, step 21)."""
+    signer last showed: a non-zero counter must exceed it, as WebAuthn asks (§7.2, step 21); None
+    skips the counter."""
     client_data(client_data_json, kind="webauthn.get", challenge=challenge, origin=origin)
     _, count = authenticator_data(auth_data)
     if last_count is not None and (count or last_count) and count <= last_count:

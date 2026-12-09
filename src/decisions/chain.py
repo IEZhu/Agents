@@ -2,12 +2,15 @@
 
 A line of the log is ``{"header": …, "body": …, "salt": …}``. The header can be shared: it names
 the event's place (``seq``), the hash of the header before it (``prev``), its time, kind, decision
-(``uid``), visibility, the commitment to its body and, for a signed event, the public signature
-material. The body and its salt are private until the decision is opened. ``Verifier.check`` holds
-each line to docs/decisions-spec/0000-core.md: the chain link, the body against its commitment, the
-signers and every signature, the statements a signature covers, visibility that never goes back to
-closed, and addenda used only after a ``spec`` event introduced them. The first failure ends the
-check; what comes after a break is not trusted. The fold (``fold.py``) then applies the events.
+(``uid``), whether its body may be shared (``visibility``), the commitment to its body and, for a
+signed event, the public signature material. The body and its salt are private until the decision
+is opened. ``Verifier.check`` holds each line to docs/decisions-spec/0000-core.md: the chain link,
+the body against its commitment, the signers and the origins they sign at, every signature, the
+statement a signature covers and what the event records against the item it signs, a signed
+challenge used in one write only, one event per item of a statement in each write, and addenda
+used only after a ``spec`` event introduced them. The first failure ends the check; what comes
+after a break is not trusted. The fold (``fold.py``) then applies the events, which decides what
+opened and what is shared.
 """
 from __future__ import annotations
 
@@ -20,13 +23,15 @@ from src.decisions import validation as v
 from src.decisions import webauthn
 from src.decisions.canonical import (GENESIS, SALT, UnknownAlgorithm, algorithm_of, canonical, commits, digest,
                                      is_digest, matches)
+from src.decisions.trust import UNKNOWN, Trust
 
 HEADER_VERSION = 1
 KIND = re.compile(r"[a-z][a-z0-9_]{0,31}")
 VISIBILITIES = ("closed", "open")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 SIGNATURE_FIELDS = ("alg", "authenticator_data", "client_data_json", "credential_id", "key_id", "signature")
-LABEL_MAX = 80
+LABEL_MAX = v.SIGNER_LABEL_MAX
+QUALITY = ("confidence", "expected", "review_at")
 # The header fields every event has; ``critical`` is optional, and any other field is kept and hashed.
 HEADER_FIELDS = ("v", "seq", "prev", "at", "kind", "uid", "visibility", "body_commitment", "signature", "uses",
                  "batch", "of")
@@ -49,6 +54,8 @@ class Event:
     body: dict | None
     salt: str | None
     hash: str  # the sha256 digest of the header, which the next event's prev names
+    signer_seen: bool = False  # a signer event comes before it in the chain
+    origin: str | None = None  # the origin its assertion was made at, when it is signed
 
     @property
     def seq(self) -> int:
@@ -61,6 +68,11 @@ class Event:
     @property
     def uid(self) -> str | None:
         return self.header["uid"]
+
+    @property
+    def signer(self) -> str | None:
+        signature = self.header["signature"]
+        return signature["key_id"] if signature else None
 
 
 def _int(value: object, low: int = 0) -> bool:
@@ -102,27 +114,40 @@ def header_problem(header: dict) -> str | None:
         if not KEY_ID.fullmatch(signature["key_id"]):
             return "signature.key_id is 16 lowercase hexadecimal characters"
     kind = header["kind"]
-    if kind in spec.LOG_KINDS and (uid is not None or header["visibility"] != "open" or signature is not None):
-        return f"a {kind} event has no uid and no signature and is always open"
+    if kind in spec.LOG_KINDS:
+        if uid is not None or header["visibility"] != "open":
+            return f"a {kind} event has no uid and is always open"
+        if (signature is not None) != (kind in spec.SIGNED_LOG_KINDS):
+            return f"a {kind} event is {'always' if kind in spec.SIGNED_LOG_KINDS else 'never'} signed"
     if kind in spec.DECISION_KINDS and uid is None:
         return f"a {kind} event names its decision's uid"
     return None
 
 
-class Verifier:
-    """Checks a log's lines in order. ``shared`` reads an export, where a closed event has no body."""
+def same_label(label: object) -> bool:
+    """A signer's label as the one-line normaliser leaves it: 1 to 80 characters, no control character."""
+    try:
+        return isinstance(label, str) and v.signer_label("label", label) == label
+    except v.DecisionError:
+        return False
 
-    def __init__(self, *, shared: bool = False):
+
+class Verifier:
+    """Checks a log's lines in order. ``shared`` reads an export, where an event that is not shared has
+    no body. ``trust`` is what the reader knows beyond the log: the workspace a statement must name."""
+
+    def __init__(self, *, shared: bool = False, trust: Trust = UNKNOWN):
         self.shared = shared
+        self.trust = trust
+        self.workspace = None if trust.workspace is None else statements.workspace_digest(trust.workspace)
         self.seq = 0
         self.headers: list[bytes] = []  # the canonical bytes of every header, by seq - 1
         self.hashes: list[str] = [GENESIS]  # the sha256 digest of every header, by seq; 0 is the genesis
         self.signers: dict[str, dict] = {}
         self.addenda: dict[str, str] = {}  # the addenda a spec event introduced, with the hash it named
-        self.opened: dict[str, int] = {}  # each opened decision's uid and the seq of its first open header
         self.counts: dict[str, int] = {}  # the last signature counter of each signer
-        self.assertions: dict[str, int] = {}  # each signature value and the batch it belongs to
-        self._last_assertion: tuple | None = None
+        self.challenges: dict[str, tuple[int, dict]] = {}  # each signed challenge: its write and signature
+        self._write: list[Event] = []  # the events of the write being read
 
     @property
     def head(self) -> dict:
@@ -163,20 +188,21 @@ class Verifier:
         except ValueError as error:
             raise self.fail("not_canonical", f"the event holds what canonical JSON cannot carry: {error}") from None
         self._uses(header)
+        signer_seen = bool(self.signers)
         self._log_event(header, body)
-        opens = self._visibility(header)
+        self._visibility(header)
         try:
-            self._signature(header, body)
+            origin = self._signature(header, body)
         except UnknownAlgorithm as error:
             raise self.fail("unknown_algorithm", f"the algorithm {error} needs a newer reader") from None
         except ValueError as error:
             raise self.fail("not_canonical", f"the statement holds what canonical JSON cannot carry: {error}") from None
-        if opens:
-            self.opened[header["uid"]] = header["seq"]
+        event = Event(header, body, salt, digest(own), signer_seen, origin)
+        self._track(event)
         self.seq = header["seq"]
         self.headers.append(own)
-        self.hashes.append(digest(own))
-        return Event(header, body, salt, self.hashes[-1])
+        self.hashes.append(event.hash)
+        return event
 
     def _link(self, header: dict) -> None:
         if self.seq == 0:
@@ -191,8 +217,10 @@ class Verifier:
                 raise self.fail("addendum_not_introduced", f"addendum {addendum} is used before a spec event "
                                                            "introduced it")
 
+    # --- log events -------------------------------------------------------------------------------
+
     def _log_event(self, header: dict, body: dict | None) -> None:
-        """A spec or signer event, and the core spec event every log opens with."""
+        """A spec, signer or origin event, and the core spec event every log opens with."""
         kind = header["kind"]
         if self.seq == 0 and kind != "spec":
             raise self.fail("core_missing", "a log opens with the spec event of the core")
@@ -201,54 +229,76 @@ class Verifier:
         if body is None:
             raise self.fail("body_missing", f"a {kind} event is always open and shared with its body")
         if kind == "spec":
-            addendum, named = body.get("addendum"), body.get("hash")
-            if not (isinstance(addendum, str) and spec.ADDENDUM_ID.fullmatch(addendum) and is_digest(named)):
-                raise self.fail("spec_shape", "a spec event's body is {addendum, hash}")
-            if self.seq == 0 and addendum != spec.CORE:
-                raise self.fail("core_missing", "a log opens with the spec event of the core")
-            if addendum == spec.CORE and named != spec.ADDENDA[spec.CORE]:
-                raise self.fail("core_mismatch", "the log names another core specification than this reader's")
-            if self.addenda.get(addendum, named) != named:
-                raise self.fail("addendum_conflict", f"addendum {addendum} was introduced with another hash")
-            self.addenda[addendum] = named
-            return
+            self._spec(body)
+        elif kind == "signer":
+            self._signer(header, body)
+        else:
+            self._origin(header, body)
+
+    def _spec(self, body: dict) -> None:
+        addendum, named = body.get("addendum"), body.get("hash")
+        if not (isinstance(addendum, str) and spec.ADDENDUM_ID.fullmatch(addendum) and is_digest(named)):
+            raise self.fail("spec_shape", "a spec event's body is {addendum, hash}")
+        if self.seq == 0 and addendum != spec.CORE:
+            raise self.fail("core_missing", "a log opens with the spec event of the core")
+        if addendum == spec.CORE and named != spec.ADDENDA[spec.CORE]:
+            raise self.fail("core_mismatch", "the log names another core specification than this reader's")
+        if self.addenda.get(addendum, named) != named:
+            raise self.fail("addendum_conflict", f"addendum {addendum} was introduced with another hash")
+        self.addenda[addendum] = named
+
+    def _signer(self, header: dict, body: dict) -> None:
         key, public = body.get("key_id"), body.get("public_key")
         try:
             spki = webauthn.b64url_decode(public, webauthn.PUBLIC_KEY_MAX, "public_key")
             webauthn.load_public_key(spki)
         except webauthn.WebAuthnError as error:
             raise self.fail("signer_invalid", str(error)) from None
-        label = body.get("label")
+        origin = body.get("origin")
         if (key != webauthn.key_id(spki) or body.get("alg") != webauthn.ALG_NAME or not v.is_stamp(body.get("created_at"))
-                or not isinstance(label, str) or not 1 <= len(label) <= LABEL_MAX):
-            raise self.fail("signer_invalid", "a signer event is {key_id of its key, public_key, label, created_at, "
-                                              "alg ES256}")
-        known = self.signers.get(key)
-        if known is not None and known["public_key"] != public:
-            raise self.fail("signer_invalid", "a key id names two public keys")
-        self.signers.setdefault(key, {"key_id": key, "public_key": public, "spki": spki, "label": label,
-                                      "created_at": body["created_at"], "seq": header["seq"]})
+                or not same_label(body.get("label")) or not isinstance(origin, str)
+                or not webauthn.LOCAL_ORIGIN.fullmatch(origin)):
+            raise self.fail("signer_invalid", "a signer event is {key_id of its key, public_key, label on one line, "
+                                              "created_at, alg ES256, origin http://localhost:<port>}")
+        if key in self.signers:
+            raise self.fail("signer_invalid", "a key has one signer event in a log")
+        self.signers[key] = {"key_id": key, "public_key": public, "spki": spki, "label": body["label"],
+                             "created_at": body["created_at"], "seq": header["seq"], "origins": [origin]}
 
-    def _visibility(self, header: dict) -> bool:
-        """Once open, always open; a decision opens with a reveal or a kind this reader does not know.
-        Whether this event opens its decision, which counts once the whole event holds."""
-        uid = header["uid"]
-        if uid is None:
-            return False
-        if uid in self.opened:
-            if header["visibility"] != "open":
-                raise self.fail("visibility_reverted", "an opened decision's event says closed")
-            return False
-        if header["visibility"] != "open":
-            return False
-        if header["kind"] in spec.KINDS and header["kind"] != "reveal":
-            raise self.fail("visibility_without_reveal", "a decision opens only with a reveal")
-        return True
+    def _origin(self, header: dict, body: dict) -> None:
+        """An origin event's own fields: the signer it extends, an origin new to it and the statement
+        that adds it; its signature is checked with the rest."""
+        key, origin, statement = body.get("key_id"), body.get("origin"), body.get("statement")
+        signer = self.signers.get(key) if isinstance(key, str) else None
+        if signer is None:
+            raise self.fail("unknown_signer", "an origin event names a key no earlier signer event holds")
+        if header["signature"]["key_id"] != key:
+            raise self.fail("signer_invalid", "an origin event is signed by the signer it adds the origin to")
+        if not isinstance(origin, str) or not webauthn.LOCAL_ORIGIN.fullmatch(origin) or origin in signer["origins"]:
+            raise self.fail("signer_invalid", "an origin event adds an origin http://localhost:<port> new to its signer")
+        if not (statements.well_formed(statement) and statement["kind"] == statements.ORIGIN
+                and statement["key_id"] == key and statement["origin"] == origin):
+            raise self.fail("statement_mismatch", "an origin event holds the origin statement it signs")
 
-    def _signature(self, header: dict, body: dict | None) -> None:
+    # --- visibility and signatures ----------------------------------------------------------------
+
+    def _visibility(self, header: dict) -> None:
+        """An event of a decision of a kind the core defines says open only when it is an opening or a
+        publish, or is signed. The fold decides whether its decision is open, which the rest needs, and
+        an event of a kind this reader does not know that says open on a decision that is not open
+        marks it needs_newer_reader there."""
+        if header["uid"] is None or header["visibility"] != "open" or header["kind"] not in spec.KINDS:
+            return
+        if header["kind"] in spec.SHARING_KINDS or header["signature"] is not None:
+            return
+        raise self.fail("visibility_without_reveal", "an unsigned event other than a reveal or a publish says open")
+
+    def _signature(self, header: dict, body: dict | None) -> str | None:
+        """The assertion of a signed event, the reuse of its challenge and the statement it signs;
+        returns the origin it was made at."""
         signature = header["signature"]
         if signature is None:
-            return
+            return None
         if signature["alg"] != webauthn.ALG_NAME:
             raise UnknownAlgorithm(signature["alg"])
         signer = self.signers.get(signature["key_id"])
@@ -265,27 +315,51 @@ class Verifier:
         if body is not None and not statements.well_formed(statement):
             raise self.fail("statement_invalid", "a signed event's body holds the statement it signs")
         challenge = None if statement is None else statements.challenge(statement)
-        batch = self.assertions.get(signature["signature"])
-        if batch is not None and batch != header["batch"]:
-            raise self.fail("signature_reused", "a signature of another write is repeated here")
-        assertion = (signature["key_id"], auth_data, client_data, signed)
+        written = webauthn.challenge_of(client_data)
+        if written is None:
+            raise self.fail("signature_invalid", "client_data: the client data has no type, challenge and origin")
+        origin_event = header["kind"] == statements.ORIGIN
+        # An origin event is made at the origin it adds; every other assertion at an origin recorded for
+        # its signer before it.
+        allowed = (body["origin"],) if origin_event else tuple(signer["origins"])
+        known = self.challenges.get(written)
+        if known is not None:
+            if known[0] != header["batch"]:
+                raise self.fail("signature_reused", "a challenge signed for another write is repeated here")
+            if known[1] != signature:
+                raise self.fail("signature_reused", "the events of one write signed with one touch carry one signature")
+        key = signature["key_id"]
         try:
-            if assertion != self._last_assertion:
-                self.counts[signature["key_id"]] = webauthn.check_assertion(
-                    signer["spki"], auth_data, client_data, signed, challenge=challenge, origin=None,
-                    last_count=self.counts.get(signature["key_id"]))
-                self._last_assertion = assertion
-            elif challenge is not None:
-                webauthn.client_data(client_data, kind="webauthn.get", challenge=challenge, origin=None)
+            if known is None:
+                # An origin event is written into a log when its signer first signs there at that origin,
+                # long after it was signed: its counter is not compared with the log's.
+                count = webauthn.check_assertion(signer["spki"], auth_data, client_data, signed, challenge=challenge,
+                                                 origin=allowed, last_count=None if origin_event else self.counts.get(key))
+                if not origin_event:
+                    self.counts[key] = count
+            else:
+                webauthn.client_data(client_data, kind="webauthn.get", challenge=challenge, origin=allowed)
         except webauthn.WebAuthnError as error:
             raise self.fail("signature_invalid", f"{error.check}: {error}") from None
-        self.assertions[signature["signature"]] = header["batch"]
+        self.challenges.setdefault(written, (header["batch"], dict(signature)))
         if statement is not None:
             self._statement(header, body, statement)
+        if origin_event:
+            signer["origins"].append(body["origin"])
+        return webauthn.origin_of(client_data)
 
     def _statement(self, header: dict, body: dict, statement: dict) -> None:
-        """What a statement says that the log alone can check: the head it names, its kind for this
-        event, and this event's item among its items."""
+        """What a statement says that the log alone can check: its kind for this event, the head and
+        the workspace it names, this event's item among its items, and what the event records against
+        what the item signs."""
+        kind = header["kind"]
+        allowed = statements.EVENT_STATEMENTS.get(kind)
+        if allowed is not None and statement["kind"] not in allowed:
+            raise self.fail("statement_mismatch", f"a {kind} event is not signed with a {statement['kind']} statement")
+        if kind == statements.ORIGIN:
+            return  # held to its body with the origin event's fields
+        if statement["kind"] == statements.ORIGIN:
+            raise self.fail("statement_mismatch", "an origin statement signs an origin event only")
         head = statement["chain_head"]
         if head["seq"] >= header["seq"]:
             raise self.fail("statement_mismatch", "the statement names a head at or after its own event")
@@ -294,15 +368,13 @@ class Verifier:
                 raise self.fail("statement_mismatch", "the statement names another empty log")
         elif not matches(head["hash"], self.headers[head["seq"] - 1]):
             raise self.fail("statement_mismatch", "the statement names a head this log does not hold")
-        kind = header["kind"]
-        allowed = statements.EVENT_STATEMENTS.get(kind)
-        if allowed is not None and statement["kind"] not in allowed:
-            raise self.fail("statement_mismatch", f"a {kind} event is not signed with a {statement['kind']} statement")
         if kind == "reveal" and statement["kind"] == "answer" and statement.get("reveal") is not True:
             raise self.fail("statement_mismatch", "an answer statement opens a decision only with reveal: true")
+        if self.workspace is not None and statement["workspace"] != self.workspace:
+            raise self.fail("statement_mismatch", "the statement was signed for another workspace")
+        if header["uid"] is None:
+            return  # a signed event of the log itself, of a kind this reader does not know
         item = body.get("item")
-        if kind not in spec.DECISION_KINDS and item is None:
-            return
         if not statements.item_well_formed(item):
             raise self.fail("statement_mismatch", "a signed event's body holds its item of the statement")
         encoded = canonical(item)
@@ -310,3 +382,66 @@ class Verifier:
             raise self.fail("statement_mismatch", "the event's item is not among the statement's items")
         if item["decision_id"] != header["uid"]:
             raise self.fail("statement_mismatch", "the item names another decision")
+        payload = statements.PAYLOADS.get(kind)
+        if payload is not None:
+            name, members = payload
+            if item.get(name) != {member: body.get(member) for member in members}:
+                raise self.fail("statement_mismatch", f"the event records another {name} than its statement signs")
+        if kind == "answer":
+            signed = {name: statement[name] for name in QUALITY if name in statement}
+            given = {name: body[name] for name in QUALITY if name in body}
+            if signed != given:
+                raise self.fail("statement_mismatch", "the answer records another confidence, expectation or review "
+                                                      "date than it signs")
+
+    # --- writes ------------------------------------------------------------------------------------
+
+    def _track(self, event: Event) -> None:
+        """Gather the events of a write; a whole one is held to the statements it carries."""
+        header = event.header
+        if header["seq"] == header["batch"]:
+            self._write = [event]
+        elif self._write and self._write[0].header["batch"] == header["batch"] and self._write[0].header["of"] == header["of"]:
+            self._write.append(event)
+        else:
+            self._write = []
+            return
+        if len(self._write) == header["of"]:
+            events, self._write = self._write, []
+            self._whole_write(events)
+
+    def _whole_write(self, events: list[Event]) -> None:
+        """In one write, the events signed with one statement of a kind this reader knows are one per
+        item of it: an answer, an outcome, an opening, a publish, a comment or a reopening each, or an
+        answer and its opening for an answer signed with reveal: true; an origin statement signs one
+        origin event."""
+        groups: dict[str, list[Event]] = {}
+        for event in events:
+            signature = event.header["signature"]
+            if signature is not None:
+                client_data = webauthn.b64url_decode(signature["client_data_json"], webauthn.CLIENT_DATA_MAX)
+                groups.setdefault(webauthn.challenge_of(client_data), []).append(event)
+        for group in groups.values():
+            statement = next((event.body.get("statement") for event in group if event.body is not None), None)
+            if not isinstance(statement, dict):
+                continue  # every event of it is closed in an export: the headers alone are counted below
+            if statement["kind"] == statements.ORIGIN:
+                if len(group) != 1:
+                    raise self.fail("statement_mismatch", "an origin statement signs one origin event")
+                continue
+            per_item = statements.write_events(statement)
+            if per_item is None:
+                continue
+            items = statement["items"]
+            if sorted(event.kind for event in group) != sorted(list(per_item) * len(items)):
+                raise self.fail("statement_mismatch", f"a write signed with a {statement['kind']} statement holds "
+                                                      f"{' and '.join(per_item)} once for each of its items")
+            seen = set()
+            for event in group:
+                if event.body is None:
+                    continue
+                encoded = canonical(event.body["item"])
+                place = (next(index for index, entry in enumerate(items) if matches(entry, encoded)), event.kind)
+                if place in seen:
+                    raise self.fail("statement_mismatch", "a write holds two events for one item of a statement")
+                seen.add(place)
