@@ -51,11 +51,12 @@ decision's events, oldest first; an ask's entry names the fields it set.
 `decision_update` takes 1 to 50 operations. They are checked in order, each against the
 state the ones before it leave, and written together or not at all. An optional `revision`
 makes an operation optimistic: it is the decision's revision as the caller read it, and
-another one is refused with `stale_revision`.
+another one is refused with `stale_revision`. An ask names the fields of the table above at
+the top level of the operation, beside `op` and `key`.
 
 | Operation | Who | What it does |
 |---|---|---|
-| `ask {key, fields…, revision?}` | an agent, the import | Creates a decision (`title` and `question` required) or revises an open or deferred one: the fields it names replace the stored ones, and its status, deferral and comments stay. An ask that changes nothing writes nothing (`unchanged`). Asking on an answered or withdrawn decision is refused with `decision_closed` |
+| `ask {key, title?, question?, …, revision?}` | an agent, the import | Creates a decision (`title` and `question` required) or revises an open or deferred one: the fields it names replace the stored ones, and its status, deferral and comments stay. An ask that changes nothing writes nothing (`unchanged`). Asking on an answered or withdrawn decision is refused with `decision_closed` |
 | `withdraw {key, reason?, revision?}` | an agent | Withdraws an open or deferred decision; `reason` 0 to 500 characters |
 | `answer_from_chat {key, option? or text?, quote, recorded_by, revision?}` | an agent | Records the answer the user gave in the chat: `quote` 1 to 1000 characters, the user's words verbatim, and `recorded_by` 1 to 80, the session or agent recording it, are required. The answer is marked `by: chat` |
 | `answer {option? and/or text?, revision}` | the web UI | The user's answer: an option of the decision, a text of 1 to 2000 characters, or both |
@@ -193,8 +194,9 @@ page's `X-Agents-UI` header, as the History and Work map tabs' do, and are not a
 an open tab never holds back an automatic update. The writes need a matching `Origin` and
 the header, as every mutation of the page does, and count as activity. A revision that is no
 longer the decision's answers 409 with `stale_revision`, any other refusal 400 with its code
-(404 for an unknown decision, 507 for a full queue). The routes read and write on two threads
-of their own, fold each queue once per change, and name no path in an answer.
+(404 for an unknown decision, 507 for a full queue, 500 for one the store refuses to open). The
+routes read and write on two threads of their own, fold each queue once per change, and name no
+path in an answer.
 
 ## Sources
 
