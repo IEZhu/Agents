@@ -621,7 +621,7 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"
     code, text = exported(setup, capsys, "second.jsonl")
     assert "SIGNED-LATER-COMMENT" in text and SECRET not in text
-    # Publishing the entry that is not shared yet: one touch, naming the seq it covers.
+    # Publishing the entry that is not shared yet: one touch, naming it by its header hash.
     card = card_of(setup.ui.listing("answered"), "docs.language")
     assert card["unpublished"] == 1
     body = {"workspace": setup.workspace, "id": card["id"], "action": "publish", **shown(card)}
@@ -1724,3 +1724,95 @@ def test_f5_verify_names_the_origin_of_what_it_counts_at_any_origin_and_the_enro
     assert "answers: 1 signed (1 by the enrolled passkey)" in out
     assert "signed events counted as the enrolled passkey's at any origin the log recorded: 1" in out
     assert f"  seq {answer['header']['seq']} answer at http://localhost:3000" in out
+
+
+# --- guards a first mutation run of the second round left uncaught ---------------------------------------------
+
+
+def test_n2_a_signed_body_is_the_web_uis_own_for_every_reader(setup, capsys):
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    code, genuine = exported(setup, capsys)
+    assert code == 0
+    found = lines_of(setup.project)
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "answer")
+    found[index]["body"]["by"] = "chat"
+    write_lines(setup.project, rechain(found, index))
+    integrity = store_of(setup).state().integrity
+    assert integrity["reason"] == "statement_mismatch" and "by: ui" in integrity["error"]
+    # A reader of an export, which applies nothing, holds the signed body to it as well.
+    shared = [json.loads(line) for line in genuine.splitlines()]
+    position = next(i for i, line in enumerate(shared) if line["header"]["kind"] == "answer")
+    shared[position]["body"]["by"] = "chat"
+    forged = setup.tmp / "forged.jsonl"
+    forged.write_bytes(b"".join(canonical(line) + b"\n" for line in rechain(shared, position)))
+    code, out = verified(capsys, "--shared", str(forged))
+    assert code == 1 and "statement_mismatch" in out
+
+
+def test_n2_a_signed_write_takes_its_statements_time_however_long_the_touch_took(setup):
+    import time
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    card = card_of(setup.ui.listing("open"), "one")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    setup.ui.clock = lambda: time.time() - 90  # the statement was made a minute and a half before the act
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    setup.ui.clock = time.time
+    setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+    answer = lines_of(setup.project)[-1]
+    assert answer["header"]["kind"] == "answer" and answer["header"]["at"] == given["statement"]["at"]
+    assert store_of(setup).state().ok
+
+
+def test_n3_the_owners_signed_event_is_shared_only_once_the_passkey_published_its_decision(setup, capsys):
+    store_of(setup).apply([ask("salary.bands", question=SECRET), ask("docs.language")], origin="agent")
+    page_act(setup, None, "docs.language", "reveal")  # opened before any passkey was enrolled: shares nothing
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "docs.language", "comment", text=f"copied: {SECRET}")
+    found = lines_of(setup.project)
+    assert found[-1]["header"]["kind"] == "comment" and found[-1]["header"]["visibility"] == "closed"
+    # A rewritten tail makes the owner's own signed comment say open: the decision is open and the comment is the
+    # enrolled passkey's, and still nothing of it is shared until the passkey publishes the decision.
+    found[-1]["header"]["visibility"] = "open"
+    write_lines(setup.project, rechain(found, len(found) - 1))
+    assert store_of(setup).state().ok
+    code, text = exported(setup, capsys)
+    assert code == 0 and SECRET not in text and "docs.language" not in text
+
+
+@pytest.mark.parametrize("case", ["out_of_order", "through_not_the_last", "named_twice"])
+def test_n5_a_publish_names_its_entries_in_seq_order_once_each_the_last_at_through(setup, case):
+    store_of(setup).apply([ask("one")], origin="agent")
+    page_act(setup, None, "one", "reveal")
+    page_act(setup, None, "one", "comment", text="A note")
+    decision = store_of(setup).get("one")
+    hashes = [hashed for _, hashed in decision.entries]
+    entries, through = {"out_of_order": (list(reversed(hashes)), decision.entries[-1][0]),
+                        "through_not_the_last": (hashes, decision.entries[0][0]),
+                        "named_twice": (hashes + hashes[-1:], decision.entries[-1][0])}[case]
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="publish", uid=decision.id, visibility="open",
+                                       body={"by": "ui", "through": through, "entries": entries})])
+    state = store_of(setup).state()
+    assert state.ok and [item["reason"] for item in state.skipped] == ["refused"]
+
+
+def test_n13_a_signer_event_written_between_the_challenge_and_the_act_is_a_conflict(setup):
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    card = card_of(setup.ui.listing("open"), "one")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    append_lines(setup.project, [forge(lines_of(setup.project)[-1]["header"], kind="signer", uid=None, visibility="open",
+                                       body={"key_id": owner.key_id, "public_key": b64url_encode(owner.spki),
+                                             "label": "owner", "created_at": "2026-12-09T00:00:00Z", "alg": "ES256",
+                                             "origin": "http://localhost:3000"})])
+    with pytest.raises(StoreError) as raised:
+        setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+    assert raised.value.code == "origin_conflict" and store_of(setup).get("one").status == "open"
