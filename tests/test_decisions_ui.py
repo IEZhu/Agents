@@ -312,3 +312,27 @@ async def test_no_answer_names_a_path(daemon, monkeypatch):
     answers.append(listed.text)
     for text in answers:
         assert str(tmp_path) not in text and "/data/decisions" not in text, text[:300]
+
+
+@pytest.mark.asyncio
+async def test_a_held_lock_never_holds_the_listing_back_and_a_write_gives_up_with_store_busy(daemon, monkeypatch):
+    """Another process holds one log's lock: the writes to it wait at most their limit on the routes' write
+    threads and answer store_busy, and the listing, on threads of its own, answers meanwhile (N13)."""
+    fcntl = pytest.importorskip("fcntl")
+    http, ids, project, _ = daemon
+    await login(http)
+    monkeypatch.setattr(store_module, "LOCK_SECONDS", 1.5)
+    card = card_of(await listing(http), ids["project"], PLAIN_KEY)
+    body = {"workspace": ids["project"], "id": card["id"], "action": "comment", "text": "x", "revision": card["revision"],
+            "content_hash": card["content_hash"], "entries_hash": card["entries_hash"]}
+    with open(project / "data" / "decisions" / "decisions.jsonl", "rb") as held:
+        fcntl.flock(held.fileno(), fcntl.LOCK_EX)
+        writes = [asyncio.create_task(http.post("/ui/api/decisions/act", json=body, headers=UI)) for _ in range(2)]
+        await asyncio.sleep(0.3)  # both write threads now wait for the lock
+        started = time.monotonic()
+        listed = await listing(http)
+        waited = time.monotonic() - started
+        answers = await asyncio.gather(*writes)
+        fcntl.flock(held.fileno(), fcntl.LOCK_UN)
+    assert waited < 1.0 and {entry["workspace"] for entry in listed["workspaces"]} >= {ids["project"], ids["other"]}
+    assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(503, "store_busy")] * 2
