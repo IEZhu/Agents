@@ -621,17 +621,18 @@ def _reader_error(state: Folded, seq: int, error: BaseException) -> None:
 
 def _withheld(state: Folded, seen: list[chain.Event]) -> None:
     """In an export: the events of a decision that the export marks shareable for this reader and that
-    come without their body. What a reveal or a publish signed by the enrolled passkey names (its
-    body is there to say so), signs with its own statement or is, and the enrolled passkey's events
-    that say open after it; a reader that knows no enrolled passkey marks nothing shareable."""
+    come without their body. A reveal or a publish signed by the enrolled passkey (its header says so,
+    with or without its body), the events signed with its statement, what it names when its body is
+    there, and the enrolled passkey's events that say open after it; a reader that knows no enrolled
+    passkey marks nothing shareable."""
     named: dict[str, set] = {}
     signed: set = set()
     first: dict[str, int] = {}
     for event in seen:
-        if (event.uid is None or event.body is None or event.seq in state.not_applied
-                or event.kind not in spec.SHARING_KINDS or _enrolled(state, event) is not True):
+        if (event.uid is None or event.seq in state.not_applied or event.kind not in spec.SHARING_KINDS
+                or _enrolled(state, event) is not True):
             continue
-        if _entry_list(event.body.get("entries")):
+        if event.body is not None and _entry_list(event.body.get("entries")):
             named.setdefault(event.uid, set()).update(event.body["entries"])
         signed.add((event.uid, event.challenge))
         first.setdefault(event.uid, event.seq)

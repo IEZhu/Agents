@@ -1003,6 +1003,12 @@ def test_f16_an_export_that_withholds_an_open_decisions_body_says_so(setup, caps
     code, out = verified(capsys, "--shared", str(withheld))  # with this installation's signer file
     assert f"(withheld): 1 (seq {answer['header']['seq']})" in out
     assert "answers: 0 signed" in out
+    # The opening's body dropped too: its header says the enrolled passkey signed it, so it is named as well.
+    reveal = next(line for line in lines if line["header"]["kind"] == "reveal")
+    del reveal["body"], reveal["salt"]
+    withheld.write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
+    code, out = verified(capsys, "--shared", str(withheld))
+    assert f"(withheld): 2 (seq {answer['header']['seq']}, {reveal['header']['seq']})" in out
 
 
 def test_f17_the_tab_and_the_documents_say_what_stays_a_limit():
