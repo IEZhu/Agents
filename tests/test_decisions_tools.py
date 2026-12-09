@@ -2,6 +2,7 @@
 encoded once, the workspace refusals the work-map tools give, and answers kept inline."""
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 
 import pytest
@@ -40,7 +41,7 @@ async def test_both_tools_are_registered_with_their_hints():
     assert (view.readOnlyHint, view.openWorldHint) == (True, False)
     assert set(TOOLS) <= set(server.TOOL_HINTS) and set(TOOLS) <= server.SINGLE_ENCODED_TOOLS
     for name in TOOLS:
-        assert tools[name].title and len(tools[name].description) < 1_200, name
+        assert tools[name].title and len(tools[name].description) < 1_500, name
         assert "workspace" in tools[name].inputSchema["properties"], name
         assert tools[name].meta is None or "anthropic/maxResultSizeChars" not in tools[name].meta, name
 
@@ -65,6 +66,8 @@ async def test_the_tools_ask_read_and_record_a_chat_answer(served):
                                    "change": "created"}]
     listing = json.loads(await server.decision_view())
     assert listing["mode"] == "list" and listing["total"] == 1 and listing["counts"]["open"] == 1
+    assert listing["integrity"] == {"ok": True} and listing["chain_head"]["seq"] == 2
+    assert listing["chain_head"]["hash"].startswith("sha256:")
     assert listing["items"][0]["key"] == "processes.tiers" and listing["items"][0]["recommended"] == "two"
     recorded = json.loads(await server.decision_update(ops=[{
         "op": "answer_from_chat", "key": "processes.tiers", "option": "two", "quote": "Two, please.",
@@ -73,7 +76,7 @@ async def test_the_tools_ask_read_and_record_a_chat_answer(served):
     one = json.loads(await server.decision_view(key="processes.tiers"))
     assert one["mode"] == "decision" and one["decision"]["answer"]["by"] == "chat"
     assert one["decision"]["answer"]["quote"] == "Two, please." and len(one["decision"]["history"]) == 2
-    assert one["decision"]["visibility"] == "closed"
+    assert one["decision"]["visibility"] == "closed" and one["integrity"] == {"ok": True}
     since = json.loads(await server.decision_view(since="2000-01-01"))
     assert [item["answer"]["by"] for item in since["items"]] == ["chat"]
     assert json.loads(await server.decision_view(since="2999-01-01T00:00:00Z"))["total"] == 0
@@ -209,3 +212,38 @@ async def test_one_long_decision_drops_its_oldest_history_and_comments_then_cuts
     comments = light["decision"]["comments"]
     assert comments and comments[-1]["text"].startswith("40 ") and "cut" not in light
     assert light["omitted"]["history"] > 0 and light["omitted"]["comments"] == 40 - len(comments)
+
+
+# --- outcomes, reviews and stats ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_tools_record_outcomes_list_reviews_and_count_per_signer(served):
+    applied = json.loads(await server.decision_update(ops=[
+        {**ASK, "key": "one", "follows_from": ["zero"], "ext": {"0007/x": 1}}, {**ASK, "key": "zero"}]))
+    assert applied["status"] == "applied"
+    store = DecisionStore(served, cache=None)
+    one = store.get("one")
+    review = (datetime.now(timezone.utc) + timedelta(days=3)).date().isoformat()
+    store.apply([{"op": "answer", "id": one.id, "option": "two", "revision": 1, "confidence": 75,
+                  "review_at": review}], origin="ui")
+    recorded = json.loads(await server.decision_update(ops=[{"op": "outcome", "key": "one", "verdict": "better",
+                                                             "note": "Seen in CI", "agent": "watcher"}]))
+    assert recorded["results"][0]["change"] == "outcome"
+    viewed = json.loads(await server.decision_view(key="one"))
+    decision = viewed["decision"]
+    assert decision["outcomes"][0]["agent"] == "watcher" and decision["follows_from"] == ["zero"]
+    assert decision["ext"] == {"0007/x": 1} and decision["visibility"] == "closed"
+    assert json.loads(await server.decision_view(key="zero"))["decision"]["led_to"] == ["one"]
+    listing = json.loads(await server.decision_view(status="answered"))
+    assert listing["items"][0]["answer"]["signer"] is None and listing["items"][0]["outcomes"] == 1
+    assert json.loads(await server.decision_view(status="review_due"))["total"] == 0
+    stats = json.loads(await server.decision_view(mode="stats"))
+    assert stats["mode"] == "stats" and stats["signers"]["unsigned"]["answered"] == 1
+    assert stats["integrity"] == {"ok": True} and "chain_head" in stats
+    for call in ({"mode": "stats", "status": "open"}, {"mode": "graph"}, {"key": "one", "mode": "stats"}):
+        payload = json.loads(await server.decision_view(**call))
+        assert payload["status"] == "error" and payload["code"] == "invalid_request", call
+    # Agents never open a decision.
+    refused_reveal = json.loads(await server.decision_update(ops=[{"op": "reveal", "id": one.id, "revision": 3}]))
+    assert refused_reveal["code"] == "ui_only"

@@ -2998,7 +2998,7 @@ async def decision_update(
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
-    """Queue a question for the user's decision, or record the answer they gave in the chat.
+    """Queue a question for the user's decision, record their chat answer, or an outcome you saw.
 
     When a question needs the user's decision and has options or context, put it in the queue
     with options, a recommendation and links, and name it in your chat answer; the user
@@ -3007,12 +3007,14 @@ async def decision_update(
 
     ops: ask {key, title, question, context?, options? [{key, label, detail?}], recommended?,
     recommendation?, recommended_by?, group?, priority? (now, soon, later), blocks?,
-    depends_on?, links? [{label, url: https:// or claude://}], source?, revision?} creates or
-    revises an open decision; withdraw {key, reason?, revision?}; answer_from_chat {key,
-    option? or text?, quote, recorded_by, revision?}. The user's own actions are ui_only.
+    depends_on?, follows_from?, links? [{label, url: https:// or claude://}], source?} creates
+    or revises an open decision; withdraw {key, reason?}; answer_from_chat {key, option? or
+    text?, quote, recorded_by}; outcome {key, verdict (better, as_expected, worse, mixed,
+    unclear), note?, links?, agent} on an answered one. Each takes revision? and ext?
+    {<addendum>/<name>: value}. The user's own actions are ui_only.
 
-    Append-only in data/decisions/. A workspace outside the registered root is refused with
-    workspace_mismatch, and nothing is written.
+    Append-only in data/decisions/, a hash chain; a broken one is chain_broken. A workspace
+    outside the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status (applied or unchanged), results [{key, id, revision, status,
     change}], workspace}. Errors: {status: error, code, error}.
@@ -3027,7 +3029,7 @@ async def decision_update(
 DECISION_RESULT_BUDGET = INLINE_LIMIT - 5_000
 DECISION_LIST_MAX = 100
 DECISION_LIST_DEFAULT = 30
-DECISION_FILTERS = (*decisions_validation.STATUSES, "all")
+DECISION_FILTERS = (*decisions_validation.STATUSES, "review_due", "all")
 # A text cut to fit keeps at least this many characters; the longest one is halved first.
 DECISION_CUT_FLOOR = 40
 
@@ -3072,16 +3074,18 @@ def _decision_texts(record: dict):
         yield f"links[{index}].label", link, "label"
     for name in record["source"]:
         yield f"source.{name}", record["source"], name
-    for name in ("text", "quote", "recorded_by"):
+    for name in ("text", "quote", "recorded_by", "expected"):
         if record["answer"] and name in record["answer"]:
             yield f"answer.{name}", record["answer"], name
+    for index, outcome in enumerate(record["outcomes"]):
+        yield f"outcomes[{index}].note", outcome, "note"
 
 
 def _fit_decision(payload: dict) -> dict:
     """One whole decision within the budget: the oldest history entries go first, then the oldest
-    comments, then the longest texts are cut in half until it fits."""
+    comments and outcomes, then the longest texts are cut in half until it fits."""
     record = payload["decision"]
-    omitted = {name: _keep_fitting(payload, record[name], newest=True) for name in ("history", "comments")}
+    omitted = {name: _keep_fitting(payload, record[name], newest=True) for name in ("history", "comments", "outcomes")}
     omitted = {name: count for name, count in omitted.items() if count}
     if omitted:
         payload["omitted"] = omitted
@@ -3098,17 +3102,28 @@ def _fit_decision(payload: dict) -> dict:
     return payload
 
 
-def _decision_read(store: DecisionStore, key, status, group, since, limit) -> dict:
+def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=None) -> dict:
     now = store.clock()
     state = store.state()
     decisions = state.decisions
+    log = {"chain_head": dict(state.head), "integrity": dict(state.integrity)}
+    if mode not in (None, "list", "stats"):
+        raise StoreError("invalid_request", "mode is list or stats")
     if key is not None:
-        if any(value is not None for value in (status, group, since)):
-            raise StoreError("invalid_request", "key reads one decision; status, group and since filter a listing")
+        if any(value is not None for value in (status, group, since, mode)):
+            raise StoreError("invalid_request", "key reads one decision; status, group, since and mode take a "
+                                                "listing")
         found = state.get(decisions_validation.key("key", key))
         if found is None:
             raise StoreError("unknown_decision", "no decision has this key")
-        return _fit_decision({"status": "ok", "mode": "decision", "decision": decisions_fold.record(state, found, now)})
+        return _fit_decision({"status": "ok", "mode": "decision", "decision": decisions_fold.record(state, found, now),
+                              **log})
+    if mode == "stats":
+        if any(value is not None for value in (status, group, since)):
+            raise StoreError("invalid_request", "mode stats counts every answered decision; leave status, group "
+                                                "and since out")
+        return {"status": "ok", "mode": "stats", "signers": decisions_fold.stats(decisions.values()),
+                "counts": decisions_fold.counts(state, decisions.values(), now), **log}
     after = None if since is None else decisions_validation.since_time("since", since)
     wanted = status or ("answered" if after is not None else "open")
     if wanted not in DECISION_FILTERS:
@@ -3121,7 +3136,7 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit) -> di
                and (after is None or (decision.answer is not None
                                       and decisions_validation.seconds(decision.answer["at"]) >= after))]
     shown = [decisions_fold.compact(state, decision, now) for decision in decisions_fold.ordered(matches)[:limit]]
-    payload = {"status": "ok", "mode": "list", "total": len(matches), "items": shown,
+    payload = {"status": "ok", "mode": "list", **log, "total": len(matches), "items": shown,
                "counts": decisions_fold.counts(state, decisions.values(), now)}
     omitted = _keep_fitting(payload, payload["items"], newest=False)
     if omitted:
@@ -3132,40 +3147,46 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit) -> di
 @mcp.tool(**TOOL_HINTS["decision_view"])
 async def decision_view(
     key: ta.opt_str("Optional key of one decision: the whole record with its history.") = None,
-    status: ta.opt_str("open (the default, with the deferred ones now due), answered, deferred, withdrawn "
-                       "or all.") = None,
+    status: ta.opt_str("open (the default, with the deferred ones now due), answered, deferred, withdrawn, "
+                       "review_due or all.") = None,
     group: ta.opt_str("Optional group to keep, such as Processes.") = None,
     since: ta.opt_str("Optional ISO time: the decisions answered since then.") = None,
     limit: Annotated[int, Field(description="Decisions to list, 1 to 100.")] = DECISION_LIST_DEFAULT,
+    mode: ta.opt_str("list (the default) or stats: answer counts per signer, no text.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
-    """Read this workspace's decision queue: what waits for the user, and their answers.
+    """Read this workspace's decision queue: what waits for the user, their answers and outcomes.
 
-    - No key: compact items (key, id, title, group, priority, status, due, recommended,
-      answer {option, by, at}, updated_at, blocks), priority now first, then those that block
-      something, then the oldest. status: open (the default, with the deferred ones now due),
-      answered, deferred, withdrawn or all; group keeps one group; since (an ISO time) lists
-      the decisions answered since then; limit 1 to 100, default 30.
-    - key: the whole decision with its history. answer.by is chat for an answer recorded from
-      the chat, with the user's words in quote.
+    - No key: compact items (key, id, title, group, priority, status, due, review_due,
+      visibility, recommended, answer {option, by, at, signer}, outcomes, updated_at, blocks),
+      priority now first, then those that block something, then the oldest. status: open (the
+      default, with the deferred ones now due), answered, deferred, withdrawn, review_due (a
+      review date passed with no outcome since) or all; group keeps one group; since (an ISO
+      time) lists the decisions answered since then; limit 1 to 100, default 30.
+    - key: the whole decision with its history, outcomes, follows_from and led_to. answer.by
+      is chat for an answer recorded from the chat; answer.signer names a passkey's key.
+    - mode stats: counts per signer key: followed the recommendation, outcomes, calibration.
 
-    It reads the workspace this session is registered for; a workspace argument outside it is
-    not followed, and workspace_note says so.
+    Every answer carries chain_head {seq, hash} and integrity {ok, seq?}. It reads the
+    registered workspace; a workspace argument outside it is not followed, and workspace_note
+    says so.
 
-    Returns JSON: {status: ok, mode (list or decision), total, items, counts, or decision,
-    omitted?, workspace}. Errors: {status: error, code, error}.
+    Returns JSON: {status: ok, mode (list, decision or stats), …, workspace}. Errors:
+    {status: error, code, error}.
     """
     clean = {name: (" ".join(value.split()) or None) if isinstance(value, str) else value
-             for name, value in (("key", key), ("status", status), ("group", group), ("since", since))}
-    if clean["status"] is not None:
-        clean["status"] = clean["status"].lower()
+             for name, value in (("key", key), ("status", status), ("group", group), ("since", since),
+                                 ("mode", mode))}
+    for name in ("status", "mode"):
+        if clean[name] is not None:
+            clean[name] = clean[name].lower()
     limit = max(1, min(limit, DECISION_LIST_MAX))
     debug_log("decision_view", "req", {"key": clean["key"] is not None, "status": clean["status"],
-                                       "since": clean["since"] is not None, "limit": limit})
+                                       "since": clean["since"] is not None, "limit": limit, "mode": clean["mode"]})
     return await _store_call("decision_view", ctx, workspace, writing=False, make_store=DecisionStore,
                              work=lambda store: _decision_read(store, clean["key"], clean["status"], clean["group"],
-                                                               clean["since"], limit))
+                                                               clean["since"], limit, clean["mode"]))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---
