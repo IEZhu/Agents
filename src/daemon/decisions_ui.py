@@ -5,30 +5,38 @@ queues of the workspaces in the daemon's registry, addressed by the registry's w
 a path from the request, behind the UI session and the page header.
 
 - ``GET /ui/api/decisions/list?status=``: per registered workspace that has a queue (its id and display
-  name), the decisions the status shows as cards (every field but the history) in the queue's order,
-  with counts by status and by group, the answered decisions whose review date has come, counts of
-  the answers per signer, the log's head and whether its chain verifies. ``status`` is ``open`` (the
-  default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
+  name), the decisions the status shows as cards (every field but the history, with the content hash
+  of the question as shown) in the queue's order, with counts by status and by group, the answered
+  decisions whose review date has come, counts of the answers per signer, the log's signers (which of
+  them is the enrolled passkey), the log's head and whether its chain verifies. ``status`` is ``open``
+  (the default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
-  attention, counts only), and ``signing``: whether a passkey is enrolled and the origin it signs at.
+  attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
+  origins it signs at and the origin of this page.
 - ``GET /ui/api/decisions/one?workspace=&id=``: one decision with its history.
-- ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision, signed?}``: the user's answer,
-  deferral, comment, reopening, outcome or opening of one decision.
-- ``POST /ui/api/decisions/batch`` ``{workspace, action: accept_recommended, items: [{id, revision}],
-  signed?}``: each listed decision answered with its recommended option, all or none.
+- ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision, content_hash?, signed?}``: the
+  user's answer, deferral, comment, reopening, outcome, opening or publish of one decision.
+- ``POST /ui/api/decisions/batch`` ``{workspace, action: accept_recommended, items: [{id, revision,
+  content_hash?}], signed?}``: each listed decision answered with its recommended option, all or none.
 - ``GET /ui/api/decisions/enroll-challenge`` and ``POST /ui/api/decisions/enroll``: a passkey enrolled
   with navigator.credentials.create, while none is.
-- ``POST /ui/api/decisions/sign-challenge``: the statement an answer, a batch, an outcome or an opening
-  would sign, and its challenge for navigator.credentials.get.
+- ``POST /ui/api/decisions/sign-challenge``: the statement an action would sign, and its challenge for
+  navigator.credentials.get; with ``action: origin``, the statement that adds this page's origin.
+- ``POST /ui/api/decisions/origin`` ``{signed}``: the enrolled passkey adds this page's origin, after
+  the daemon's port moved.
 
-Once a passkey is enrolled, the user's answers, outcomes and openings need its signature: the page asks
-for a challenge, the user touches the sensor, and the act or batch route checks the assertion (the
-challenge this session was given, single use and at most two minutes old, the origin
-``http://localhost:<port>``, the relying party, user presence and verification, the counter and the
-signature) before the store checks that each decision is still what was signed. A challenge lives in
-memory only. The POSTs and the enrollment challenge need the UI session, a matching Origin and the
-``X-Agents-UI`` header where every mutation of the page does (``flows_ui.py``); the reads are the page's
-polls and are not activity. No answer names a path.
+Once a passkey is enrolled, or once the workspace's log holds a signer event, the user's answers,
+outcomes, openings, publishes and comments, and a reopening of a signed answer, need its signature:
+the page asks for a challenge, the user touches the sensor, and the act or batch route checks the
+assertion (the challenge this session was given, single use and at most two minutes old, the origin
+``http://localhost:<port>`` of this daemon, which the passkey must sign at, the relying party, user
+presence and verification, the counter and the signature) before the store checks that each decision
+is still what was signed. The page names the content hash of each question as it showed it, and a
+question that changed since is refused with content_changed. A challenge lives in memory only, at
+most a few per session. The POSTs and the enrollment challenge need the UI session, a matching Origin
+and the ``X-Agents-UI`` header where every mutation of the page does (``flows_ui.py``); the reads are
+the page's polls and are not activity. No answer names a path, and one workspace whose queue cannot be
+read never keeps the others from the listing.
 """
 from __future__ import annotations
 
@@ -46,11 +54,13 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from src.decisions import fold
+from src.decisions import signers as signer_book
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
 from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, Signed
+from src.decisions.store import DecisionStore, Signed, publish_through
+from src.decisions.trust import Trust
 from src.safe_store import StoreError
 from src.workmap import web
 from src.workmap.store import WorkmapStore, map_key
@@ -63,26 +73,31 @@ PREFIX = "/ui/api/decisions"
 CARDS_MAX = 200
 BODY_MAX = 64 * 1024
 ACTIONS = {"answer": ("option", "text", "confidence", "expected", "review_at", "reveal"), "defer": ("until",),
-           "comment": ("text",), "reopen": (), "outcome": ("verdict", "note", "links"), "reveal": ()}
-SIGN_ACTIONS = ("answer", "accept_recommended", "outcome", "reveal")
+           "comment": ("text",), "reopen": (), "outcome": ("verdict", "note", "links"), "reveal": (), "publish": ()}
+SIGN_ACTIONS = ("answer", "accept_recommended", "outcome", "reveal", "publish", "comment", "reopen")
+ORIGIN_ACTION = "origin"
 LIST_FILTERS = (*v.STATUSES, "review_due", "all")
 SIGNED_FIELDS = ("challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature")
 ENROLL_FIELDS = ("challenge_id", "label", "credential_id", "public_key", "public_key_algorithm", "client_data_json",
                  "authenticator_data")
-# A challenge is single use and lives two minutes; at most this many wait at once.
+# A challenge is single use and lives two minutes. A session keeps its newest few, and a new one past
+# that drops the session's own oldest, never another session's; the whole table has a ceiling.
 CHALLENGE_SECONDS = 120
-CHALLENGES_MAX = 64
+CHALLENGES_PER_SESSION = 8
+CHALLENGES_MAX = 1024
 RP_NAME = "Agents-Core"
 _STATUS = {"stale_revision": 409, "content_changed": 409, "unknown_decision": 404, "store_full": 507,
            "workspace_invalid": 400, "workspace_required": 400, "signature_required": 403, "signer_enrolled": 409,
            "no_signer": 409, "chain_broken": 409, "needs_newer_reader": 409, "already_open": 409,
-           "signers_unreadable": 500}
+           "signers_unreadable": 500, "origin_unrecorded": 409, "challenges_busy": 429,
+           "signer_not_enrolled": 403}
 # Refusals whose message names no path; any other is answered with a plain sentence instead.
 _PLAIN = {"invalid_request", "invalid_link", "unknown_option", "unknown_decision", "stale_revision",
           "decision_closed", "invalid_transition", "ui_only", "content_changed", "signature_required",
           "signature_invalid", "statement_mismatch", "challenge_unknown", "challenge_expired", "challenge_used",
           "signer_enrolled", "no_signer", "chain_broken", "needs_newer_reader", "already_open",
-          "addendum_conflict", "signers_unreadable"}
+          "addendum_conflict", "signers_unreadable", "origin_unrecorded", "challenges_busy", "signer_not_enrolled",
+          "visibility_without_reveal"}
 _WORDS = {"store_full": "the decision queue is full; archive its file by hand to start a new one"}
 _executor: ThreadPoolExecutor | None = None
 _executor_lock = threading.Lock()
@@ -132,13 +147,17 @@ class Challenges:
         self._lock = threading.Lock()
 
     def issue(self, pending: Pending) -> str:
+        """Keep a new challenge: past the session's own few, its oldest goes; another session's never."""
         identity = secrets.token_urlsafe(18)
         with self._lock:
             now = self.clock()
             for stale in [key for key, item in self._pending.items() if item.expires < now]:
                 del self._pending[stale]
-            while len(self._pending) >= CHALLENGES_MAX:
-                self._pending.popitem(last=False)
+            mine = [key for key, item in self._pending.items() if item.session == pending.session]
+            while len(mine) >= CHALLENGES_PER_SESSION:
+                del self._pending[mine.pop(0)]
+            if len(self._pending) >= CHALLENGES_MAX:
+                raise StoreError("challenges_busy", "too many passkey prompts are waiting; try again in two minutes")
             self._pending[identity] = pending
         return identity
 
@@ -183,7 +202,7 @@ class DecisionsUI:
                  PREFIX + "/one": lambda: self.one(query.get("workspace", ""), query.get("id", "")),
                  PREFIX + "/enroll-challenge": lambda: self.enroll_challenge(session)}
         writes = {PREFIX + "/act": self.act, PREFIX + "/batch": self.batch, PREFIX + "/enroll": self.enroll,
-                  PREFIX + "/sign-challenge": self.sign_challenge}
+                  PREFIX + "/sign-challenge": self.sign_challenge, PREFIX + "/origin": self.add_origin}
         if path in reads:
             if request.method != "GET":
                 return self._json({"error": "method_not_allowed"}, 405, headers={"Allow": "GET"})
@@ -252,10 +271,15 @@ class DecisionsUI:
                 continue
         return found
 
+    def _trust(self, identity: str) -> Trust:
+        """What the daemon's folds know beyond a log: the passkey enrolled here with the origins it signs
+        at, and the workspace's registry id, which every statement in its log names."""
+        return Trust.of(self.signers.trusted(), identity)
+
     def _store(self, workspace: object) -> DecisionStore:
         if not isinstance(workspace, str):
             raise WorkspaceError("workspace_required")
-        return DecisionStore(self.service.registry.resolve(workspace))
+        return DecisionStore(self.service.registry.resolve(workspace), trust=self._trust(workspace))
 
     def _attention(self, root: Path) -> dict | None:
         """How many nodes of the workspace's open work maps need attention, and in how many maps,
@@ -263,13 +287,13 @@ class DecisionsUI:
         store = WorkmapStore(root)
         try:
             names, _ = store.newest()
-        except (StoreError, OSError):
+        except Exception:  # noqa: BLE001 - one workspace never takes the listing down
             return None
         nodes = maps = 0
         for name in names:
             try:
                 workmap = self.maps.fold(store, name).workmap
-            except (StoreError, OSError):
+            except Exception:  # noqa: BLE001 - one map never takes the listing down
                 continue
             if workmap is None or workmap.closed or f"{map_key(workmap.task_id)}.jsonl" != name:
                 continue
@@ -278,14 +302,30 @@ class DecisionsUI:
         return {"nodes": nodes, "maps": maps} if nodes else None
 
     def _signing_state(self) -> dict:
+        """The enrolled passkey as the tab shows it: its key id, the fingerprint the user compares with
+        their own, its label and the origins it signs at, and whether this page's origin is one."""
         try:
-            signers = [{name: record[name] for name in ("key_id", "label", "created_at")}
-                       for record in self.signers.signers()]
+            records = self.signers.signers()
             readable = True
         except StoreError:
-            signers, readable = [], False
+            records, readable = [], False
+        signers = [{"key_id": record["key_id"], "label": record["label"], "created_at": record["created_at"],
+                    "fingerprint": webauthn.fingerprint(webauthn.b64url_decode(record["public_key_spki"],
+                                                                               webauthn.PUBLIC_KEY_MAX)),
+                    "origins": signer_book.origins(record)} for record in records]
         return {"enrolled": self.signers.enrolled(), "readable": readable, "signers": signers,
-                "rp_id": webauthn.RP_ID, "origin": self.origin}
+                "rp_id": webauthn.RP_ID, "origin": self.origin,
+                "origin_recorded": any(self.origin in signer["origins"] for signer in signers)}
+
+    @staticmethod
+    def _log_signers(state: fold.Folded) -> list[dict]:
+        """The signers of one log, each with its fingerprint and whether it is the enrolled passkey."""
+        found = []
+        for key, signer in sorted(state.signers.items(), key=lambda pair: pair[1]["seq"]):
+            spki = webauthn.b64url_decode(signer["public_key"], webauthn.PUBLIC_KEY_MAX)
+            found.append({"key_id": key, "label": signer["label"], "fingerprint": webauthn.fingerprint(spki),
+                          "origins": list(signer["origins"]), "enrolled": state.trust.origins(key) is not None})
+        return found
 
     # --- reads -------------------------------------------------------------------------------------
 
@@ -296,32 +336,38 @@ class DecisionsUI:
         now, out, waiting = self.clock(), [], []
         for identity, root in self._workspaces():
             try:
-                state = DecisionStore(root).state()
-            except (StoreError, OSError):
-                out.append({"workspace": identity, "name": root.name, "unreadable": True, "total": 0,
-                            "counts": {}, "groups": {}, "decisions": [], "omitted": 0, "review": [], "stats": {},
-                            "chain_head": None, "integrity": None})
-                state = None
-            if state is not None and (state.decisions or state.head["seq"]):
-                decisions = state.decisions
-                shown = fold.ordered([item for item in decisions.values() if fold.listed(item, status, now)])
-                groups: dict[str, int] = {}
-                for item in shown:
-                    groups[item.fields["group"]] = groups.get(item.fields["group"], 0) + 1
-                review = fold.ordered([item for item in decisions.values() if fold.review_due(item, now)])
-                out.append({"workspace": identity, "name": root.name, "total": len(decisions),
-                            "counts": fold.counts(state, decisions.values(), now), "groups": groups,
-                            "decisions": [fold.card(state, item, now) for item in shown[:CARDS_MAX]],
-                            "omitted": max(0, len(shown) - CARDS_MAX),
-                            "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
-                            "stats": fold.stats(decisions.values()), "chain_head": dict(state.head),
-                            "integrity": dict(state.integrity)})
+                entry = self._queue(identity, root, status, now)
+            except Exception:  # noqa: BLE001 - one workspace's queue never takes the others down
+                entry = {"workspace": identity, "name": root.name, "unreadable": True, "total": 0, "counts": {},
+                         "groups": {}, "decisions": [], "omitted": 0, "review": [], "stats": {}, "signers": [],
+                         "chain_head": None, "integrity": None}
+            if entry is not None:
+                out.append(entry)
             attention = self._attention(root)
             if attention:
                 waiting.append({"workspace": identity, "name": root.name, **attention})
         out.sort(key=lambda item: (item["name"].lower(), item["workspace"]))
         waiting.sort(key=lambda item: (item["name"].lower(), item["workspace"]))
         return {"status": status, "workspaces": out, "waiting": waiting, "signing": self._signing_state()}
+
+    def _queue(self, identity: str, root: Path, status: str, now: float) -> dict | None:
+        """One workspace's entry of the listing; None while it has no queue."""
+        state = DecisionStore(root, trust=self._trust(identity)).state()
+        if not (state.decisions or state.head["seq"]):
+            return None
+        decisions = state.decisions
+        shown = fold.ordered([item for item in decisions.values() if fold.listed(item, status, now)])
+        groups: dict[str, int] = {}
+        for item in shown:
+            groups[item.fields["group"]] = groups.get(item.fields["group"], 0) + 1
+        review = fold.ordered([item for item in decisions.values() if fold.review_due(item, now)])
+        return {"workspace": identity, "name": root.name, "total": len(decisions),
+                "counts": fold.counts(state, decisions.values(), now), "groups": groups,
+                "decisions": [fold.card(state, item, now) for item in shown[:CARDS_MAX]],
+                "omitted": max(0, len(shown) - CARDS_MAX),
+                "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
+                "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
+                "chain_head": dict(state.head), "integrity": dict(state.integrity)}
 
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)
@@ -339,11 +385,11 @@ class DecisionsUI:
         if action not in ACTIONS:
             raise StoreError("invalid_request", f"action is one of {', '.join(ACTIONS)}")
         fields = ACTIONS[action]
-        if set(body) - {"workspace", "id", "action", "revision", *fields, *extra}:
-            raise StoreError("invalid_request", f"{action} takes workspace, id, revision"
+        if set(body) - {"workspace", "id", "action", "revision", "content_hash", *fields, *extra}:
+            raise StoreError("invalid_request", f"{action} takes workspace, id, revision, content_hash"
                                                 + "".join(f", {name}" for name in fields))
         return [{"op": action, "id": body.get("id"), "revision": body.get("revision"),
-                 **{name: body[name] for name in fields if name in body}}]
+                 **{name: body[name] for name in (*fields, "content_hash") if name in body}}]
 
     @staticmethod
     def _batch_ops(body: dict, *, extra=()) -> list[dict]:
@@ -353,12 +399,13 @@ class DecisionsUI:
             raise StoreError("invalid_request", "accept_recommended takes workspace, action and items")
         items = body.get("items")
         if not isinstance(items, list) or not 1 <= len(items) <= v.MAX_OPS:
-            raise StoreError("invalid_request", f"items is a list of 1 to {v.MAX_OPS} {{id, revision}}")
+            raise StoreError("invalid_request", f"items is a list of 1 to {v.MAX_OPS} {{id, revision, content_hash}}")
         ops = []
         for index, item in enumerate(items):
-            if not isinstance(item, dict) or set(item) - {"id", "revision"}:
-                raise StoreError("invalid_request", f"items[{index}] is {{id, revision}}")
-            ops.append({"op": "accept_recommended", "id": item.get("id"), "revision": item.get("revision")})
+            if not isinstance(item, dict) or set(item) - {"id", "revision", "content_hash"}:
+                raise StoreError("invalid_request", f"items[{index}] is {{id, revision, content_hash}}")
+            ops.append({"op": "accept_recommended", "id": item.get("id"), "revision": item.get("revision"),
+                        **({"content_hash": item["content_hash"]} if "content_hash" in item else {})})
         return ops
 
     @staticmethod
@@ -369,21 +416,20 @@ class DecisionsUI:
 
     def _apply(self, store: DecisionStore, ops: list[dict], body: dict, session: str) -> dict:
         """The operations applied, signed when the body carries a signature, and refused unsigned once
-        a passkey is enrolled."""
+        a passkey is enrolled; the store refuses them too once the log holds a signer event, whether
+        or not the signer file is there."""
         signed = body.get("signed")
         if signed is None:
             return store.apply(ops, origin="ui", signature_required=self.signers.enrolled())
         context = self._verified(signed, body.get("workspace"), ops, session)
         return store.apply(ops, origin="ui", signed=context, signature_required=True)
 
-    def _verified(self, signed: object, workspace: object, ops: list[dict], session: str) -> Signed:
-        """The assertion checked against the challenge this session was given for exactly these
-        operations, and the enrolled signer's key."""
+    def _asserted(self, signed: object, session: str, kind: str) -> tuple[Pending, dict, dict]:
+        """The assertion checked against the challenge this session was given and the enrolled
+        signer's key, at this daemon's origin; the challenge, the signer and the public material."""
         if not isinstance(signed, dict) or set(signed) != set(SIGNED_FIELDS):
             raise StoreError("invalid_request", f"signed is {{{', '.join(SIGNED_FIELDS)}}}")
-        pending = self.challenges.take(signed["challenge_id"], session, "sign")
-        if pending.workspace != workspace or pending.ops != self._parsed(ops):
-            raise StoreError("statement_mismatch", "the action is not the one the challenge was given for")
+        pending = self.challenges.take(signed["challenge_id"], session, kind)
         with self._signing:
             signer = self.signers.by_credential(signed["credential_id"]) if isinstance(
                 signed["credential_id"], str) else None
@@ -402,9 +448,24 @@ class DecisionsUI:
         material = {"key_id": signer["key_id"], "credential_id": signer["credential_id"],
                     "authenticator_data": signed["authenticator_data"], "client_data_json": signed["client_data_json"],
                     "signature": signed["signature"], "alg": webauthn.ALG_NAME}
+        return pending, signer, material
+
+    def _verified(self, signed: object, workspace: object, ops: list[dict], session: str) -> Signed:
+        """The assertion checked against the challenge this session was given for exactly these
+        operations, and the enrolled signer's key, which must sign at this daemon's origin."""
+        pending, signer, material = self._asserted(signed, session, "sign")
+        if pending.workspace != workspace or pending.ops != self._parsed(ops):
+            raise StoreError("statement_mismatch", "the action is not the one the challenge was given for")
+        entries = {entry["origin"]: entry for entry in signer["origins"]}
+        if self.origin not in entries:
+            raise StoreError("origin_unrecorded", f"your passkey has not signed at {self.origin} before; add this "
+                                                  "address in the Decisions tab first")
+        added = entries[self.origin]
         return Signed(signature=material, statement=pending.statement, items=pending.items,
                       signer={"key_id": signer["key_id"], "public_key": signer["public_key_spki"],
-                              "label": signer["label"], "created_at": signer["created_at"]})
+                              "label": signer["label"], "created_at": signer["created_at"],
+                              "origin": signer["origins"][0]["origin"]},
+                      origin=self.origin, origin_proof=added if "statement" in added else None)
 
     def act(self, body: dict, session: str) -> dict:
         ops = self._act_ops(body, extra=("signed",))
@@ -435,7 +496,7 @@ class DecisionsUI:
     def enroll(self, body: dict, session: str) -> dict:
         if set(body) - set(ENROLL_FIELDS):
             raise StoreError("invalid_request", f"enroll takes {', '.join(ENROLL_FIELDS)}")
-        label = v.line("label", body.get("label") or "owner", 80, required=True)
+        label = v.signer_label("label", body.get("label") or "owner")
         pending = self.challenges.take(body.get("challenge_id"), session, "enroll")
         try:
             credential = webauthn.b64url_decode(body.get("credential_id"), webauthn.CREDENTIAL_ID_MAX, "credential_id")
@@ -448,15 +509,19 @@ class DecisionsUI:
             raise StoreError("signature_invalid", f"{error.check}: {error}") from None
         record = {"key_id": webauthn.key_id(spki), "credential_id": body["credential_id"],
                   "public_key_spki": body["public_key"], "label": label, "created_at": v.iso(self.clock()),
-                  "sign_count": count}
+                  "sign_count": count, "origins": [{"origin": self.origin}]}
         self.signers.enroll(record)
         return {"status": "enrolled", "signer": {name: record[name] for name in ("key_id", "label", "created_at")}}
 
     def sign_challenge(self, body: dict, session: str) -> dict:
-        """The statement an action would sign, kept for this session with the operations it covers."""
+        """The statement an action would sign, kept for this session with the operations it covers. The
+        page names the content hash of each question as it showed it; one that changed since is
+        refused before the user is asked to touch the sensor."""
         action = body.get("action")
+        if action == ORIGIN_ACTION:
+            return self._origin_challenge(body, session)
         if action not in SIGN_ACTIONS:
-            raise StoreError("invalid_request", f"action is one of {', '.join(SIGN_ACTIONS)}")
+            raise StoreError("invalid_request", f"action is one of {', '.join(SIGN_ACTIONS)}, {ORIGIN_ACTION}")
         if action == "accept_recommended":
             ops = self._batch_ops(body)
         else:
@@ -465,6 +530,9 @@ class DecisionsUI:
         signers = self.signers.signers()
         if not signers:
             raise StoreError("no_signer", "no passkey is enrolled; answer without signing, or enroll one first")
+        if not any(self.origin in signer_book.origins(record) for record in signers):
+            raise StoreError("origin_unrecorded", f"your passkey has not signed at {self.origin} before; add this "
+                                                  "address in the Decisions tab first")
         parsed = self._parsed(ops)
         store = self._store(body.get("workspace"))
         state = store.state()
@@ -475,10 +543,15 @@ class DecisionsUI:
             decision = state.decisions.get(op["id"])
             if decision is None:
                 raise StoreError("unknown_decision", "no decision has this id")
+            if op["content_hash"] is None:
+                raise StoreError("invalid_request", "content_hash names the question as the page showed it")
+            if op["content_hash"] != statements.content_hash(decision.fields):
+                raise StoreError("content_changed", "the question changed after the page showed it; nothing was asked "
+                                                    "of the passkey")
             if op["revision"] != decision.revision:
                 raise StoreError("stale_revision", f"the decision is at revision {decision.revision}, "
                                                    f"not {op['revision']}")
-            items.append(statements.item(decision, payload=self._payload(op, decision)))
+            items.append(statements.item(decision, payload=self._payload(op, decision, state)))
         first = parsed[0]
         if action == "answer":
             extra = {name: first[name] for name in fold.QUALITY if name in first}
@@ -495,17 +568,20 @@ class DecisionsUI:
 
     @staticmethod
     def _one_item(body: dict) -> dict:
-        """One decision's id and revision, from ``items: [{id, revision}]`` or the body itself."""
+        """One decision's id, revision and content hash, from ``items: [{id, revision, content_hash}]``
+        or the body itself."""
         items = body.get("items")
         if items is None:
             return {}
         if not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict) or set(items[0]) - {
-                "id", "revision"}:
-            raise StoreError("invalid_request", "items is one {id, revision} for this action")
-        return {"id": items[0].get("id"), "revision": items[0].get("revision")}
+                "id", "revision", "content_hash"}:
+            raise StoreError("invalid_request", "items is one {id, revision, content_hash} for this action")
+        return {name: items[0][name] for name in ("id", "revision", "content_hash") if name in items[0]}
 
     @staticmethod
-    def _payload(op: dict, decision: fold.Decision) -> dict | None:
+    def _payload(op: dict, decision: fold.Decision, state: fold.Folded) -> dict | None:
+        """What the item signs about its decision: the answer, the outcome, the comment, or the entries
+        a publish covers."""
         if op["op"] == "answer":
             return {"answer": {"option": op["option"], "text": op["text"]}}
         if op["op"] == "accept_recommended":
@@ -514,4 +590,40 @@ class DecisionsUI:
             return {"answer": {"option": decision.fields["recommended"], "text": ""}}
         if op["op"] == "outcome":
             return {"outcome": {name: op[name] for name in ("verdict", "note", "links")}}
+        if op["op"] == "comment":
+            return {"comment": {"text": op["text"]}}
+        if op["op"] == "publish":
+            return {"publish": {"through": publish_through(state, decision)}}
         return None
+
+    # --- origins ------------------------------------------------------------------------------------
+
+    def _origin_challenge(self, body: dict, session: str) -> dict:
+        """The statement that adds this page's origin to the enrolled passkey, after the port moved."""
+        if set(body) - {"action"}:
+            raise StoreError("invalid_request", "origin takes action only")
+        records = self.signers.signers()
+        if not records:
+            raise StoreError("no_signer", "no passkey is enrolled; enroll one first")
+        record = records[0]
+        if self.origin in signer_book.origins(record):
+            raise StoreError("invalid_request", f"your passkey signs at {self.origin} already")
+        statement = statements.build_origin(record["key_id"], self.origin, v.iso(self.clock()))
+        challenge = statements.challenge(statement)
+        identity = self.challenges.issue(Pending(ORIGIN_ACTION, session, challenge, self.clock() + CHALLENGE_SECONDS,
+                                                 statement=statement))
+        return {"challenge_id": identity, "challenge": webauthn.b64url_encode(challenge), "statement": statement,
+                "rp_id": webauthn.RP_ID, "allow_credentials": [record["credential_id"]],
+                "timeout": CHALLENGE_SECONDS * 1000}
+
+    def add_origin(self, body: dict, session: str) -> dict:
+        """The enrolled passkey signs, at this page's origin, the statement that adds that origin; the
+        statement and its signature are kept for the logs it signs in later."""
+        if set(body) != {"signed"}:
+            raise StoreError("invalid_request", "origin takes signed")
+        pending, signer, material = self._asserted(body["signed"], session, ORIGIN_ACTION)
+        if pending.statement["key_id"] != signer["key_id"]:
+            raise StoreError("statement_mismatch", "the statement names another passkey")
+        self.signers.add_origin(signer["key_id"], {"origin": self.origin, "statement": pending.statement,
+                                                   "signature": material})
+        return {"status": "added", "origin": self.origin}

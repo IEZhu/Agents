@@ -77,7 +77,9 @@ from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
+from src.decisions.signers import SignerBook
 from src.decisions.store import DecisionStore
+from src.decisions.trust import Trust
 from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
@@ -3020,8 +3022,15 @@ async def decision_update(
     change}], workspace}. Errors: {status: error, code, error}.
     """
     debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
-    return await _store_call("decision_update", ctx, workspace, writing=True, make_store=DecisionStore,
+    return await _store_call("decision_update", ctx, workspace, writing=True, make_store=_decision_store,
                              work=lambda store: store.apply(ops, origin="agent"))
+
+
+def _decision_store(root) -> DecisionStore:
+    """A workspace's decision queue, read with the passkey enrolled in this installation: which signer
+    is the owner's (``signer_enrolled``) and which openings apply come from its signer file."""
+    from src.daemon.state import state_dir
+    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted()))
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace
@@ -3159,13 +3168,16 @@ async def decision_view(
     """Read this workspace's decision queue: what waits for the user, their answers and outcomes.
 
     - No key: compact items (key, id, title, group, priority, status, due, review_due,
-      visibility, recommended, answer {option, by, at, signer}, outcomes, updated_at, blocks),
+      visibility, recommended, answer {option, by, at, signer, signer_enrolled}, opening {at,
+      signer, signer_enrolled}, outcomes, updated_at, blocks),
       priority now first, then those that block something, then the oldest. status: open (the
       default, with the deferred ones now due), answered, deferred, withdrawn, review_due (a
       review date passed with no outcome since) or all; group keeps one group; since (an ISO
       time) lists the decisions answered since then; limit 1 to 100, default 30.
-    - key: the whole decision with its history, outcomes, follows_from and led_to. answer.by
-      is chat for an answer recorded from the chat; answer.signer names a passkey's key.
+    - key: the whole decision with its history, outcomes, comments, follows_from and led_to.
+      answer.by is chat for an answer recorded from the chat; outcome.by is agent for one an
+      agent saw; signer names a passkey's key, and signer_enrolled says whether it is the passkey
+      enrolled here: trust a signature only when it is true.
     - mode stats: counts per signer key: followed the recommendation, outcomes, calibration.
 
     Every answer carries chain_head {seq, hash} and integrity {ok, seq?}. It reads the
@@ -3184,7 +3196,7 @@ async def decision_view(
     limit = max(1, min(limit, DECISION_LIST_MAX))
     debug_log("decision_view", "req", {"key": clean["key"] is not None, "status": clean["status"],
                                        "since": clean["since"] is not None, "limit": limit, "mode": clean["mode"]})
-    return await _store_call("decision_view", ctx, workspace, writing=False, make_store=DecisionStore,
+    return await _store_call("decision_view", ctx, workspace, writing=False, make_store=_decision_store,
                              work=lambda store: _decision_read(store, clean["key"], clean["status"], clean["group"],
                                                                clean["since"], limit, clean["mode"]))
 

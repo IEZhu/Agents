@@ -19,6 +19,7 @@ import pytest_asyncio
 
 from src.decisions import __main__ as cli
 from src.decisions import fold
+from src.decisions import statement as statements
 from src.decisions.canonical import canonical
 from src.decisions.webauthn import b64url_decode
 from src.decisions.signers import FILE as SIGNERS_FILE
@@ -39,6 +40,11 @@ def log_of(project) -> bytes:
 
 def uid(project, key):
     return DecisionStore(project, cache=None).get(key).id
+
+
+def content_of(project, key):
+    """The content hash of a decision's question, as the listing sends it and the page posts it back."""
+    return statements.content_hash(DecisionStore(project, cache=None).get(key).fields)
 
 
 async def enroll(http, passkey, **bent) -> httpx.Response:
@@ -70,7 +76,11 @@ async def enrolled(daemon):  # noqa: F811
 
 def answer_body(ids, project, key=SOON_KEY, **fields):
     return {"workspace": ids["project"], "id": uid(project, key), "action": "answer", "option": "a", "revision": 1,
-            **fields}
+            "content_hash": content_of(project, key), **fields}
+
+
+def item_of(project, key, revision=1):
+    return {"id": uid(project, key), "revision": revision, "content_hash": content_of(project, key)}
 
 
 # --- enrollment --------------------------------------------------------------------------------------
@@ -82,7 +92,8 @@ async def test_enrollment_checks_the_registration_and_keeps_the_signer_private(d
     await login(http)
     listed = (await http.get("/ui/api/decisions/list", headers=UI)).json()
     assert listed["signing"] | {"signers": None} == {"enrolled": False, "readable": True, "signers": None,
-                                                    "rp_id": "localhost", "origin": "http://localhost:8765"}
+                                                    "rp_id": "localhost", "origin": "http://localhost:8765",
+                                                    "origin_recorded": False}
     passkey = Authenticator()
     options = (await http.get("/ui/api/decisions/enroll-challenge", headers=UI)).json()
     assert options["rp"] == {"id": "localhost", "name": "Agents-Core"} and options["algorithms"] == [-7]
@@ -105,11 +116,15 @@ async def test_enrollment_checks_the_registration_and_keeps_the_signer_private(d
     record = json.loads(signers.read_text(encoding="utf-8"))["signers"][0]
     assert record | {"created_at": None} == {"key_id": passkey.key_id, "credential_id": passkey.credential_id,
                                              "public_key_spki": record["public_key_spki"], "label": "Alex",
-                                             "created_at": None, "sign_count": 0}
+                                             "created_at": None, "sign_count": 0,
+                                             "origins": [{"origin": "http://localhost:8765"}]}
     if sys.platform != "win32":
         assert stat.S_IMODE(os.stat(signers).st_mode) == 0o600
     listed = (await http.get("/ui/api/decisions/list", headers=UI)).json()
     assert listed["signing"]["enrolled"] is True and listed["signing"]["signers"][0]["label"] == "Alex"
+    assert listed["signing"]["origin_recorded"] is True
+    assert listed["signing"]["signers"][0]["origins"] == ["http://localhost:8765"]
+    assert len(listed["signing"]["signers"][0]["fingerprint"].replace(" ", "")) == 32  # 128 bits
     # One passkey per installation through the page: a second is refused before a challenge is made.
     again = await http.get("/ui/api/decisions/enroll-challenge", headers=UI)
     assert (again.status_code, again.json()["code"]) == (409, "signer_enrolled")
@@ -147,8 +162,8 @@ async def test_a_signed_answer_carries_its_signature_and_the_log_verifies_alone(
     assert response.status_code == 200, response.text
     answer = response.json()["decision"]["answer"]
     assert answer | {"at": None} == {"option": "a", "text": "", "by": "ui", "at": None, "signer": passkey.key_id,
-                                     "followed_recommendation": True, "confidence": 80, "expected": "Cheaper runs",
-                                     "review_at": review}
+                                     "signer_enrolled": True, "followed_recommendation": True, "confidence": 80,
+                                     "expected": "Cheaper runs", "review_at": review}
     lines = [json.loads(line) for line in log_of(project).decode("utf-8").splitlines()]
     signer, event = lines[-2], lines[-1]
     assert signer["header"]["kind"] == "signer" and signer["body"]["key_id"] == passkey.key_id
@@ -161,10 +176,12 @@ async def test_a_signed_answer_carries_its_signature_and_the_log_verifies_alone(
     record = json.loads((service_of(http).directory / SIGNERS_FILE).read_text(encoding="utf-8"))["signers"][0]
     assert record["sign_count"] == passkey.count == 1
     capsys.readouterr()
-    assert cli.main(["verify", "--workspace", str(project)]) == 0
+    assert cli.main(["verify", "--workspace", str(project), "--signer", passkey.key_id]) == 0
     out = capsys.readouterr().out
-    assert "answers: 1 signed, 0 unsigned from the web UI, 0 from chat" in out and "integrity: ok" in out
-    assert f"signers: 1 ({passkey.key_id} owner)" in out
+    assert "answers: 1 signed (1 by the enrolled passkey), 0 unsigned from the web UI, 0 from chat" in out
+    assert "integrity: ok" in out and "signers: 1\n" in out
+    assert f"  signer {passkey.key_id} owner, fingerprint " in out
+    assert "origins http://localhost:8765, the enrolled passkey" in out
     # A second answer of the same key adds no second signer event.
     second = await signed_act(http, passkey, answer_body(ids, project, NOW_KEY))
     assert second.status_code == 200
@@ -184,10 +201,15 @@ async def test_an_unsigned_answer_is_refused_once_a_passkey_is_enrolled(enrolled
         "workspace": ids["project"], "action": "accept_recommended",
         "items": [{"id": uid(project, SOON_KEY), "revision": 1}]})
     assert (batch.status_code, batch.json()["code"]) == (403, "signature_required")
-    # A comment, a deferral and a reopening stay unsigned.
+    # A comment from the tab is signed too; a deferral stays unsigned.
     comment = await http.post("/ui/api/decisions/act", headers=UI, json={
         "workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "comment", "text": "Hm", "revision": 1})
-    assert comment.status_code == 200
+    assert (comment.status_code, comment.json()["code"]) == (403, "signature_required")
+    assert log_of(project) == before
+    deferred = await http.post("/ui/api/decisions/act", headers=UI, json={
+        "workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "defer", "revision": 1,
+        "until": (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    assert deferred.status_code == 200, deferred.text
     assert log_of(project).startswith(before) and len(log_of(project)) > len(before)
 
 
@@ -302,7 +324,7 @@ async def test_a_decision_that_changed_after_the_challenge_is_refused(enrolled):
 @pytest.mark.asyncio
 async def test_a_batch_is_one_statement_and_one_touch(enrolled, capsys):
     http, ids, project, passkey = enrolled
-    items = [{"id": uid(project, SOON_KEY), "revision": 1}, {"id": uid(project, NOW_KEY), "revision": 1}]
+    items = [item_of(project, SOON_KEY), item_of(project, NOW_KEY)]
     body = {"workspace": ids["project"], "action": "accept_recommended", "items": items}
     given = await challenge(http, body)
     response = await http.post("/ui/api/decisions/batch", json={**body, "signed": passkey.assertion(given)},
@@ -335,20 +357,21 @@ async def test_signed_outcomes_and_an_opening_that_is_once_and_for_good(enrolled
     assert [line["header"]["kind"] for line in lines[-2:]] == ["answer", "reveal"]
     assert [line["header"]["visibility"] for line in lines[-2:]] == ["closed", "open"]
     again = await signed_act(http, passkey, {"workspace": ids["project"], "id": decision, "action": "reveal",
-                                             "revision": 3})
+                                             "revision": 3, "content_hash": content_of(project, SOON_KEY)})
     assert (again.status_code, again.json()["code"]) == (409, "already_open")
     outcome = {"workspace": ids["project"], "id": decision, "action": "outcome", "verdict": "as_expected",
-               "note": "It held up.", "links": [{"label": "Run", "url": "https://example.com/run"}], "revision": 3}
+               "note": "It held up.", "links": [{"label": "Run", "url": "https://example.com/run"}], "revision": 3,
+               "content_hash": content_of(project, SOON_KEY)}
     response = await signed_act(http, passkey, outcome)
     assert response.status_code == 200, response.text
     recorded = response.json()["decision"]["outcomes"]
     assert recorded[0] | {"at": None} == {"verdict": "as_expected", "note": "It held up.", "by": "ui", "at": None,
                                           "links": [{"label": "Run", "url": "https://example.com/run"}],
-                                          "signer": passkey.key_id}
+                                          "signer": passkey.key_id, "signer_enrolled": True}
     # A closed decision opened on its own, from its card.
     other = uid(project, PLAIN_KEY)
     opened = await signed_act(http, passkey, {"workspace": ids["project"], "id": other, "action": "reveal",
-                                              "revision": 1})
+                                              "revision": 1, "content_hash": content_of(project, PLAIN_KEY)})
     assert opened.status_code == 200 and opened.json()["decision"]["visibility"] == "open"
     state = DecisionStore(project, cache=None).state()
     assert state.ok and set(state.opened) == {decision, other}
