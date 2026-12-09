@@ -2676,14 +2676,16 @@ def test_an_empty_queue_says_what_fills_it():
 def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
     answered = run("decisions_answer")
     assert (answered["disabled_before"], answered["disabled_after"], answered["free_disabled"]) == (True, False, True)
-    posted, hashes = answered["posted"], answered["hashes"]
-    # Each action names the content hash of the question as the card showed it.
+    posted, hashes, entries = answered["posted"], answered["hashes"], answered["entries"]
+    # Each action names the content hash of the question and the entries hash as the card showed them.
     assert posted[0] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "1111111111111111", "revision": 1,
                                                    "content_hash": hashes["1111111111111111"],
+                                                   "entries_hash": entries["1111111111111111"],
                                                    "action": "answer", "option": "three",
                                                    "text": "Three, with a <i>note</i>"}, "1"]
     assert posted[1] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "2222222222222222", "revision": 1,
                                                    "content_hash": hashes["2222222222222222"],
+                                                   "entries_hash": entries["2222222222222222"],
                                                    "action": "answer", "text": "Call it Relay"}, "1"]
     defer = posted[2][1]
     assert {key: defer[key] for key in ("id", "action", "revision")} == {"id": "3333333333333333", "action": "defer",
@@ -2691,6 +2693,7 @@ def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
     assert re.fullmatch(r"2099-01-0[123]T\d\d:\d\d:\d\d\.\d{3}Z", defer["until"])
     assert posted[3] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "3333333333333333", "revision": 1,
                                                    "content_hash": hashes["3333333333333333"],
+                                                   "entries_hash": entries["3333333333333333"],
                                                    "action": "comment", "text": "Ask the owner"}, "1"]
     assert answered["lists_after"] == 5  # the first listing, then one after each action
     assert answered["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
@@ -2704,7 +2707,8 @@ def test_accept_recommendations_confirms_in_the_page_naming_each_decision():
     assert batch["cancelled"] == {"open": False, "posted": 0}
     assert batch["accepted"] == {"open": False, "lists": 2, "posted": [
         ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended", "items": [
-            {"id": "1111111111111111", "revision": 1, "content_hash": batch["hashes"]["1111111111111111"]}]}, "1"]]}
+            {"id": "1111111111111111", "revision": 1, "content_hash": batch["hashes"]["1111111111111111"],
+             "entries_hash": batch["entries"]["1111111111111111"]}]}, "1"]]}
     assert batch["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 
@@ -2780,7 +2784,7 @@ def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch(
                                       "can ask your passkey to sign.")
     challenge, act = signed["answer"]["posted"]
     body = {"workspace": "ws-1", "id": "1111111111111111", "revision": 1, "action": "answer", "text": "With care",
-            "content_hash": signed["hashes"]["1111111111111111"],
+            "content_hash": signed["hashes"]["1111111111111111"], "entries_hash": signed["entries"]["1111111111111111"],
             "option": "three", "confidence": 80, "expected": "Lower cost", "review_at": "2027-03-01", "reveal": True}
     assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
     assert act == ["/ui/api/decisions/act", {**body, "signed": {
@@ -2799,7 +2803,8 @@ def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch(
     assert signed["revealed"][1][1]["action"] == "reveal" and "signed" in signed["revealed"][1][1]
     assert signed["confirm_note"].endswith("One touch of your passkey signs them all.")
     assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended", "items": [
-        {"id": "1111111111111111", "revision": 1, "content_hash": signed["hashes"]["1111111111111111"]}]}
+        {"id": "1111111111111111", "revision": 1, "content_hash": signed["hashes"]["1111111111111111"],
+         "entries_hash": signed["entries"]["1111111111111111"]}]}
     assert signed["batch"][1][0] == "/ui/api/decisions/batch" and set(signed["batch"][1][1]["signed"]) == {
         "challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
     assert signed["touches"] == 4 and signed["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
@@ -2814,7 +2819,8 @@ def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and
     assert "Follows from: processes.tiers" in card[0]["meta"] and card[0]["answer"][0].startswith("Answered: Weekly|Unsigned")
     assert review["outcome"] == [["/ui/api/decisions/act", {
         "workspace": "ws-1", "id": "6666666666666666", "revision": 2, "action": "outcome", "verdict": "worse",
-        "note": "Costs grew", "links": [], "content_hash": review["hashes"]["6666666666666666"]}, "1"]]
+        "note": "Costs grew", "links": [], "content_hash": review["hashes"]["6666666666666666"],
+        "entries_hash": review["entries"]["6666666666666666"]}, "1"]]
     assert review["stats"]["lines"] == [
         "agents, Unsigned answers: 4 answered · 75% followed the recommendation · followed: 2 Better than expected, "
         "1 Worse than expected · overridden: 1 As expected · confidence 76.7% against 67% better or as expected (3)"]
@@ -2823,8 +2829,14 @@ def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and
         "were before that event, and it takes no change until it is recovered by hand.")}
     assert review["footer"] == ("Decision logs: agents: 42 events, head sha256:abababababababab… · "
                                 "other: 9 events, head sha256:cdcdcdcdcdcdcdcd…")
-    # Closed and open badges, and the button that opens one only on a closed card.
-    assert "Open" in review["opened_card"]["chips"] and "Open this decision" not in review["opened_card"]["buttons"]
+    # A log that no longer holds the newest head the daemon saw of it is named in a banner of its own (N1).
+    assert review["heads"]["hidden"] is False and review["heads"]["text"].startswith(
+        "The decision log of other no longer holds event 12, which the daemon saw there on ")
+    assert "remove its entry from decision_heads.json in the daemon's state directory." in review["heads"]["text"]
+    # Closed and open badges, and the button that opens one only on a closed card. An opening the passkey did not
+    # sign shares nothing, and the badge says so (N3).
+    assert "Open, not yet published with your passkey" in review["opened_card"]["chips"]
+    assert "Open this decision" not in review["opened_card"]["buttons"]
     assert "Closed" in review["tiers"]["chips"] and "Open this decision" in review["tiers"]["buttons"]
     assert "Led to: release.cadence" in review["opened_card"]["meta"]
     # A decision a newer version changed takes no action here.
@@ -2861,6 +2873,29 @@ def test_a_card_follows_a_question_rewritten_under_the_same_revision_and_posts_w
     assert swap["touches"] == 1 and swap["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 
+def test_a_card_follows_an_entry_rewritten_in_place_and_publish_and_open_draw_what_they_share():
+    stale = run("decisions_stale")
+    # The question and the revision stay as they were; the entries hash does not, and both cards follow it (N6).
+    assert stale["hashes_before"] == stale["hashes_after"] and stale["entries_before"] != stale["entries_after"]
+    assert stale["after_poll"]["open"]["same_element"] is False and stale["after_poll"]["closed"]["same_element"] is False
+    assert "CLOSED-SECRET-TEXT" in "".join(stale["after_poll"]["open"]["outcomes"])
+    assert stale["after_poll"]["closed"]["quote"] == ["CLOSED-SECRET-TEXT"]
+    # Publish opens the page's dialog, which draws the entry it shares as it is now; nothing is sent first (N5, N8).
+    dialog = stale["publish_dialog"]
+    assert dialog["open"] is True and dialog["title"] == "Publish these entries?" and dialog["ok"] == "Publish them"
+    assert dialog["posted"] == 0 and len(dialog["entries"]) == 1 and "CLOSED-SECRET-TEXT" in dialog["entries"][0]
+    challenge, act = stale["published"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and act[0] == "/ui/api/decisions/act"
+    assert challenge[1]["entries_hash"] == act[1]["entries_hash"] == stale["entries_after"][0]
+    # Open draws every entry, the rewritten chat quote among them, and posts the entries hash it drew.
+    opening = stale["open_dialog"]
+    assert opening["title"] == "Open this decision?" and opening["ok"] == "Open it for good"
+    assert opening["name"] == "Which licence?" and any("CLOSED-SECRET-TEXT" in line for line in opening["entries"])
+    challenge, act = stale["opened_posted"]
+    assert act[1]["action"] == "reveal" and act[1]["entries_hash"] == stale["entries_after"][1] and "signed" in act[1]
+    assert stale["touches"] == 2 and stale["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
 def test_another_keys_signature_is_a_warning_and_an_open_decision_offers_to_publish_what_followed():
     keys = run("decisions_keys")
     card = keys["open_card"]
@@ -2870,17 +2905,23 @@ def test_another_keys_signature_is_a_warning_and_an_open_decision_offers_to_publ
     assert card["answer"][0].startswith("Answered: All|Signed by another key|")
     assert "which is not the passkey enrolled here" in card["answer"][0]
     assert card["outcomes"][0].startswith("Better than expected · signed by another key")
-    assert any(line.startswith("Opened ") and "2 entries not yet published" in line for line in card["meta"])
-    assert "Publish 2 new entries" in card["buttons"]
+    # An opening another key signed shares nothing until the passkey publishes it: one touch, after the dialog.
+    assert "Open, not yet published with your passkey" in card["chips"]
+    assert any(line.startswith("Opened ") and "Not yet published with your passkey" in line for line in card["meta"])
+    assert "Publish" in card["buttons"]
+    assert keys["publish_dialog"] == {"open": True, "title": "Publish these entries?", "entries": 6, "posted": 0}
     challenge, act = keys["published"]
     assert challenge == ["/ui/api/decisions/sign-challenge", {
         "workspace": "ws-1", "id": "9999999999999999", "revision": 6, "action": "publish",
-        "content_hash": keys["hashes"]["9999999999999999"]}, "1"]
+        "content_hash": keys["hashes"]["9999999999999999"], "entries_hash": keys["entries"]["9999999999999999"]}, "1"]
     assert act[1]["action"] == "publish" and "signed" in act[1] and keys["touches"] == 1
     # A key named before it was asked is shown in the opening dialog.
-    assert keys["open_dialog"] == {"open": True, "keys": (
+    assert {name: keys["open_dialog"][name] for name in ("open", "keys")} == {"open": True, "keys": (
         "Opening also shares these keys, which this decision named before they were asked: layoffs.q3. If one names "
         "a decision you keep closed, cancel.")}
+    # The dialog draws each entry the opening shares, with its own text, and the keys named before they were asked.
+    assert keys["open_dialog"]["entries"][0].startswith("Asked · ") and "Question: Plan?" in keys["open_dialog"]["entries"][0]
+    assert "Keys named before they were asked: layoffs.q3" in keys["open_dialog"]["entries"][0]
     # Reopening a signed answer is signed too.
     assert [path for path, _, _ in keys["reopened"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
     assert keys["reopened"][1][1]["action"] == "reopen" and "signed" in keys["reopened"][1][1]

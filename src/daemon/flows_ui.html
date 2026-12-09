@@ -427,6 +427,8 @@ details.persona summary { cursor: pointer; }
 #dq-confirm h3, #dq-open h3 { margin: 0 0 8px; font-size: 15px; }
 #dq-confirm ul { margin: 8px 0 12px; padding-left: 1.2em; overflow-wrap: anywhere; }
 #dq-open p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.dq-entries { max-height: 40vh; overflow-y: auto; margin: 0 0 10px; padding-left: 1.2em; overflow-wrap: anywhere; }
+.dq-entries li { margin: 0 0 6px; }
 @media (max-width: 760px) {
   #decisions-page { padding-top: 8px; }
   .dq-section { padding: 4px 8px 8px; }
@@ -1415,6 +1417,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
   </div>
   <div id="dq-alert" class="notice hidden" role="status"></div>
   <div id="dq-integrity" class="notice error hidden" role="alert"></div>
+  <div id="dq-heads" class="notice error hidden" role="alert"></div>
   <!-- Signing: a passkey enrolled here signs the user's answers; WebAuthn signs at localhost only. -->
   <div class="dq-sign" id="dq-sign" hidden>
     <p id="dq-sign-text"></p>
@@ -1452,7 +1455,8 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
   <dialog id="dq-open" aria-labelledby="dq-open-title">
     <h3 id="dq-open-title">Open this decision?</h3>
     <p id="dq-open-name"></p>
-    <p id="dq-open-note">Opening shares the decision as it is now: its question and every answer, comment and outcome so far. What is added later stays private until you sign it here or publish it. Anyone given the export can read what is shared and check it against the log. This cannot be undone: an open decision never becomes closed again.</p>
+    <p id="dq-open-note">Opening shares every entry listed below, each with its own text: the question as it was worded at each step, a withdrawal's reason, an answer that was taken back, outcomes, comments and extension data. What is added later stays private until you sign it here or publish it. Anyone given the export can read what is shared and check it against the log. This cannot be undone: an open decision never becomes closed again.</p>
+    <ul id="dq-open-entries" class="dq-entries"></ul>
     <p id="dq-open-keys" hidden></p>
     <div class="bar"><button type="button" id="dq-open-ok" class="primary">Open it for good</button><button type="button" id="dq-open-cancel">Cancel</button></div>
   </dialog>
@@ -9799,10 +9803,13 @@ window.addEventListener("hashchange", () => {
 // --- Decisions: the questions sessions put to the user, answered here ---------------------------
 // The registered repositories' decision queues (/ui/api/decisions…, decisions_ui.py). Every text a
 // session wrote is set as text, never as markup, and only an https:// or claude:// link becomes a
-// link. Accept recommendations and Open this decision ask in dialogs of the page's own, never with the
-// browser's. Once a passkey is enrolled, an answer, an outcome or an opening is signed with it: the page
+// link. Accept recommendations, Open this decision and Publish ask in dialogs of the page's own, never
+// with the browser's; Open and Publish draw every entry they share, each with its own text, before the
+// touch. Once a passkey is enrolled, an answer, an outcome or an opening is signed with it: the page
 // asks for the statement's challenge, navigator.credentials.get signs it after Touch ID, and the
 // assertion goes with the action. WebAuthn signs only at http://localhost:<port>, never at an IP address.
+// Every action names the card as the page drew it: its revision, the content hash of its question and the
+// entries hash of its applied entries, so a decision that changed meanwhile is refused, never signed.
 
 const DECISIONS_POLL_MS = 15000;
 const DQ_PRIORITY_WORD = { now: "Now", soon: "Soon", later: "Later" };
@@ -9818,8 +9825,15 @@ const DQ_SIGNED_ACTIONS = ["answer", "outcome", "reveal", "publish", "comment"];
 const DQ_TOUCH_ONLY_HERE = "Touch the sensor only when the prompt comes from this page: any page on localhost can ask your passkey to sign.";
 // `gen` drops a listing another one overtook. `cards` keeps each card while its decision stays the same,
 // so a poll never takes away what the user is typing in it; `collapsed` the sections folded away.
+// `opening` is the card the Open or Publish dialog is about, with the action it takes.
 const dq = { shown: false, gen: 0, data: null, signature: "", timer: null, cards: new Map(), collapsed: new Set(),
   confirm: null, opening: null, busy: false };
+const DQ_KIND_WORD = { ask: "Asked", withdraw: "Withdrawn", answer: "Answered", defer: "Deferred", comment: "Comment",
+  reopen: "Reopened, the answer taken back", outcome: "Outcome", reveal: "Opened", publish: "Published" };
+const DQ_FIELD_WORD = { title: "Title", question: "Question", context: "Context", options: "Options",
+  recommended: "Recommended option", recommendation: "Recommendation", recommended_by: "Recommended by", group: "Group",
+  priority: "Priority", blocks: "Blocks", depends_on: "Depends on", follows_from: "Follows from", links: "Links",
+  source: "Source" };
 
 function dqLinkable(url) {
   return typeof url === "string" && (url.startsWith("https://") || url.startsWith("claude://"));
@@ -9944,10 +9958,13 @@ function stopDecisions() {
   dq.data = null;
   dq.signature = "";
   dq.cards = new Map();
-  for (const id of ["dq-body", "dq-waiting-list", "dq-confirm-list", "dq-review-list", "dq-stats-list"]) $(id).replaceChildren();
+  for (const id of ["dq-body", "dq-waiting-list", "dq-confirm-list", "dq-review-list", "dq-stats-list", "dq-open-entries"]) {
+    $(id).replaceChildren();
+  }
   for (const id of ["dq-counts", "dq-footer", "dq-sign-text", "dq-open-name"]) $(id).textContent = "";
   for (const id of ["dq-waiting", "dq-review", "dq-stats", "dq-sign"]) $(id).hidden = true;
   $("dq-integrity").classList.add("hidden");
+  $("dq-heads").classList.add("hidden");
 }
 
 function scheduleDecisionsPoll() {
@@ -10103,6 +10120,14 @@ function renderDecisionIntegrity(data) {
   banner.textContent = broken.map((entry) => `The decision log of ${entry.name} fails its check at event ${entry.integrity.seq} `
     + `(${entry.integrity.reason}): its decisions are shown as they were before that event, and it takes no change until it is recovered by hand.`).join(" ");
   banner.classList.toggle("hidden", !broken.length);
+  // A log that no longer holds the newest head the daemon saw of it: its end was rewritten, cut or replaced.
+  const lost = (data.workspaces || []).filter((entry) => entry.head_warning);
+  const heads = $("dq-heads");
+  heads.textContent = lost.map((entry) => `The decision log of ${entry.name} no longer holds event ${entry.head_warning.seq}, `
+    + `which the daemon saw there on ${dateTime(entry.head_warning.at)}: its end was rewritten, cut or replaced. Unless you `
+    + "moved it aside or cut it yourself, do not trust what follows it; once you have checked it, remove its entry from "
+    + "decision_heads.json in the daemon's state directory.").join(" ");
+  heads.classList.toggle("hidden", !lost.length);
 }
 
 // The answered decisions whose review date has come: a short card each, with the outcome form.
@@ -10171,13 +10196,12 @@ function renderWaiting(data) {
   $("dq-waiting").hidden = !waiting.length;
 }
 
-// A card is built again only when its decision changed: a poll keeps what is typed in it. The content hash
-// is part of what decides it, so a question rewritten under the same revision is never left on screen.
+// A card is built again only when its decision changed: a poll keeps what is typed in it. What decides it is
+// everything the card draws (the whole listing item), so nothing rewritten under the same revision, a question,
+// an outcome, a chat answer or a comment, is ever left on screen as it was.
 function decisionCard(workspace, item, place = "") {
   const id = place + workspace + "/" + item.id;
-  const marks = [item.answer && item.answer.signer_enrolled, item.opening && item.opening.signer_enrolled].join(",");
-  const signature = `${item.revision}|${item.status}|${item.due}|${item.review_due}|${item.visibility}|${item.needs_newer_reader}`
-    + `|${(item.led_to || []).join(",")}|${item.content_hash}|${item.unpublished || 0}|${marks}`;
+  const signature = JSON.stringify(item);
   const kept = dq.cards.get(id);
   if (kept && kept.signature === signature) return kept.element;
   const entry = { signature, workspace, item, note: null, element: null, review: place === "review/" };
@@ -10210,7 +10234,10 @@ function buildDecisionCard(entry) {
   if (item.due) node("span", head, "Due", "chip warn");
   else if (item.status !== "open") node("span", head, DQ_STATUS_WORD[item.status] || item.status, "chip");
   if (item.review_due) node("span", head, "Review due", "chip warn");
-  node("span", head, item.visibility === "open" ? "Open" : "Closed", item.visibility === "open" ? "chip dq-opened" : "chip");
+  // Open for every reader of the log; published only once an opening or a publish the passkey signed shares it.
+  const opened = item.visibility === "open";
+  node("span", head, !opened ? "Closed" : item.published ? "Open" : "Open, not yet published with your passkey",
+    !opened ? "chip" : item.published ? "chip dq-opened" : "chip warn");
   if (item.needs_newer_reader) node("span", head, "Needs a newer version", "chip warn");
   if (item.group) node("span", head, item.group, "chip");
   node("p", card, dqMetaLine(item), "dq-meta");
@@ -10255,11 +10282,12 @@ function buildDecisionCard(entry) {
     if (item.visibility !== "open") {
       const open = node("button", row, "Open this decision");
       open.type = "button";
-      open.addEventListener("click", () => openOpenConfirm(entry));
-    } else if (item.unpublished) {
-      const publish = node("button", row, `Publish ${item.unpublished} new entr${item.unpublished === 1 ? "y" : "ies"}`);
+      open.addEventListener("click", () => openOpenConfirm(entry, "reveal"));
+    } else if (item.unpublished && ((dq.data && dq.data.signing) || {}).enrolled) {
+      const label = item.published ? `Publish ${item.unpublished} new entr${item.unpublished === 1 ? "y" : "ies"}` : "Publish";
+      const publish = node("button", row, label);
       publish.type = "button";
-      publish.addEventListener("click", () => sendDecision(entry, { action: "publish" }));
+      publish.addEventListener("click", () => openOpenConfirm(entry, "publish"));
     }
   }
   entry.note = node("p", card, "", "dq-meta");
@@ -10335,14 +10363,18 @@ function scrollToDecision(workspace, id) {
   entry.element.focus({ preventScroll: true });
 }
 
-// When the decision was opened, and with which key: an opening by another key is a warning, never Signed.
+// When the decision was opened, and with which key: an opening by another key is a warning, never Signed, and
+// one the passkey did not sign shares nothing until the passkey publishes the decision.
 function dqOpening(card, entry) {
   const { item } = entry, opening = item.opening;
   const line = node("p", card, null, "dq-meta");
   node("span", line, `Opened ${dateTime(opening.at)} `);
   dqSignedChip(line, opening);
   if (opening.signer && !opening.signer_enrolled) node("span", line, " " + dqAnotherKey(opening));
-  if (item.unpublished) {
+  if (!item.published) {
+    node("span", line, " · Not yet published with your passkey: nothing of it is shared until you publish it"
+      + (((dq.data && dq.data.signing) || {}).enrolled ? " with one touch." : ", after enrolling a passkey."));
+  } else if (item.unpublished) {
     node("span", line, ` · ${item.unpublished} entr${item.unpublished === 1 ? "y" : "ies"} not yet published: `
       + "what was added after the opening stays private until you sign it here or publish it.");
   }
@@ -10560,10 +10592,10 @@ async function sendDecision(entry, body) {
   dq.busy = true;
   setDecisionNote(entry, "");
   try {
-    // The content hash of the question as this card shows it: the server refuses the action, and asks for no
-    // touch, when the question is no longer what the card shows.
+    // The question's content hash and the entries hash as this card shows them: the server refuses the action,
+    // and asks for no touch, when the decision is no longer what the card shows.
     await dqSend("/ui/api/decisions/act", { workspace, id: item.id, revision: item.revision,
-      content_hash: item.content_hash, ...body }, dqSigns(item, body.action));
+      content_hash: item.content_hash, entries_hash: item.entries_hash, ...body }, dqSigns(item, body.action));
   } catch (error) {
     dq.busy = false;
     if (error.signedOut) return;
@@ -10588,7 +10620,6 @@ async function reloadDecision(workspace, id, message, review = false) {
   const entry = ((dq.data && dq.data.workspaces) || []).find((candidate) => candidate.workspace === workspace);
   if (!entry || !dq.shown) return;
   const card = { ...data.decision };
-  delete card.history;  // a card holds every field but the history
   entry.decisions = entry.decisions.map((candidate) => (candidate.id === id ? card : candidate));
   entry.review = (entry.review || []).map((candidate) => (candidate.id === id ? card : candidate));
   dq.signature = "";  // the next listing is drawn whatever it holds
@@ -10598,7 +10629,7 @@ async function reloadDecision(workspace, id, message, review = false) {
 
 function openDecisionConfirm(workspace, items) {
   dq.confirm = { workspace, items: items.map((item) => ({ id: item.id, revision: item.revision,
-    content_hash: item.content_hash })) };
+    content_hash: item.content_hash, entries_hash: item.entries_hash })) };
   const list = $("dq-confirm-list");
   list.replaceChildren();
   for (const item of items) {
@@ -10643,15 +10674,80 @@ async function acceptDecisions() {
   await loadDecisions(true);
 }
 
-// Open this decision: the page says, in its own dialog, that opening is for good, and only then signs it.
-function openOpenConfirm(entry) {
-  dq.opening = entry;
-  $("dq-open-name").textContent = entry.item.title;
-  // A key this decision named before that decision was asked is kept as written: opening shares it.
-  const keys = entry.item.pending_keys || [];
+const DQ_OPEN_NOTE = "Opening shares every entry listed below, each with its own text: the question as it was worded at "
+  + "each step, a withdrawal's reason, an answer that was taken back, outcomes, comments and extension data. What is added "
+  + "later stays private until you sign it here or publish it. Anyone given the export can read what is shared and check it "
+  + "against the log. This cannot be undone: an open decision never becomes closed again.";
+const DQ_PUBLISH_NOTE = "Publishing shares every entry listed below, each with its own text, beside what is shared of this "
+  + "decision already. Anyone given the export can read what is shared and check it against the log. This cannot be undone.";
+
+// One value of an ask's field, as text: options with their details, links with their addresses, keys as named.
+function dqFieldText(name, value) {
+  if (name === "options") return (value || []).map((option) => `${option.key}: ${option.label}`
+    + (option.detail ? ` (${option.detail})` : "")).join("; ");
+  if (name === "links") return (value || []).map((link) => `${link.label} ${link.url}`).join("; ");
+  if (name === "source") return Object.entries(value || {}).map(([key, text]) => `${key} ${text}`).join(", ");
+  if (Array.isArray(value)) return value.join(", ");
+  return value === null || value === undefined ? "none" : String(value);
+}
+
+// What one entry of a decision's history says, each part its own line: what an opening or a publish shares of it.
+function dqEntryParts(item, entry) {
+  const parts = [];
+  if (entry.kind === "ask") {
+    for (const [name, value] of Object.entries(entry.fields || {})) parts.push(`${DQ_FIELD_WORD[name] || name}: ${dqFieldText(name, value)}`);
+    if ((entry.pending_keys || []).length) parts.push(`Keys named before they were asked: ${entry.pending_keys.join(", ")}`);
+  } else if (entry.kind === "withdraw") {
+    parts.push(`Reason: ${entry.reason || "none"}`);
+  } else if (entry.kind === "answer") {
+    const option = (item.options || []).find((candidate) => candidate.key === entry.option);
+    if (entry.option) parts.push(`Option: ${option ? option.label : entry.option}`);
+    if (entry.text) parts.push(`Text: ${entry.text}`);
+    if (entry.quote) parts.push(`Quoted from the chat by ${entry.recorded_by}: ${entry.quote}`);
+    if (entry.expected) parts.push(`Expected: ${entry.expected}`);
+  } else if (entry.kind === "defer") {
+    parts.push(`Until ${dateTime(entry.until)}`);
+  } else if (entry.kind === "comment") {
+    parts.push(entry.text || "");
+  } else if (entry.kind === "outcome") {
+    parts.push(`${DQ_VERDICT_WORD[entry.verdict] || entry.verdict}${entry.agent ? `, seen by agent ${entry.agent}` : ""}`);
+    if (entry.note) parts.push(entry.note);
+    for (const link of entry.links || []) parts.push(`${link.label} ${link.url}`);
+  }
+  if (entry.ext && Object.keys(entry.ext).length) parts.push(`Extension data: ${JSON.stringify(entry.ext)}`);
+  return parts;
+}
+
+// The entries an opening or a publish shares, drawn in the dialog before the touch, oldest first.
+function dqEntryList(list, item, entries) {
+  list.replaceChildren();
+  for (const entry of entries) {
+    const line = node("li", list);
+    const head = node("p", line, null, "dq-meta");
+    node("strong", head, DQ_KIND_WORD[entry.kind] || entry.kind);
+    node("span", head, ` · ${dateTime(entry.at)} · `);
+    dqSignedChip(head, entry);
+    for (const part of dqEntryParts(item, entry)) node("p", line, part, "dq-text");
+  }
+  if (!entries.length) node("li", list, "No entry.", "dq-meta");
+}
+
+// Open this decision, or Publish what it added: the page draws, in its own dialog, every entry the action shares
+// and the keys it names, says that it is for good, and only then signs it.
+function openOpenConfirm(entry, mode = "reveal") {
+  dq.opening = { entry, mode };
+  const { item } = entry, publish = mode === "publish";
+  const entries = (item.history || []).filter((one) => !publish || !one.shared);
+  $("dq-open-title").textContent = publish ? "Publish these entries?" : "Open this decision?";
+  $("dq-open-name").textContent = item.title;
+  $("dq-open-note").textContent = publish ? DQ_PUBLISH_NOTE : DQ_OPEN_NOTE;
+  $("dq-open-ok").textContent = publish ? "Publish them" : "Open it for good";
+  dqEntryList($("dq-open-entries"), item, entries);
+  // A key this decision named before that decision was asked is kept as written: what shares the entry shares it.
+  const keys = publish ? [...new Set(entries.flatMap((one) => one.pending_keys || []))] : item.pending_keys || [];
   $("dq-open-keys").textContent = keys.length
-    ? `Opening also shares these keys, which this decision named before they were asked: ${keys.join(", ")}. `
-      + "If one names a decision you keep closed, cancel."
+    ? `${publish ? "Publishing" : "Opening"} also shares these keys, which this decision named before they were asked: `
+      + `${keys.join(", ")}. If one names a decision you keep closed, cancel.`
     : "";
   $("dq-open-keys").hidden = !keys.length;
   const dialog = $("dq-open");
@@ -10666,9 +10762,9 @@ function closeOpenConfirm() {
 }
 
 async function openDecision() {
-  const entry = dq.opening;
+  const pending = dq.opening;
   closeOpenConfirm();
-  if (entry) await sendDecision(entry, { action: "reveal" });
+  if (pending) await sendDecision(pending.entry, { action: pending.mode });
 }
 
 async function enrollPasskey() {

@@ -274,17 +274,36 @@ function workmapData(path) {
 // recorded from the chat; other holds one ungrouped decision. A title that looks like markup stays text.
 // content_hash stands in for the server's digest of the question: it follows the question's fields, so a
 // question rewritten under the same id and revision gets another one, as the server's listing would send.
+// history is the decision's entries, each with its own text, drawn from its fields unless a fixture gives its
+// own; entries_hash follows it, as the server's digest of the entries' header hashes follows any rewritten line.
 const dqHash = (text) => {
   let hash = 5381;
   for (const char of text) hash = ((hash * 33) ^ char.codePointAt(0)) >>> 0;
   return "sha256:" + hash.toString(16).padStart(8, "0");
 };
+const dqHistory = (item) => {
+  const shared = item.visibility === "open" && item.published;
+  const entries = [{ kind: "ask", at: item.created_at, seq: 1, set: ["question", "title"], created: true,
+    fields: { question: item.question, title: item.title, ...(item.context ? { context: item.context } : {}) },
+    pending_keys: item.pending_keys, signer: null, signer_enrolled: false, shared }];
+  if (item.answer) entries.push({ kind: "answer", at: item.answer.at, seq: entries.length + 1, option: item.answer.option,
+    text: item.answer.text, by: item.answer.by, ...(item.answer.quote ? { quote: item.answer.quote, recorded_by: item.answer.recorded_by } : {}),
+    signer: item.answer.signer || null, signer_enrolled: Boolean(item.answer.signer_enrolled), shared });
+  for (const comment of item.comments) entries.push({ kind: "comment", at: comment.at, seq: entries.length + 1, text: comment.text,
+    signer: comment.signer || null, signer_enrolled: Boolean(comment.signer_enrolled), shared });
+  for (const outcome of item.outcomes) entries.push({ kind: "outcome", at: outcome.at, seq: entries.length + 1, verdict: outcome.verdict,
+    note: outcome.note, links: outcome.links, by: outcome.by, ...(outcome.agent ? { agent: outcome.agent } : {}),
+    signer: outcome.signer || null, signer_enrolled: Boolean(outcome.signer_enrolled), shared: shared && outcome.by !== "agent" });
+  return entries;
+};
 const dqDecision = (fields) => ({ status: "open", revision: 1, due: false, review_due: false, visibility: "closed",
-  opened_at: null, opening: null, unpublished: 0, pending_keys: [], needs_newer_reader: false, created_at: workmapAgo(3 * 1440),
-  updated_at: workmapAgo(3 * 1440), context: "", options: [], recommended: null, recommendation: "", recommended_by: "",
-  group: "", priority: "soon", blocks: [], depends_on: [], follows_from: [], led_to: [], links: [], source: {},
-  answer: null, deferred_until: null, comments: [], outcomes: [], ext: {}, ...fields,
-  get content_hash() { return dqHash(JSON.stringify([this.title, this.question, this.context, this.options, this.recommended])); } });
+  opened_at: null, opening: null, published: false, unpublished: 0, pending_keys: [], needs_newer_reader: false,
+  created_at: workmapAgo(3 * 1440), updated_at: workmapAgo(3 * 1440), context: "", options: [], recommended: null,
+  recommendation: "", recommended_by: "", group: "", priority: "soon", blocks: [], depends_on: [], follows_from: [], led_to: [],
+  links: [], source: {}, answer: null, deferred_until: null, comments: [], outcomes: [], ext: {}, ...fields,
+  get content_hash() { return dqHash(JSON.stringify([this.title, this.question, this.context, this.options, this.recommended])); },
+  get history() { return this._history || dqHistory(this); },
+  get entries_hash() { return dqHash(JSON.stringify(this.history)); } });
 const DQ_TIERS = dqDecision({ key: "processes.tiers", id: "1111111111111111", title: "<b>Pick</b> the tier model",
   question: "Which tiers?\nTwo or three.", context: "The model needs one.", group: "Processes", priority: "now",
   options: [{ key: "two", label: "Two tiers", detail: "Cheaper" }, { key: "three", label: "Three tiers", detail: "" }],
@@ -329,10 +348,27 @@ const DQ_KEYS_OPEN = dqDecision({ key: "release.notes", id: "9999999999999999", 
              { text: "Before the passkey", at: workmapAgo(40), by: "ui", signer: null, signer_enrolled: false }] });
 const DQ_KEYS_PENDING = dqDecision({ key: "release.plan", id: "aaaaaaaaaaaaaaaa", title: "Plan the release?", question: "Plan?",
   group: "Release", depends_on: ["layoffs.q3"], pending_keys: ["layoffs.q3"] });
-const dqSigned = ["decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys", "decisions_origin",
-  "decisions_enrolled_meanwhile"].includes(scenario);  // a passkey is enrolled
-const dqLocal = ["decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap", "decisions_keys",
-  "decisions_origin", "decisions_enrolled_meanwhile"].includes(scenario);
+// decisions_stale: an open decision the passkey published, with an agent's outcome not yet published, and a
+// closed one answered from the chat; then each log line rewritten in place under the same revision.
+const DQ_STALE_OPEN = dqDecision({ key: "docs.language", id: "bbbbbbbbbbbbbbbb", title: "Docs in English?",
+  question: "Which language?", group: "Release", status: "answered", revision: 4, visibility: "open", opened_at: workmapAgo(90),
+  opening: { at: workmapAgo(90), seq: 5, signer: "a1b2c3d4e5f60718", signer_enrolled: true }, published: true, unpublished: 1,
+  options: [{ key: "a", label: "English", detail: "" }, { key: "b", label: "Both", detail: "" }],
+  answer: { option: "a", text: "", by: "ui", at: workmapAgo(80), signer: "a1b2c3d4e5f60718", signer_enrolled: true,
+            followed_recommendation: null },
+  outcomes: [{ verdict: "unclear", note: "All fine so far.", links: [], by: "agent", agent: "watcher", at: workmapAgo(70),
+               signer: null, signer_enrolled: false }] });
+const DQ_STALE_CLOSED = dqDecision({ key: "docs.licence", id: "cccccccccccccccc", title: "Which licence?",
+  question: "MIT or Apache?", group: "Release", status: "answered", revision: 3,
+  options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }],
+  answer: { option: "a", text: "", by: "chat", at: workmapAgo(80), quote: "MIT.", recorded_by: "session 7", signer: null,
+            signer_enrolled: false, followed_recommendation: null },
+  outcomes: [{ verdict: "unclear", note: "Nothing to report.", links: [], by: "agent", agent: "watcher", at: workmapAgo(70),
+               signer: null, signer_enrolled: false }] });
+const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys",
+  "decisions_origin", "decisions_enrolled_meanwhile"].includes(scenario);  // a passkey is enrolled
+const dqLocal = ["decisions_stale", "decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap",
+  "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile"].includes(scenario);
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
 let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
@@ -355,6 +391,7 @@ function decisionsAnswer(method, path, body, headers) {
     const mine = status === "all" ? [DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE] : status === "open" ? [DQ_TIERS, DQ_FREE, DQ_PORT] : [];
     if (review && status === "open") mine.push(DQ_OPENED, DQ_NEWER);
     if (scenario === "decisions_keys" && status === "open") mine.push(DQ_KEYS_OPEN, DQ_KEYS_PENDING);
+    if (scenario === "decisions_stale" && status === "open") mine.push(DQ_STALE_OPEN, DQ_STALE_CLOSED);
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
     const other = status === "open" || status === "all" ? [DQ_OTHER] : [];
@@ -370,6 +407,8 @@ function decisionsAnswer(method, path, body, headers) {
       { workspace: "ws-2", name: "other", total: 1, counts: { ...counts, open: 1, answered: 0, now: 0, blocking: 0 },
         groups: groups(other), decisions: other, omitted: 0, review: [], stats: {},
         integrity: review ? { ok: false, seq: 7, reason: "commitment_mismatch", error: "the body does not match" } : { ok: true },
+        // decisions_review: the log no longer holds the newest head the daemon saw of it.
+        head_warning: review ? { seq: 12, hash: "sha256:" + "ef".repeat(32), at: "2026-12-09T10:00:00Z" } : null,
         chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) } }] }];
   }
   if (url.pathname === "/ui/api/decisions/enroll-challenge" && scenario === "decisions_enrolled_meanwhile") {
@@ -3977,6 +4016,9 @@ if (isDecisions) {
   // The content hash of each decision as the listing first sends it: what the page posts back with an action.
   out.hashes = Object.fromEntries([DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE, DQ_OTHER, DQ_REVIEWED, DQ_OPENED, DQ_NEWER,
     DQ_KEYS_OPEN, DQ_KEYS_PENDING].map((item) => [item.id, item.content_hash]));
+  out.entries = Object.fromEntries([DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE, DQ_OTHER, DQ_REVIEWED, DQ_OPENED, DQ_NEWER,
+    DQ_KEYS_OPEN, DQ_KEYS_PENDING].map((item) => [item.id, item.entries_hash]));
+  const dialogEntries = () => tagged(byId("dq-open-entries"), "li").map((line) => texts(line).join(""));
   await openTab("decisions");
   out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
   if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
@@ -4141,6 +4183,7 @@ if (isDecisions) {
   if (scenario === "decisions_review") {
     out.review = { hidden: Boolean(byId("dq-review").hidden), cards: classed(byId("dq-review-list"), "dq-card").map(describe) };
     out.integrity = { hidden: byId("dq-integrity").classes.has("hidden"), text: byId("dq-integrity").textContent };
+    out.heads = { hidden: byId("dq-heads").classes.has("hidden"), text: byId("dq-heads").textContent };
     out.stats = { hidden: Boolean(byId("dq-stats").hidden), lines: tagged(byId("dq-stats-list"), "li").map((line) => line.textContent) };
     out.footer = byId("dq-footer").textContent;
     out.sign = signPanel();
@@ -4185,14 +4228,56 @@ if (isDecisions) {
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);
   }
+  if (scenario === "decisions_stale") {
+    // The listing's next answer holds the same two decisions at the same revision, with the same content hash
+    // and the same counts, and another outcome note and chat quote (a log line rewritten in place): the cards
+    // follow it, and Publish and Open draw what they share, as it is now, before the touch.
+    const pick = (card) => ({ outcomes: card.outcomes, quote: card.quote });
+    const open = cardOf(DQ_STALE_OPEN.id), closed = cardOf(DQ_STALE_CLOSED.id);
+    out.before = { open: pick(describe(open)), closed: pick(describe(closed)) };
+    out.hashes_before = [DQ_STALE_OPEN.content_hash, DQ_STALE_CLOSED.content_hash];
+    out.entries_before = [DQ_STALE_OPEN.entries_hash, DQ_STALE_CLOSED.entries_hash];
+    DQ_STALE_OPEN.outcomes = [{ ...DQ_STALE_OPEN.outcomes[0], note: "CLOSED-SECRET-TEXT" }];
+    DQ_STALE_CLOSED.outcomes = [{ ...DQ_STALE_CLOSED.outcomes[0], note: "CLOSED-SECRET-TEXT" }];
+    DQ_STALE_CLOSED.answer = { ...DQ_STALE_CLOSED.answer, quote: "CLOSED-SECRET-TEXT" };
+    out.hashes_after = [DQ_STALE_OPEN.content_hash, DQ_STALE_CLOSED.content_hash];
+    out.entries_after = [DQ_STALE_OPEN.entries_hash, DQ_STALE_CLOSED.entries_hash];
+    await fireTimers(15000);
+    const open2 = cardOf(DQ_STALE_OPEN.id), closed2 = cardOf(DQ_STALE_CLOSED.id);
+    out.after_poll = { lists: lists().length, open: { ...pick(describe(open2)), same_element: open2 === open },
+                       closed: { ...pick(describe(closed2)), same_element: closed2 === closed } };
+    fire(button(open2, "Publish 1 new entry"), "click");
+    out.publish_dialog = { open: byId("dq-open").open, title: byId("dq-open-title").textContent,
+                           ok: byId("dq-open-ok").textContent, entries: dialogEntries(), posted: posted().length };
+    fire(byId("dq-open-ok"), "click");
+    await sleep(60);
+    out.published = posted();
+    out.touches_after_publish = credentialCalls.length;
+    const closed3 = cardOf(DQ_STALE_CLOSED.id);
+    fire(button(closed3, "Open this decision"), "click");
+    out.open_dialog = { open: byId("dq-open").open, title: byId("dq-open-title").textContent, name: byId("dq-open-name").textContent,
+                        ok: byId("dq-open-ok").textContent, entries: dialogEntries(),
+                        keys: byId("dq-open-keys").hidden ? null : byId("dq-open-keys").textContent };
+    fire(byId("dq-open-ok"), "click");
+    await sleep(60);
+    out.opened_posted = posted().slice(-2);
+    out.touches = credentialCalls.length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
   if (scenario === "decisions_keys") {
     out.open_card = describe(cardOf(DQ_KEYS_OPEN.id));
-    fire(button(cardOf(DQ_KEYS_OPEN.id), "Publish 2 new entries"), "click");
+    // An opening another key signed shares nothing: Publish opens the dialog, which names what it shares.
+    fire(button(cardOf(DQ_KEYS_OPEN.id), "Publish"), "click");
+    out.publish_dialog = { open: byId("dq-open").open, title: byId("dq-open-title").textContent,
+                           entries: dialogEntries().length, posted: posted().length };
+    fire(byId("dq-open-ok"), "click");
     await sleep(60);
     out.published = posted();
     out.touches = credentialCalls.length;
     fire(button(cardOf(DQ_KEYS_PENDING.id), "Open this decision"), "click");
-    out.open_dialog = { open: byId("dq-open").open, keys: byId("dq-open-keys").hidden ? null : byId("dq-open-keys").textContent };
+    out.open_dialog = { open: byId("dq-open").open, keys: byId("dq-open-keys").hidden ? null : byId("dq-open-keys").textContent,
+                        entries: dialogEntries() };
     fire(byId("dq-open-cancel"), "click");
     out.pending_card = describe(cardOf(DQ_KEYS_PENDING.id));
     // Reopening a signed answer signs too.
