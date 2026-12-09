@@ -65,15 +65,17 @@ owner-registered checkout grant. Stdio has its own root-selection rules. See
 
 A question that needs the user's decision goes into the workspace's decision queue with
 its options, a recommendation and links, and the user answers it in the Decisions tab of
-the [web UI](shared-mcp-daemon.md#flow-editor). The tools resolve the workspace as the
-work-map tools do: `decision_update` refuses a `workspace` argument outside the registered
-root with `workspace_mismatch` and then writes nothing, and `decision_view` answers for
-the registered workspace and adds `workspace_note`.
+the [web UI](shared-mcp-daemon.md#flow-editor), signed with a passkey once one is
+enrolled. The queue is a tamper-evident hash chain ([specification](decisions-spec/0000-core.md)).
+The tools resolve the workspace as the work-map tools do: `decision_update` refuses a
+`workspace` argument outside the registered root with `workspace_mismatch` and then writes
+nothing, and `decision_view` answers for the registered workspace and adds
+`workspace_note`.
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|
-| `decision_update` | Ask, revise or withdraw a decision, or record an answer the user gave in the chat (`answer_from_chat`, with the user's words verbatim and who recorded them); 1 to 50 operations applied together or not at all; append-only. The user's own actions (answer, defer, comment, reopen, accept recommendations) belong to the web UI and are refused with `ui_only` | [Decision queue](decisions.md) |
-| `decision_view` | List the open decisions (with the deferred ones now due), the answered, deferred or withdrawn ones, or those answered since a time, priority now first; or read one decision with its history; read-only | [Decision queue](decisions.md#reading-the-queue) |
+| `decision_update` | Ask, revise or withdraw a decision (an ask may name `follows_from`), record an answer the user gave in the chat (`answer_from_chat`, with the user's words verbatim and who recorded them), or record an `outcome` an agent saw (verdict, note, links, the agent); every operation takes an optional `ext`; 1 to 50 operations applied together or not at all; append-only, refused with `chain_broken` while the log fails its check. The user's own actions (answer, defer, comment, reopen, accept recommendations, the user's outcome, opening a decision) belong to the web UI and are refused with `ui_only`; agents never sign | [Decision queue](decisions.md) |
+| `decision_view` | List the open decisions (with the deferred ones now due), the answered, deferred, withdrawn or `review_due` ones, or those answered since a time, priority now first; read one decision with its history, outcomes, `follows_from` and `led_to`; or `mode: stats`, counts per signer key with no text; every answer carries `chain_head` and `integrity`; read-only | [Decision queue](decisions.md#reading-the-queue) |
 
 ## Reusable flows and user rules
 
