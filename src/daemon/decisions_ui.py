@@ -8,7 +8,8 @@ a path from the request, behind the UI session and the page header.
   name), the decisions the status shows as cards (every field but the history, with the content hash
   of the question as shown) in the queue's order, with counts by status and by group, the answered
   decisions whose review date has come, counts of the answers per signer, the log's signers (which of
-  them is the enrolled passkey), the log's head and whether its chain verifies. ``status`` is ``open``
+  them is the enrolled passkey), the log's head, whether its chain verifies and, when the log no longer
+  holds the newest head the daemon saw of it, that head (``head_warning``). ``status`` is ``open``
   (the default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
   attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
@@ -62,6 +63,7 @@ from src.decisions import signers as signer_book
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
+from src.decisions.heads import HeadBook
 from src.decisions.signers import SignerBook
 from src.decisions.store import DecisionStore, Signed, opening_entries, origin_conflict, publish_entries
 from src.decisions.trust import Trust
@@ -192,6 +194,7 @@ class DecisionsUI:
         self.clock = clock
         self.challenges = Challenges(lambda: self.clock())
         self.signers = SignerBook(service.directory)
+        self.heads = HeadBook(service.directory, clock=lambda: self.clock())
         self._signing = threading.Lock()
 
     @property
@@ -373,7 +376,8 @@ class DecisionsUI:
                 "omitted": max(0, len(shown) - CARDS_MAX),
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
-                "chain_head": dict(state.head), "integrity": dict(state.integrity)}
+                "chain_head": dict(state.head), "integrity": dict(state.integrity),
+                "head_warning": self.heads.check(identity, state)}
 
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)
@@ -381,7 +385,8 @@ class DecisionsUI:
         found = state.decisions.get(v.decision_ref("id", decision_id))
         if found is None:
             raise StoreError("unknown_decision", "no decision has this id")
-        return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock())}
+        return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock()),
+                "head_warning": self.heads.check(workspace, state)}
 
     # --- the user's actions --------------------------------------------------------------------------
 

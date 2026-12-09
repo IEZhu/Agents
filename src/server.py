@@ -77,6 +77,7 @@ from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
+from src.decisions.heads import HeadBook
 from src.decisions.signers import SignerBook
 from src.decisions.store import DecisionStore
 from src.decisions.trust import Trust
@@ -3039,6 +3040,12 @@ def _decision_store(root) -> DecisionStore:
     return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier))
 
 
+def _decision_head_warning(store: DecisionStore, state) -> dict | None:
+    """The newest head this installation saw of the workspace's log, when the log no longer holds it."""
+    from src.daemon.state import state_dir
+    return HeadBook(state_dir()).check(store.trust.workspace, state)
+
+
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace
 # report; what does not fit is dropped and counted, and a text field cut to fit is named.
 DECISION_RESULT_BUDGET = INLINE_LIMIT - 5_000
@@ -3122,6 +3129,9 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=
     state = store.state()
     decisions = state.decisions
     log = {"chain_head": dict(state.head), "integrity": dict(state.integrity)}
+    warning = _decision_head_warning(store, state)
+    if warning is not None:
+        log["head_warning"] = warning
     if mode not in (None, "list", "stats"):
         raise StoreError("invalid_request", "mode is list or stats")
     if key is not None:

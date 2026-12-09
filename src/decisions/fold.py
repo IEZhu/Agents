@@ -122,6 +122,7 @@ class Folded:
     newer_events: list = field(default_factory=list)  # the critical events of an addendum it lacks
     withheld: list = field(default_factory=list)  # in an export: the events shared without their body
     events: list = field(default_factory=list)  # every verified event, when the fold keeps them
+    hashes: list = field(default_factory=lambda: [GENESIS])  # the hash of every verified header, by seq
     trust: Trust = UNKNOWN
     _led_to: dict | None = None
 
@@ -174,6 +175,11 @@ class Folded:
         if decision.id not in self.opened:
             return 0
         return sum(1 for seq, _ in decision.entries if seq not in decision.shared)
+
+    def holds(self, head: dict) -> bool:
+        """Whether the verified chain holds ``head``: the header at its seq has its hash."""
+        seq = head.get("seq")
+        return isinstance(seq, int) and 0 <= seq < len(self.hashes) and self.hashes[seq] == head.get("hash")
 
 
 def addendum_known(state: Folded, addendum: str) -> bool:
@@ -701,6 +707,7 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
     if shared:
         _withheld(state, seen)
     state.head = verifier.head
+    state.hashes = list(verifier.hashes)
     state.signers = {key: {**{name: signer[name] for name in ("key_id", "public_key", "label", "created_at", "seq")},
                            "origins": list(signer["origins"])}
                      for key, signer in verifier.signers.items()}
