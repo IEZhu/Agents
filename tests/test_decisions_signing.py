@@ -6,6 +6,7 @@ model and no network."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import stat
@@ -18,6 +19,8 @@ import pytest_asyncio
 
 from src.decisions import __main__ as cli
 from src.decisions import fold
+from src.decisions.canonical import canonical
+from src.decisions.webauthn import b64url_decode
 from src.decisions.signers import FILE as SIGNERS_FILE
 from src.decisions.store import DecisionStore
 from tests.decisions_webauthn import UP, UV, Authenticator
@@ -136,6 +139,10 @@ async def test_a_signed_answer_carries_its_signature_and_the_log_verifies_alone(
     body = answer_body(ids, project, confidence=80, expected="Cheaper runs", review_at=review)
     given = await challenge(http, body)
     assert given["rp_id"] == "localhost" and given["allow_credentials"] == [passkey.credential_id]
+    # The statement comes with its challenge, which is the SHA-256 of its canonical bytes.
+    statement = given["statement"]
+    assert statement["kind"] == "answer" and statement["confidence"] == 80 and len(statement["items"]) == 1
+    assert hashlib.sha256(canonical(statement)).digest() == b64url_decode(given["challenge"], 32)
     response = await http.post("/ui/api/decisions/act", json={**body, "signed": passkey.assertion(given)}, headers=UI)
     assert response.status_code == 200, response.text
     answer = response.json()["decision"]["answer"]

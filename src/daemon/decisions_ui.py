@@ -489,8 +489,8 @@ class DecisionsUI:
         identity = self.challenges.issue(Pending("sign", session, challenge, self.clock() + CHALLENGE_SECONDS,
                                                  workspace=body["workspace"], ops=parsed, statement=statement,
                                                  items={entry["decision_id"]: entry for entry in items}))
-        return {"challenge_id": identity, "challenge": webauthn.b64url_encode(challenge), "rp_id": webauthn.RP_ID,
-                "allow_credentials": [record["credential_id"] for record in signers],
+        return {"challenge_id": identity, "challenge": webauthn.b64url_encode(challenge), "statement": statement,
+                "rp_id": webauthn.RP_ID, "allow_credentials": [record["credential_id"] for record in signers],
                 "timeout": CHALLENGE_SECONDS * 1000}
 
     @staticmethod

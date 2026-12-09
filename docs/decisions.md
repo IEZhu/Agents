@@ -366,7 +366,7 @@ workspace id and never by a path from the request:
 | `POST /ui/api/decisions/batch` | `{workspace, action: accept_recommended, items: [{id, revision}], signed?}`, all or none |
 | `GET /ui/api/decisions/enroll-challenge` | A registration challenge for this session: `{challenge_id, challenge, rp, user_id, algorithms, timeout, origin}`; `signer_enrolled` while a passkey is enrolled |
 | `POST /ui/api/decisions/enroll` | `{challenge_id, label, credential_id, public_key, public_key_algorithm, client_data_json, authenticator_data}` from `navigator.credentials.create` |
-| `POST /ui/api/decisions/sign-challenge` | The body the action will send (`act`'s or `batch`'s, without `signed`), for `answer`, `accept_recommended`, `outcome` or `reveal`: answers `{challenge_id, challenge, rp_id, allow_credentials, timeout}`; `no_signer` without an enrolled passkey |
+| `POST /ui/api/decisions/sign-challenge` | The body the action will send (`act`'s or `batch`'s, without `signed`), for `answer`, `accept_recommended`, `outcome` or `reveal`: answers `{challenge_id, challenge, statement, rp_id, allow_credentials, timeout}`, the challenge being the SHA-256 of the statement's canonical bytes; `no_signer` without an enrolled passkey |
 
 `signed` is `{challenge_id, credential_id, authenticator_data, client_data_json, signature}`,
 base64url without padding as `navigator.credentials.get` returned them; the action must be
