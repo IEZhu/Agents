@@ -3126,13 +3126,15 @@ def test_t12_an_id_utf8_cannot_encode_is_no_id_to_any_reader(setup):
 
 def test_t11_a_record_nested_deeper_than_32_levels_fails_whatever_way_it_reaches_the_chain(setup):
     """parse_lines counts a line's nesting before it parses it; the chain counts a parsed record's again, so a
-    record that reaches it another way (a writer's own new line) is held to the same limit."""
+    record that reaches it another way (a writer's own new line) is held to the same limit, even when the
+    canonical form of its body alone takes it."""
     store_of(setup).apply([ask("one")], origin="agent")
     found = lines_of(setup.project)
-    deep: object = "x"
-    for _ in range(31):
+    deep: list = []
+    for _ in range(30):
         deep = [deep]
     found[-1]["body"]["ext"] = {"0042/deep": deep}  # the line, its body, its ext and 31 lists: 34 levels
+    found[-1]["header"]["body_commitment"] = commitment(found[-1]["salt"], found[-1]["body"])
     verifier = chain.Verifier()
     for line in found[:-1]:
         verifier.check(line)
@@ -3145,16 +3147,17 @@ def test_t11_a_record_nested_deeper_than_32_levels_fails_whatever_way_it_reaches
 def test_t11_a_signed_answer_a_rule_refuses_fails_the_log_first_when_its_statement_names_another_revision(
         setup, one_asked, revision_named, outcome):
     """Every reader holds a signed event's statement to its decision before any rule may refuse the event: an
-    answer with an option the decision does not offer is refused when its statement matches, and fails the log
+    answer whose header says open on a closed decision is refused when its statement matches, and fails the log
     when its statement names another revision, whatever the rule would say."""
     owner, uid = one_asked
     decision = daemon_state_of(setup).get("one")
-    item = {**statements.item(decision, payload={"answer": {"option": "z", "text": ""}}),
+    item = {**statements.item(decision, payload={"answer": {"option": "a", "text": ""}}),
             "revision": decision.revision + revision_named}
-    newer_write(setup, owner, [("answer", uid, {"option": "z", "text": "", "by": "ui"}, item, {})], kind="answer",
-                items=[item])
+    newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {"visibility": "open"})],
+                kind="answer", items=[item])
     state = daemon_state_of(setup)
     if outcome == "refused":
-        assert state.ok and state.get("one").status == "open" and len(state.skipped) == 1
+        assert state.ok and state.get("one").status == "open"
+        assert [entry["reason"] for entry in state.skipped] == ["visibility_without_reveal"]
     else:
         assert state.integrity["ok"] is False and state.integrity["reason"] == "statement_mismatch"
