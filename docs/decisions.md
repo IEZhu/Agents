@@ -401,8 +401,9 @@ without its body as sharing anything. An event without its body whose signer, th
 signature was made at, or an addendum it uses is not counted in the file (its write did not
 apply, so its signer, origin or spec event came without its body) is held to nothing: its
 signature is not checked, though its signature object is held to its form (its byte members
-base64url within their caps, its client data JSON naming a challenge and an origin) and its
-challenge to its reuse, it marks nothing, and verify names it, with its seq, its kind and
+base64url within their caps, its client data JSON naming a challenge and an origin; the
+reference reader also takes each byte member only when it holds at least one byte in the one
+spelling that encoding its bytes gives back) and its challenge to its reuse, it marks nothing, and verify names it, with its seq, its kind and
 what is not counted, says with `--events` that its signature object names that key and was
 not checked, and counts it as no one's; with its body the same event fails, as it would in
 the log. It names every event the export may share for the enrolled passkey that comes
@@ -701,11 +702,17 @@ no-break space and the like), every space before a line feed or at the end of a 
 with its line breaks, which would hang there unseen, every control, format, separator,
 private use or unassigned character but a line feed, and every character to which the
 page's own font gives no advance and no ink, measured once per character with the page's
-canvas where it has one; and every character of extension data outside printable ASCII the
+canvas where it has one, and every copy after the first of a run of a character the font gives
+no advance, which draws over the first; and every character of extension data outside printable ASCII the
 same way. So no character the queue refuses, and none the page's font draws as nothing, is
 drawn unseen. What stays open is the choice among characters drawn alike (a Latin and a
 Cyrillic letter, a composed and a decomposed form), which the drawn text bounds at about a
-bit per such character.
+bit per such character, and a run of one character of no advance that is not a combining
+mark (U+0674 ARABIC LETTER HIGH HAMZA and U+1843 MONGOLIAN LETTER TODO LONG VOWEL SIGN draw
+so in the system fonts of macOS): the core bounds runs of marks by their Unicode category,
+not by how a font draws them, so such a run is taken and carries its length; the page draws
+its copies after the first escaped where its canvas measures them, and `verify`, which has
+no font, draws them as they are.
 
 - **Answer** sends the chosen option and an optional note; a decision without options takes
   its answer as text. **Confidence, expectation, review date** opens the optional fields, and
