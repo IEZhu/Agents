@@ -3044,10 +3044,10 @@ def test_t5_a_wider_limit_comes_only_through_an_addendum_whose_events_are_critic
     reading of its log at the owner's next signature. Raising it here is caught by the core's table; written as the
     core asks, by an addendum whose event is critical, the decision needs a newer reader and the log stays whole."""
     owner, uid = one_asked
-    monkeypatch.setattr(v, "TITLE_MAX", 200)
-    with pytest.raises(AssertionError):
-        test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them()
-    monkeypatch.undo()
+    with monkeypatch.context() as patched:  # takes back this patch alone: the test's service directory stays
+        patched.setattr(v, "TITLE_MAX", 200)
+        with pytest.raises(AssertionError):
+            test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them()
     last = lines_of(setup.project)[-1]["header"]
     introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
     wider = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"], of=2,
