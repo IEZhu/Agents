@@ -3046,16 +3046,18 @@ def test_text_that_draws_nothing_is_drawn_escaped_on_the_card_and_in_both_dialog
 
 def test_white_space_that_hangs_and_blank_code_points_are_drawn_escaped_on_the_card_and_in_both_dialogs():
     """W1, the fifth review's scenario decisions_whitespace: a question whose first line ends with one U+0020 per 0 bit
-    and one U+0009 per 1 bit of a closed decision's text, and a title ending with twelve U+2800. The card and the Open
+    and one U+0009 per 1 bit of a closed decision's text and whose second line holds a no-break and an ideographic
+    space, and a title ending with twelve U+2800. The card and the Open
     and Answer-and-open dialogs drew them as nothing under white-space: pre-wrap; every tab, every U+0020 that ends a
     line or the text and every blank code point is drawn as a visible escape now, so nothing is read back from what is
     drawn, and nothing is posted or touched by looking."""
     secret = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a"
     bits = "".join("\t" if (byte >> shift) & 1 else " " for byte in secret.encode("utf-8") for shift in range(7, -1, -1))
     first = "Which licence?" + bits + "  "
-    escapes = bits.count("\t") + len(first) - len(first.rstrip(" ")) + 2  # and the text's own two trailing spaces
+    # and the second line's no-break and ideographic spaces and the text's own two trailing spaces
+    escapes = bits.count("\t") + len(first) - len(first.rstrip(" ")) + 2 + 2
     shown = run("decisions_whitespace")
-    nothing = {"hanging": 0, "tabs": 0, "blank": 0, "read_back": ""}
+    nothing = {"hanging": 0, "tabs": 0, "spaces": 0, "blank": 0, "read_back": ""}
     card = shown["card"]
     assert card["title"] == {**nothing, "escapes": 12} and card["question"] == {**nothing, "escapes": escapes}
     assert card["starts"] == "Which licence?" and card["ends"].endswith("Apache-2.0.\\u{0020}\\u{0020}")

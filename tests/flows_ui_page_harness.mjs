@@ -422,7 +422,9 @@ const wsFromBits = (value) => {
   }
   return "";
 };
-const WS_QUESTION = "Which licence?" + wsBits(WS_SECRET) + "  \nMIT or Apache-2.0.  ";
+// Its second line holds a no-break space and an ideographic space, which draw as a space does.
+const WS_SPACES = [String.fromCodePoint(0xA0), String.fromCodePoint(0x3000)];
+const WS_QUESTION = "Which licence?" + wsBits(WS_SECRET) + "  \nMIT" + WS_SPACES[0] + "or" + WS_SPACES[1] + "Apache-2.0.  ";
 const WS_TITLE = "Docs licence" + "\u2800".repeat(12);
 const DQ_WS = dqDecision({ key: "docs.whitespace", id: "cdcdcdcdcdcdcdcd", title: WS_TITLE, question: WS_QUESTION,
   group: "Release", revision: 1,
@@ -4412,6 +4414,7 @@ if (isDecisions) {
     const measure = (value) => ({
       hanging: (value.match(/[ \t\u00A0]+(?=\n|$)/g) || []).join("").length,
       tabs: (value.match(/\t/g) || []).length,
+      spaces: [...value].filter((char) => WS_SPACES.includes(char)).length,
       blank: (value.match(/\u2800/g) || []).length,
       escapes: (value.match(/\\u\{[0-9A-F]{4,6}\}/g) || []).length,
       read_back: wsFromBits(value) });

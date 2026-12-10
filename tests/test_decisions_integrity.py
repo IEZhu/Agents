@@ -4727,7 +4727,8 @@ def page_table(html: str, name: str) -> set[int]:
 def test_w1_the_page_draws_escaped_every_code_point_the_cores_tables_refuse():
     """Defence in depth: the tab's tables of what it draws as an escape are the core's, held to validation.py here."""
     html = (ROOT / "src" / "daemon" / "flows_ui.html").read_text(encoding="utf-8")
-    assert page_table(html, "DQ_INVISIBLE") == {code for low, high in v.INVISIBLE_RANGES for code in range(low, high + 1)}
+    invisible = {code for low, high in v.INVISIBLE_RANGES for code in range(low, high + 1)}
+    assert page_table(html, "DQ_INVISIBLE") == invisible
     assert page_table(html, "DQ_BLANK") == {code for low, high in v.BLANK_RANGES for code in range(low, high + 1)}
     spaces = re.search(r"const DQ_SPACES = /\[(.*?)\]/u;", html).group(1)
     listed = {int(code, 16) for code in re.findall(r"\\u([0-9A-F]{4})(?!-)", spaces)}
@@ -4846,11 +4847,12 @@ def test_w2_b_a_refused_write_of_a_signer_and_a_comment_it_signs_leaves_a_log_wh
 def test_w2_c_a_refused_write_of_a_spec_event_and_an_ask_that_uses_it_leaves_a_log_whose_export_verifies(setup,
                                                                                                          capsys):
     """p04 case c: one write that does not apply, a spec event of addendum 0042, an ask that uses it and a withdrawal of
-    no decision. The ask is held to nothing in the export; with its body it fails as before (addendum_not_introduced)."""
+    no decision. The ask is held to nothing in the export; with its body it fails as before
+    (addendum_not_introduced)."""
     owner, decision = opened_one(setup)
+    made = {"key": "made", "fields": {"title": "T", "question": "Q?"}, "ext": {"0042/x": 1}}
     batch = refused_write(setup, [("spec", None, "open", {"addendum": "0042", "hash": "sha256:" + "4" * 64}, None, []),
-                                  ("ask", "5" * 32, "closed", {"key": "made", "fields": {"title": "T", "question": "Q?"},
-                                                               "ext": {"0042/x": 1}}, None, ["0042"])])
+                                  ("ask", "5" * 32, "closed", made, None, ["0042"])])
     exported_code, code, out, lines = export_then_verify(setup, capsys)
     assert exported_code == 0 and code == 0
     assert f"  seq {batch + 1} (ask): the addendum it uses, 0042, is not counted in this file" in out
@@ -4874,8 +4876,8 @@ def test_w2_control_the_signer_event_alone_in_a_write_that_did_not_apply_still_e
                            None, [])])
     page_act(setup, owner, "one", "answer", option="a", reveal=True)
     exported_code, code, out, _ = export_then_verify(setup, capsys)
-    assert exported_code == 0 and code == 0 and "events held to nothing, whose signer, signing origin or addendum this " \
-                                                "file does not count: 0" in out
+    assert exported_code == 0 and code == 0
+    assert "events held to nothing, whose signer, signing origin or addendum this file does not count: 0" in out
 
 
 def test_w2_a_signature_made_at_an_origin_a_refused_write_added_is_held_to_nothing(setup, capsys):
@@ -4886,8 +4888,8 @@ def test_w2_a_signature_made_at_an_origin_a_refused_write_added_is_held_to_nothi
     other = "http://localhost:8766"
     proof = statements.build_origin(owner.key_id, other, "2026-12-09T11:59:00Z")
     body, signature = comment_signed(setup, owner, decision, origin=other)
-    batch = refused_write(setup, [("origin", None, "open", {"key_id": owner.key_id, "origin": other, "statement": proof},
-                                   material(owner, proof, other), []),
+    added = {"key_id": owner.key_id, "origin": other, "statement": proof}
+    batch = refused_write(setup, [("origin", None, "open", added, material(owner, proof, other), []),
                                   ("comment", decision.id, "closed", body, signature, [])])
     exported_code, code, out, _ = export_then_verify(setup, capsys)
     assert exported_code == 0 and code == 0
@@ -5031,6 +5033,7 @@ def test_w3_a_an_export_that_fails_its_own_check_takes_back_only_the_file_it_wro
     def racing(path, flags, *rest, **named):
         found = real_open(path, flags, *rest, **named)
         if os.fspath(path) == os.fspath(out) and flags & os.O_CREAT:
+            os.link(out, setup.tmp / "moved.jsonl")  # the export's own file, kept by another name
             os.rename(bystander, out)
         return found
 
@@ -5039,6 +5042,7 @@ def test_w3_a_an_export_that_fails_its_own_check_takes_back_only_the_file_it_wro
                          tokens)
     assert code == 1 and "shared_check_failed" in said and "wording_not_shown" in said
     assert out.read_text(encoding="utf-8") == "another process's file\n"
+    assert (setup.tmp / "moved.jsonl").read_bytes() == b""  # emptied through the descriptor it was written with
 
 
 def test_w3_b_verify_shared_answers_at_once_for_a_fifo_a_link_a_directory_or_a_file_too_large(setup, capsys):
@@ -5050,7 +5054,8 @@ def test_w3_b_verify_shared_answers_at_once_for_a_fifo_a_link_a_directory_or_a_f
     done = subprocess.run([sys.executable, "-m", "src.decisions", "verify", "--shared", str(fifo)], cwd=ROOT,
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "Traceback" not in done.stderr
-    assert "error: invalid_request: --shared names a FIFO, a directory or another file that is not a regular" in done.stderr
+    assert ("error: invalid_request: --shared names a FIFO, a directory or another file that is not a regular"
+            in done.stderr)
     real = setup.tmp / "real.jsonl"
     real.write_bytes(b"")
     (setup.tmp / "link.jsonl").symlink_to(real)
@@ -5064,8 +5069,8 @@ def test_w3_b_verify_shared_answers_at_once_for_a_fifo_a_link_a_directory_or_a_f
     assert code == 1 and "the file is larger than 8388608 bytes" in said
 
 
-# A 48-bit pair, found once by a birthday search over the salts as the fifth review's p02 finds one: under a fixed pin of
-# the core, a log's second line is either a spec event of addendum 0042 or a signer event whose label is a closed
+# A 48-bit pair, found once by a birthday search over the salts as the fifth review's p02 finds one: under a fixed pin
+# of the core, a log's second line is either a spec event of addendum 0042 or a signer event whose label is a closed
 # question, and the hashes of the two headers share their first 12 hexadecimal characters.
 W4_CORE = "sha256:c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
 W4_AT = "2026-12-10T09:00:00Z"
@@ -5144,3 +5149,49 @@ def test_w4_a_token_of_another_length_is_refused_by_the_command_and_by_the_store
     code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"),
                          "--include-unvouched", listed)
     assert code == 0 and (setup.tmp / "x.jsonl").exists()
+
+
+def test_w2_a_held_events_challenge_is_spent_so_an_export_cannot_replay_it_in_a_later_write(setup, capsys):
+    """An event held to nothing is not checked, but its challenge is spent as every signed challenge is: an edited
+    export that repeats its signature in a later write, once the key counts, fails (signature_reused), as the log
+    would, never passes as a signature the reader has not seen before."""
+    owner, decision = opened_one(setup)
+    rogue = Authenticator(counter=False)
+    body, signature = comment_signed(setup, rogue, decision)
+    signer_body = {"key_id": rogue.key_id, "public_key": b64url_encode(rogue.spki), "label": "laptop",
+                   "created_at": "2026-12-01T09:00:00Z", "alg": "ES256", "origin": ORIGIN}
+    batch = refused_write(setup, [("signer", None, "open", signer_body, None, []),
+                                  ("comment", decision.id, "closed", body, signature, [])])
+    append_lines(setup.project, [forge(lines_of(setup.project)[-1]["header"], kind="signer", uid=None,
+                                       visibility="open", body=signer_body)])  # the key counts from here on
+    exported_code, code, out, lines = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0 and f"  seq {batch + 1} (comment): its signer {rogue.key_id}" in out
+    replay = forge(lines[-1]["header"], kind="comment", uid=decision.id, visibility="closed", body=body,
+                   signature=signature)
+    (setup.tmp / "edited.jsonl").write_bytes(b"".join(canonical(line) + b"\n"
+                                                      for line in [*lines, {"header": replay["header"]}]))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "edited.jsonl"))
+    assert code == 1 and f"failure at seq {replay['header']['seq']}: signature_reused" in out
+
+
+def test_w2_an_event_held_to_nothing_is_never_one_a_person_must_accept_as_unshown(setup, capsys):
+    """Where the file does not show what a shared signature counts (an applied event this version cannot show), the
+    export names the events without a body before it for the person to accept; one held to nothing, of a write that
+    did not apply, is not among them."""
+    owner, decision = opened_one(setup)
+    last = lines_of(setup.project)[-1]["header"]
+    note = forge(last, kind="note", uid=decision.id, visibility="closed", body={"text": "x"})
+    append_lines(setup.project, [note])
+    rogue = Authenticator(counter=False)
+    body, signature = comment_signed(setup, rogue, daemon_state_of(setup).get("one"))
+    refused_write(setup, [("signer", None, "open", {"key_id": rogue.key_id, "public_key": b64url_encode(rogue.spki),
+                                                    "label": "laptop", "created_at": "2026-12-01T09:00:00Z",
+                                                    "alg": "ES256", "origin": ORIGIN}, None, []),
+                          ("comment", decision.id, "closed", body, signature, [])])
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    page_act(setup, owner, "one", "comment", text="seen")
+    exported_code, _, said, _ = export_then_verify(setup, capsys)
+    seq = str(note["header"]["seq"])
+    assert exported_code == 1 and f"pass --accept-unshown {seq} to accept it" in said
+    exported_code, code, _, _ = export_then_verify(setup, capsys, "--accept-unshown", seq)
+    assert exported_code == 0
