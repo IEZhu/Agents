@@ -12,7 +12,8 @@
                                    [--despite-head-warning] [--no-workspace-id]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
-and prints how many decisions it created, revised and left unchanged. ``list`` prints the open
+and prints how many decisions it created, revised and left unchanged; it reads its file as ``verify
+--shared`` does, never through a link and never waiting. ``list`` prints the open
 decisions, the deferred ones that are due included, one line each, in the order decision_view lists
 them. ``verify`` checks the hash chain, every body against its commitment, every signature with the
 origin it was made at and the statement it signs, and what each signed body records against it; it
@@ -33,8 +34,9 @@ for, holds every shared signed item to the wording the file shows (``--accept-un
 without a body it names), and exits 3 for a file that holds what only a newer reader can check.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
-file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
-of the SHA-256 of that DER: the whole key, never a key id alone), with the origins ``--origin`` names
+file holding its SubjectPublicKeyInfo DER or that DER in base64url, read as ``verify --shared`` reads
+its file, or the 64 hexadecimal characters of the SHA-256 of that DER: the whole key, never a key id
+alone), with the origins ``--origin`` names
 or else those the log recorded for it, and the label and enrollment time the signer file keeps for
 that key, or the label ``--label`` names. ``--workspace-id`` names the workspace's registry id, which
 every statement names; without it, verify and export of ``--workspace`` take the id this
@@ -75,7 +77,8 @@ from src.safe_store import StoreError
 # The largest file the import reads; an array of the import's 1,000 largest asks stays far below it.
 IMPORT_MAX_BYTES = 64 * 1024 * 1024
 # Opening flags that refuse a symbolic link and never wait on a FIFO, where the platform has them: how verify --shared
-# opens its input and the export the file it writes, as safe_store opens the log.
+# opens its input, --signer its key file, import its file of asks and the export the file it writes, as safe_store opens
+# the log.
 _NO_FOLLOW = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
               | getattr(os, "O_BINARY", 0))
 # The largest file --signer reads: a public key, DER or base64url.
@@ -153,11 +156,31 @@ def _ask_ops(items: object) -> list:
     return ops
 
 
+def read_regular(path: Path, limit: int, *, given: str, what: str, larger: str) -> bytes:
+    """The bytes of a file a command reads, opened as the decision log is: never through a symbolic link and never
+    waiting (a FIFO answers at once), only as a regular file of at most ``limit`` bytes. Anything else is a visible
+    refusal that names ``given``, what names the file on the command line, never a stall or a traceback."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | _NO_FOLLOW)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise StoreError("invalid_request", f"{given} names a symbolic link; name {what} itself") from None
+        raise
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(descriptor)
+        raise StoreError("invalid_request", f"{given} names a FIFO, a directory or another file that is not a regular "
+                                            f"file; name {what} itself")
+    with os.fdopen(descriptor, "rb") as handle:
+        raw = handle.read(limit + 1) if info.st_size <= limit else b""
+    if info.st_size > limit or len(raw) > limit:
+        raise StoreError("invalid_request", larger)
+    return raw
+
+
 def import_file(path: Path, workspace: Path) -> dict:
-    with path.open("rb") as handle:
-        raw = handle.read(IMPORT_MAX_BYTES + 1)
-    if len(raw) > IMPORT_MAX_BYTES:
-        raise StoreError("invalid_request", f"the file is larger than {IMPORT_MAX_BYTES} bytes")
+    raw = read_regular(path, IMPORT_MAX_BYTES, given="import", what="the JSON file of asks",
+                       larger=f"the file is larger than {IMPORT_MAX_BYTES} bytes")
     try:
         items = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
@@ -207,11 +230,8 @@ def signer_key(value: str) -> tuple[str, str]:
         return value[:16], value
     if KEY_ID.fullmatch(value):
         raise StoreError("invalid_request", SIGNER_HELP)
-    path = Path(value)
-    with path.open("rb") as handle:
-        raw = handle.read(SIGNER_FILE_MAX + 1)
-    if len(raw) > SIGNER_FILE_MAX:
-        raise StoreError("invalid_request", "the signer file is larger than a public key")
+    raw = read_regular(Path(value), SIGNER_FILE_MAX, given="--signer", what="the key file",
+                       larger="the signer file is larger than a public key")
     for spki in (raw, raw.strip()):
         try:
             webauthn.load_public_key(spki)
@@ -542,26 +562,10 @@ def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | No
 
 
 def read_shared(path: Path) -> bytes:
-    """The bytes of an export verify --shared reads, opened as the decision log is: never through a symbolic link and
-    never waiting (a FIFO answers at once), only as a regular file of at most MAX_STORE_BYTES, which every export of a
-    log fits in. Anything else is a visible refusal."""
-    try:
-        descriptor = os.open(path, os.O_RDONLY | _NO_FOLLOW)
-    except OSError as error:
-        if error.errno == errno.ELOOP:
-            raise StoreError("invalid_request", "--shared names a symbolic link; name the export itself") from None
-        raise
-    info = os.fstat(descriptor)
-    if not stat.S_ISREG(info.st_mode):
-        os.close(descriptor)
-        raise StoreError("invalid_request", "--shared names a FIFO, a directory or another file that is not a regular "
-                                            "file; name the export itself")
-    with os.fdopen(descriptor, "rb") as handle:
-        raw = handle.read(MAX_STORE_BYTES + 1) if info.st_size <= MAX_STORE_BYTES else b""
-    if info.st_size > MAX_STORE_BYTES or len(raw) > MAX_STORE_BYTES:
-        raise StoreError("invalid_request", f"the file is larger than {MAX_STORE_BYTES} bytes, more than any export of "
-                                            "a log holds")
-    return raw
+    """The bytes of an export verify --shared reads (``read_regular``), a regular file of at most MAX_STORE_BYTES, which
+    every export of a log fits in."""
+    return read_regular(path, MAX_STORE_BYTES, given="--shared", what="the export",
+                        larger=f"the file is larger than {MAX_STORE_BYTES} bytes, more than any export of a log holds")
 
 
 def shared_status(raw: bytes, *, events: bool = False, trust: Trust | None = None, source: str = "",
