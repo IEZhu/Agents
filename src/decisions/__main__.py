@@ -602,6 +602,15 @@ class SharedCheckFailed(StoreError):
         self.lines = lines
 
 
+def _names_written(out: Path, handle) -> bool:
+    """Whether the path ``out`` still names the file the export wrote through ``handle``: the same device and inode,
+    the path itself never followed."""
+    try:
+        return os.path.samestat(os.lstat(out), os.fstat(handle.fileno()))
+    except OSError:
+        return False
+
+
 def _remove_written(out: Path, handle) -> None:
     """Take back a file the export wrote: empty it through the descriptor it was written with, wherever it is now, and
     remove it from ``out`` only while that path still names it, so a file another process put there is left as it is."""
@@ -609,11 +618,11 @@ def _remove_written(out: Path, handle) -> None:
         os.ftruncate(handle.fileno(), 0)
     except OSError:
         pass
-    try:
-        if os.path.samestat(os.lstat(out), os.fstat(handle.fileno())):
+    if _names_written(out, handle):
+        try:
             out.unlink()
-    except OSError:
-        pass
+        except OSError:
+            pass
 
 
 def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
@@ -625,7 +634,9 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     through the descriptor it wrote them with (no link followed, no FIFO waited on), as verify --shared does, with the
     same trust and the events ``accepted_unshown`` names: a failure empties and removes the file
     (``SharedCheckFailed``), and NEEDS_NEWER_STATUS keeps it, since only a newer reader can check what it names. So a
-    log that verifies never gives an export that does not, unnoticed."""
+    log that verifies never gives an export that does not, unnoticed. Last, it holds ``out`` to the file it wrote once
+    more: when that path no longer names it (another process moved or replaced it), it refuses (output_replaced)
+    rather than answer that the path holds the export."""
     trust = trust or Trust.of({})
     memory = head_memory(trust)
 
@@ -654,6 +665,10 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
             raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}",
                                     [line for line in said if line.startswith(("  seq ", "failure", "integrity",
                                                                               "signatures given", "needs a newer"))])
+        if not _names_written(out, handle):
+            raise StoreError("output_replaced", "the export wrote and checked its file, but --out no longer names that "
+                                                "file: another process moved or replaced it, so what the path holds now "
+                                                "is not this export; export again to a new path")
     return len(lines), status, said
 
 

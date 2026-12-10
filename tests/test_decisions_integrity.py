@@ -4992,7 +4992,8 @@ def test_w3_a_the_exports_own_check_reads_what_it_wrote_and_never_waits_on_a_fif
                                                                                                   monkeypatch):
     """p05 part A: a process that writes files renames a FIFO onto the export's --out between its write and its own
     shared check. Round 4 opened that path again and waited on the FIFO, with no answer and no end; the export checks
-    the bytes through the descriptor it wrote them with now, answers at once, and leaves the FIFO as it is."""
+    the bytes through the descriptor it wrote them with now, answers at once, and leaves the FIFO as it is. Since round
+    6 (I2) its answer is that --out no longer names the file it wrote, never that the path holds the export."""
     opened_one(setup)
     out, fifo = setup.tmp / "shared.jsonl", setup.tmp / "fifo"
     os.mkfifo(fifo)
@@ -5014,7 +5015,8 @@ def test_w3_a_the_exports_own_check_reads_what_it_wrote_and_never_waits_on_a_fif
     if not answered:  # round 4's export waits on the FIFO: a writer that opens and closes it lets the read end
         os.close(real_open(out, os.O_WRONLY | os.O_NONBLOCK))
         worker.join(10)
-    assert answered and done.get("code") == 0
+    assert answered and done.get("code") == 1
+    assert "error: output_replaced:" in capsys.readouterr().err
     assert stat.S_ISFIFO(os.lstat(out).st_mode)
 
 
