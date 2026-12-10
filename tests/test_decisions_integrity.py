@@ -6237,3 +6237,48 @@ def test_b1_r35_a_lock_let_go_just_after_the_deadline_is_not_taken(setup, monkey
     warning = setup.ui.heads.check(setup.workspace, store_of(setup).state())
     assert warning["reason"] == "memory_unavailable" and "another process holds its lock" in warning["error"]
     assert clock.now == 0.25
+
+
+def test_b1_r13_r24_a_moved_checkout_is_held_to_the_head_its_log_was_seen_at_before_the_move(setup, capsys):
+    """R13, R24: a checkout registered again under another path kept its earlier id for its signed statements but not
+    its remembered head, so when its log had lost a tail the daemon had seen, the first read at the new path took the
+    shorter log as a new start: no warning in the tab, a signing challenge given, and an export without
+    --despite-head-warning. The memory holds a workspace with no entry of its own to the most recently noted entry of
+    its earlier ids now, which the lineage ties to the same directory; a copy, which has none, starts afresh."""
+    from src import server
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    page_act(setup, owner, "one", "answer", option="a")  # the daemon notes the head this signed write produced
+    seen = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    path.write_bytes(prefix)  # the log loses its tail
+    moved = setup.tmp / "project-moved"
+    setup.project.rename(moved)
+    new_id = setup.registry.register(moved)
+    assert setup.registry.earlier(new_id) == (setup.workspace,)
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
+    assert entry["head_warning"]["reason"] == "head_lost"
+    assert entry["head_warning"]["seq"] == seen[setup.workspace]["seq"]
+    card = card_of({"workspaces": [entry]}, "two")
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge({"workspace": new_id, "id": card["id"], "action": "answer", "option": "a",
+                                 **shown(card)}, SESSION)
+    assert raised.value.code == "head_warning"
+    store = server._decision_store(moved)
+    assert server._decision_read(store, None, None, None, None, 30)["head_warning"]["reason"] == "head_lost"
+    code, said = cli_run(capsys, "export", "--workspace", str(moved), "--out", str(setup.tmp / "out.jsonl"))
+    assert code == 1 and "error: head_warning:" in said
+    # The owner accepts the log as it is at the new path: from then on the new id's own entry holds it.
+    setup.ui.heads.accept(new_id, {"seq": entry["head_warning"]["seq"], "hash": entry["head_warning"]["hash"]},
+                          store.state(), (setup.workspace,))
+    assert next(item for item in setup.ui.listing("all")["workspaces"]
+                if item["workspace"] == new_id)["head_warning"] is None
+    # A copy is another directory, with no earlier id: its own log, cut or not, starts its own memory.
+    copy_dir = setup.tmp / "a-copy"
+    shutil.copytree(moved, copy_dir)
+    (copy_dir / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix[:prefix.index(b"\n") + 1])
+    copy_id = setup.registry.register(copy_dir)
+    assert next(item for item in setup.ui.listing("all")["workspaces"]
+                if item["workspace"] == copy_id)["head_warning"] is None

@@ -9,7 +9,10 @@ lock, so a tail cut between a write and the next read is seen too. A read of a l
 the remembered head moves it forward to the log's head now; a read of a log that no longer holds it
 (another hash at that seq, or fewer events) keeps it and answers a warning instead (``head_lost``),
 until the log holds it again or the owner accepts the log as it is now (``accept``, the tab's
-**Accept the current log**, which a touch of the passkey signs once one is enrolled).
+**Accept the current log**, which a touch of the passkey signs once one is enrolled). A workspace
+registered again under another path keeps its earlier ids in the registry's lineage; while its new id
+has no entry, it is held to the most recently noted entry of those ids, so a tail its log lost before
+the move is seen at the first read at the new path.
 
 A memory that cannot be used is never silent: when its lock cannot be taken within ``LOCK_SECONDS``
 (another process holds it, or it is a link), or the file cannot be read or written (a link, a FIFO,
@@ -86,17 +89,18 @@ class Held:
     notes that head and answers its warning; ``refuse_lost`` refuses a signed write before its append when the log,
     with the write, would no longer hold the head remembered for it."""
 
-    def __init__(self, book: "HeadBook | None" = None, heads: dict | None = None, workspace: str | None = None):
-        self.book, self.heads, self.workspace = book, heads or {}, workspace
+    def __init__(self, book: "HeadBook | None" = None, heads: dict | None = None, workspace: str | None = None,
+                 earlier: tuple[str, ...] = ()):
+        self.book, self.heads, self.workspace, self.earlier = book, heads or {}, workspace, tuple(earlier)
 
     def __call__(self, written) -> dict | None:
-        return None if self.book is None else self.book._note(self.heads, self.workspace, written)
+        return None if self.book is None else self.book._note(self.heads, self.workspace, written, self.earlier)
 
     def refuse_lost(self, written) -> None:
         """A signature vouches for the log up to its statement's head, so none is written onto a log that no longer
         holds the remembered head: a challenge given before an unrelated write and a cut back to its head would
         otherwise be taken, and the loss said only after the append."""
-        seen = self.heads.get(self.workspace) if self.book is not None else None
+        seen = self.book._seen(self.heads, self.workspace, self.earlier) if self.book is not None else None
         if seen is not None and not written.holds(seen):
             raise StoreError("head_warning", f"{words(lost(seen, written))}; nothing was written, since your "
                                              "signature would vouch for that log")
@@ -164,32 +168,41 @@ class HeadBook:
         except (OSError, ValueError):  # ValueError: atomic_private refuses to replace a link
             raise Unavailable("its file cannot be written") from None
 
-    def _seen(self, heads: dict, workspace: str) -> dict | None:
-        seen = heads.get(workspace)
-        if seen is not None and not _valid(seen):
-            raise Unavailable("its entry for this workspace is not one this version wrote")
-        return seen
+    def _seen(self, heads: dict, workspace: str, earlier: tuple[str, ...] = ()) -> dict | None:
+        """The head remembered for the workspace: its own entry, or, while it has none, the most recently noted of
+        the entries of its earlier registry ids, which the registry's lineage ties to the same directory registered
+        again under another path. So a moved checkout's first read at its new path is held to the head its log was
+        seen at before the move, never taken as a new start; an unrelated checkout, a copy, has no such ids."""
+        for identity in (workspace, *earlier):
+            entry = heads.get(identity)
+            if entry is not None and not _valid(entry):
+                raise Unavailable("its entry for this workspace is not one this version wrote")
+        if heads.get(workspace) is not None:
+            return heads[workspace]
+        found = [heads[identity] for identity in earlier if heads.get(identity) is not None]
+        return max(found, key=lambda entry: (entry["at"], entry["seq"])) if found else None
 
-    def check(self, workspace: str | None, state, *, note: bool = True, reread=None) -> dict | None:
+    def check(self, workspace: str | None, state, *, note: bool = True, reread=None,
+              earlier: tuple[str, ...] = ()) -> dict | None:
         """The warning for the workspace's log as ``state`` holds it (a fold, or the head a write produced):
         the head this installation saw before when the log no longer holds it, or why the memory cannot be
         used; else None, after keeping the log's head when it is newer (unless ``note`` is false, as for the
         command line, which only reads). ``reread`` folds the log again: a reader whose fold a write overtook
-        checks once more before it warns."""
+        checks once more before it warns. ``earlier`` are the workspace's earlier registry ids (``_seen``)."""
         if not workspace:
             return None
-        found = self._check(workspace, state, note)
+        found = self._check(workspace, state, note, earlier)
         if found is not None and found["reason"] == LOST and reread is not None:
             fresh = reread()
             if fresh is not state:
-                found = self._check(workspace, fresh, note)
+                found = self._check(workspace, fresh, note, earlier)
         return found
 
-    def _check(self, workspace: str, state, note: bool) -> dict | None:
+    def _check(self, workspace: str, state, note: bool, earlier: tuple[str, ...] = ()) -> dict | None:
         try:
             with self._locked():
                 heads = self._read()
-                seen = self._seen(heads, workspace)
+                seen = self._seen(heads, workspace, earlier)
                 if seen is not None and not state.holds(seen):
                     return lost(seen, state)
                 head = state.head
@@ -202,7 +215,7 @@ class HeadBook:
             return unavailable(str(error))
 
     @contextlib.contextmanager
-    def held(self, workspace: str | None):
+    def held(self, workspace: str | None, earlier: tuple[str, ...] = ()):
         """The memory held for one write: its lock taken before the append, inside the log's lock, and held through
         the append and the note. StoreError memory_unavailable when it cannot be taken within ``LOCK_SECONDS`` or
         the file cannot be read, so the write is refused and nothing stands that the memory did not see; otherwise
@@ -215,17 +228,20 @@ class HeadBook:
             try:
                 stack.enter_context(self._locked())
                 heads = self._read()
-                self._seen(heads, workspace)
+                self._seen(heads, workspace, earlier)
             except Unavailable as error:
                 raise StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; "
                                               "nothing was written, since the head of this write could not be noted; "
                                               "mend decision_heads.json in its state directory by hand") from None
-            yield Held(self, heads, workspace)
+            yield Held(self, heads, workspace, earlier)
 
-    def _note(self, heads: dict, workspace: str, written) -> dict | None:
+    def _note(self, heads: dict, workspace: str, written, earlier: tuple[str, ...] = ()) -> dict | None:
         """The head a write produced, noted under the lock ``held`` keeps; a warning when the log no longer holds the
         remembered head, or when the file cannot be written now."""
-        seen = heads.get(workspace)
+        try:
+            seen = self._seen(heads, workspace, earlier)
+        except Unavailable as error:
+            return unavailable(str(error))
         if seen is not None and not written.holds(seen):
             return lost(seen, written)
         if seen is not None and seen["seq"] >= written.head["seq"]:
@@ -237,13 +253,13 @@ class HeadBook:
             return unavailable(str(error))
         return None
 
-    def accept(self, workspace: str, seen: dict, state) -> dict:
+    def accept(self, workspace: str, seen: dict, state, earlier: tuple[str, ...] = ()) -> dict:
         """The owner accepts the log as it is now: the head remembered for the workspace, which must still be
         ``seen``, is replaced by the log's head. Refused while the memory cannot be used."""
         try:
             with self._locked():
                 heads = self._read()
-                current = self._seen(heads, workspace)
+                current = self._seen(heads, workspace, earlier)
                 if current is None or {name: current[name] for name in ("seq", "hash")} != seen:
                     raise StoreError("content_changed", "the remembered head is not the one the page showed; nothing "
                                                         "was changed")

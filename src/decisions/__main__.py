@@ -209,7 +209,7 @@ def import_file(path: Path, workspace: Path) -> tuple[dict, dict | None]:
     if registered is not None:
         from src.daemon.state import state_dir
         book = heads.HeadBook(state_dir())
-        memory = lambda: book.held(registered)  # noqa: E731
+        memory = lambda: book.held(registered, lineage_of(registered))  # noqa: E731
     result = DecisionStore(workspace).apply(_ask_ops(items), origin="agent", max_ops=v.IMPORT_MAX_OPS, memory=memory)
     tally = {"created": 0, "revised": 0, "unchanged": 0}
     for item in result["results"]:
@@ -391,14 +391,25 @@ def registered_id(workspace: Path | None) -> str | None:
     return WorkspaceRegistry(state_dir()).identity_of(workspace)
 
 
+def lineage_of(workspace_id: str) -> tuple[str, ...]:
+    """The earlier registry ids this installation's registry keeps for a workspace registered again under another
+    path, whose remembered heads its log is held to while it has none of its own; none when the lineage cannot be
+    read."""
+    from src.daemon.state import state_dir
+    from src.daemon.workspaces import WorkspaceRegistry
+    return WorkspaceRegistry(state_dir()).earlier(workspace_id)
+
+
 def head_memory(workspace_id: str | None):
     """What reads the daemon's memory of the newest head it saw of the workspace's log, without changing it, under the
-    registry id this installation's registry holds for the workspace's directory; None when it holds none."""
+    registry id this installation's registry holds for the workspace's directory, and its earlier ids; None when it
+    holds none."""
     if workspace_id is None:
         return None
     from src.daemon.state import state_dir
     book = heads.HeadBook(state_dir())
-    return lambda state: book.check(workspace_id, state, note=False)
+    earlier = lineage_of(workspace_id)
+    return lambda state: book.check(workspace_id, state, note=False, earlier=earlier)
 
 
 def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",

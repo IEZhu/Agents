@@ -3054,7 +3054,8 @@ def _decision_head_warning(store: DecisionStore, state) -> dict | None:
     """The newest head this installation saw of the workspace's log, when the log no longer holds it, or why
     its memory of heads cannot be used; a fold a write overtook is read again before it warns."""
     from src.daemon.state import state_dir
-    return HeadBook(state_dir()).check(store.trust.workspace, state, reread=store.state)
+    return HeadBook(state_dir()).check(store.trust.workspace, state, reread=store.state,
+                                       earlier=store.trust.workspaces[1:])
 
 
 def _decision_memory(store: DecisionStore):
@@ -3062,7 +3063,7 @@ def _decision_memory(store: DecisionStore):
     lock, through the note of the head it produced; the write is refused with memory_unavailable when it cannot be
     held."""
     from src.daemon.state import state_dir
-    return lambda: HeadBook(state_dir()).held(store.trust.workspace)
+    return lambda: HeadBook(state_dir()).held(store.trust.workspace, store.trust.workspaces[1:])
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace

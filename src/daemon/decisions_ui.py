@@ -408,7 +408,7 @@ class DecisionsUI:
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
                 "chain_head": dict(state.head), "integrity": dict(state.integrity),
-                "head_warning": self.heads.check(identity, state, reread=store.state),
+                "head_warning": self.heads.check(identity, state, reread=store.state, earlier=trust.workspaces[1:]),
                 # What an export would share that the owner did not open, as the export lists it, and how many
                 # events of writes that did not apply the log holds (the product's own writers write none).
                 "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in unvouched[:UNVOUCHED_MAX]],
@@ -421,7 +421,8 @@ class DecisionsUI:
         if found is None:
             raise StoreError("unknown_decision", "no decision has this id")
         return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock()),
-                "head_warning": self.heads.check(workspace, state, reread=store.state)}
+                "head_warning": self.heads.check(workspace, state, reread=store.state,
+                                                 earlier=store.trust.workspaces[1:])}
 
     # --- the user's actions --------------------------------------------------------------------------
 
@@ -469,7 +470,7 @@ class DecisionsUI:
         next read is seen too; when it cannot be held the write is refused with memory_unavailable."""
         signed = body.get("signed")
         workspace = body.get("workspace")
-        memory = (lambda: self.heads.held(workspace))  # noqa: E731
+        memory = (lambda: self.heads.held(workspace, store.trust.workspaces[1:]))  # noqa: E731
         if signed is None:
             return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), memory=memory)
         context = self._verified(signed, workspace, ops, session)
@@ -625,7 +626,7 @@ class DecisionsUI:
             items.append(statements.item(decision, payload=self._payload(op, decision, state)))
         # The owner's next signature vouches for the log up to the head its statement names: never for a tail the
         # daemon cannot tell from a rewritten one. After the per-decision checks, whose conflict redraws the card.
-        warning = self.heads.check(body["workspace"], state, reread=store.state)
+        warning = self.heads.check(body["workspace"], state, reread=store.state, earlier=store.trust.workspaces[1:])
         if warning is not None:
             raise StoreError("head_warning", f"{heads.words(warning)}; nothing is asked of the passkey until then")
         first = parsed[0]
@@ -709,7 +710,7 @@ class DecisionsUI:
         seen, head = self._head_pair(body.get("seen"), "seen"), self._head_pair(body.get("head"), "head")
         store = self._store(body.get("workspace"))
         state = store.state()
-        warning = self.heads.check(body["workspace"], state, note=False)
+        warning = self.heads.check(body["workspace"], state, note=False, earlier=store.trust.workspaces[1:])
         if warning is None:
             raise StoreError("invalid_transition", "this workspace's log holds the head the daemon saw; there is "
                                                    "nothing to accept")
@@ -752,7 +753,8 @@ class DecisionsUI:
                 raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
         elif "signed" in body:
             raise StoreError("no_signer", "no passkey is enrolled to sign this")
-        return {"status": "accepted", "workspace": workspace, "head": self.heads.accept(workspace, seen, state)}
+        return {"status": "accepted", "workspace": workspace,
+                "head": self.heads.accept(workspace, seen, state, state.trust.workspaces[1:])}
 
     # --- origins ------------------------------------------------------------------------------------
 
