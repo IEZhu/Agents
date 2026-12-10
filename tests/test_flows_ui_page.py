@@ -2712,13 +2712,26 @@ def test_accept_recommendations_confirms_in_the_page_naming_each_decision():
     assert batch["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 
-def test_a_revision_conflict_says_so_and_reloads_the_card():
+def test_a_revision_conflict_says_so_and_reloads_the_listing_with_its_filter():
+    """A revision conflict reads the listing again with the status filter chosen (R42 of the first bot review of PR
+    935): the decision the chat answered meanwhile no longer shows under Open, and the tab's notice says so and where it
+    is; under All it is drawn as the chat answered it. The page used to put the answered card into Open."""
     conflict = run("decisions_conflict")["conflict"]
-    assert conflict["gets"] == ["/ui/api/decisions/one?workspace=ws-1&id=1111111111111111"]
-    assert conflict["rebuilt"] is True
-    assert conflict["note"] == ("This decision changed meanwhile, so nothing was saved. It is shown as it is now: "
-                                "check it and try again.")
-    assert "from chat" in conflict["card"]["chips"] and conflict["card"]["quote"] == ["Two."]
+    assert conflict["lists"] == ["/ui/api/decisions/list?status=open"] and conflict["listed"] is False
+    assert conflict["alert"] == ("The decision <b>Pick</b> the tier model changed meanwhile, so nothing was saved, and it "
+                                 "no longer shows under this status: choose All to see it as it is now.")
+    assert conflict["all"]["rebuilt"] is True
+    assert "from chat" in conflict["all"]["card"]["chips"] and conflict["all"]["card"]["quote"] == ["Two."]
+
+
+def test_a_revision_conflict_never_draws_an_answer_older_than_the_listing():
+    """R39: after a conflict the page asked for the one decision again, and when a poll drew a newer listing before that
+    answer came, the older answer replaced the newer card. The listing is read again through the path a poll takes
+    now, whose generation keeps an older answer from being drawn, and the card shows the decision's newest revision."""
+    race = run("decisions_b1_conflict_race")["race"]
+    assert race["title"] == "Pick the tier model, third wording"
+    assert race["note"] == ("This decision changed meanwhile, so nothing was saved. It is shown as it is now: check it "
+                            "and try again.")
 
 
 def test_the_decisions_script_sets_text_only_and_never_uses_the_browsers_dialogs():

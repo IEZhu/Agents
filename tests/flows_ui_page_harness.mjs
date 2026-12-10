@@ -160,6 +160,9 @@ async function fetchStub(path, init = {}) {
   }
   if (isWorkmap && path.startsWith("/ui/api/workmap")) return respond(...workmapData(path));
   if (isDecisions && path.startsWith("/ui/api/decisions")) {
+    if (scenario === "decisions_b1_conflict_race" && path.startsWith("/ui/api/decisions/one")) {
+      await new Promise((resolve) => { releaseOne = resolve; });  // the older answer comes last, when released
+    }
     return respond(...decisionsAnswer(init.method || "GET", path, init.body ? JSON.parse(init.body) : null, init.headers || {}));
   }
   if (path.startsWith("/ui/api/flows")) return respond(200, { flows: [], repositories: [] });
@@ -543,6 +546,10 @@ const DQ_RELABELLED = dqDecision({ key: "release.rhythm", id: "abababababababab"
     { kind: "ask", at: workmapAgo(250), seq: 8, set: ["options"], created: false,
       fields: { options: [{ key: "a", label: "Monthly", detail: "" }, { key: "b", label: "Weekly", detail: "" }] },
       pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// After a revision conflict: DQ_TIERS as the chat answered it, and as a session revised it twice.
+const DQ_TIERS_CHAT = { ...DQ_TIERS, status: "answered", revision: 2,
+  answer: { option: "two", text: "", by: "chat", at: workmapAgo(1), quote: "Two.", recorded_by: "session 9" } };
+const DQ_TIERS_NEWER = { ...DQ_TIERS, revision: 3, title: "Pick the tier model, third wording" };
 // decisions_b1_batch_many (R17): 51 open decisions of one group, each with a recommended option.
 const DQ_MANY = Array.from({ length: 51 }, (_, index) => dqDecision({ key: `many.k${String(index).padStart(2, "0")}`,
   id: (index + 0x1000).toString(16).padStart(16, "a"), title: `Many ${index}`, question: "Q?", group: "Many",
@@ -560,9 +567,11 @@ let dqAccepted = false;  // decisions_heads: the owner accepted the log as it is
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
 let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
-let dqConflict = scenario === "decisions_conflict";  // the next answer meets a newer revision (409)
+let dqConflict = ["decisions_conflict", "decisions_b1_conflict_race"].includes(scenario);  // the next answer meets a newer revision (409)
 let dqBatchRefusals = 0;  // decisions_b1_batch_refused: how many batches the daemon refused
 let dqEnrolled = false;  // a passkey was enrolled through the page
+let dqConflictSeen = false;  // the answer met a newer revision: the listings show the decision as it is now
+let releaseOne = null;  // decisions_b1_conflict_race: answers the held /one request
 let dqOriginAdded = false;  // decisions_origin: the passkey added the page's new origin
 const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
 const bytesOf = (values) => new Uint8Array(values).buffer;
@@ -595,6 +604,14 @@ function decisionsAnswer(method, path, body, headers) {
     if (["decisions_answer_publish", "decisions_b1_enroll_refresh"].includes(scenario) && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
     if (scenario === "decisions_b1_batch_many" && status === "open") mine.push(...DQ_MANY);
+    if (dqConflictSeen && mine.includes(DQ_TIERS)) {
+      // decisions_conflict: the chat answered the decision meanwhile, so Open no longer lists it and All lists it
+      // answered; decisions_b1_conflict_race: a session revised it twice, and the poll lists its third revision.
+      const index = mine.indexOf(DQ_TIERS);
+      if (scenario === "decisions_b1_conflict_race") mine[index] = DQ_TIERS_NEWER;
+      else if (status === "open") mine.splice(index, 1);
+      else mine[index] = DQ_TIERS_CHAT;
+    }
     if (scenario === "decisions_b1_labels" && status === "open") mine.push(DQ_RELABELLED);
     const heads = ["decisions_heads", "decisions_b1_signout"].includes(scenario) && !dqAccepted;
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
@@ -665,6 +682,7 @@ function decisionsAnswer(method, path, body, headers) {
   if (url.pathname === "/ui/api/decisions/act") {
     if (dqConflict) {
       dqConflict = false;
+      dqConflictSeen = true;
       return [409, { status: "error", code: "stale_revision", error: "stale_revision: ops[0]: the decision is at revision 2, not 1" }];
     }
     // decisions_written: the write stands, and the daemon could not note the head it produced.
@@ -4864,12 +4882,31 @@ if (isDecisions) {
     fire(tagged(before, "input").find((input) => input.value === "three"), "change");
     fire(button(before, "Answer"), "click");
     await sleep(60);
+    // The chat answered it meanwhile: Open no longer lists it, and the tab's notice says what happened.
+    out.conflict = { lists: lists().slice(-1), listed: Boolean(cardOf(DQ_TIERS.id)), alert: byId("dq-alert").textContent };
+    byId("dq-status").value = "all";
+    fire(byId("dq-status"), "change");
+    await sleep(60);
     const after = cardOf(DQ_TIERS.id);
-    out.conflict = { gets: decisionCalls.filter(([method, path]) => method === "GET" && path.startsWith("/ui/api/decisions/one"))
-                       .map(([, path]) => path),
-                     rebuilt: after !== before, note: after.children[after.children.length - 1].textContent,
-                     card: describe(after) };
+    out.conflict.all = { rebuilt: after !== before, card: describe(after) };
     out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_b1_conflict_race") {
+    // R39: the answer meets a newer revision; the page asks again, a poll draws a newer listing meanwhile, and an
+    // older answer to the page's own request would come last.
+    const before = cardOf(DQ_TIERS.id);
+    fire(tagged(before, "input").find((input) => input.value === "three"), "change");
+    fire(button(before, "Answer"), "click");
+    await sleep(60);
+    await fireTimers(15000);
+    await sleep(60);
+    if (releaseOne) {
+      releaseOne();
+      await sleep(60);
+    }
+    const after = cardOf(DQ_TIERS.id);
+    out.race = { title: tagged(after, "h4")[0].textContent, note: after.children[after.children.length - 1].textContent };
     await finish(out);
   }
 }

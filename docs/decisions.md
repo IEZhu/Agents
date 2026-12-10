@@ -793,7 +793,10 @@ Every action names the content hash of the question and the entries hash of the 
 entries as the card shows them. When a decision changed after the page showed it (a
 session revised it, recorded an answer from the chat, or a line of its log was rewritten
 in place), the server refuses the action with a revision conflict or `content_changed`:
-the card says so and is read again as it is now. A decision marked `needs_newer_reader`
+the listing is read again, with the status filter chosen, and the card says so as the
+decision is now, or, when it no longer shows under that filter, the tab's notice names it and
+says to choose All; an older answer than the listing on screen is never drawn over it. A
+decision marked `needs_newer_reader`
 takes no action. The tab polls every 15 seconds; a poll that finds a decision unchanged,
 everything its card draws alike, keeps its card, and whatever is typed in it; any change,
 an outcome's note or a chat answer's quote rewritten in place included, draws it again. At

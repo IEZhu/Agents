@@ -10849,7 +10849,7 @@ async function sendDecision(entry, body) {
     dq.busy = false;
     if (error.signedOut) return;
     const code = error.data && error.data.code;
-    if (code === "stale_revision" || code === "content_changed") await reloadDecision(workspace, item.id, DQ_CONFLICT, entry.review);
+    if (code === "stale_revision" || code === "content_changed") await reloadDecision(workspace, item, entry.review);
     else setDecisionNote(entry, dqRefusal(error));
     return;
   }
@@ -10864,23 +10864,20 @@ function dqNoteWritten(workspace, answer) {
   else dq.written.delete(workspace);
 }
 
-// After a conflict the card is read again and drawn as the decision is now, with the message on it.
-async function reloadDecision(workspace, id, message, review = false) {
-  let data;
-  try {
-    data = await api("/ui/api/decisions/one?" + new URLSearchParams({ workspace, id }).toString());
-  } catch (error) {
-    decisionsFailed(error);
+// After a conflict the listing is read again through the path a poll takes, whose generation keeps an answer older
+// than the listing on screen from being drawn, and with the status filter chosen: the decision is drawn as it is now
+// with the message on its card, or, when it no longer shows under that filter, the tab's notice says so.
+async function reloadDecision(workspace, item, review = false) {
+  dq.signature = "";  // the next listing is drawn whatever it holds
+  await loadDecisions(true);
+  if (!dq.shown) return;
+  const card = dq.cards.get((review ? "review/" : "") + workspace + "/" + item.id) || dq.cards.get(workspace + "/" + item.id);
+  if (card) {
+    setDecisionNote(card, DQ_CONFLICT);
     return;
   }
-  const entry = ((dq.data && dq.data.workspaces) || []).find((candidate) => candidate.workspace === workspace);
-  if (!entry || !dq.shown) return;
-  const card = { ...data.decision };
-  entry.decisions = entry.decisions.map((candidate) => (candidate.id === id ? card : candidate));
-  entry.review = (entry.review || []).map((candidate) => (candidate.id === id ? card : candidate));
-  dq.signature = "";  // the next listing is drawn whatever it holds
-  renderDecisions();
-  setDecisionNote(dq.cards.get((review ? "review/" : "") + workspace + "/" + id) || dq.cards.get(workspace + "/" + id), message);
+  decisionsAlert(`The decision ${item.title} changed meanwhile, so nothing was saved, and it no longer shows under this `
+    + "status: choose All to see it as it is now.");
 }
 
 function openDecisionConfirm(workspace, items, left = 0) {
