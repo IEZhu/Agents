@@ -9825,8 +9825,9 @@ window.addEventListener("hashchange", () => {
 // Every action names the card as the page drew it: its revision, the content hash of its question and the
 // entries hash of its applied entries, so a decision that changed meanwhile is refused, never signed.
 // Every text drawn from a queue draws each code point that draws nothing or no ink, every whitespace but U+0020 and the
-// line feed, every U+0020 that ends a line or the text, and every control, format, separator, private use or
-// unassigned character, as a visible escape, and an ext object every character outside printable ASCII.
+// line feed, every U+0020 that ends a line or the text, every control, format, separator, private use or unassigned
+// character, and every code point to which the page's own font gives no advance and no ink, as a visible escape, and
+// an ext object every character outside printable ASCII.
 
 // Code points that draw nothing: every one with the Unicode property Default_Ignorable_Code_Point as of Unicode 17.0,
 // the core specification's own table (The fold's rules), which no stored text holds; drawn escaped all the same.
@@ -9845,11 +9846,50 @@ function dqEscape(char) {
   return `\\u{${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}}`;
 }
 
+// The font the page draws a queue's text in (the body's), at a size that measures finely. A code point outside ASCII
+// to which it gives no advance and an empty ink box draws nothing, whatever the tables above say: dqShown draws it as
+// an escape too, so a font or an engine that blanks a code point no table holds is caught where the text is drawn.
+// Each code point is measured once, with the canvas's TextMetrics, and kept; where the page has no canvas context, or
+// one that does not measure ink, the tables alone apply.
+const DQ_MEASURE_FONT = '32px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const dqMeasured = new Map();
+let dqMeasure;  // the canvas context that measures, null where there is none; undefined until first asked
+
+function dqDrawsNothing(char) {
+  if (char.codePointAt(0) < 0x80) return false;
+  if (dqMeasured.has(char)) return dqMeasured.get(char);
+  if (dqMeasure === undefined) {
+    try {
+      dqMeasure = document.createElement("canvas").getContext("2d") || null;
+      if (dqMeasure) dqMeasure.font = DQ_MEASURE_FONT;
+    } catch (error) {
+      dqMeasure = null;  // no document or no canvas: the tables alone apply
+    }
+  }
+  let blank = false;
+  if (dqMeasure) {
+    try {
+      const metrics = dqMeasure.measureText(char);
+      const found = [metrics.width, metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight,
+        metrics.actualBoundingBoxAscent, metrics.actualBoundingBoxDescent];
+      if (found.every((value) => typeof value === "number" && Number.isFinite(value))) {
+        const [width, left, right, ascent, descent] = found;
+        blank = width <= 0 && (left + right <= 0 || ascent + descent <= 0);
+      }
+    } catch (error) {
+      blank = false;  // a context that cannot measure this one: the tables alone apply to it
+    }
+  }
+  dqMeasured.set(char, blank);
+  return blank;
+}
+
 // A text as the tab draws it: line feeds as they are, a plain text keeps them; every code point of the tables above,
 // every whitespace other than U+0020 and the line feed, every U+0020 before a line feed, and every control, format,
-// separator, private use or unassigned character as \u{XXXX}. A text drawn whole, a queue's text set in an element of
-// white-space: pre-wrap (whole), also has every U+0020 at its end escaped, which hangs unseen there; the page's own
-// words end with a space before the next part of their line, which stays a space. Pure: the tests call it.
+// separator, private use or unassigned character as \u{XXXX}, and so is every code point the page's font draws as
+// nothing (dqDrawsNothing). A text drawn whole, a queue's text set in an element of white-space: pre-wrap (whole), also
+// has every U+0020 at its end escaped, which hangs unseen there; the page's own words end with a space before the next
+// part of their line, which stays a space. Pure but for that measuring, kept per code point: the tests call it.
 function dqShown(text, whole = false) {
   if (text === null || text === undefined) return text;
   const chars = [...String(text)];
@@ -9865,8 +9905,8 @@ function dqShown(text, whole = false) {
   chars.forEach((char, index) => {
     const code = char.codePointAt(0);
     const ranged = (table) => table.some(([low, high]) => code >= low && code <= high);
-    const hidden = code !== 0x0A
-      && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || DQ_SPACES.test(char) || DQ_HIDDEN.test(char));
+    const hidden = code !== 0x0A && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || DQ_SPACES.test(char)
+      || DQ_HIDDEN.test(char) || dqDrawsNothing(char));
     out += hidden ? dqEscape(char) : char;
   });
   return out;
