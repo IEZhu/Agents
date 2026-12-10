@@ -575,7 +575,8 @@ function decisionsAnswer(method, path, body, headers) {
       calibration: { measured: 3, mean_confidence: 76.7, good_share: 0.667 } } } : {};
     return [200, { status, signing, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
       { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine, omitted: 0,
-        review: review ? [DQ_REVIEWED] : [], stats, integrity: { ok: true },
+        review: review ? [DQ_REVIEWED] : scenario === "decisions_b1_review_newer"
+          ? [{ ...DQ_REVIEWED, needs_newer_reader: true }] : [], stats, integrity: { ok: true },
         chain_head: { seq: 42, hash: "sha256:" + "ab".repeat(32) },
         ...(heads ? { head_warning: { reason: "head_lost", seq: 40, hash: "sha256:" + "40".repeat(32),
                                       at: "2026-12-09T10:00:00Z", now: "sha256:" + "41".repeat(32) },
@@ -4694,6 +4695,13 @@ if (isDecisions) {
     await sleep(50);
     out.after = { open: Boolean(byId("dq-accept").open), signin: !byId("signin").classList.contains("hidden"),
                   hidden: byId("decisions-page").classes.has("hidden"), text: byId("dq-accept-text").textContent };
+    await finish(out);
+  }
+  if (scenario === "decisions_b1_review_newer") {
+    // R44: a decision due for a review that a newer version changed: the card says it takes no action.
+    const card = classed(byId("dq-review-list"), "dq-card")[0];
+    out.review = { hidden: Boolean(byId("dq-review").hidden), chips: describe(card).chips, meta: describe(card).meta,
+                   buttons: describe(card).buttons, forms: classed(card, "dq-form").length };
     await finish(out);
   }
   if (scenario === "decisions_keys") {

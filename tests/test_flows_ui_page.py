@@ -3175,3 +3175,12 @@ def test_signing_out_closes_the_accept_the_current_log_dialog():
     assert signout["before"] == {"open": True}
     assert signout["after"]["signin"] is True and signout["after"]["hidden"] is True
     assert signout["after"]["open"] is False
+
+
+def test_a_review_card_a_newer_version_changed_offers_no_outcome():
+    """R44: the review list draws the answered decisions due for a review, a decision only a newer version can read
+    among them, and its card said it takes no action while offering Record outcome, which the store refuses."""
+    review = run("decisions_b1_review_newer")["review"]
+    assert review["hidden"] is False and "Needs a newer version" in review["chips"]
+    assert any("cannot read, so it takes no action here" in line for line in review["meta"])
+    assert "Record outcome" not in review["buttons"] and review["forms"] == 0

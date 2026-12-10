@@ -10461,8 +10461,9 @@ function buildDecisionCard(entry) {
     }
   }
   if (item.opening && !entry.review) dqOpening(card, entry);
-  if (entry.review) dqOutcomeForm(card, entry, null, true);
-  else if (!item.needs_newer_reader) {
+  if (entry.review) {
+    if (!item.needs_newer_reader) dqOutcomeForm(card, entry, null, true);  // a card that takes no action offers none
+  } else if (!item.needs_newer_reader) {
     const row = live ? dqActions(card, entry, chosen) : dqNode("div", card, null, "dq-actions");
     if (!live && item.status === "answered") dqOutcomeForm(card, entry, row, false);
     if (!live) dqForms(card, entry, row, { own: false, defer: false });
