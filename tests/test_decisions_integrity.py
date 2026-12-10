@@ -6421,3 +6421,31 @@ def test_b1_r11_a_first_enrollment_never_lands_between_an_unsigned_writes_look_a
     with pytest.raises(StoreError) as raised:
         page_act(setup, None, "two", "answer", option="a")
     assert raised.value.code == "signature_required"
+
+
+def test_b1_r2_an_event_this_reader_cannot_show_whole_is_never_shared(setup, capsys, one_asked):
+    """R2: an owner-signed comment that says open on a published decision and uses an addendum this reader lacks was
+    marked private and shared at once, so the card called it shared and an export carried its body, which this reader
+    can neither show nor vouch for. Such an event stays private for this reader now, as the core says (named or not),
+    whatever else would share it; a comment of the owner it can show after the same opening is shared as before."""
+    owner, uid = one_asked
+    page_act(setup, owner, "one", "reveal")  # the owner opens the decision with the enrolled passkey
+    page_act(setup, owner, "one", "comment", text="a comment this version shows")
+    readable = lines_of(setup.project)[-1]["header"]["seq"]
+    decision = daemon_state_of(setup).get("one")
+    unreadable = {"text": "a comment a newer version wrote under addendum 0001"}  # whose rules this reader lacks
+    item = statements.item(decision, payload={"comment": {"text": unreadable["text"]}})
+    written = newer_write(setup, owner, [("comment", uid, unreadable, item, {"visibility": "open", "uses": ["0001"]})],
+                          kind="comment", items=[item], prefix=[ADDENDUM_0001])
+    seq = written[-1]["header"]["seq"]
+    state = daemon_state_of(setup)
+    decision = state.get("one")
+    assert state.ok and seq in decision.private and seq not in decision.shared
+    assert readable in decision.shared  # the owner's own open comment after the opening, shown whole: shared
+    history = {entry["seq"]: entry for entry in card_of(setup.ui.listing("all"), "one")["history"]}
+    assert history[seq]["shared"] is False and history[readable]["shared"] is True
+    tokens = listed_tokens(setup)
+    code, text = exported(setup, capsys, "shared.jsonl", "--include-unvouched", tokens)
+    assert code == 0, text
+    shared = {json.loads(line)["header"]["seq"]: json.loads(line) for line in text.splitlines()}
+    assert "body" not in shared[seq] and unreadable["text"] not in text and "body" in shared[readable]

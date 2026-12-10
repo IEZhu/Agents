@@ -677,15 +677,18 @@ def _share(state: Folded, decision: Decision, event: chain.Event, enrolled: bool
     """What this reader shares of a decision after one of its events applied: the entries a reveal or a
     publish signed by the enrolled passkey names, and that event itself; the enrolled passkey's own
     events that say open once such a reveal or publish applied. The events signed with the same
-    statement as such a reveal or publish are added when their write applied (``apply_batch``)."""
+    statement as such a reveal or publish are added when their write applied (``apply_batch``). An event this
+    reader cannot show whole, one that uses an addendum it lacks, stays private for it, named or not, whatever
+    else would share it: the reveal or publish itself, or the enrolled passkey's own event that says open."""
     if not enrolled:
         return
     if event.kind in spec.SHARING_KINDS:
         named = set(_places(state, event, decision.entries, event.body["entries"]))
         decision.shared = decision.shared | {seq for seq, _ in decision.entries
-                                             if seq in named and seq not in decision.private} | {event.seq}
+                                             if seq in named and seq not in decision.private} | (
+                                                 {event.seq} - decision.private)
         decision.published = True
-    elif event.header["visibility"] == "open" and decision.published:
+    elif event.header["visibility"] == "open" and decision.published and event.seq not in decision.private:
         decision.shared = decision.shared | {event.seq}
 
 
