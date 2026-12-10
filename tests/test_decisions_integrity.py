@@ -6449,3 +6449,29 @@ def test_b1_r2_an_event_this_reader_cannot_show_whole_is_never_shared(setup, cap
     assert code == 0, text
     shared = {json.loads(line)["header"]["seq"]: json.loads(line) for line in text.splitlines()}
     assert "body" not in shared[seq] and unreadable["text"] not in text and "body" in shared[readable]
+
+
+@pytest.mark.parametrize("case", ["next_line_fails", "whole_write_fails_its_statement"])
+def test_b1_r34_a_write_that_fails_its_check_registers_no_signer(setup, one_asked, case):
+    """R34: when a write opened with a valid signer event and its next line failed its check, the fold stopped without
+    taking back what that signer event registered, and so did a whole write that failed its statement in the fold:
+    the listing showed the write's signer beside the failure. What a write that fails registered is taken back now,
+    as for any write that does not apply: the log holds no signer, and the listing shows none."""
+    owner, uid = one_asked
+    decision = daemon_state_of(setup).get("one")
+    item = statements.item(decision, payload={"answer": {"option": "a", "text": ""}})
+    if case == "whole_write_fails_its_statement":
+        item = {**item, "revision": item["revision"] + 1}  # signed for another revision: a failure of the log
+    written = newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {})],
+                          kind="answer", items=[item])
+    assert written[0]["header"]["kind"] == "signer"
+    if case == "next_line_fails":
+        lines = lines_of(setup.project)
+        lines[-1]["body"]["text"] = "rewritten after it was signed"  # its commitment no longer holds
+        path = setup.project / "data" / "decisions" / "decisions.jsonl"
+        path.write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
+    state = daemon_state_of(setup)
+    assert not state.ok and state.integrity["seq"] == written[-1]["header"]["seq"]
+    assert state.signers == {}
+    entry = listed(setup)
+    assert entry["integrity"]["ok"] is False and entry["signers"] == []

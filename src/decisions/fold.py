@@ -950,6 +950,15 @@ def _matches_wording(content_hash: object, fields: dict) -> bool:
         return False
 
 
+def _take_back(verifier: chain.Verifier) -> None:
+    """The fold stops at a failure: the write the failing line is in applies none of its events, so what its log
+    events registered (a signer, an origin, an addendum) counts for nothing, as the core says of a write that does not
+    apply. A write still being read breaks off; a whole one, which failed its statements or the fold's rules, does not
+    settle."""
+    verifier.break_off()
+    verifier.settle(False)
+
+
 def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
          verifier: chain.Verifier | None = None, trust: Trust = UNKNOWN, accepted_unshown=()) -> Folded:
     """Every decision by id, in the order they were created, from the verified batches that apply.
@@ -970,9 +979,11 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
             event = verifier.check(record)
         except chain.Failure as failure:
             state.integrity = failure.as_dict()
+            _take_back(verifier)
             break
         except Exception as error:  # noqa: BLE001 - one line never takes the reader down
             _reader_error(state, verifier.seq + 1, error)
+            _take_back(verifier)
             break
         if keep_events:
             state.events.append(event)
@@ -1007,12 +1018,14 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
                     verifier.settle(True)
                 except chain.Failure as failure:
                     state.integrity = failure.as_dict()
+                    _take_back(verifier)
                     break
                 except (KeyError, TypeError, ValueError) as error:
                     _passed_over(state, run, getattr(error, "code", "refused"))
                     verifier.settle(False)
                 except Exception as error:  # noqa: BLE001 - one line never takes the reader down
                     _reader_error(state, run[-1].seq, error)
+                    _take_back(verifier)
                     break
             run = []
     else:
