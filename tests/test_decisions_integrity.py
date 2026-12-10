@@ -6085,3 +6085,27 @@ def test_b1_r27_a_failed_export_never_removes_a_file_that_took_its_place(setup, 
     assert swapped and code == 1 and "error: shared_check_failed:" in said
     assert out.read_text(encoding="utf-8") == "another process's file\n"
     assert [path.name for path in setup.tmp.iterdir() if path.name.endswith(".taken-back")] == []
+
+
+def test_b1_r4_a_log_whose_first_write_broke_off_gets_the_cores_spec_event_again(setup, capsys):
+    """R4: when the first write lost its ask, its spec event counted for nothing but the log's head stood at 1, and the
+    next write, which wrote the core's spec event only into a log at 0, wrote none: the log had no core that counted,
+    and its export shared no spec body to hold the core's hash to. The writer writes the core's spec event whenever
+    none counts now, as the core asks of a write that did not apply, and only then."""
+    from src.decisions import spec
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    path.write_bytes(path.read_bytes().split(b"\n")[0] + b"\n")  # the first write's ask is lost: its spec stands alone
+    assert store_of(setup).state().addenda == {}
+    store_of(setup).apply([ask("two")], origin="agent")
+    kinds = [(line["header"]["kind"], (line["body"] or {}).get("addendum")) for line in lines_of(setup.project)]
+    assert kinds == [("spec", "0000"), ("spec", "0000"), ("ask", None)]
+    state = store_of(setup).state()
+    assert state.ok and state.addenda == {"0000": spec.ADDENDA["0000"]} and set(state.keys) == {"two"}
+    store_of(setup).apply([ask("three")], origin="agent")
+    assert [line["header"]["kind"] for line in lines_of(setup.project)][3:] == ["ask"]  # a counted core: none again
+    # The export lists the write that broke off, which the person accepts; it then shares the counted core's body.
+    assert exported(setup, capsys)[0] == 1
+    assert exported(setup, capsys, "shared.jsonl", "--include-unvouched", listed_tokens(setup))[0] == 0
+    shared = [json.loads(line) for line in (setup.tmp / "shared.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert shared[1]["body"] == {"addendum": "0000", "hash": spec.ADDENDA["0000"]} and "body" not in shared[0]

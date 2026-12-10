@@ -475,11 +475,12 @@ class _Writer:
         return found
 
     def _prefix(self) -> list[tuple[str, dict, dict | None]]:
-        """The log events this call writes before its own: the core's spec event in an empty log, a spec
-        event per addendum used here first, the signer event of a passkey new to this log, and the
-        origin event of an origin the log has not recorded for it."""
+        """The log events this call writes before its own: the core's spec event in a log where none counts (an empty
+        one, or one whose first write broke off, which counts for nothing: the core asks a writer to write such a
+        write's log events again), a spec event per addendum used here first, the signer event of a passkey new to
+        this log, and the origin event of an origin the log has not recorded for it."""
         found: list[tuple[str, dict, dict | None]] = []
-        if self.state.head["seq"] == 0:
+        if spec.CORE not in self.state.addenda:
             found.append(("spec", {"addendum": spec.CORE, "hash": spec.ADDENDA[spec.CORE]}, None))
         found.extend(("spec", {"addendum": addendum, "hash": spec.ADDENDA[addendum]}, None)
                      for addendum in self.new_addenda)
