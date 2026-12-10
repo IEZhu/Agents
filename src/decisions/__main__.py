@@ -22,13 +22,15 @@ failure with its seq, and it exits 1 on a failure. ``export`` writes the shareab
 header, with the bodies of the log's own events of writes that applied and of what the owner opened or
 published with the enrolled passkey only, and refuses while it would share what the owner did not open
 unless ``--include-unvouched`` names every item of that list by its seq and the start of its header's hash,
-as the list prints it; before it answers it checks the file it wrote as ``verify --shared`` does, removes
-it when that check fails, and exits 3, keeping it, when the check finds what only a newer reader can check.
-``verify --shared`` checks such a file alone: it names an event it marks shareable that comes without its
-body, holds a signed event that comes without its body to no statement, holds to nothing an event without
-its body whose signer, signing origin or addendum the file does not count, fails on a body it does not
-vouch for, holds every shared signed item to the wording the file shows (``--accept-unshown`` accepts the
-events without a body it names), and exits 3 for a file that holds what only a newer reader can check.
+as the list prints it; before it answers it checks the bytes it wrote, read back through the descriptor it
+wrote them with, as ``verify --shared`` does, empties and removes the file when that check fails, and exits
+3, keeping it, when the check finds what only a newer reader can check. ``verify --shared`` reads its file
+without following a link or waiting, as a regular file within the log's cap, and checks it alone: it names
+an event it marks shareable that comes without its body, holds a signed event that comes without its body
+to no statement, holds to nothing an event without its body whose signer, signing origin or addendum the
+file does not count, fails on a body it does not vouch for, holds every shared signed item to the wording
+the file shows (``--accept-unshown`` accepts the events without a body it names), and exits 3 for a file
+that holds what only a newer reader can check.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
 file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
@@ -49,10 +51,12 @@ refuses while one does unless ``--despite-head-warning`` is given.
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 import time
 import unicodedata
@@ -64,14 +68,16 @@ from src.decisions import webauthn
 from src.decisions.canonical import canonical
 from src.decisions.chain import KEY_ID
 from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, Unvouched, parse_lines
+from src.decisions.store import MAX_STORE_BYTES, DecisionStore, Unvouched, parse_lines
 from src.decisions.trust import ANY_ORIGIN, KEY_DIGEST, Trust, key_digest
 from src.safe_store import StoreError
 
 # The largest file the import reads; an array of the import's 1,000 largest asks stays far below it.
 IMPORT_MAX_BYTES = 64 * 1024 * 1024
-# The largest export ``verify --shared`` reads: a log's cap and room for nothing else.
-SHARED_MAX_BYTES = 16 * 1024 * 1024
+# Opening flags that refuse a symbolic link and never wait on a FIFO, where the platform has them: how verify --shared
+# opens its input and the export the file it writes, as safe_store opens the log.
+_NO_FOLLOW = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+              | getattr(os, "O_BINARY", 0))
 # The largest file --signer reads: a public key, DER or base64url.
 SIGNER_FILE_MAX = 4_096
 # What verify --shared exits with for a file that holds bodies only a newer reader can vouch for: neither intact (0)
@@ -529,27 +535,68 @@ def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | No
                                           head_warning=memory(state) if memory is not None else None, lineage=lineage)
 
 
-def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = None, source: str = "",
+def read_shared(path: Path) -> bytes:
+    """The bytes of an export verify --shared reads, opened as the decision log is: never through a symbolic link and
+    never waiting (a FIFO answers at once), only as a regular file of at most MAX_STORE_BYTES, which every export of a
+    log fits in. Anything else is a visible refusal."""
+    try:
+        descriptor = os.open(path, os.O_RDONLY | _NO_FOLLOW)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise StoreError("invalid_request", "--shared names a symbolic link; name the export itself") from None
+        raise
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode):
+        os.close(descriptor)
+        raise StoreError("invalid_request", "--shared names a FIFO, a directory or another file that is not a regular "
+                                            "file; name the export itself")
+    with os.fdopen(descriptor, "rb") as handle:
+        raw = handle.read(MAX_STORE_BYTES + 1) if info.st_size <= MAX_STORE_BYTES else b""
+    if info.st_size > MAX_STORE_BYTES or len(raw) > MAX_STORE_BYTES:
+        raise StoreError("invalid_request", f"the file is larger than {MAX_STORE_BYTES} bytes, more than any export of "
+                                            "a log holds")
+    return raw
+
+
+def shared_status(raw: bytes, *, events: bool = False, trust: Trust | None = None, source: str = "",
                   accepted_unshown=()) -> tuple[int, list[str]]:
-    """Verify's status and lines for an export: 0 when it is intact, 1 on a failure, and NEEDS_NEWER_STATUS when it
-    holds bodies only a newer reader can vouch for, which this one neither vouches for nor reads as an edit."""
-    with path.open("rb") as handle:
-        raw = handle.read(SHARED_MAX_BYTES + 1)
-    if len(raw) > SHARED_MAX_BYTES:
-        raise StoreError("invalid_request", f"the file is larger than {SHARED_MAX_BYTES} bytes")
+    """Verify's status and lines for the bytes of an export: 0 when it is intact, 1 on a failure, and
+    NEEDS_NEWER_STATUS when it holds bodies only a newer reader can vouch for, which this one neither vouches for nor
+    reads as an edit."""
     state = fold.fold(parse_lines(raw, tail_complete=True), shared=True, keep_events=True, trust=trust or Trust(),
                       accepted_unshown=accepted_unshown)
     status = 1 if not state.ok else NEEDS_NEWER_STATUS if state.newer_bodies else 0
     return status, report(state, shared=True, events=events, source=source)
 
 
+def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = None, source: str = "",
+                  accepted_unshown=()) -> tuple[int, list[str]]:
+    """Verify's status and lines for an export file, opened without following a link or waiting (``read_shared``)."""
+    return shared_status(read_shared(path), events=events, trust=trust, source=source,
+                         accepted_unshown=accepted_unshown)
+
+
 class SharedCheckFailed(StoreError):
     """The file an export wrote does not pass verify --shared, run on it at once with the export's own trust: it
-    was removed, and ``lines`` say why."""
+    was emptied and removed, and ``lines`` say why."""
 
     def __init__(self, message: str, lines: list[str]):
         super().__init__("shared_check_failed", message)
         self.lines = lines
+
+
+def _remove_written(out: Path, handle) -> None:
+    """Take back a file the export wrote: empty it through the descriptor it was written with, wherever it is now, and
+    remove it from ``out`` only while that path still names it, so a file another process put there is left as it is."""
+    try:
+        os.ftruncate(handle.fileno(), 0)
+    except OSError:
+        pass
+    try:
+        if os.path.samestat(os.lstat(out), os.fstat(handle.fileno())):
+            out.unlink()
+    except OSError:
+        pass
 
 
 def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
@@ -557,8 +604,9 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     """Write the shareable projection to a new file; returns how many events it holds, the status of its own shared
     check and that check's lines. It refuses (``Unvouched``) while it would share what the owner did not open, unless
     ``include_unvouched`` names the seq and header hash of every item of that list, and while the daemon's memory warns
-    of the log's head, unless ``despite_head_warning``. Before it answers it checks the file it wrote as verify --shared
-    does, with the same trust and the events ``accepted_unshown`` names: a failure removes the file
+    of the log's head, unless ``despite_head_warning``. Before it answers it checks the bytes it wrote, read back
+    through the descriptor it wrote them with (no link followed, no FIFO waited on), as verify --shared does, with the
+    same trust and the events ``accepted_unshown`` names: a failure empties and removes the file
     (``SharedCheckFailed``), and NEEDS_NEWER_STATUS keeps it, since only a newer reader can check what it names. So a
     log that verifies never gives an export that does not, unnoticed."""
     trust = trust or Trust.of({})
@@ -572,20 +620,23 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
 
     lines = DecisionStore(workspace, cache=None, trust=trust).export(include_unvouched=include_unvouched, guard=guard)
     data = b"".join(canonical(line) + b"\n" for line in lines)
-    descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(data)
-    try:
-        status, said = verify_shared(out, trust=trust, accepted_unshown=accepted_unshown)
-    except BaseException:
-        out.unlink(missing_ok=True)
-        raise
-    if status == 1:
-        out.unlink(missing_ok=True)
-        last = said[-1]
-        raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}",
-                                [line for line in said if line.startswith(("  seq ", "failure", "integrity",
-                                                                          "signatures given", "needs a newer"))])
+    descriptor = os.open(out, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NO_FOLLOW, 0o600)
+    with os.fdopen(descriptor, "w+b") as handle:
+        try:
+            handle.write(data)
+            handle.flush()
+            handle.seek(0)
+            status, said = shared_status(handle.read(MAX_STORE_BYTES + 1), trust=trust,
+                                         accepted_unshown=accepted_unshown)
+        except BaseException:
+            _remove_written(out, handle)
+            raise
+        if status == 1:
+            _remove_written(out, handle)
+            last = said[-1]
+            raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}",
+                                    [line for line in said if line.startswith(("  seq ", "failure", "integrity",
+                                                                              "signatures given", "needs a newer"))])
     return len(lines), status, said
 
 
