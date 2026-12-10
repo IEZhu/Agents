@@ -194,7 +194,9 @@ the owner pressed it. A WebAuthn passkey with user verification does. Once a pas
 enrolled, the user's answers, accepted recommendations, outcomes, openings, publishes and
 comments in the web UI, and a reopening of a signed answer, are signed with it, and an
 unsigned one is refused with `signature_required`; so it is once the workspace's log holds a
-signer event, even while the signer file is missing. A deferral is never signed. Without a
+signer event, even while the signer file is missing. A first enrollment waits for the
+unsigned actions that looked before it and lands before any that look after it, so none is
+taken unsigned once the passkey is enrolled. A deferral is never signed. Without a
 passkey, the actions are taken and marked unsigned, and the tab invites the user to enroll.
 Answers an agent records from the chat are never signed and stay marked as from the chat.
 Agents and the MCP tools never sign and never answer as the web UI.

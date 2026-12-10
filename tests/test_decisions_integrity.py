@@ -6375,3 +6375,49 @@ def test_b1_r8_an_acceptance_is_decided_under_the_logs_lock_on_the_log_as_it_is(
     entry = listed(setup)
     done = setup.ui.accept_head({**body, "head": entry["chain_head"]}, SESSION)  # the log as it is now: accepted
     assert done["head"]["seq"] == entry["chain_head"]["seq"] == 3
+
+
+def test_b1_r11_a_first_enrollment_never_lands_between_an_unsigned_writes_look_and_its_append(setup, monkeypatch):
+    """R11: an unsigned answer looked at whether a passkey was enrolled before it waited for the log's lock, so a first
+    enrollment that landed meanwhile still let it append unsigned, after the passkey was enrolled. An unsigned write
+    holds the enrollment off from its look to its append now: the enrollment waits for it and lands after it, and
+    the unsigned write that comes after the enrollment is refused."""
+    from src.decisions.store import DecisionStore as Store
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    options = setup.ui.enroll_challenge(SESSION)
+    looked, go, order = threading.Event(), threading.Event(), []
+    real_apply = Store.apply
+
+    def waiting(self, ops, **named):
+        if named.get("origin") == "ui" and named.get("signed") is None and not looked.is_set():
+            looked.set()  # the write has looked at the enrollment; it waits here as it would for the log's lock
+            go.wait(10)
+        found = real_apply(self, ops, **named)
+        order.append("appended")
+        return found
+
+    real_enroll = setup.ui.signers.enroll
+
+    def enrolled(record):
+        real_enroll(record)
+        order.append("enrolled")
+
+    monkeypatch.setattr(Store, "apply", waiting)
+    monkeypatch.setattr(setup.ui.signers, "enroll", enrolled)
+    card = card_of(setup.ui.listing("all"), "one")
+    answer = threading.Thread(target=lambda: setup.ui.act(
+        {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}, SESSION))
+    answer.start()
+    assert looked.wait(10)
+    enrolling = threading.Thread(target=lambda: setup.ui.enroll(owner.register(options), SESSION))
+    enrolling.start()
+    enrolling.join(0.5)  # the enrollment waits for the unsigned write that looked before it
+    go.set()
+    answer.join(10)
+    enrolling.join(10)
+    assert not answer.is_alive() and not enrolling.is_alive()
+    assert order == ["appended", "enrolled"]
+    with pytest.raises(StoreError) as raised:
+        page_act(setup, None, "two", "answer", option="a")
+    assert raised.value.code == "signature_required"

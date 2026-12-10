@@ -62,6 +62,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 import json
@@ -209,6 +210,47 @@ class Challenges:
         return pending
 
 
+class EnrollmentGate:
+    """What keeps a first enrollment from landing between an unsigned write's look at whether a passkey is enrolled and
+    its append: the unsigned writes hold it together, an enrollment alone, and an enrollment that waits keeps new
+    unsigned writes waiting behind it, so a stream of them never holds it off."""
+
+    def __init__(self):
+        self._condition = threading.Condition()
+        self._shared = self._waiting = 0
+        self._exclusive = False
+
+    @contextlib.contextmanager
+    def unsigned(self):
+        with self._condition:
+            while self._exclusive or self._waiting:
+                self._condition.wait()
+            self._shared += 1
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._shared -= 1
+                self._condition.notify_all()
+
+    @contextlib.contextmanager
+    def enrolling(self):
+        with self._condition:
+            self._waiting += 1
+            try:
+                while self._exclusive or self._shared:
+                    self._condition.wait()
+            finally:
+                self._waiting -= 1
+            self._exclusive = True
+        try:
+            yield
+        finally:
+            with self._condition:
+                self._exclusive = False
+                self._condition.notify_all()
+
+
 class DecisionsUI:
     def __init__(self, service, maps: web.FoldCache | None = None, clock=time.time):
         self.service = service
@@ -219,6 +261,7 @@ class DecisionsUI:
         self.signers = SignerBook(service.directory)
         self.heads = HeadBook(service.directory, clock=lambda: self.clock())
         self._signing = threading.Lock()
+        self._enrollment = EnrollmentGate()
 
     @property
     def origin(self) -> str:
@@ -487,7 +530,9 @@ class DecisionsUI:
         workspace = body.get("workspace")
         memory = (lambda: self.heads.held(workspace, store.trust.workspaces[1:]))  # noqa: E731
         if signed is None:
-            return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), memory=memory)
+            # Whether a passkey is enrolled is looked at, and the write appended, with no first enrollment between.
+            with self._enrollment.unsigned():
+                return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), memory=memory)
         context = self._verified(signed, workspace, ops, session)
         return store.apply(ops, origin="ui", signed=context, signature_required=True, memory=memory)
 
@@ -582,7 +627,8 @@ class DecisionsUI:
         record = {"key_id": webauthn.key_id(spki), "credential_id": body["credential_id"],
                   "public_key_spki": body["public_key"], "label": label, "created_at": v.iso(self.clock()),
                   "sign_count": count, "origins": [{"origin": self.origin}]}
-        self.signers.enroll(record)
+        with self._enrollment.enrolling():  # after every unsigned write that looked before it, before any after it
+            self.signers.enroll(record)
         return {"status": "enrolled", "signer": {name: record[name] for name in ("key_id", "label", "created_at")}}
 
     def sign_challenge(self, body: dict, session: str) -> dict:
@@ -760,20 +806,24 @@ class DecisionsUI:
         if set(body) - {"workspace", "seen", "head", "signed", "action"} or body.get("action", ACCEPT_ACTION) != ACCEPT_ACTION:
             raise StoreError("invalid_request", "accept-head takes workspace, seen, head and signed")
         workspace, seen, head, state = self._head_lost(body)
-        if self.signers.enrolled():
-            if body.get("signed") is None:
-                raise StoreError("signature_required", "a passkey is enrolled, so accepting the log is signed with it")
-            pending, _, _ = self._asserted(body["signed"], session, ACCEPT_ACTION)
-            if pending.workspace != workspace or pending.statement["seen"] != seen or pending.statement["head"] != head:
-                raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
-        elif "signed" in body:
-            raise StoreError("no_signer", "no passkey is enrolled to sign this")
-        # The log is read again under its own lock, which a write takes before the memory's, and the memory changed in
-        # that order: a write that landed since the page drew the heads is refused, never left out of what is accepted.
-        with self._store(workspace).holding() as locked:
-            if dict(locked.head) != head:
-                raise StoreError("content_changed", "the log changed after the page showed it; nothing was changed")
-            accepted = self.heads.accept(workspace, seen, locked, locked.trust.workspaces[1:])
+        with self._enrollment.unsigned():  # an acceptance taken unsigned is never taken after a first enrollment
+            if self.signers.enrolled():
+                if body.get("signed") is None:
+                    raise StoreError("signature_required", "a passkey is enrolled, so accepting the log is signed with "
+                                                           "it")
+                pending, _, _ = self._asserted(body["signed"], session, ACCEPT_ACTION)
+                if (pending.workspace != workspace or pending.statement["seen"] != seen
+                        or pending.statement["head"] != head):
+                    raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
+            elif "signed" in body:
+                raise StoreError("no_signer", "no passkey is enrolled to sign this")
+            # The log is read again under its own lock, which a write takes before the memory's, and the memory changed
+            # in that order: a write that landed since the page drew the heads is refused, never left out of what is
+            # accepted.
+            with self._store(workspace).holding() as locked:
+                if dict(locked.head) != head:
+                    raise StoreError("content_changed", "the log changed after the page showed it; nothing was changed")
+                accepted = self.heads.accept(workspace, seen, locked, locked.trust.workspaces[1:])
         return {"status": "accepted", "workspace": workspace, "head": accepted}
 
     # --- origins ------------------------------------------------------------------------------------
