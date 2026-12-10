@@ -9841,6 +9841,15 @@ const DQ_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/u;
 const DQ_BLANK = [[0x2800, 0x2800], [0x303F, 0x303F], [0xFFFC, 0xFFFC], [0x13441, 0x13442], [0x16FE4, 0x16FE4],
   [0x1D159, 0x1D159]];
 const DQ_SPACES = /[\t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/u;
+// Overlay marks, the core's table of the code points whose Canonical_Combining_Class in Unicode 17.0 is 1: each draws
+// over the character before it, whose ink can cover its own. Combining marks, the categories Mn and Me by the browser's
+// own Unicode data (for Unicode 17.0 the core's table; a later mark is unassigned, and so escaped, in an earlier
+// browser): every mark of a run after the second, since marks stacked on one character can draw over one another. No
+// stored text holds an overlay mark or more than three marks in a row; drawn escaped all the same.
+const DQ_OVERLAY = [[0x0334, 0x0338], [0x1CD4, 0x1CD4], [0x1CE2, 0x1CE8], [0x20D2, 0x20D3], [0x20D8, 0x20DA],
+  [0x20E5, 0x20E6], [0x20EA, 0x20EB], [0x10A39, 0x10A39], [0x16AF0, 0x16AF4], [0x1BC9E, 0x1BC9E], [0x1D167, 0x1D169]];
+const DQ_MARK = /[\p{Mn}\p{Me}]/u;
+const DQ_MARKS_SHOWN = 2;
 
 function dqEscape(char) {
   return `\\u{${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}}`;
@@ -9885,11 +9894,12 @@ function dqDrawsNothing(char) {
 }
 
 // A text as the tab draws it: line feeds as they are, a plain text keeps them; every code point of the tables above,
-// every whitespace other than U+0020 and the line feed, every U+0020 before a line feed, and every control, format,
-// separator, private use or unassigned character as \u{XXXX}, and so is every code point the page's font draws as
-// nothing (dqDrawsNothing). A text drawn whole, a queue's text set in an element of white-space: pre-wrap (whole), also
-// has every U+0020 at its end escaped, which hangs unseen there; the page's own words end with a space before the next
-// part of their line, which stays a space. Pure but for that measuring, kept per code point: the tests call it.
+// every combining mark of a run after the second, every whitespace other than U+0020 and the line feed, every U+0020
+// before a line feed, and every control, format, separator, private use or unassigned character as \u{XXXX}, and so is
+// every code point the page's font draws as nothing (dqDrawsNothing). A text drawn whole, a queue's text set in an
+// element of white-space: pre-wrap (whole), also has every U+0020 at its end escaped, which hangs unseen there; the
+// page's own words end with a space before the next part of their line, which stays a space. Pure but for that
+// measuring, kept per code point: the tests call it.
 function dqShown(text, whole = false) {
   if (text === null || text === undefined) return text;
   const chars = [...String(text)];
@@ -9901,12 +9911,13 @@ function dqShown(text, whole = false) {
     else if (chars[index] === " ") hangs[index] = ending;
     else ending = false;
   }
-  let out = "";
+  let out = "", marks = 0;
   chars.forEach((char, index) => {
     const code = char.codePointAt(0);
     const ranged = (table) => table.some(([low, high]) => code >= low && code <= high);
-    const hidden = code !== 0x0A && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || DQ_SPACES.test(char)
-      || DQ_HIDDEN.test(char) || dqDrawsNothing(char));
+    marks = DQ_MARK.test(char) ? marks + 1 : 0;
+    const hidden = code !== 0x0A && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || ranged(DQ_OVERLAY)
+      || marks > DQ_MARKS_SHOWN || DQ_SPACES.test(char) || DQ_HIDDEN.test(char) || dqDrawsNothing(char));
     out += hidden ? dqEscape(char) : char;
   });
   return out;
