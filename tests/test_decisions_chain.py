@@ -461,7 +461,9 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     state = store.state()
     assert state.ok and state.unknown == [{"seq": 4, "kind": "note9999", "uid": one.id}]
     decision = state.get("one")
-    assert decision.revision == 1 and decision.ext == {"9999/tag": "blue"}  # an unknown kind changes nothing
+    # An event of a kind this reader does not know counts in its decision's revision, as a reader that knows it
+    # counts it, and changes nothing else; it is private for this reader.
+    assert decision.revision == 2 and decision.ext == {"9999/tag": "blue"} and decision.private == {3, 4}
     assert decision.id not in state.newer
     code, out = verified(store.root, capsys)
     assert code == 0 and "unknown events: 1" in out
@@ -474,9 +476,9 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     assert store.state().integrity["reason"] == "prev_mismatch"
     lines[3]["header"]["x9999_tag"] = "t"
     write(store, lines)
-    # The ext key goes out with the decision the owner opened, untouched; what no reader of this version can
-    # vouch for (the event of the unknown kind, its header member, the spec event of 9999) is listed, and the
-    # export shares it only when asked to.
+    # What no reader of this version can vouch for (the event of the unknown kind, its header member, the spec
+    # event of 9999, the events that use 9999) is listed, and the export shares its headers only when asked to;
+    # the bodies of the events that use 9999 stay private for this reader, opened or not.
     owner_opens(store, enrolled_owner(), "one")
     out_file = tmp_path / "shared.jsonl"
     capsys.readouterr()
@@ -486,7 +488,7 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     assert '"x9999_tag"' in refused and "a spec event of an addendum this reader does not pin" in refused
     assert not out_file.exists()
     assert cli.main(["export", "--workspace", str(store.root), "--out", str(out_file), "--include-unvouched"]) == 0
-    assert '"9999/tag":"blue"' in out_file.read_text(encoding="utf-8")
+    assert '"9999/tag":"blue"' not in out_file.read_text(encoding="utf-8")
     assert verified(out_file, capsys, shared=True)[0] == 0
 
 

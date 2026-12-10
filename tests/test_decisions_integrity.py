@@ -2034,3 +2034,147 @@ def test_t11_an_origin_event_of_a_write_that_breaks_off_is_written_again(setup, 
     kinds = [line["header"]["kind"] for line in lines_of(setup.project)]
     assert kinds[-2:] == ["origin", "answer"] and kinds.count("origin") == 2
     assert store_of(setup).state().ok and verified(capsys, "--workspace", str(setup.project))[0] == 0
+
+
+def daemon_state_of(setup):
+    """The fold the daemon's routes read: the enrolled passkey and the workspace's registry id."""
+    return DecisionStore(setup.project, cache=None, trust=setup.ui._trust(setup.workspace)).state()
+
+
+def newer_write(setup, owner: Authenticator, events: list, *, kind: str, items: list, extra: dict | None = None,
+                prefix: list = ()) -> list[dict]:
+    """One write a newer daemon makes with the owner's real touch: ``prefix`` lines first, the owner's signer event
+    when this log holds none, then ``events`` (kind, uid, body, item, header extras), all signed with one statement
+    of ``kind`` over ``items``. Only what a newer version would write, never an attack."""
+    found = lines_of(setup.project)
+    state = daemon_state_of(setup)
+    statement = statements.build(kind, setup.workspace, items, state.head, "2026-12-09T12:00:00Z", extra)
+    signature = material(owner, statement)
+    signer_needed = owner.key_id not in state.signers
+    total, batch = len(prefix) + len(events) + signer_needed, found[-1]["header"]["seq"] + 1
+    out, previous = [], found[-1]["header"]
+    for line in prefix:
+        made = forge(previous, batch=batch, of=total, at="2026-12-09T12:00:00Z", **line)
+        out.append(made)
+        previous = made["header"]
+    if signer_needed:
+        made = forge(previous, kind="signer", uid=None, visibility="open", batch=batch, of=total,
+                     at="2026-12-09T12:00:00Z",
+                     body={"key_id": owner.key_id, "public_key": b64url_encode(owner.spki), "label": "owner",
+                           "created_at": "2026-12-01T09:00:00Z", "alg": "ES256", "origin": ORIGIN})
+        out.append(made)
+        previous = made["header"]
+    for event_kind, uid, body, item, more in events:
+        more = dict(more)
+        made = forge(previous, kind=event_kind, uid=uid, visibility=more.pop("visibility", "closed"), batch=batch,
+                     of=total, signature=signature, uses=more.pop("uses", None), extra=more or None,
+                     body={**body, "statement": statement, **({"item": item} if item is not None else {})})
+        out.append(made)
+        previous = made["header"]
+    append_lines(setup.project, out)
+    return out
+
+
+ADDENDUM_0001 = {"kind": "spec", "uid": None, "visibility": "open", "body": {"addendum": "0001", "hash": "sha256:" + "a" * 64}}
+
+
+@pytest.fixture
+def one_asked(setup):
+    """One decision, the owner's passkey enrolled: the start of every newer writer's scenario."""
+    store_of(setup).apply([ask("one", question="First question?")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    return owner, store_of(setup).get("one").id
+
+
+def test_t4_an_event_of_a_new_kind_counts_in_the_revision_the_owners_signature_names(setup, capsys, one_asked):
+    owner, uid = one_asked
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    note = forge(introduced["header"], kind="annotate", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                 of=2, uses=["0001"], body={"note": "a kind addendum 0001 adds"})
+    append_lines(setup.project, [introduced, note])
+    decision = daemon_state_of(setup).get("one")
+    assert decision.revision == 2 and decision.private == {note["header"]["seq"]}
+    # A newer daemon, which applies the new kind, counts it as this version does: the owner's next signature holds.
+    item = statements.item(decision, payload={"answer": {"option": "a", "text": ""}})
+    newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {})], kind="answer",
+                items=[item])
+    state = daemon_state_of(setup)
+    assert state.ok and state.get("one").status == "answered" and state.get("one").revision == 3
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 0
+    assert store_of(setup).apply([ask("two")], origin="agent")["status"] == "applied"
+
+
+def test_t4_an_opening_may_name_an_event_of_a_new_kind_and_shares_only_what_this_reader_shows(setup, capsys,
+                                                                                                 one_asked):
+    owner, uid = one_asked
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    note = forge(introduced["header"], kind="annotate", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                 of=2, uses=["0001"], body={"note": SECRET})
+    append_lines(setup.project, [introduced, note])
+    decision = daemon_state_of(setup).get("one")
+    named = [hashed for _, hashed in decision.entries]
+    item = statements.item(decision, payload={"reveal": {"entries": named}})
+    newer_write(setup, owner, [("reveal", uid, {"by": "ui", "entries": named}, item, {"visibility": "open"})],
+                kind="reveal", items=[item])
+    state = daemon_state_of(setup)
+    assert state.ok and state.visibility(state.get("one")) == "open"
+    assert note["header"]["seq"] not in state.get("one").shared  # private for this reader, named or not
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 0
+
+
+def test_t4_a_decision_marked_for_a_newer_reader_holds_no_later_signed_event_to_this_fold(setup, capsys, one_asked):
+    owner, uid = one_asked
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    changed = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                    of=2, uses=["0001"], extra={"critical": True},
+                    body={"key": "one", "fields": {"question": "The question as addendum 0001 words it?"}, "scope": "team"})
+    append_lines(setup.project, [introduced, changed])
+    state = daemon_state_of(setup)
+    assert state.ok and uid in state.newer
+    decision = state.get("one")
+    newer_fields = {**decision.fields, "question": "The question as addendum 0001 words it?"}
+    item = {"decision_id": uid, "key": "one", "revision": decision.revision,
+            "content_hash": statements.content_hash(newer_fields), "nonce": statements.nonce(),
+            "answer": {"option": "a", "text": ""}}
+    newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {})], kind="answer",
+                items=[item])
+    state = daemon_state_of(setup)
+    assert state.ok and uid in state.newer and state.get("one").status == "open"
+    card = card_of(setup.ui.listing("all"), "one")
+    assert card["needs_newer_reader"] is True
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 0
+    with pytest.raises(StoreError) as raised:
+        store_of(setup).apply([{"op": "ask", "key": "one", "context": "again"}], origin="agent")
+    assert raised.value.code == "needs_newer_reader"
+
+
+@pytest.mark.parametrize("case", ["member_beside_key_and_fields", "member_inside_fields", "unknown_priority"])
+def test_t4_new_body_members_count_alike_or_ask_for_a_newer_reader(setup, capsys, one_asked, case):
+    """An unsigned ask that uses an addendum this reader lacks: a member beside key and fields is let through and
+    counts; one this version's rules would refuse is marked critical by the addendum that adds it, as the core
+    asks, and the decision then visibly needs a newer reader. Either way the owner's next signature holds."""
+    owner, uid = one_asked
+    body, critical = {"member_beside_key_and_fields": ({"key": "one", "fields": {"context": "x"},
+                                                        "deadline": "2027-01-01"}, False),
+                      "member_inside_fields": ({"key": "one", "fields": {"context": "x", "deadline": "2027-01-01"}},
+                                               True),
+                      "unknown_priority": ({"key": "one", "fields": {"priority": "urgent"}}, True)}[case]
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    event = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"], of=2,
+                  uses=["0001"], extra={"critical": True} if critical else None, body=body)
+    append_lines(setup.project, [introduced, event])
+    state = daemon_state_of(setup)
+    assert state.ok and state.skipped == [] and state.get("one").revision == 2
+    assert (uid in state.newer) is critical
+    decision = state.get("one")
+    item = {**statements.item(decision, payload={"answer": {"option": "a", "text": ""}}), "revision": 2}
+    newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {})], kind="answer",
+                items=[item])
+    state = daemon_state_of(setup)
+    assert state.ok and verified(capsys, "--workspace", str(setup.project))[0] == 0
+    assert state.get("one").status == ("open" if critical else "answered")

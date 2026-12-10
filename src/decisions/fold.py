@@ -96,7 +96,8 @@ class Decision:
     comments: list = field(default_factory=list)
     outcomes: list = field(default_factory=list)
     history: list = field(default_factory=list)
-    entries: tuple = ()  # (seq, header hash) of every applied event, in seq order
+    entries: tuple = ()  # (seq, header hash) of every event of it in a write that applied, any kind, in seq order
+    private: frozenset = frozenset()  # the seqs of the entries this reader cannot show whole, never shared
     shared: frozenset = frozenset()  # the seqs of the entries this reader shares
     published: bool = False  # an applied reveal or publish signed by the enrolled passkey, for this reader
     pending_keys: tuple = ()  # keys its applied asks named before a decision had them
@@ -172,11 +173,11 @@ class Folded:
         return event.seq in self.applied and event.seq in decision.shared
 
     def unpublished(self, decision: Decision) -> int:
-        """How many applied events of an open decision this reader does not share yet: what a publish
-        with the enrolled passkey would add."""
+        """How many entries of an open decision this reader could share and does not yet: what a publish
+        with the enrolled passkey would add. An entry it cannot show whole is never shared by it."""
         if decision.id not in self.opened:
             return 0
-        return sum(1 for seq, _ in decision.entries if seq not in decision.shared)
+        return sum(1 for seq, _ in decision.entries if seq not in decision.shared and seq not in decision.private)
 
     def holds(self, head: dict) -> bool:
         """Whether the verified chain holds ``head``: the header at its seq has its hash."""
@@ -464,14 +465,20 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
     cannot read), else None."""
     header, body = event.header, event.body
     kind, at = header["kind"], header["at"]
+    if event.uid is not None and event.uid in state.newer:
+        # A decision this reader marked needs_newer_reader takes no later event, and none of its signed events is
+        # held to this reader's fold of it: a newer reader folds it.
+        return PASSED_NEWER
     lacking = [addendum for addendum in header["uses"] if not addendum_known(state, addendum)]
     if header.get("critical") and lacking:
+        _counted(state, event)
         _mark_newer(state, event, lacking)  # its decision, or the log, needs a newer reader; nothing is guessed
         return PASSED_NEWER
     if kind in spec.LOG_KINDS:
         return None
     if kind not in spec.DECISION_KINDS:
         state.unknown.append({"seq": event.seq, "kind": kind, "uid": event.uid})
+        _counted(state, event)
         if event.uid is not None and header["visibility"] == "open" and event.uid not in state.opened:
             state.newer.add(event.uid)  # an opening this reader cannot check
         return PASSED_UNKNOWN
@@ -531,10 +538,29 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
     decision.revision += 1
     decision.updated_at = at
     decision.history = [*decision.history, {"kind": kind, "at": at, "seq": event.seq, **entry,
-                                            "signer": event.signer, "signer_enrolled": enrolled}]
+                                            "signer": event.signer, "signer_enrolled": enrolled, "whole": not lenient}]
     decision.entries = (*decision.entries, (event.seq, event.hash))
+    if lenient:
+        # It uses an addendum this reader lacks, so its body may hold what this reader cannot show: it stays
+        # private for this reader, as an event of a kind it does not know does.
+        decision.private = decision.private | {event.seq}
     _share(decision, event, enrolled is True)
     return None
+
+
+def _counted(state: Folded, event: chain.Event) -> None:
+    """An event of its decision in a write that applies, which this reader does not know or cannot read: it
+    counts in the decision's revision and entries, an opening may name it, and it changes nothing else. It is
+    private for this reader."""
+    decision = state.decisions.get(event.uid) if event.uid is not None else None
+    if decision is None:
+        return
+    decision.revision += 1
+    decision.entries = (*decision.entries, (event.seq, event.hash))
+    decision.private = decision.private | {event.seq}
+    decision.history = [*decision.history, {"kind": event.kind, "at": event.header["at"], "seq": event.seq,
+                                            "signer": event.signer, "signer_enrolled": _enrolled(state, event),
+                                            "whole": False}]
 
 
 def _mark_newer(state: Folded, event: chain.Event, lacking: list[str]) -> None:
@@ -556,7 +582,8 @@ def _share(decision: Decision, event: chain.Event, enrolled: bool) -> None:
         return
     if event.kind in spec.SHARING_KINDS:
         named = set(event.body["entries"])
-        decision.shared = decision.shared | {seq for seq, digest in decision.entries if digest in named} | {event.seq}
+        decision.shared = decision.shared | {seq for seq, digest in decision.entries
+                                             if digest in named and seq not in decision.private} | {event.seq}
         decision.published = True
     elif event.header["visibility"] == "open" and decision.published:
         decision.shared = decision.shared | {event.seq}
@@ -574,14 +601,14 @@ def _snapshot(state: Folded, uid: str | None) -> Callable[[], None]:
         return forget
     kept = (decision.fields, decision.status, decision.revision, decision.updated_at, decision.answer,
             decision.deferred_until, decision.opened_at, decision.opening, decision.ext, decision.comments,
-            decision.outcomes, decision.history, decision.entries, decision.shared, decision.published,
-            decision.pending_keys)
+            decision.outcomes, decision.history, decision.entries, decision.private, decision.shared,
+            decision.published, decision.pending_keys)
 
     def undo() -> None:
         (decision.fields, decision.status, decision.revision, decision.updated_at, decision.answer,
          decision.deferred_until, decision.opened_at, decision.opening, decision.ext, decision.comments,
-         decision.outcomes, decision.history, decision.entries, decision.shared, decision.published,
-         decision.pending_keys) = kept
+         decision.outcomes, decision.history, decision.entries, decision.private, decision.shared,
+         decision.published, decision.pending_keys) = kept
         if opened is None:
             state.opened.pop(decision.id, None)
         else:
@@ -621,7 +648,8 @@ def apply_batch(state: Folded, batch: list[chain.Event]) -> None:
                 and _enrolled(state, event) is True):
             decision = state.decisions[event.uid]
             decision.shared = decision.shared | {other.seq for other in batch if other.uid == event.uid
-                                                 and other.challenge == event.challenge and other.seq not in passed}
+                                                 and other.challenge == event.challenge and other.seq not in passed
+                                                 and other.seq not in decision.private}
     state.applied.update(event.seq for event in batch if event.seq not in passed)
     state.not_applied.update(passed)
 

@@ -97,7 +97,8 @@ def test_an_ask_creates_a_decision_with_every_field_and_the_defaults(store):
     asked = sorted(set(ask()) - {"op", "key"})
     assert record["history"] == [{"kind": "ask", "at": "2027-01-15T08:00:00Z", "seq": 2, "set": asked,
                                   "fields": {name: record[name] for name in asked}, "pending_keys": [],
-                                  "created": True, "signer": None, "signer_enrolled": False, "shared": False}]
+                                  "created": True, "signer": None, "signer_enrolled": False, "whole": True,
+                                  "shared": False}]
     assert record["visibility"] == "closed" and record["follows_from"] == [] and record["led_to"] == []
     minimal = store.apply([{"op": "ask", "key": "minimal", "title": "T", "question": "Q"}], origin="agent")
     assert minimal["results"][0]["change"] == "created"
@@ -302,7 +303,7 @@ def test_the_user_answers_defers_comments_and_reopens(store, clock):
     assert [entry["kind"] for entry in reopened["history"]] == ["ask", "comment", "answer", "reopen"]
     assert reopened["history"][2] == {"kind": "answer", "at": "2027-01-15T08:00:10Z", "seq": 4, "option": "three",
                                       "text": "With a note", "by": "ui", "signer": None, "signer_enrolled": False,
-                                      "shared": False}
+                                      "whole": True, "shared": False}
     assert reopened["comments"] == [{"text": "Thinking", "at": "2027-01-15T08:00:10Z", "by": "ui", "signer": None,
                                      "signer_enrolled": False}]
     assert refused(store, [{"op": "reopen", "id": decision_id, "revision": 4}], origin="ui").code == "invalid_transition"
