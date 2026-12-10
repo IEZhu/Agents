@@ -25,9 +25,19 @@ passkey, says open and follows such a reveal or publish. An opening or a publish
 did not sign shares nothing; a reader that knows no enrolled passkey shares no decision's body. An
 event of a kind this reader does not know changes nothing; one that says open on a decision that is
 not open, or one that is ``critical`` and relies on an addendum this reader lacks, marks its decision
-``needs_newer_reader``, whose bodies are then shared by no export of this version. Nothing in a write
-that does not apply has any effect: its critical events mark nothing, and the verifier takes back the
-signer, origin and spec events it held (``chain.Verifier.settle``).
+``needs_newer_reader``, whose bodies are then shared by no export of this version. Only an ask every
+reader applies creates a decision: a critical event, or one of a kind this reader does not know, that
+names a decision no earlier applied event created does not apply (unknown_decision), so every reader
+holds every decision's key. Nothing in a write that does not apply has any effect: its critical events
+mark nothing, and the verifier takes back the signer, origin and spec events it held
+(``chain.Verifier.settle``).
+
+A reader of an export (``shared``) applies nothing. It computes what the export may share from the
+headers and the signed statements alone (``vouched``), holds a signed event that comes without its body
+to no statement, names a body of a decision only a newer reader can vouch for (``newer_bodies``) instead
+of reading it as an edit, and holds every shared signed item to the wording the file shows: an event of
+its decision before it without a body is named (``unshown``) and fails the file unless accepted, and
+otherwise the shared asks are folded and held to the item (``_held_to_the_file``).
 """
 from __future__ import annotations
 
@@ -533,6 +543,13 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
         # A decision this reader marked needs_newer_reader takes no later event, and none of its signed events is
         # held to this reader's fold of it: a newer reader folds it.
         return PASSED_NEWER
+    if event.uid is not None and event.uid not in state.decisions and (header.get("critical") is True
+                                                                        or kind not in spec.DECISION_KINDS):
+        # Only an ask that every reader of this core applies creates a decision, so every reader holds every
+        # decision's key: a critical event, or one of a kind this reader does not know, that names a decision no
+        # earlier applied event created does not apply, for every reader of every version.
+        raise Refused(f"a {'critical event' if header.get('critical') is True else 'event of a kind this reader does not know'} "
+                      "creates no decision; an ask every reader applies does", "unknown_decision")
     lacking = [addendum for addendum in header["uses"] if not addendum_known(state, addendum)]
     if header.get("critical") and lacking:
         _counted(state, event)
@@ -549,8 +566,11 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
     lenient = bool(lacking)
     if header["signature"] is not None:
         _statement_first(state, event, start)
-    if not lenient:
-        _require(set(body) <= BODY_FIELDS[kind], f"a {kind} event holds a field no writer writes")
+    # The ask that creates a decision relies on an addendum for ext only, so every reader applies it alike.
+    creates = kind == "ask" and event.uid not in state.decisions
+    if not lenient or creates:
+        _require(set(body) <= BODY_FIELDS[kind], f"a {kind} event holds a field no writer writes"
+                 + ("; the ask that creates a decision holds its key, its fields and ext only" if creates else ""))
     ext = _ext(body)
     if kind == "ask":
         decision, entry = _ask(state, event)
