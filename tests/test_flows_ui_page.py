@@ -3005,6 +3005,10 @@ def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export
         'seq 30 (30:3030303030ab): an event of a write that did not apply (unknown_decision), kind "withdraw"']}
     assert heads["footer"].startswith("Decision logs: agents: 42 events, head sha256:abababababababab…, earlier ids "
                                       "0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f, 3 events of writes that did not apply · ")
+    # A log whose registry lineage cannot be read says so in the footer, beside its head (V8).
+    assert heads["footer"].endswith("other: 9 events, head sha256:cdcdcdcdcdcdcdcd…, no earlier id known: "
+                                    "workspace-lineage.json cannot be read (workspace-lineage.json is not a regular "
+                                    "file)")
     opening = next(line for line in heads["forced"]["meta"] if line.startswith("Opened "))
     assert "Opened without your passkey." in opening and "Publish" in heads["forced"]["buttons"]
     dialog = heads["accept_dialog"]

@@ -479,6 +479,9 @@ function decisionsAnswer(method, path, body, headers) {
           : scenario === "decisions_heads" ? { reason: "memory_unavailable",
                                                error: "the daemon's memory of the heads it saw cannot be used: another process holds its lock" }
           : null,
+        // decisions_heads: the registry's lineage cannot be read, so no earlier id of this log is known.
+        lineage_warning: scenario === "decisions_heads"
+          ? "workspace-lineage.json cannot be read (workspace-lineage.json is not a regular file)" : null,
         chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) } }] }];
   }
   if (url.pathname === "/ui/api/decisions/enroll-challenge" && scenario === "decisions_enrolled_meanwhile") {

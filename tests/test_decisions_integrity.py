@@ -3373,8 +3373,10 @@ def test_v1_a_shared_signed_item_over_another_wording_than_the_files_fails_it(se
     decision = daemon_state_of(setup).get("one")
     head = {"seq": lines[-1]["header"]["seq"], "hash": digest(canonical(lines[-1]["header"]))}
 
-    def comment(content_hash: str) -> dict:
+    def comment(content_hash: str, revision: int | None = None) -> dict:
         item = {**statements.item(decision, payload={"comment": {"text": "noted"}}), "content_hash": content_hash}
+        if revision is not None:
+            item["revision"] = revision
         statement = statements.build("comment", setup.workspace, [item], head, "2026-12-09T12:00:00Z")
         return forge(lines[-1]["header"], kind="comment", uid=uid, visibility="open",
                      signature=material(owner, statement), body={"text": "noted", "statement": statement, "item": item})
@@ -3383,7 +3385,53 @@ def test_v1_a_shared_signed_item_over_another_wording_than_the_files_fails_it(se
     code, out = verified(capsys, "--shared", str(written(setup.tmp / "other.jsonl", [*lines, comment(other)])))
     assert code == 1 and f"failure at seq {head['seq'] + 1}: statement_mismatch" in out
     same = statements.content_hash(decision.fields)
+    later = written(setup.tmp / "later.jsonl", [*lines, comment(same, revision=decision.revision + 1)])
+    code, out = verified(capsys, "--shared", str(later))
+    assert code == 1 and f"failure at seq {head['seq'] + 1}: statement_mismatch" in out
     assert verified(capsys, "--shared", str(written(setup.tmp / "same.jsonl", [*lines, comment(same)])))[0] == 0
+
+
+def test_v1_an_answer_statement_holds_reveal_or_publish_only_as_true_and_never_both(setup):
+    """An answer statement says reveal: true when the answer opens its decision and publish: true when it publishes
+    its open decision's new entries. Either one false or not true, or both at once, is a statement this core does
+    not define, so the event that carries it fails the log (statement_invalid)."""
+    store_of(setup).apply([ask("docs.licence")], origin="agent")
+    rogue = Authenticator(counter=False)
+    state = store_of(setup).state()
+    decision = state.get("docs.licence")
+    for flags in ({"publish": False}, {"reveal": False}, {"publish": "yes"}, {"reveal": True, "publish": True}):
+        item = statements.item(decision, payload={"answer": {"option": "a", "text": ""}})
+        statement = statements.build("answer", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z", flags)
+        genuine = lines_of(setup.project)
+        signer = rogue_signer(genuine[-1]["header"], rogue, label="laptop", of=2)
+        answer = forge(signer["header"], kind="answer", uid=decision.id, visibility="closed",
+                       batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                       body={"option": "a", "text": "", "by": "ui", "statement": statement, "item": item})
+        append_lines(setup.project, [signer, answer])
+        integrity = store_of(setup).state().integrity
+        assert integrity["ok"] is False and integrity["reason"] == "statement_invalid", flags
+        write_lines(setup.project, genuine)
+
+
+def test_v1_a_publish_carries_an_answer_statement_only_with_publish_true(setup):
+    """A publish event may carry the statement of the answer written with it only when that statement says publish:
+    true: one signed with a plain answer statement fails the log, and the reader names that rule."""
+    store_of(setup).apply([ask("docs.licence")], origin="agent")
+    rogue = Authenticator(counter=False)
+    state = store_of(setup).state()
+    decision = state.get("docs.licence")
+    asked = lines_of(setup.project)[-1]["header"]
+    item = statements.item(decision, payload={"answer": {"option": "a", "text": ""}})
+    statement = statements.build("answer", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
+    signer = rogue_signer(asked, rogue, label="laptop", of=2)
+    publish = forge(signer["header"], kind="publish", uid=decision.id, visibility="open",
+                    batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                    body={"by": "ui", "through": asked["seq"], "entries": [digest(canonical(asked))],
+                          "statement": statement, "item": item})
+    append_lines(setup.project, [signer, publish])
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is False and integrity["reason"] == "statement_mismatch"
+    assert integrity["error"] == "an answer statement publishes a decision's entries only with publish: true"
 
 
 def test_v1_an_answer_with_publish_open_on_an_open_decision_shares_the_revision_and_the_answer_in_one_write(
@@ -3602,6 +3650,27 @@ def test_v3_c_a_header_saying_open_is_not_named_withheld_on_its_own_word(setup, 
     assert code == 0 and "(withheld): 0" in out
 
 
+def test_v3_an_opening_without_its_body_vouches_for_nothing_not_even_the_answer_signed_with_it(setup, capsys,
+                                                                                               one_asked):
+    """An opening of the enrolled passkey that comes without its body vouches for nothing, not even the answer
+    signed with the same statement: an export that keeps that answer's body while the opening's is dropped fails
+    (body_not_vouched), though the person accepted the ask the file does not show."""
+    owner, uid = one_asked
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    code, text = exported(setup, capsys)
+    assert code == 0
+    lines = [json.loads(line) for line in text.splitlines()]
+    asked = next(line for line in lines if line["header"]["kind"] == "ask" and line["header"]["uid"] == uid)
+    opening = next(line for line in lines if line["header"]["kind"] == "reveal")
+    answer = next(line for line in lines if line["header"]["kind"] == "answer")
+    assert "body" in answer and answer["header"]["signature"] == opening["header"]["signature"]
+    for line in (asked, opening):
+        del line["body"], line["salt"]
+    path = written(setup.tmp / "no-opening.jsonl", lines)
+    code, out = verified(capsys, "--shared", str(path), "--accept-unshown", str(asked["header"]["seq"]))
+    assert code == 1 and f"failure at seq {answer['header']['seq']}: body_not_vouched" in out
+
+
 def test_v3_d_a_body_on_an_event_of_no_decision_other_than_a_log_event_fails_the_file(setup, capsys, genuine_export):
     """Scenario D: one line of a kind this reader does not know, with no decision, whose body holds a closed
     decision's question, passed with integrity ok; only spec, signer and origin events share a body without one."""
@@ -3761,6 +3830,21 @@ def test_v5_an_event_of_an_unknown_kind_or_a_critical_one_names_no_decision_into
     state = store_of(setup).state()
     assert state.ok and state.get("made") is None and "7" * 32 not in state.newer
     assert [item["reason"] for item in state.skipped] == ["unknown_decision", "unknown_decision"]
+
+
+def test_v5_the_ask_that_creates_a_decision_holds_its_key_fields_and_ext_only_whatever_uses_says(setup, one_asked):
+    """The ask that creates a decision is one every reader applies, so an addendum adds to it only in ext: one that
+    names an addendum this reader lacks and holds a member of its own does not apply, and no reader holds a
+    decision under its key that this one does not."""
+    owner, uid = one_asked
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    made = forge(introduced["header"], kind="ask", uid="6" * 32, visibility="closed", batch=introduced["header"]["seq"],
+                 of=2, uses=["0001"], body={"key": "made", "fields": {"title": "T", "question": "Q?"}, "memo": "x"})
+    append_lines(setup.project, [introduced, made])
+    state = store_of(setup).state()
+    assert state.ok and state.get("made") is None and "6" * 32 not in state.newer
+    assert [item["reason"] for item in state.skipped] == ["refused"]
 
 
 def test_v6_a_signer_event_of_a_write_that_did_not_apply_comes_without_its_body_and_the_export_verifies(setup, capsys):
@@ -3991,14 +4075,21 @@ def verify_command(setup) -> dict:
     return {"exit": done.returncode, "traceback": "Traceback" in done.stderr, "out": done.stdout + done.stderr}
 
 
+V8_WHY = {"link": "is not a regular file", "fifo": "is not a regular file", "deep": "nests deeper than",
+          "large": "is larger than"}
+
+
 @pytest.mark.skipif(os.name == "nt", reason="FIFOs and dangling links of POSIX")
-@pytest.mark.parametrize("form", ["heads_link", "heads_fifo", "heads_deep", "lineage_fifo", "lineage_deep"])
-def test_v8_a_state_file_as_a_link_a_fifo_or_a_deep_file_is_a_visible_warning_never_a_stall_or_a_traceback(setup,
-                                                                                                         form):
+@pytest.mark.parametrize("form", ["heads_link", "heads_fifo", "heads_deep", "heads_large", "lineage_fifo",
+                                  "lineage_deep", "lineage_large"])
+def test_v8_a_state_file_as_a_link_a_fifo_a_deep_or_a_large_file_is_a_visible_warning_never_a_stall(setup, form):
     """The review's s05, its five forms: decision_heads.json or workspace-lineage.json as a link that leads nowhere,
-    a FIFO, or 100,000 opening brackets. Each reader and writer answers: the head memory says memory_unavailable and a
-    write is refused before its append; the lineage gives no earlier id and says so; verify prints no traceback."""
+    a FIFO, or 100,000 opening brackets; and, for the bound of size, a file of JSON that would parse but is larger
+    than its bound. Each reader and writer answers: the head memory says memory_unavailable and a write is refused
+    before its append; the lineage gives no earlier id and says so; each says why; verify prints no traceback."""
     from src import server
+    from src.daemon import workspaces
+    from src.decisions import heads as heads_module
     store_of(setup).apply([ask("one"), ask("two")], origin="agent")
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
@@ -4013,16 +4104,22 @@ def test_v8_a_state_file_as_a_link_a_fifo_or_a_deep_file_is_a_visible_warning_ne
         path.symlink_to(setup.tmp / "nowhere.json")
     elif form.endswith("fifo"):
         os.mkfifo(path)
+    elif form.endswith("large"):
+        limit = heads_module.FILE_MAX_BYTES if form.startswith("heads") else workspaces.LINEAGE_MAX_BYTES
+        path.write_text(json.dumps({"v": heads_module.VERSION, "heads": {}, "pad": "x" * limit}
+                                   if form.startswith("heads") else {"pad": "x" * limit}))
     else:
         path.write_text("[" * 100_000)
     heads = form.startswith("heads")
+    why = V8_WHY[form.split("_")[1]]
     try:
         entry = run_within(lambda: listed(setup))
         assert entry.get("unreadable") is not True and entry["integrity"] == {"ok": True}
         if heads:
-            assert entry["head_warning"]["reason"] == "memory_unavailable"
+            assert entry["head_warning"]["reason"] == "memory_unavailable" and why in entry["head_warning"]["error"]
         else:
             assert entry["lineage_warning"].startswith("workspace-lineage.json cannot be read")
+            assert why in entry["lineage_warning"]
         assert run_within(lambda: setup.ui.one(setup.workspace, card["id"]))["decision"]["key"] == "two"
         body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
         if heads:
@@ -4077,6 +4174,42 @@ def test_v8_b2_a_fifo_head_memory_met_first_by_a_write_refuses_it_and_keeps_no_l
         assert run_within(lambda: listed(setup))["head_warning"]["reason"] == "memory_unavailable"
     finally:
         unblock(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs of POSIX")
+def test_v8_a_fifo_put_in_a_state_files_place_after_its_check_is_opened_without_waiting(tmp_path, monkeypatch):
+    """A FIFO that takes a state file's place between the check of its kind and its opening (lstat still answers for
+    the regular file that stood there): the opening does not wait for a writer, and the file is refused, never read."""
+    from src.daemon import state
+    stood = tmp_path / "stood.json"
+    stood.write_text("{}")
+    path = tmp_path / "decision_heads.json"
+    os.mkfifo(path)
+    real = os.lstat
+    monkeypatch.setattr(state.os, "lstat",
+                        lambda where, *args, **kwargs: real(stood) if str(where) == str(path) else real(where, *args,
+                                                                                                         **kwargs))
+    try:
+        with pytest.raises(state.StateFileError):
+            run_within(lambda: state.read_state_json(path, limit=1024, depth=4))
+    finally:
+        unblock(path)
+
+
+def test_v8_the_command_line_answers_an_error_nothing_names_with_one_line_never_a_traceback(setup, capsys,
+                                                                                            monkeypatch):
+    """Whatever a reader raises that no handler names (here a RecursionError), the command answers with one line,
+    reader_error and the error's type, and exits 1: it never prints a traceback."""
+    store_of(setup).apply([ask("one")], origin="agent")
+
+    def broken(*args, **kwargs):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(cli, "verify_workspace", broken)
+    assert cli.main(["verify", "--workspace", str(setup.project)]) == 1
+    said = capsys.readouterr()
+    assert "Traceback" not in said.err and said.out == ""
+    assert said.err == "error: reader_error: this command could not finish (RecursionError)\n"
 
 
 def test_v9_a_an_item_accepted_by_its_seq_and_header_hash_is_refused_once_its_line_changed(setup, capsys):
