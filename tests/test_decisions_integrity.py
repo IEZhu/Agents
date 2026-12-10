@@ -6497,3 +6497,112 @@ def test_b1_r33_an_answer_is_calibrated_only_against_the_outcomes_recorded_after
     stats = listed(setup)["stats"]["unsigned"]
     assert stats["calibration"] == {"measured": 1, "mean_confidence": 80.0, "good_share": 1.0}
     assert stats["outcomes"]["overridden"]["better"] == 1
+
+
+def b1_signed_items_before_round_one(state, seen):
+    """_signed_items as 0712549a wrote it, which kept a copy of each decision's events before every signed item: the
+    reference the one walk is held to."""
+    import bisect
+    from src.decisions import fold as fold_module
+
+    def asked_fields(asks):
+        key, fields = None, dict(v.DEFAULTS)
+        for event in asks:
+            body = event.body
+            given, named = body.get("fields"), body.get("key")
+            if not fold_module._same(lambda value: v.key("key", value), named) or (key is not None and named != key):
+                return None
+            if not (isinstance(given, dict) and set(given) <= set(v.FIELDS) and all(
+                    fold_module._same(lambda value, name=name: v.STORED_NORMALISERS[name]("fields", value), given[name])
+                    for name in given)):
+                return None
+            key = named
+            fields = {**fields, **given}
+        return key, fields
+
+    events, firsts = {}, {}
+    for event in seen:
+        if event.uid is not None and event.seq not in state.not_applied and event.held is None:
+            events.setdefault(event.uid, []).append(event)
+            firsts.setdefault((event.uid, event.challenge), event.seq)
+    found = []
+    for event in seen:
+        if (event.uid is None or event.body is None or event.header["signature"] is None or event.uid in state.newer
+                or event.seq in state.not_applied or not isinstance(event.body.get("item"), dict)):
+            continue
+        ordered = events[event.uid]
+        before = ordered[:bisect.bisect_left([one.seq for one in ordered], firsts[(event.uid, event.challenge)])]
+        shown = [one for one in before if one.body is not None]
+        item = event.body["item"]
+        folded = asked_fields([one for one in shown if one.kind == "ask"])
+        whole = (folded is not None and item.get("key") == folded[0] and item.get("revision") == len(shown)
+                 and fold_module._matches_wording(item.get("content_hash"), folded[1]))
+        found.append((event, [one for one in before if one.body is None], whole))
+    return found
+
+
+def b1_events(rounds: int, seed: int) -> tuple[SimpleNamespace, list]:
+    """A shared export's events as the fold sees them, made at random: asks, comments and answers of a few decisions,
+    some without their bodies, some signed with challenges a few events share, some without a body held to nothing,
+    some of writes that did not apply, and items whose key, revision and wording match the events before them or
+    not."""
+    import random
+    rng = random.Random(seed)
+    state = SimpleNamespace(not_applied=set(), newer=set())
+    seen, counted = [], {}
+    for seq in range(1, rounds + 1):
+        uid = rng.choice(["a" * 32, "b" * 32, "c" * 32, None])
+        kind = rng.choice(["ask", "ask", "comment", "answer"]) if uid else "spec"
+        key = {"a" * 32: "alpha", "b" * 32: "beta", "c" * 32: "gamma"}.get(uid)
+        fields = {"title": f"T{rng.randint(0, 2)}", "question": rng.choice(["Q?", "Other?"])}
+        body = None if rng.random() < 0.25 else (
+            {"key": rng.choice([key, key, "other"]), "fields": fields} if kind == "ask" else {"text": "t"})
+        signed = kind != "ask" and rng.random() < 0.6
+        if body is not None and signed and rng.random() < 0.9:
+            shown = counted.get(uid, 0)
+            body["item"] = {"key": rng.choice([key, "other"]), "revision": rng.choice([shown, shown + 1]),
+                            "content_hash": statements.content_hash({**v.DEFAULTS, **fields})}
+        held = {"why": "signer"} if body is None and signed and rng.random() < 0.2 else None  # only a body-less event
+        event = SimpleNamespace(uid=uid, seq=seq, kind=kind, body=body, held=held,
+                                challenge=f"c{rng.randint(0, 6)}" if signed else None,
+                                header={"signature": {"key_id": "k"} if signed else None})
+        if rng.random() < 0.05:
+            state.not_applied.add(seq)
+        if uid is not None and body is not None:
+            counted[uid] = counted.get(uid, 0) + 1
+        seen.append(event)
+    if rng.random() < 0.3:
+        state.newer.add("c" * 32)
+    return state, seen
+
+
+def test_b1_r5_the_shared_signed_items_are_found_in_one_walk_as_before(setup):
+    """R5: holding every shared signed item to the file copied its decision's events before it once per item, so a
+    decision with thousands of signed comments kept millions of references before the first was read. Each decision is
+    walked once now; on 400 random exports the walk finds what the copies found, item by item, and on 3,000 signed
+    comments of one decision it takes no memory of the order of their square."""
+    import tracemalloc
+    from src.decisions import fold as fold_module
+    for seed in range(400):
+        state, seen = b1_events(60, seed)
+        now = [(found[0].seq, [one.seq for one in found[-2]], found[-1]) for found  # its event, hidden ones, whole
+               in fold_module._signed_items(state, seen)]
+        before = [(event.seq, [one.seq for one in hidden], whole) for event, hidden, whole
+                  in b1_signed_items_before_round_one(state, seen)]
+        assert now == before, seed
+    uid, fields = "d" * 32, {"title": "Plan", "question": "Which?"}
+    seen = [SimpleNamespace(uid=uid, seq=1, kind="ask", body={"key": "plan", "fields": fields}, held=None,
+                            challenge=None, header={"signature": None})]
+    for seq in range(2, 3002):
+        item = {"key": "plan", "revision": seq - 1, "content_hash": statements.content_hash({**v.DEFAULTS, **fields})}
+        seen.append(SimpleNamespace(uid=uid, seq=seq, kind="comment", body={"text": "x", "item": item}, held=None,
+                                    challenge=f"c{seq}", header={"signature": {"key_id": "k"}}))
+    state = SimpleNamespace(not_applied=set(), newer=set())
+    tracemalloc.start()
+    try:
+        found = fold_module._signed_items(state, seen)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(found) == 3000 and all(entry[-1] for entry in found)
+    assert peak < 8 * 1024 * 1024, peak  # copies of the history before each item took about 40 MiB here

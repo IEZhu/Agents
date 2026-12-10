@@ -855,49 +855,67 @@ def _withheld(state: Folded, seen: list[chain.Event]) -> None:
                        "error": f"the event comes with its body, which this export may not share: {why}"}
 
 
-def _asked_fields(asks: list[chain.Event]) -> tuple[str | None, dict] | None:
-    """The key and the question fields the shared asks of one decision fold to, in seq order, by this core's rules:
-    the first sets the key and its fields over the defaults, each later one names the same key and replaces the
-    fields it sets. None when an ask holds what no writer writes, which the shared check then cannot fold."""
-    key, fields = None, dict(v.DEFAULTS)
-    for event in asks:
-        body = event.body
-        given, named = body.get("fields"), body.get("key")
-        if not _same(lambda value: v.key("key", value), named) or (key is not None and named != key):
-            return None
-        if not (isinstance(given, dict) and set(given) <= set(v.FIELDS) and all(
-                _same(lambda value, name=name: v.STORED_NORMALISERS[name]("fields", value), given[name])
-                for name in given)):
-            return None
-        key = named
-        fields = {**fields, **given}
-    return key, fields
+def _ask_step(folded: tuple[str | None, dict] | None, event: chain.Event) -> tuple[str | None, dict] | None:
+    """One more shared ask folded onto ``folded``, the key and the question fields the asks before it fold to (None once
+    one of them held what no writer writes), by this core's rules: the first sets the key and its fields over the
+    defaults, each later one names the same key and replaces the fields it sets."""
+    if folded is None:
+        return None
+    key, fields = folded
+    body = event.body
+    given, named = body.get("fields"), body.get("key")
+    if not _same(lambda value: v.key("key", value), named) or (key is not None and named != key):
+        return None
+    if not (isinstance(given, dict) and set(given) <= set(v.FIELDS) and all(
+            _same(lambda value, name=name: v.STORED_NORMALISERS[name]("fields", value), given[name])
+            for name in given)):
+        return None
+    return named, {**fields, **given}
 
 
 def _signed_items(state: Folded, seen: list[chain.Event]) -> list[tuple]:
     """In an export: each shared signed item (a signed event of a decision that comes with its body and its item), with
-    the events of its decision before the first event of its write signed with the same statement that come with their
-    bodies and those that come without, and whether the first fold, by this core's rules, to the key, revision and
-    wording the item names. Events of a write that broke off and events held to nothing are none of them."""
+    the events of its decision before the first event of its write signed with the same statement that come without
+    their bodies, and whether those that come with theirs fold, by this core's rules, to the key, revision and wording
+    the item names. Events of a write that broke off and events held to nothing are none of them. Each decision's
+    events are walked once, in seq order, keeping for each place what the events before it hold (how many come with
+    their bodies, what their asks fold to, which come without), so a decision with many signed items costs one walk
+    and never a copy of its history per item."""
     events: dict[str, list[chain.Event]] = {}
     firsts: dict[tuple, int] = {}  # the first event of each decision signed with each challenge
     for event in seen:
         if event.uid is not None and event.seq not in state.not_applied and event.held is None:
             events.setdefault(event.uid, []).append(event)
             firsts.setdefault((event.uid, event.challenge), event.seq)
+    walked: dict[str, tuple] = {}
+
+    def walk(uid: str) -> tuple:
+        if uid not in walked:
+            seqs, counts, folds, hidden, places = [], [0], [(None, dict(v.DEFAULTS))], [], []
+            for index, one in enumerate(events[uid]):
+                seqs.append(one.seq)
+                if one.body is None:
+                    hidden.append(one)
+                    places.append(index)
+                    counts.append(counts[-1])
+                    folds.append(folds[-1])
+                else:
+                    counts.append(counts[-1] + 1)
+                    folds.append(_ask_step(folds[-1], one) if one.kind == "ask" else folds[-1])
+            walked[uid] = (seqs, counts, folds, hidden, places)
+        return walked[uid]
+
     found = []
     for event in seen:
         if (event.uid is None or event.body is None or event.header["signature"] is None or event.uid in state.newer
                 or event.seq in state.not_applied or not isinstance(event.body.get("item"), dict)):
             continue
-        ordered = events[event.uid]
-        before = ordered[:bisect.bisect_left([one.seq for one in ordered], firsts[(event.uid, event.challenge)])]
-        shown = [one for one in before if one.body is not None]
-        item = event.body["item"]
-        folded = _asked_fields([one for one in shown if one.kind == "ask"])
-        whole = (folded is not None and item.get("key") == folded[0] and item.get("revision") == len(shown)
+        seqs, counts, folds, hidden, places = walk(event.uid)
+        place = bisect.bisect_left(seqs, firsts[(event.uid, event.challenge)])
+        item, folded = event.body["item"], folds[place]
+        whole = (folded is not None and item.get("key") == folded[0] and item.get("revision") == counts[place]
                  and _matches_wording(item.get("content_hash"), folded[1]))
-        found.append((event, shown, [one for one in before if one.body is None], whole))
+        found.append((event, hidden[:bisect.bisect_left(places, place)], whole))
     return found
 
 
@@ -913,7 +931,7 @@ def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
     accepts every one of them by its seq after reading them. Where every one comes with its body, the item is held to
     the folded asks (statement_mismatch). A decision that needs a newer reader is that reader's to hold."""
     failure = None
-    for event, shown, hidden, whole in _signed_items(state, seen):
+    for event, hidden, whole in _signed_items(state, seen):
         if whole:
             # Every event the signature counts comes with its body: one without its body is not among them.
             state.uncounted.extend({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": event.seq}
