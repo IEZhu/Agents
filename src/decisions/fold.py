@@ -123,7 +123,7 @@ class Folded:
     applied: set = field(default_factory=set)  # the seq of every event that applied
     not_applied: dict = field(default_factory=dict)  # the seq of every event that did not, and why
     newer_events: list = field(default_factory=list)  # the critical events of an addendum it lacks
-    withheld: list = field(default_factory=list)  # in an export: the events shared without their body
+    withheld: list = field(default_factory=list)  # in an export: the events it may share, without their body
     events: list = field(default_factory=list)  # every verified event, when the fold keeps them
     hashes: list = field(default_factory=lambda: [GENESIS])  # the hash of every verified header, by seq
     trust: Trust = UNKNOWN
@@ -664,30 +664,62 @@ def _reader_error(state: Folded, seq: int, error: BaseException) -> None:
                        "error": f"this reader could not check the event ({type(error).__name__})"}
 
 
-def _withheld(state: Folded, seen: list[chain.Event]) -> None:
-    """In an export: the events of a decision that the export marks shareable for this reader and that
-    come without their body. A reveal or a publish signed by the enrolled passkey (its header says so,
-    with or without its body), the events signed with its statement, what it names when its body is
-    there, and the enrolled passkey's events that say open after it; a reader that knows no enrolled
-    passkey marks nothing shareable."""
+def readable(state: Folded, event: chain.Event) -> bool:
+    """An event this reader can show whole: of a kind the core defines, using no addendum it lacks. Any other
+    stays private for it, named by an opening or not."""
+    return event.kind in spec.DECISION_KINDS and all(addendum_known(state, addendum) for addendum in event.header["uses"])
+
+
+def vouched(state: Folded, seen: list[chain.Event]) -> set[int]:
+    """In an export: the events of a decision it may share for this reader, computed from the headers and the
+    signed statements alone by the rule an export shares by. A reveal or a publish signed by the enrolled
+    passkey (its header says so, with or without its body), what it names when its body is there, the events
+    signed with its statement, and the enrolled passkey's events that say open after it; never an event of a
+    write that broke off, of a decision this reader cannot read, or one this reader cannot show whole. A reader
+    that knows no enrolled passkey vouches for nothing."""
     named: dict[str, set] = {}
     signed: set = set()
     first: dict[str, int] = {}
     for event in seen:
         if (event.uid is None or event.seq in state.not_applied or event.kind not in spec.SHARING_KINDS
-                or _enrolled(state, event) is not True):
+                or event.uid in state.newer or _enrolled(state, event) is not True):
             continue
         if event.body is not None and _entry_list(event.body.get("entries")):
             named.setdefault(event.uid, set()).update(event.body["entries"])
         signed.add((event.uid, event.challenge))
         first.setdefault(event.uid, event.seq)
+    found = set()
     for event in seen:
-        if event.uid is None or event.body is not None or event.seq in state.not_applied:
+        if (event.uid is None or event.seq in state.not_applied or event.uid in state.newer
+                or not readable(state, event)):
             continue
         owner_open = (event.uid in first and event.seq > first[event.uid] and event.header["visibility"] == "open"
                       and _enrolled(state, event) is True)
         if event.hash in named.get(event.uid, ()) or (event.uid, event.challenge) in signed or owner_open:
+            found.add(event.seq)
+    return found
+
+
+def _withheld(state: Folded, seen: list[chain.Event]) -> None:
+    """In an export: every event it may share for this reader that comes without its body (withheld), and the
+    first event of a decision that comes with a body it may not share, which fails the file (body_not_vouched),
+    the mirror of withheld: an edited export can neither put a closed body back nor slip in a wording the owner
+    never saw."""
+    shareable = vouched(state, seen)
+    for event in seen:
+        if event.uid is not None and event.body is None and event.seq in shareable:
             state.withheld.append({"seq": event.seq, "kind": event.kind, "uid": event.uid})
+    if not state.ok:
+        return  # the first failure stands
+    stray = next((event for event in seen if event.uid is not None and event.body is not None
+                  and event.seq not in shareable), None)
+    if stray is None:
+        return
+    why = ("this reader knows no enrolled passkey, and only an opening or a publish of the enrolled passkey "
+           "vouches for a decision's body: pass --signer with the owner's key"
+           if state.trust.enrolled is None else "no opening or publish of the enrolled passkey shares it")
+    state.integrity = {"ok": False, "seq": stray.seq, "reason": "body_not_vouched",
+                       "error": f"the event comes with its body, which this export may not share: {why}"}
 
 
 def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,

@@ -274,7 +274,10 @@ class DecisionStore:
                 try:
                     verifier.check(line)
                 except chain.Failure as failure:  # never written: a reader would stop at it
-                    raise v.refuse("invalid_request", f"the log would not verify this write ({failure.reason})") from None
+                    # A statement the log no longer matches (an event of its decision since the head it names):
+                    # the decision changed after the page showed it.
+                    code = "content_changed" if failure.reason == "statement_mismatch" else "invalid_request"
+                    raise v.refuse(code, f"the log would not verify this write ({failure.reason})") from None
             data = b"".join(canonical(line) + b"\n" for line in lines)
             safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
         return {"status": "applied", "results": results}

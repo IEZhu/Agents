@@ -301,7 +301,8 @@ def test_a_statement_names_the_head_the_log_had_when_it_was_signed(store, clock)
     ops, context = signed_answer(store, passkey, "one", head={"seq": 1, "hash": "sha256:" + "3" * 64})
     with pytest.raises(v.DecisionError) as raised:
         store.apply(ops, origin="ui", signed=context)
-    assert raised.value.code == "invalid_request" and "statement_mismatch" in str(raised.value)
+    # The log no longer holds what the statement was made for: the decision changed after the page showed it.
+    assert raised.value.code == "content_changed" and "statement_mismatch" in str(raised.value)
     assert not any(line["header"]["signature"] for line in read(store))
 
 
@@ -397,13 +398,17 @@ def test_a_decision_opened_later_verifies_against_the_headers_shared_before(stor
     later = [json.loads(line) for line in after.read_text(encoding="utf-8").splitlines()]
     assert [line["header"] for line in later[:len(earlier)]] == [line["header"] for line in earlier]
     assert SECRET in after.read_text(encoding="utf-8")  # opening covers every earlier event of the decision
-    # The headers shared before, with the bodies shared now, verify: the bodies were committed then.
+    # The headers shared before are the later export's own, and its bodies verify against them: they were
+    # committed then. The later export holds the opening that vouches for them.
+    code, report = verified(after, capsys, shared=True)
+    assert code == 0 and "withheld): 0" in report
+    # Without that opening the same bodies vouch for nothing: put into the earlier file, they fail it.
     merged = [dict(line, **{name: later[index][name] for name in ("body", "salt") if name in later[index]})
               for index, line in enumerate(earlier)]
     combined = tmp_path / "combined.jsonl"
     combined.write_bytes(b"".join(canonical(line) + b"\n" for line in merged))
     code, report = verified(combined, capsys, shared=True)
-    assert code == 0 and "events whose body is not shared (closed): 2" in report  # the decision still closed
+    assert code == 1 and "body_not_vouched" in report
 
 
 # --- extension by addenda ----------------------------------------------------------------------------------

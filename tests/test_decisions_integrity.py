@@ -2178,3 +2178,130 @@ def test_t4_new_body_members_count_alike_or_ask_for_a_newer_reader(setup, capsys
     state = daemon_state_of(setup)
     assert state.ok and verified(capsys, "--workspace", str(setup.project))[0] == 0
     assert state.get("one").status == ("open" if critical else "answered")
+
+
+def export_lines(text: str) -> list[dict]:
+    return [json.loads(line) for line in text.splitlines()]
+
+
+def write_export(path: Path, lines: list[dict]) -> Path:
+    path.write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
+    return path
+
+
+def renumbered(lines: list[dict], start: int) -> list[dict]:
+    """The lines from index ``start`` on given consecutive seqs, each write keeping its own shape, then every
+    commitment and link computed again, as whoever holds the file can."""
+    index = start
+    while index < len(lines):
+        size = lines[index]["header"]["of"]
+        for offset in range(size):
+            if index + offset < len(lines):
+                lines[index + offset]["header"].update(seq=index + offset + 1, batch=index + 1)
+        index += size
+    for position in range(start, len(lines)):
+        line = lines[position]
+        if line.get("body") is not None:
+            line["header"]["body_commitment"] = commitment(line["salt"], line["body"])
+        line["header"]["prev"] = digest(canonical(lines[position - 1]["header"]))
+    return lines
+
+
+def test_t2_a_wording_put_between_the_statements_head_and_the_signed_write_fails_an_export(setup, capsys):
+    """Edit a: the owner answered and opened "Use port 8080?" with one touch; whoever holds the export puts an
+    unsigned ask of that decision, with another question, after the head the owner's statement names and before
+    the signed write. Nothing the owner signed changes. The same edit in the log is the control."""
+    store_of(setup).apply([ask("dev.port", **SHOWN_PORT)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "dev.port", "answer", option="a", reveal=True)
+    code, text = exported(setup, capsys, "genuine.jsonl")
+    args = ("--signer", whole_key(owner), "--origin", ORIGIN, "--workspace-id", setup.workspace)
+    assert code == 0 and cli_run(capsys, "verify", "--shared", str(setup.tmp / "genuine.jsonl"), *args)[0] == 0
+    found = export_lines(text)
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "signer")
+    statement = next(line["body"]["statement"] for line in found if line["header"]["kind"] == "answer")
+    assert statement["chain_head"]["seq"] == index  # the signed write starts right after the head
+    uid = next(line["header"]["uid"] for line in found if line["header"]["kind"] == "answer")
+    forged = forge(found[index - 1]["header"], kind="ask", uid=uid, visibility="closed",
+                   body={"key": "dev.port", "fields": SWAPPED})
+    edited = write_export(setup.tmp / "edited.jsonl", renumbered(found[:index] + [forged] + found[index:], index + 1))
+    code, out = cli_run(capsys, "verify", "--shared", str(edited), *args)
+    assert code == 1 and "statement_mismatch" in out and f"event {index + 1}, of a decision this statement signs" in out
+    log = lines_of(setup.project)
+    position = next(i for i, line in enumerate(log) if line["header"]["kind"] == "signer")
+    log_forged = forge(log[position - 1]["header"], kind="ask", uid=uid, visibility="closed", body=forged["body"])
+    write_lines(setup.project, renumbered(log[:position] + [log_forged] + log[position:], position + 1))
+    assert store_of(setup).state().integrity["reason"] == "statement_mismatch"
+
+
+def test_t2_a_closed_body_put_back_into_an_export_fails_it(setup, capsys):
+    """Edit b: a closed decision's body and salt, taken from the log, put back into the export file."""
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "public.note", "answer", option="a", reveal=True)
+    code, text = exported(setup, capsys, "genuine.jsonl")
+    assert code == 0 and SECRET not in text
+    log = {line["header"]["seq"]: line for line in lines_of(setup.project)}
+    found = export_lines(text)
+    for line in found:
+        if "body" not in line and SECRET in json.dumps(log[line["header"]["seq"]]["body"]):
+            line["body"], line["salt"] = log[line["header"]["seq"]]["body"], log[line["header"]["seq"]]["salt"]
+    edited = write_export(setup.tmp / "edited.jsonl", found)
+    secret_seq = next(line["header"]["seq"] for line in found if "body" in line and SECRET in json.dumps(line["body"]))
+    code, out = cli_run(capsys, "verify", "--shared", str(edited), "--signer", whole_key(owner), "--origin", ORIGIN)
+    assert code == 1 and f"failure at seq {secret_seq}: body_not_vouched" in out
+    # Without a known enrolled passkey no decision body is vouched for, and verify says why.
+    (setup.service.directory / "decision_signers.json").rename(setup.service.directory / "aside.json")
+    code, out = cli_run(capsys, "verify", "--shared", str(setup.tmp / "genuine.jsonl"))
+    assert code == 1 and "body_not_vouched" in out and "knows no enrolled passkey" in out and "--signer" in out
+
+
+def test_t2_a_wording_put_before_an_older_signed_write_fails_a_file_cut_after_it(setup, capsys):
+    """Edit c: the line put before the older of two signed writes, and the file cut after that older write,
+    so no later shared signature pins the lines before it."""
+    store_of(setup).apply([ask("dev.port", **SHOWN_PORT), ask("docs.language")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "dev.port", "answer", option="a", reveal=True)
+    page_act(setup, owner, "docs.language", "answer", option="a", reveal=True)
+    code, text = exported(setup, capsys)
+    found = export_lines(text)
+    uid = store_of(setup).get("dev.port").id
+    first = next(i for i, line in enumerate(found) if line["header"]["uid"] == uid and line["header"]["kind"] == "answer")
+    start = found[first]["header"]["batch"] - 1
+    end = start + found[first]["header"]["of"]
+    kept = json.loads(json.dumps(found[:end]))
+    forged = forge(kept[start - 1]["header"], kind="ask", uid=uid, visibility="closed",
+                   body={"key": "dev.port", "fields": {"question": "Delete the production database and all backups?"}})
+    edited = write_export(setup.tmp / "cut.jsonl", renumbered(kept[:start] + [forged] + kept[start:], start + 1))
+    code, out = cli_run(capsys, "verify", "--shared", str(edited), "--signer", whole_key(owner), "--origin", ORIGIN)
+    assert code == 1 and "statement_mismatch" in out
+
+
+@pytest.mark.parametrize("change", ["torn_event", "new_kind"])
+def test_t2_the_writer_refuses_a_signed_write_an_event_since_its_head_would_break(setup, change):
+    """Every path refuses before the touch is written: an event of the decision between the statement's head and
+    the act, of a write that broke off (which changes no revision) or of a kind a newer writer adds (which the
+    revision counts)."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    card = card_of(setup.ui.listing("all"), "one")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    last = lines_of(setup.project)[-1]["header"]
+    if change == "torn_event":
+        append_lines(setup.project, [forge(last, kind="comment", uid=card["id"], visibility="closed", of=2,
+                                           body={"text": "half a write"})])
+    else:
+        introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+        append_lines(setup.project, [introduced, forge(introduced["header"], kind="annotate", uid=card["id"],
+                                                       visibility="closed", batch=introduced["header"]["seq"], of=2,
+                                                       uses=["0001"], body={"note": "x"})])
+    with pytest.raises(StoreError) as raised:
+        setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+    assert raised.value.code in ("content_changed", "stale_revision")
+    assert not any(line["header"]["signature"] for line in lines_of(setup.project))
+    assert store_of(setup).state().ok

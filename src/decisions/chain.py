@@ -525,6 +525,19 @@ class Verifier:
         if "by" in members and body.get("by") != "ui":
             raise self.fail("statement_mismatch", f"a signed {kind} is the web UI's own, by: ui")
 
+    def _since_head(self, group: list[Event], signed: set) -> None:
+        """Between the head a statement names and the first event signed with it, the log holds no event of
+        a decision that statement signs: what the owner saw is what the decision was when the owner signed."""
+        statement = next((event.body.get("statement") for event in group if event.body is not None), None)
+        if not isinstance(statement, dict) or statement.get("kind") == statements.ORIGIN or not signed:
+            return  # every body of it withheld in an export, or an origin statement, which signs no decision
+        first = min(event.seq for event in group)
+        for seq in range(statement["chain_head"]["seq"] + 1, first):
+            if self.uids[seq - 1] in signed:
+                raise self.fail("statement_mismatch", f"event {seq}, of a decision this statement signs, stands between "
+                                                      "the head the statement names and the first event signed with it",
+                                 first)
+
     def _track(self, event: Event, member: bool) -> None:
         """Gather the events of a write; a whole one is held to the statements it carries. A line that
         continues no write broke off at once: nothing it registered counts."""
@@ -538,11 +551,13 @@ class Verifier:
 
     def _whole_write(self, events: list[Event]) -> None:
         """In one write, the only events of a decision that a statement of that write signs are the
-        events signed with that statement; and the events signed with one statement of a kind this
-        reader knows are one per item of it: an answer, an outcome, an opening, a publish, a comment or
-        a reopening each, or an answer and its opening for an answer signed with reveal: true; an
-        origin statement signs one origin event. The headers alone show the first rule, so an export
-        is held to it too."""
+        events signed with that statement; between the head a statement names and the first event
+        signed with it, the log holds no event of a decision it signs; and the events signed with one
+        statement of a kind this reader knows are one per item of it: an answer, an outcome, an opening,
+        a publish, a comment or a reopening each, or an answer and its opening for an answer signed with
+        reveal: true; an origin statement signs one origin event. The decisions a statement signs are
+        the uids of the events signed with it, which the headers show, and its head is in the body of
+        any one of them: none of these rules needs a fold, so an export is held to them too."""
         groups: dict[str, list[Event]] = {}
         for event in events:
             if event.header["signature"] is not None:
@@ -553,6 +568,7 @@ class Verifier:
                 if event.uid in signed and event.challenge != challenge:
                     raise self.fail("statement_mismatch", "a write holds an event of a signed decision that its "
                                                           "statement does not sign", event.seq)
+            self._since_head(group, signed)
         for group in groups.values():
             statement = next((event.body.get("statement") for event in group if event.body is not None), None)
             if not isinstance(statement, dict):
