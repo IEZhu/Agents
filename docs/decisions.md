@@ -368,9 +368,10 @@ so, once the person has read them, never all at once; a token of another form is
 (`content_changed`). The token binds those 128 bits of the line's header hash: a process that
 writes the log and wants to swap another line of its own in after the list was read needs two
 of its lines whose hashes share them, about 2^64 tries, where the 48 bits an earlier version
-bound fell to a search of about a minute. Before it answers, the export checks the bytes it
-wrote, read back through the descriptor it wrote them with, never by opening the path again,
-as `verify --shared` does and with the same enrolled passkey. When that check fails, it empties
+bound fell to a search of about a minute. Before it answers, the export reads the bytes it
+wrote back through the descriptor it wrote them with, never by opening the path again, holds
+them to the bytes it wrote (a file emptied or changed in place meanwhile fails), and checks
+them as `verify --shared` does and with the same enrolled passkey. When that check fails, it empties
 the file and removes it from `--out` while that path still names it (`shared_check_failed`,
 with the check's lines); when the check finds what only a newer version can check, it keeps
 the file and exits 3, as `verify --shared` does. So a log that verifies never gives an export

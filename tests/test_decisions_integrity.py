@@ -5970,3 +5970,43 @@ def test_b1_r19_a_failed_export_write_leaves_no_bytes_for_the_close_to_write_bac
                           text=True, timeout=60)
     assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
     assert not out.exists() and kept.read_bytes() == b""
+
+
+def test_b1_r20_an_export_whose_file_was_changed_in_place_is_not_answered_as_exported(setup, capsys, monkeypatch):
+    """R20: the export read its file back and checked that alone, so a file emptied in place between the write and the
+    read back passed, since an empty export verifies, and the command said it exported the log's events while the file
+    held none. The bytes read back are held to the bytes written now: such a file fails, and is emptied and removed."""
+    opened_one(setup)
+    out = setup.tmp / "shared.jsonl"
+    real = os.fdopen
+
+    class EmptiedBeforeTheReadBack:  # another process empties the export's file in place just before it is read back
+        def __init__(self, inner):
+            self.inner = inner
+
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+
+        def __enter__(self):
+            self.inner.__enter__()
+            return self
+
+        def __exit__(self, *details):
+            return self.inner.__exit__(*details)
+
+        def seek(self, *where):
+            self.inner.flush()
+            os.ftruncate(self.inner.fileno(), 0)
+            return self.inner.seek(*where)
+
+    def opened(descriptor, mode="r", *rest, **named):
+        handle = real(descriptor, mode, *rest, **named)
+        return EmptiedBeforeTheReadBack(handle) if mode == "w+b" else handle
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", opened)
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out))
+    assert code == 1 and "exported" not in said
+    assert "error: shared_check_failed:" in said and "no longer holds the bytes the export wrote" in said
+    assert not out.exists()
+    assert exported(setup, capsys)[0] == 0  # without the change the export stands

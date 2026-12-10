@@ -25,9 +25,9 @@ failure with its seq, and it exits 1 on a failure. ``export`` writes the shareab
 header, with the bodies of the log's own events of writes that applied and of what the owner opened or
 published with the enrolled passkey only, and refuses while it would share what the owner did not open
 unless ``--include-unvouched`` names every item of that list by its seq and the first 32 hexadecimal
-characters of its header's hash, as the list prints it; before it answers it checks the bytes it wrote,
-read back through the descriptor it wrote them with, as ``verify --shared`` does, empties and removes the
-file when that check fails, and exits 3, keeping it, when the check finds what only a newer reader can
+characters of its header's hash, as the list prints it; before it answers it reads the bytes it wrote
+back through the descriptor it wrote them with, holds them to the bytes written and checks them as
+``verify --shared`` does, empties and removes the file when either check fails, and exits 3, keeping it, when the check finds what only a newer reader can
 check. ``verify --shared`` reads its file without following a link or waiting, as a regular file within
 the log's cap, and checks it alone: it names an event it marks shareable that comes without its body,
 holds a signed event that comes without its body to no statement, holds to nothing an event without its
@@ -716,8 +716,12 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
         try:
             _write_all(handle, data)
             handle.seek(0)
-            status, said = shared_status(_read_all(handle, MAX_STORE_BYTES + 1), trust=trust,
-                                         accepted_unshown=accepted_unshown)
+            back = _read_all(handle, MAX_STORE_BYTES + 1)
+            # The bytes read back are first held to the bytes written: a file emptied or changed in place meanwhile
+            # could still pass the shared check, as an empty export does.
+            status, said = (shared_status(back, trust=trust, accepted_unshown=accepted_unshown) if back == data else
+                            (1, ["failure: the file no longer holds the bytes the export wrote: another process "
+                                 "changed it in place"]))
         except BaseException:
             _remove_written(out, handle)
             raise
