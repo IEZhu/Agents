@@ -57,19 +57,27 @@ keep, and what whitespace, a control character and a format character are) decid
 events of the log apply, so they are part of the log's format: they are in
 [The fold's rules](decisions-spec/0000-core.md#the-folds-rules) of the core specification,
 which a test holds the code to, and a later version widens one only through an addendum. In
-short: plain text keeps tabs and line breaks and refuses other control characters, a
-one-line field has every run of whitespace turned into one space, and no text holds a format
-character (a zero-width space, a direction override and the like) or a character that draws
-nothing (a variation selector, a Hangul filler, a reserved default-ignorable code point: the
-core's table of Unicode 17.0's Default_Ignorable_Code_Point), except the two emoji
-presentation selectors, U+FE0E and U+FE0F, which every text drops so an emoji still works.
-Every operation of `decision_update` may also carry `ext`, an object of at most 16 members
-named `<addendum id>/<name>` (four digits other than `0000`, a slash, then `a-z`, `0-9`,
-`. _ -`) whose canonical JSON is at most 4,096 bytes and which nests at most 30 levels (29 in
-a signed statement or item); every string in it, member names included, holds no character
-that draws nothing and no control, format, line or paragraph separator character, refused
-rather than dropped. It is kept and returned untouched; only an addendum of the
-specification gives it a meaning.
+short: the only whitespace a plain text keeps is the space and the line feed. It refuses a
+tab, every other space of Unicode (a no-break space, an ideographic space and the like), a
+line or paragraph separator and every control character but the line feed; it removes the
+spaces before a line break and at either end, turns a run of spaces inside a line into one
+(the spaces that begin a line, its indentation, stay, up to 12; more is refused) and a run of
+empty lines into one, so no space hangs unseen at the end of a line. A one-line field refuses
+the same spaces and has every other run of whitespace turned into one space. No text holds a
+format character (a zero-width space, a direction override and the like), a character that
+draws nothing (a variation selector, a Hangul filler, a reserved default-ignorable code
+point: the core's table of Unicode 17.0's Default_Ignorable_Code_Point) or a blank code point
+that draws no ink (U+2800 BRAILLE PATTERN BLANK, U+303F, U+13441 and U+13442, U+16FE4,
+U+1D159), except the two emoji presentation selectors, U+FE0E and U+FE0F, which every text
+drops so an emoji still works. A link's `url` holds printable ASCII only, so a writer
+percent-encodes an address that is not ASCII. Every operation of `decision_update` may also
+carry `ext`, an object of at most 16 members named `<addendum id>/<name>` (four digits other
+than `0000`, a slash, then `a-z`, `0-9`, `. _ -`) whose canonical JSON is at most 4,096 bytes
+and which nests at most 30 levels (29 in a signed statement or item); every string in it,
+member names included, holds no character that draws nothing or no ink, no control, format,
+line or paragraph separator character, no tab, no space but U+0020, and no space at either
+end or beside another, refused rather than dropped or normalised. It is kept and returned
+untouched; only an addendum of the specification gives it a meaning.
 
 The queue derives the rest: `status` (`open`, `answered`, `deferred` or `withdrawn`),
 `revision` (the number of the decision's events in writes that applied, of any kind, so
@@ -340,14 +348,22 @@ of an addendum it does not pin, and the events of writes that did not apply, whi
 product's own writers never write. A signer event of another key says how many events of
 the log that key signed, since accepting it exports their signature material too. The
 Decisions tab shows the same list for each log, and counts the events of writes that did not
-apply. Each item is named by its seq and the first 12 hexadecimal characters of its header's
-hash, `7:ab12cd34ef56`. While the list is not empty the export refuses (`unvouched`) and
-prints it, and writes it only when `--include-unvouched` names every item so, once the
-person has read them, never all at once; an item whose line changed since the list was read
-is refused (`content_changed`). Before it answers, the export checks the file it wrote as
-`verify --shared` does, with the same enrolled passkey, and removes it when that check fails
-(`shared_check_failed`, with the check's lines), so a log that verifies never gives an export
-that does not, unnoticed.
+apply. Each item is named by its seq and the first 32 hexadecimal characters of its header's
+hash, `7:ab12cd34ef56ab12cd34ef56ab12cd34`. While the list is not empty the export refuses
+(`unvouched`) and prints it, and writes it only when `--include-unvouched` names every item
+so, once the person has read them, never all at once; a token of another form is refused
+(`invalid_request`), and an item whose line changed since the list was read is refused
+(`content_changed`). The token binds those 128 bits of the line's header hash: a process that
+writes the log and wants to swap another line of its own in after the list was read needs two
+of its lines whose hashes share them, about 2^64 tries, where the 48 bits an earlier version
+bound fell to a search of about a minute. Before it answers, the export checks the bytes it
+wrote, read back through the descriptor it wrote them with, never by opening the path again,
+as `verify --shared` does and with the same enrolled passkey. When that check fails, it empties
+the file and removes it from `--out` while that path still names it (`shared_check_failed`,
+with the check's lines); when the check finds what only a newer version can check, it keeps
+the file and exits 3, as `verify --shared` does. So a log that verifies never gives an export
+that does not, unnoticed, and the writes of a log that did not apply, torn or refused, never
+make its export fail.
 
 What a process that writes the file can still carry in what an export shares is measured,
 not closed: about 20 bytes a line in the fields of headers the core defines (16 in a uid,
@@ -365,20 +381,32 @@ bodies it adds verify against the headers shared first. `verify --shared` checks
 alone: the chain, the commitments of the bodies it holds, every signature and what each
 signed body records; that no event of a decision a statement signs stands between the head
 the statement names and the write it signs; and, from the headers and the signed statements
-alone, which events the export may share by the rule it shares by. A signed event that comes
-without its body is held to no statement: verify says that it carries a signature that
-verifies with its signer's key and that what it signs is not shown, counts it as no one's,
-and takes no opening or publish without its body as sharing anything. It names every event
+alone, which events the export may share by the rule it shares by. It reads the file without
+following a link and without waiting (a FIFO answers at once), as a regular file of at most
+8 MiB, and says so otherwise. It cannot tell a write the rules refused from one that applied,
+so it holds the signature counter only between the events that come with their bodies. A
+signed event that comes without its body is held to no statement: verify says that it carries
+a signature that verifies with its signer's key and that what it signs is not shown, counts
+it as no one's, and takes no opening or publish without its body as sharing anything. An
+event without its body whose signer, the origin its signature was made at, or an addendum it
+uses is not counted in the file (its write did not apply, so its signer, origin or spec event
+came without its body) is held to nothing: its signature is not checked, it marks nothing,
+and verify names it, with its seq, its kind and what is not counted, and counts it as no
+one's; with its body the same event fails, as it would in the log. It names every event
 the export may share for the enrolled passkey that comes without its body as withheld, and
 fails (`body_not_vouched`) at the first event that comes with a body it may not share, a
 body of an event of no decision other than a spec, signer or origin event included, so an
 edited export can neither put a closed body back nor add a wording the owner never saw;
 without a known enrolled passkey it vouches for no decision's body and says why. It holds
-every shared signed item to the file: where an event of the item's decision before it comes
-without its body, it names that event, says that the signature was given for a wording the
-file does not show, and fails (`wording_not_shown`) unless `--accept-unshown` names that
-event's seq once the person has read it; where every one comes with its body, it folds the
-shared asks and holds the item's key, revision and question to them (`statement_mismatch`).
+every shared signed item to the file: when the events of the item's decision before it that
+come with their bodies are as many as the item's revision and fold to its key and question,
+an event of it there without its body is one the signature does not count, of a write that
+did not apply, and verify names it so; otherwise, where an event of the item's decision
+before it comes without its body, it names that event, says that the signature was given for
+a wording the file does not show, and fails (`wording_not_shown`) unless `--accept-unshown`
+names that event's seq once the person has read it; where every one comes with its body, it
+folds the shared asks and holds the item's key, revision and question to them
+(`statement_mismatch`).
 A body this version cannot show whole, or one of a decision it marks needs a newer reader,
 is neither vouched for nor taken as an edit: verify names it (`needs_newer_reader`, with its
 seq), vouches for nothing of that decision, and exits 3, apart from 0 for an intact file and
@@ -534,7 +562,7 @@ algorithm it names, so a later addendum can add another one for new events. A he
 member the core does not define is allowed only on an event whose `uses` names an addendum a
 `spec` event introduced, and the bodies of `spec`, `signer` and `origin` events, statements
 and items hold exactly the members the core names, the last two beside `ext`. The core
-specification is frozen after its fourth security review: from here on it changes only
+specification is frozen after its fifth security review: from here on it changes only
 through addenda.
 
 ## Import, list, verify and export from the command line
@@ -572,10 +600,11 @@ apply or it changed nothing here; for a registered workspace, a head warning of 
 daemon's memory that stands; and the failure with its seq. It exits 1 on a failure, and with
 `--shared` 3 for a file that holds what only a newer reader can check (above, The export);
 whatever goes wrong, it answers with one line, never a traceback. Everything it prints from
-the log is escaped, every control, format, separator, private use or unassigned character
-and every character that draws nothing written as `\u{XXXX}`, and a value of the log comes
-last on its line, quoted, so a label or a value in the log can neither move the terminal's
-cursor, rewrite a line, hide text nor pass for what verify says.
+the log is escaped, every control, format, separator, private use or unassigned character,
+every character that draws nothing or no ink, every whitespace but the space, and every space
+that ends a line or what it prints written as `\u{XXXX}`, and a value of the log comes last
+on its line, quoted, so a label or a value in the log can neither move the terminal's cursor,
+rewrite a line, hide text nor pass for what verify says.
 
 The enrolled passkey is the one in this installation's signer file. `--signer` names
 another by its whole public key: a file with it (SPKI DER, raw or in base64url) or the 64
@@ -598,7 +627,9 @@ the start of its header's hash (comma-separated or repeated); while the daemon's
 that the log no longer holds a head it saw, unless `--despite-head-warning` is given; for a
 directory the registry does not know, whose statements it holds to no workspace, unless
 `--no-workspace-id` is given; and when the file it wrote does not pass its own shared check,
-which it then removes, unless the check fails only for events `--accept-unshown` names.
+which it then empties and removes, unless the check fails only for events `--accept-unshown`
+names. It exits 3, keeping the file, when that check finds what only a newer version can
+check.
 `verify --shared` checks such a file alone, as above (The export): it fails with
 `body_not_vouched` at a body it may not share and with `wording_not_shown` for a shared
 signed item whose decision has an event before it without its body, unless `--accept-unshown`
@@ -641,10 +672,12 @@ with the recommendation and who recommends it, the links (only `https://` and `c
 ones become links, opened apart from the page; anything else is shown as text), what it
 blocks, and what it depends on, follows from and led to: a key the listing holds is a button
 that scrolls to that card. Every text a session wrote is set as text, never as markup, and
-the card, both dialogs and the notices draw every character that draws nothing, and every
-control, format, separator, private use or unassigned character but a line feed and a tab,
-as a visible escape, `\u{XXXX}`, and every character of extension data outside printable
-ASCII the same way, so no text hides another one from the owner.
+the card, both dialogs and the notices draw every character that draws nothing or no ink,
+every whitespace but the space and the line feed (a tab, a no-break space and the like), every
+space before a line feed or at the end of a text set with its line breaks, which would hang
+there unseen, and every control, format, separator, private use or unassigned character but
+a line feed, as a visible escape, `\u{XXXX}`, and every character of extension data outside
+printable ASCII the same way, so no text hides another one from the owner.
 
 - **Answer** sends the chosen option and an optional note; a decision without options takes
   its answer as text. **Confidence, expectation, review date** opens the optional fields, and
@@ -765,6 +798,6 @@ line), [src/server.py](../src/server.py)
 [specification](decisions-spec/0000-core.md), and the tests `tests/test_decisions_store.py`,
 `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`,
 `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`,
-`tests/test_decisions_ui.py`, `tests/test_decisions_integrity.py` (the four security
-reviews' findings, one scenario each, and the test that holds the code to the core's table of
-the fold's rules) and the `decisions*` scenarios of `tests/test_flows_ui_page.py`.
+`tests/test_decisions_ui.py`, `tests/test_decisions_integrity.py` (the five security
+reviews' findings, one scenario each, and the test that holds the code to the core's tables
+of the fold's rules) and the `decisions*` scenarios of `tests/test_flows_ui_page.py`.
