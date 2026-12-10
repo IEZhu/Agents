@@ -59,11 +59,17 @@ events of the log apply, so they are part of the log's format: they are in
 which a test holds the code to, and a later version widens one only through an addendum. In
 short: plain text keeps tabs and line breaks and refuses other control characters, a
 one-line field has every run of whitespace turned into one space, and no text holds a format
-character (a zero-width space, a direction override and the like). Every operation of
-`decision_update` may also carry `ext`, an object of at most 16 members named
-`<addendum id>/<name>` (four digits other than `0000`, a slash, then `a-z`, `0-9`, `. _ -`)
-whose canonical JSON is at most 4,096 bytes. It is kept and returned untouched; only an
-addendum of the specification gives it a meaning.
+character (a zero-width space, a direction override and the like) or a character that draws
+nothing (a variation selector, a Hangul filler, a reserved default-ignorable code point: the
+core's table of Unicode 17.0's Default_Ignorable_Code_Point), except the two emoji
+presentation selectors, U+FE0E and U+FE0F, which every text drops so an emoji still works.
+Every operation of `decision_update` may also carry `ext`, an object of at most 16 members
+named `<addendum id>/<name>` (four digits other than `0000`, a slash, then `a-z`, `0-9`,
+`. _ -`) whose canonical JSON is at most 4,096 bytes and which nests at most 30 levels (29 in
+a signed statement or item); every string in it, member names included, holds no character
+that draws nothing and no control, format, line or paragraph separator character, refused
+rather than dropped. It is kept and returned untouched; only an addendum of the
+specification gives it a meaning.
 
 The queue derives the rest: `status` (`open`, `answered`, `deferred` or `withdrawn`),
 `revision` (the number of the decision's events in writes that applied, of any kind, so
@@ -121,7 +127,7 @@ imports as it is.
 | `withdraw {key, reason?, revision?, ext?}` | an agent | Withdraws an open or deferred decision, with an optional reason |
 | `answer_from_chat {key, option? or text?, quote, recorded_by, revision?, ext?}` | an agent | Records the answer the user gave in the chat: `quote`, the user's words verbatim, and `recorded_by`, the session or agent recording it, are required. The answer is marked `by: chat` and is never signed |
 | `outcome {key, verdict, note?, links?, agent, revision?, ext?}` | an agent | Records what an answered decision led to, as an agent saw it: `verdict` `better`, `as_expected`, `worse`, `mixed` or `unclear`; a note; `https://` and `claude://` links; `agent` names who saw it |
-| `answer {option? and/or text?, confidence?, expected?, review_at?, reveal?, revision}` | the web UI | The user's answer: an option of the decision, a text, or both. `confidence` from 50 to 100 (how sure, in percent, that the option is right), `expected` (what the user expects to happen), `review_at` a UTC date after today and at most 730 days ahead (when to look at the consequences), `reveal: true` (Publish open) also opens the decision in the same write, after the page's dialog drew what it shares |
+| `answer {option? and/or text?, confidence?, expected?, review_at?, reveal? or publish?, revision}` | the web UI | The user's answer: an option of the decision, a text, or both. `confidence` from 50 to 100 (how sure, in percent, that the option is right), `expected` (what the user expects to happen; left out when empty), `review_at` a UTC date after today and at most 730 days ahead (when to look at the consequences), `reveal: true` (Publish open on a closed decision) also opens the decision in the same write, and `publish: true` (Publish open on an open decision with entries not yet published) also publishes those entries in the same write, each after the page's dialog drew what it shares |
 | `defer {until, revision}` | the web UI | Defers the decision to a UTC ISO time in the future, at most 90 days ahead; never signed |
 | `comment {text, revision}` | the web UI | A comment, on a decision in any status; signed once a passkey is enrolled |
 | `reopen {revision}` | the web UI | An answered decision goes back to open; the earlier answer stays in its history. Signed when the answer it takes away was signed |
@@ -151,17 +157,20 @@ another key signed), `reference_invalid` (an ask whose reference by key names a 
 that exists, or by id one that does not), `visibility_without_reveal`, `origin_unrecorded`,
 `origin_conflict` (below), `content_changed`, `statement_mismatch`, `chain_broken`,
 `needs_newer_reader`, `addendum_conflict`, `store_busy` (another process holds the log's
-lock longer than ten seconds), `store_full` and `unsafe_store`; the tools add the workspace
-codes below, and the web UI's routes `head_warning` and `memory_unavailable` (below, The
-store).
+lock longer than ten seconds), `memory_unavailable` (the daemon's memory of the heads it saw
+cannot be held for the write, so nothing is written; below, The store), `store_full` and
+`unsafe_store`; the tools add the workspace codes below, and the web UI's routes
+`head_warning` (below, The store).
 
 `decision_update` answers `{status, results: [{key, id, revision, status, change}],
 chain_head?, head_warning?, workspace}`: `status` is `applied`, or `unchanged` when nothing
 was written, and each result's `change` is `created`, `revised`, `unchanged`, `withdrawn`,
 `answered` or `outcome`; the web UI's actions also answer `commented`, `deferred`,
 `reopened`, `opened` and `published`. An applied write answers `chain_head`, the head it
-produced, which the daemon remembers (below, The store), and `head_warning` when that
-memory could not be used.
+produced, which the daemon remembers (below, The store), and `head_warning` when the log no
+longer holds the head the daemon remembered or the memory could not be written after the
+append; a write whose head the memory cannot note at all is refused with
+`memory_unavailable` before anything is appended.
 
 ## Signed answers
 
@@ -299,19 +308,26 @@ that decision was asked, and lists by seq and kind the entries it leaves out bec
 version cannot show them whole (an event of a kind it does not know, or one that uses an
 addendum it lacks): what is named is what is shared, and naming fewer shares less, so such an
 entry stays private. Anyone can check the shared bodies against the headers. What is added later
-is shared when the user signs it in the tab with the enrolled passkey (an answer, an
-outcome, a comment), or when the user publishes it: **Publish** on the card opens the same
-dialog, drawing every entry not yet shared and the keys it names, and one touch then
-shares those entries, named by their header hashes. An agent's outcome, an answer recorded
-from the chat and an unsigned action added after the opening stay private until then, and
-the card says how many entries are not yet published. An opening or a publish the enrolled
+is shared when the user publishes it: **Publish** on the card opens the same dialog, drawing
+every entry not yet shared and the keys it names, and one touch then shares those entries,
+named by their header hashes. What the user signs in the tab with the enrolled passkey (an
+answer, an outcome, a comment) is shared at once only while every entry of the decision
+before it is shared already; otherwise it is written closed and waits for the next Publish,
+which shares it with those entries, so an export never shows the owner's signature beside an
+earlier wording than the one signed. **Publish open** on the answer form of such a decision
+opens the Publish dialog with those entries and the answer, and the one write it signs
+publishes them together. An agent's outcome, an answer recorded from the chat and an
+unsigned action added after the opening stay private until then, and the card says how many
+entries are not yet published and that an answer given now is not shared until they are. An opening or a publish the enrolled
 passkey did not sign shares nothing; a reader that knows no enrolled passkey (an export of
 an installation where none is enrolled) shares no decision's body. The decision stays open
 throughout. Signer, origin and spec events are always open.
 
 The **export** writes the shareable projection: every header, and the body and salt only of
-the signer, origin and spec events and of what each open decision shares as above, from the
-events that applied. A closed decision's key, question and answer appear nowhere in it: an
+the signer, origin and spec events of writes that applied and of what each open decision
+shares as above, from the events that applied; a signer, origin or spec event of a write
+that did not apply comes without its body, and a reader of the export counts it for
+nothing. A closed decision's key, question and answer appear nowhere in it: an
 open decision names the decisions it depends on or follows from by their ids, never by
 their keys, unless a key was written before its decision was asked, and the dialogs name
 such keys first. A statement shows the other decisions of a signed batch only as the
@@ -321,29 +337,52 @@ an addendum it lacks, header members it does not know, signer and origin events 
 not the enrolled passkey's as it was enrolled (another key, another address, another label
 or, where the reader knows it, another enrollment time, each with its label), spec events
 of an addendum it does not pin, and the events of writes that did not apply, which the
-product's own writers never write. The Decisions tab shows the same list for each log, and
-counts the events of writes that did not apply. While the list is not empty the export
-refuses (`unvouched`) and prints it, and writes it only when `--include-unvouched` names
-the seq of every item once the person has read them, never all at once.
+product's own writers never write. A signer event of another key says how many events of
+the log that key signed, since accepting it exports their signature material too. The
+Decisions tab shows the same list for each log, and counts the events of writes that did not
+apply. Each item is named by its seq and the first 12 hexadecimal characters of its header's
+hash, `7:ab12cd34ef56`. While the list is not empty the export refuses (`unvouched`) and
+prints it, and writes it only when `--include-unvouched` names every item so, once the
+person has read them, never all at once; an item whose line changed since the list was read
+is refused (`content_changed`). Before it answers, the export checks the file it wrote as
+`verify --shared` does, with the same enrolled passkey, and removes it when that check fails
+(`shared_check_failed`, with the check's lines), so a log that verifies never gives an export
+that does not, unnoticed.
 
 What a process that writes the file can still carry in what an export shares is measured,
 not closed: about 20 bytes a line in the fields of headers the core defines (16 in a uid,
 a few in the time, and a few bits more in a commitment by trying salts), which now needs
-lines of writes that applied, and so events the queue shows; one bit a signed event, in
-rewriting its ECDSA signature `(r, s)` as `(r, n - s)`, which verifies as well; and the
-nonces and item digests of a statement another key signed, whose signer event the export's
-list names. An export carries every header.
+lines of writes that applied, and so events the queue shows; the salt of a shared body, 32
+bytes its writer chooses, in each event an opening or a publish of the owner shares; one bit
+a signed event, in rewriting its ECDSA signature `(r, s)` as `(r, n - s)`, which verifies
+as well; and the nonces and item digests of a statement another key signed and the client
+data and the authenticator data of a signature another key made (up to 4,096 bytes each,
+which that key signs itself), whose signer event the export's list names with how many
+events it signed. An export carries every header.
 
 An export made after a decision was opened has the same headers as one made before, so the
 bodies it adds verify against the headers shared first. `verify --shared` checks an export
 alone: the chain, the commitments of the bodies it holds, every signature and what each
 signed body records; that no event of a decision a statement signs stands between the head
 the statement names and the write it signs; and, from the headers and the signed statements
-alone, which events the export may share by the rule it shares by. It names every event the
-export may share for the enrolled passkey that comes without its body as withheld, and
-fails (`body_not_vouched`) at the first event that comes with a body it may not share, so an
+alone, which events the export may share by the rule it shares by. A signed event that comes
+without its body is held to no statement: verify says that it carries a signature that
+verifies with its signer's key and that what it signs is not shown, counts it as no one's,
+and takes no opening or publish without its body as sharing anything. It names every event
+the export may share for the enrolled passkey that comes without its body as withheld, and
+fails (`body_not_vouched`) at the first event that comes with a body it may not share, a
+body of an event of no decision other than a spec, signer or origin event included, so an
 edited export can neither put a closed body back nor add a wording the owner never saw;
-without a known enrolled passkey it vouches for no decision's body and says why.
+without a known enrolled passkey it vouches for no decision's body and says why. It holds
+every shared signed item to the file: where an event of the item's decision before it comes
+without its body, it names that event, says that the signature was given for a wording the
+file does not show, and fails (`wording_not_shown`) unless `--accept-unshown` names that
+event's seq once the person has read it; where every one comes with its body, it folds the
+shared asks and holds the item's key, revision and question to them (`statement_mismatch`).
+A body this version cannot show whole, or one of a decision it marks needs a newer reader,
+is neither vouched for nor taken as an edit: verify names it (`needs_newer_reader`, with its
+seq), vouches for nothing of that decision, and exits 3, apart from 0 for an intact file and
+1 for a failure.
 
 ## Reading the queue
 
@@ -356,7 +395,8 @@ read as the daemon does: with the passkey enrolled in this installation, so
 registry holds for the workspace's root (and the ids it kept from earlier registrations),
 which every statement must name; `decision_view` answers that id as `workspace_id`, or null
 with `workspace_id_note` for a directory the registry does not know, whose statements are
-then held to no workspace. They come
+then held to no workspace, and `lineage_note` when the registry's lineage cannot be read, so
+that no earlier id was taken. They come
 priority `now` first, then the decisions that block something, then the oldest. `status`
 is `open` (the default, which includes the deferred decisions now due), `answered`,
 `deferred`, `withdrawn`, `review_due` or `all`; `group` keeps one group; `since`, an ISO
@@ -438,9 +478,14 @@ event when nothing after it is to be kept.
 The daemon keeps, in `decision_heads.json` of its private state directory (0600, replaced
 atomically, never in a workspace), the newest head `{seq, hash, at}` it has seen of each
 registered workspace's log, keyed by the workspace's registry id: the Decisions tab and the
-tools note it on every read, and every write of the routes and of `decision_update` notes the
-head it produced while its writer still holds the log's lock, so a tail cut between a write
-and the next read is caught too. When a log no longer holds that head (another hash at its
+tools note it on every read, and every write of the routes and of `decision_update` takes the
+memory's lock before its append, while its writer holds the log's lock, and holds it through
+the append and the note of the head it produced, so a tail cut between a write and the next
+read is caught too. When the memory's lock cannot be taken within a quarter of a second, or
+its file cannot be read, the write is refused with `memory_unavailable` (503) and nothing is
+appended: no write stands that the memory did not see. When the file cannot be written after
+the append, the write's answer carries that `head_warning`, and the tab shows it beside the
+listing's own. When a log no longer holds that head (another hash at its
 seq, or fewer events), the listing carries `head_warning` and the tab a banner,
 `decision_view` carries `head_warning` too, and the noted head stays as it is: the end of the
 log was rewritten, cut or replaced, and what follows it is not to be trusted until the user
@@ -451,10 +496,12 @@ log** in the banner shows the head the daemon remembers and what the log holds n
 signed with one touch once a passkey is enrolled, makes the daemon remember the log as it is
 now (its own state, never an event of the log); removing the workspace's entry from
 `decision_heads.json` by hand does the same. The memory's lock is waited for a quarter of a
-second at most: a lock another process holds, a lock file that is a link, or a file that
-cannot be read or written makes every check answer `head_warning` with `reason:
-memory_unavailable` instead of a wait or silence, and only mending that file by hand lifts
-it. `verify` and `export` of a registered workspace read the same memory without changing
+second at most, and its file is opened without following a link and without waiting, as a
+regular file of at most 1 MiB, and parsed only within a bound of nesting: a lock another
+process holds, a lock file that is a link, or a file that is a link, a FIFO, too large, nested
+too deep or that cannot be read or written makes every check answer `head_warning` with
+`reason: memory_unavailable` instead of a wait, an exception or silence, and every write is
+refused meanwhile; only mending that file by hand lifts it. `verify` and `export` of a registered workspace read the same memory without changing
 it: verify prints a warning that stands, and export refuses while one does unless
 `--despite-head-warning` is given. A process that rewrites both the log and that file is
 beyond what it catches, as one that writes both the log and the signer file is.
@@ -476,14 +523,18 @@ later event to that decision and holds none of its signed events to its own fold
 writer of this version refuses to act on it, and no export of this version shares its
 bodies. An addendum marks critical every event a reader without it would refuse or would
 fold into another state, so a wider limit of the fold's rules, a new field or a new
-transition comes with critical events. An event of a kind it does not know that says it
+transition comes with critical events. The event that creates a decision is an ask every
+reader of the core applies, never critical and relying on an addendum for `ext` only, so
+every reader holds every decision's key; an addendum adds to a new decision with a later
+event of the same write, and a critical event, or one of a kind the reader does not know,
+that names a decision no earlier event created does not apply (`unknown_decision`). An event of a kind it does not know that says it
 opens a decision is an opening it cannot check: it marks that decision `needs_newer_reader`
 too. Every hash names its algorithm (`sha256:…`), and every digest is checked under the
 algorithm it names, so a later addendum can add another one for new events. A header
 member the core does not define is allowed only on an event whose `uses` names an addendum a
 `spec` event introduced, and the bodies of `spec`, `signer` and `origin` events, statements
 and items hold exactly the members the core names, the last two beside `ext`. The core
-specification is frozen after its third security review: from here on it changes only
+specification is frozen after its fourth security review: from here on it changes only
 through addenda.
 
 ## Import, list, verify and export from the command line
@@ -492,8 +543,8 @@ through addenda.
 python -m src.decisions import questions.json --workspace /absolute/path/to/repo
 python -m src.decisions list --workspace /absolute/path/to/repo
 python -m src.decisions verify --workspace /absolute/path/to/repo [--events] [--signer <key>] [--label <label>] [--origin <origin>] [--workspace-id <id>]
-python -m src.decisions export --workspace /absolute/path/to/repo --out shared.jsonl [--signer <key>] [--label <label>] [--origin <origin>] [--workspace-id <id>] [--include-unvouched <seq,...>] [--despite-head-warning] [--no-workspace-id]
-python -m src.decisions verify --shared shared.jsonl [--events] [--signer <key>] [--label <label>] [--origin <origin>]
+python -m src.decisions export --workspace /absolute/path/to/repo --out shared.jsonl [--signer <key>] [--label <label>] [--origin <origin>] [--workspace-id <id>] [--include-unvouched <seq:hash,...>] [--accept-unshown <seq,...>] [--despite-head-warning] [--no-workspace-id]
+python -m src.decisions verify --shared shared.jsonl [--events] [--signer <key>] [--label <label>] [--origin <origin>] [--workspace-id <id>] [--accept-unshown <seq,...>]
 ```
 
 `import` reads a JSON array of ask operations (each an object whose `op` is `ask` or left
@@ -508,7 +559,8 @@ origins, whether it is the enrolled passkey and, last and quoted, its label; the
 passkey and where it came from; with `--signer` and no `--origin`, every signed event it
 counts as the enrolled passkey's with the origin it was made at, to check; the workspace
 ids every statement must name, or that it knows none, so that no statement was held to a
-workspace; its addenda;
+workspace, and, when the registry's `workspace-lineage.json` cannot be read, that no earlier
+id was taken; its addenda;
 the applied signed answers (how many by the enrolled passkey), the unsigned answers from
 the web UI and the answers from chat; the outcomes; every opening with its signer (one the
 enrolled passkey did not sign shares nothing); the publishes and comments; the unknown
@@ -517,9 +569,13 @@ reason; what an export would share that the owner did not open (the export's lis
 with `--events` one line per event, its signer named as the enrolled passkey, the enrolled
 passkey at an origin it does not sign at, or another key, and marked when its write did not
 apply or it changed nothing here; for a registered workspace, a head warning of the
-daemon's memory that stands; and the failure with its seq. It exits 1 on a failure. Everything it prints from the log is
-escaped and a value of the log comes last on its line, quoted, so a label or a value in the
-log can neither move the terminal's cursor, rewrite a line nor pass for what verify says.
+daemon's memory that stands; and the failure with its seq. It exits 1 on a failure, and with
+`--shared` 3 for a file that holds what only a newer reader can check (above, The export);
+whatever goes wrong, it answers with one line, never a traceback. Everything it prints from
+the log is escaped, every control, format, separator, private use or unassigned character
+and every character that draws nothing written as `\u{XXXX}`, and a value of the log comes
+last on its line, quoted, so a label or a value in the log can neither move the terminal's
+cursor, rewrite a line, hide text nor pass for what verify says.
 
 The enrolled passkey is the one in this installation's signer file. `--signer` names
 another by its whole public key: a file with it (SPKI DER, raw or in base64url) or the 64
@@ -537,13 +593,18 @@ own reads and the tools do. `export` writes the shareable projection to a new fi
 overwrites one) and refuses a log that fails its check; it shares what an opening or a
 publish signed by the enrolled passkey shares and nothing else, so without an enrolled
 passkey no decision's body. It refuses while it would share what the owner did not open,
-unless `--include-unvouched` names the seq of every item of that list (comma-separated or
-repeated); while the daemon's memory warns that the log no longer holds a head it saw,
-unless `--despite-head-warning` is given; and for a directory the registry does not know,
-whose statements it holds to no workspace, unless `--no-workspace-id` is given.
-`verify --shared` checks such a file alone, as above (The export), and fails with
-`body_not_vouched` at a body it may not share. All of them work on the store directly and
-need no daemon; the workspace is the absolute path of an existing directory.
+unless `--include-unvouched` names every item of that list as the list prints it, its seq and
+the start of its header's hash (comma-separated or repeated); while the daemon's memory warns
+that the log no longer holds a head it saw, unless `--despite-head-warning` is given; for a
+directory the registry does not know, whose statements it holds to no workspace, unless
+`--no-workspace-id` is given; and when the file it wrote does not pass its own shared check,
+which it then removes, unless the check fails only for events `--accept-unshown` names.
+`verify --shared` checks such a file alone, as above (The export): it fails with
+`body_not_vouched` at a body it may not share and with `wording_not_shown` for a shared
+signed item whose decision has an event before it without its body, unless `--accept-unshown`
+names that event, and says when it held the file's statements to no workspace. All of them
+work on the store directly and need no daemon; the workspace is the absolute path of an
+existing directory.
 
 ## The Decisions tab
 
@@ -563,13 +624,15 @@ prompt comes from this page; at an address the passkey has not signed at, after 
 daemon's port moved, it offers **Add this address**; at `127.0.0.1` it says **Open at
 localhost to sign** and links there. A banner names a log that fails its check; another
 names a log that no longer holds the newest head the daemon saw of it, with **Accept the
-current log** (above, The store), or one whose head memory cannot be used; and a notice
-names, per log, what an export would share that the owner did not open, item by item, as the
-export lists it. **Review consequences** lists the answered decisions due for a review, each
+current log** (above, The store), or one whose head memory cannot be used, and the last
+action whose head the daemon could not note, as that action answered; and a notice names,
+per log, what an export would share that the owner did not open, item by item, as the export
+lists it. **Review consequences** lists the answered decisions due for a review, each
 with its answer, its earlier outcomes and a form for the outcome. Below the sections,
 **Answers and outcomes** shows the stats per repository and signer, counts only, and the
-footer shows each log's head, the earlier registry ids its statements may name, and how
-many events of writes that did not apply it holds.
+footer shows each log's head, the earlier registry ids its statements may name, or why none
+is known when the registry's lineage cannot be read, and how many events of writes that did
+not apply it holds.
 
 A card shows the title, the priority, its status, a **Closed** or **Open** badge, the group,
 its age and source, the decision's key, the question with its line breaks, the context (folded when long), the
@@ -577,13 +640,21 @@ options as radio choices with their details, the recommended option marked **Rec
 with the recommendation and who recommends it, the links (only `https://` and `claude://`
 ones become links, opened apart from the page; anything else is shown as text), what it
 blocks, and what it depends on, follows from and led to: a key the listing holds is a button
-that scrolls to that card. Every text a session wrote is set as text, never as markup.
+that scrolls to that card. Every text a session wrote is set as text, never as markup, and
+the card, both dialogs and the notices draw every character that draws nothing, and every
+control, format, separator, private use or unassigned character but a line feed and a tab,
+as a visible escape, `\u{XXXX}`, and every character of extension data outside printable
+ASCII the same way, so no text hides another one from the owner.
 
 - **Answer** sends the chosen option and an optional note; a decision without options takes
   its answer as text. **Confidence, expectation, review date** opens the optional fields, and
   **Publish open**, on a closed decision, opens it with the answer: the answer then opens
   the same confirmation as **Open this decision**, which also draws the answer, and nothing
-  is signed or sent until it is confirmed.
+  is signed or sent until it is confirmed. On an open decision with entries not yet
+  published, the card says that an answer given now is not shared until they are, and
+  **Publish open** opens the Publish confirmation with those entries and the answer, whose
+  one touch writes the answer and the publish together; unchecked, the answer waits for a
+  later **Publish**, which shares it with them.
 - **Own answer** sends a free text in place of the options.
 - **Defer** takes a date, at most 90 days ahead: the decision falls due again at nine in the
   morning of that day, local time. **Comment** adds a comment for the session that asked.
@@ -631,9 +702,9 @@ workspace id and never by a path from the request:
 
 | Route | What it does |
 |---|---|
-| `GET /ui/api/decisions/list?status=` | Per registered workspace that has a queue, its id and display name, the decisions the status shows (`open` by default, with the due ones; or `answered`, `deferred`, `withdrawn`, `review_due`, `all`) as cards (every field and the history, each entry with its own text, with `content_hash`, `entries_hash` and `published`) in the queue's order, up to 200, counts by status and by group, `review` (the cards due for a review), `stats`, `signers` (the log's signers, each with its fingerprint, its origins and whether it is the enrolled passkey), `chain_head`, `integrity`, `head_warning`, `earlier_ids` (the workspace's earlier registry ids, which its statements may name too), `unvouched` (what an export would share that the owner did not open, each item with its seq and `text`, as the export lists it, up to 50, with `unvouched_total`) and `not_applied` (how many events of writes that did not apply the log holds); beside them `waiting`, the Also waiting strip (how many nodes of each workspace's open work maps need attention, counts only), and `signing` (`enrolled`, the signers' key ids, fingerprints, labels, enrollment times and origins, `rp_id`, the `origin` of this page and `origin_recorded`, whether the passkey signs there). A workspace whose queue cannot be read is listed as unreadable, and the others still are |
+| `GET /ui/api/decisions/list?status=` | Per registered workspace that has a queue, its id and display name, the decisions the status shows (`open` by default, with the due ones; or `answered`, `deferred`, `withdrawn`, `review_due`, `all`) as cards (every field and the history, each entry with its own text, with `content_hash`, `entries_hash` and `published`) in the queue's order, up to 200, counts by status and by group, `review` (the cards due for a review), `stats`, `signers` (the log's signers, each with its fingerprint, its origins and whether it is the enrolled passkey), `chain_head`, `integrity`, `head_warning`, `earlier_ids` (the workspace's earlier registry ids, which its statements may name too), `lineage_warning` (why no earlier id is known, when the registry's lineage cannot be read, else null), `unvouched` (what an export would share that the owner did not open, each item with its seq, its `accept` token for `--include-unvouched` (the seq and the start of its header's hash) and `text`, as the export lists it, up to 50, with `unvouched_total`) and `not_applied` (how many events of writes that did not apply the log holds); beside them `waiting`, the Also waiting strip (how many nodes of each workspace's open work maps need attention, counts only), and `signing` (`enrolled`, the signers' key ids, fingerprints, labels, enrollment times and origins, `rp_id`, the `origin` of this page and `origin_recorded`, whether the passkey signs there). A workspace whose queue cannot be read is listed as unreadable, and the others still are |
 | `GET /ui/api/decisions/one?workspace=&id=` | One decision with its history, and `head_warning` |
-| `POST /ui/api/decisions/act` | `{workspace, id, action, …, revision, content_hash?, entries_hash?, signed?}`, `action` being `answer` (`option`, `text`, `confidence`, `expected`, `review_at`, `reveal`), `defer` (`until`), `comment` (`text`), `reopen`, `outcome` (`verdict`, `note`, `links`), `reveal` or `publish`; it answers the card as it is now and `head_warning` when the head the write produced could not be noted |
+| `POST /ui/api/decisions/act` | `{workspace, id, action, …, revision, content_hash?, entries_hash?, signed?}`, `action` being `answer` (`option`, `text`, `confidence`, `expected`, `review_at`, `reveal` or `publish`), `defer` (`until`), `comment` (`text`), `reopen`, `outcome` (`verdict`, `note`, `links`), `reveal` or `publish`; it answers the card as it is now and `head_warning` when the head the write produced could not be noted after the append, and is refused with `memory_unavailable` when the daemon's memory of heads cannot be held for the write |
 | `POST /ui/api/decisions/batch` | `{workspace, action: accept_recommended, items: [{id, revision, content_hash?, entries_hash?}], signed?}`, all or none, with `head_warning` as `act` has it |
 | `GET /ui/api/decisions/enroll-challenge` | A registration challenge for this session: `{challenge_id, challenge, rp, user_id, algorithms, timeout, origin}`; `signer_enrolled` while a passkey is enrolled |
 | `POST /ui/api/decisions/enroll` | `{challenge_id, label, credential_id, public_key, public_key_algorithm, client_data_json, authenticator_data}` from `navigator.credentials.create` |
@@ -676,6 +747,9 @@ there makes a log copied from that workspace read as this one's, which is why th
 them. A directory the registry does not know (a stdio session without the daemon's
 registration, or the command line on such a path) is read with no workspace id:
 `decision_view`, `verify` and `export` say so, and `export` refuses unless told to go on.
+`workspace-lineage.json` is read as the head memory is, without following a link or waiting
+and within bounds of size and nesting; when it cannot be read no earlier id is taken, and
+the listing (`lineage_warning`), `decision_view` (`lineage_note`) and `verify` say so.
 
 ## Sources
 
@@ -691,6 +765,6 @@ line), [src/server.py](../src/server.py)
 [specification](decisions-spec/0000-core.md), and the tests `tests/test_decisions_store.py`,
 `tests/test_decisions_chain.py`, `tests/test_decisions_signing.py`,
 `tests/test_decisions_quality.py`, `tests/test_decisions_tools.py`,
-`tests/test_decisions_ui.py`, `tests/test_decisions_integrity.py` (the three security
+`tests/test_decisions_ui.py`, `tests/test_decisions_integrity.py` (the four security
 reviews' findings, one scenario each, and the test that holds the code to the core's table of
 the fold's rules) and the `decisions*` scenarios of `tests/test_flows_ui_page.py`.
