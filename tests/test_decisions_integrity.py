@@ -5743,3 +5743,42 @@ def test_x7_the_export_answers_an_error_when_out_no_longer_names_the_file_it_wro
     assert out.read_bytes() == whole
     code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "plain.jsonl"))
     assert code == 0 and said.startswith("exported ")
+
+
+# --- the first bot review of PR 935 -------------------------------------------------------------------------------------
+# Each finding of the first bot round this branch fixed, played against what the writers, the readers, the routes and the
+# command line do now. The labels are the round's: C for Copilot's, R for CodeRabbit's, in the order the round holds them.
+
+
+def link_or_skip(path: Path, target: Path) -> None:
+    """A symbolic link at ``path``; a Windows account without the privilege to make one skips the test."""
+    try:
+        path.symlink_to(target)
+    except OSError as error:
+        if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege is unavailable")
+        raise
+
+
+def test_b1_r51_a_link_is_refused_where_no_flag_of_the_open_refuses_it(setup, capsys, monkeypatch):
+    """R51: Windows has no O_NOFOLLOW, so an open there follows a final link. --signer, verify --shared and import look
+    at the path without following it first and refuse a link before its target is read, played here with the flags
+    Windows has; the files themselves still serve."""
+    owner, _ = opened_one(setup)
+    assert exported(setup, capsys)[0] == 0
+    shared, key, asks = setup.tmp / "shared.jsonl", setup.tmp / "owner.spki", setup.tmp / "asks.json"
+    key.write_bytes(owner.spki)
+    asks.write_text(json.dumps([ask("from.the.link")]), encoding="utf-8")
+    for name, target in (("key.link", key), ("shared.link", shared), ("asks.link", asks)):
+        link_or_skip(setup.tmp / name, target)
+    monkeypatch.setattr(cli, "_NO_FOLLOW", getattr(os, "O_BINARY", 0))  # what Windows has: no flag refuses a link
+    for args, said in ((("verify", "--shared", str(shared), "--signer", str(setup.tmp / "key.link")), "--signer"),
+                       (("verify", "--shared", str(setup.tmp / "shared.link")), "--shared"),
+                       (("import", str(setup.tmp / "asks.link"), "--workspace", str(setup.project)), "import")):
+        code, out = cli_run(capsys, *args)
+        assert code == 1 and f"error: invalid_request: {said} names a symbolic link" in out, (args, out)
+    assert store_of(setup).get("from.the.link") is None
+    code, out = cli_run(capsys, "verify", "--shared", str(shared), "--signer", str(key))
+    assert code == 0 and "integrity: ok" in out
+    code, out = cli_run(capsys, "import", str(asks), "--workspace", str(setup.project))
+    assert code == 0 and out.startswith("created 1")

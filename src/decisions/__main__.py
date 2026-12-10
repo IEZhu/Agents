@@ -159,7 +159,15 @@ def _ask_ops(items: object) -> list:
 def read_regular(path: Path, limit: int, *, given: str, what: str, larger: str) -> bytes:
     """The bytes of a file a command reads, opened as the decision log is: never through a symbolic link and never
     waiting (a FIFO answers at once), only as a regular file of at most ``limit`` bytes. Anything else is a visible
-    refusal that names ``given``, what names the file on the command line, never a stall or a traceback."""
+    refusal that names ``given``, what names the file on the command line, never a stall or a traceback. The path is
+    looked at first without following it, since Windows has no flag that refuses a link at the open; the file it then
+    opens must be the one it looked at."""
+    before = os.lstat(path)
+    if stat.S_ISLNK(before.st_mode):
+        raise StoreError("invalid_request", f"{given} names a symbolic link; name {what} itself")
+    if not stat.S_ISREG(before.st_mode):
+        raise StoreError("invalid_request", f"{given} names a FIFO, a directory or another file that is not a regular "
+                                            f"file; name {what} itself")
     try:
         descriptor = os.open(path, os.O_RDONLY | _NO_FOLLOW)
     except OSError as error:
@@ -171,6 +179,10 @@ def read_regular(path: Path, limit: int, *, given: str, what: str, larger: str) 
         os.close(descriptor)
         raise StoreError("invalid_request", f"{given} names a FIFO, a directory or another file that is not a regular "
                                             f"file; name {what} itself")
+    if not os.path.samestat(before, info):
+        os.close(descriptor)
+        raise StoreError("invalid_request", f"{given} names a file that was replaced while it was opened; name {what} "
+                                            "again")
     with os.fdopen(descriptor, "rb") as handle:
         raw = handle.read(limit + 1) if info.st_size <= limit else b""
     if info.st_size > limit or len(raw) > limit:
