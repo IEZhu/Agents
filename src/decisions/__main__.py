@@ -663,6 +663,29 @@ def _remove_written(out: Path, handle) -> None:
             pass
 
 
+def _write_all(handle, data: bytes) -> None:
+    """Every byte of ``data`` through an unbuffered handle, or an error: a short write is written on from where it
+    stopped, and a write that takes nothing fails."""
+    view = memoryview(data)
+    while view:
+        written = handle.write(view)
+        if not written:
+            raise OSError(errno.EIO, "the file took none of the bytes written to it")
+        view = view[written:]
+
+
+def _read_all(handle, limit: int) -> bytes:
+    """At most ``limit`` bytes from an unbuffered handle, read on until the end of the file."""
+    chunks, size = [], 0
+    while size < limit:
+        chunk = handle.read(limit - size)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b"".join(chunks)
+
+
 def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
            despite_head_warning: bool = False, accepted_unshown=()) -> tuple[int, int, list[str]]:
     """Write the shareable projection to a new file; returns how many events it holds, the status of its own shared
@@ -687,12 +710,13 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     lines = DecisionStore(workspace, cache=None, trust=trust).export(include_unvouched=include_unvouched, guard=guard)
     data = b"".join(canonical(line) + b"\n" for line in lines)
     descriptor = os.open(out, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NO_FOLLOW, 0o600)
-    with os.fdopen(descriptor, "w+b") as handle:
+    # Unbuffered: a byte is in the file or its write failed, so no byte waits in a buffer that closing the handle
+    # would write back into the file after a failure emptied it.
+    with os.fdopen(descriptor, "w+b", buffering=0) as handle:
         try:
-            handle.write(data)
-            handle.flush()
+            _write_all(handle, data)
             handle.seek(0)
-            status, said = shared_status(handle.read(MAX_STORE_BYTES + 1), trust=trust,
+            status, said = shared_status(_read_all(handle, MAX_STORE_BYTES + 1), trust=trust,
                                          accepted_unshown=accepted_unshown)
         except BaseException:
             _remove_written(out, handle)

@@ -5930,3 +5930,43 @@ def test_b1_r18_an_import_notes_the_head_it_produced_so_its_cut_is_seen(setup, c
     (setup.service.directory / "decision_heads.json").write_text("{not json", encoding="utf-8")
     code, said = cli_run(capsys, "import", str(asks), "--workspace", str(setup.project))
     assert code == 1 and "error: memory_unavailable:" in said and path.read_bytes() == before
+
+
+B1_SIZE_LIMIT = r"""
+import os, resource, signal, sys
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)  # a write past the limit fails with EFBIG instead of ending the process
+from src.decisions import __main__ as cli
+out, kept = sys.argv[1], sys.argv[2]
+hard = resource.getrlimit(resource.RLIMIT_FSIZE)[1]
+real = cli._remove_written
+
+def removed(path, handle):
+    os.link(path, kept)  # another name of the file the export wrote, which outlives its removal from --out
+    found = real(path, handle)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (hard, hard))  # the limit is lifted before the handle is closed
+    return found
+
+cli._remove_written = removed
+resource.setrlimit(resource.RLIMIT_FSIZE, (2, hard))  # the file takes two bytes, then refuses the rest
+code = cli.main(["export", "--workspace", sys.argv[3], "--out", out])
+sys.exit(code)
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="RLIMIT_FSIZE and SIGXFSZ are POSIX's")
+def test_b1_r19_a_failed_export_write_leaves_no_bytes_for_the_close_to_write_back(setup):
+    """R19: the export wrote through a buffered handle; when a write failed part-way, the rest stayed in the buffer,
+    the failure emptied the file through its descriptor, and closing the handle wrote that rest back into it once the
+    restriction was gone. Played as the review played it, with a file-size limit of two bytes lifted before the close,
+    on an export smaller than the buffer, which is what a buffer holds back: the handle is unbuffered now, so the file
+    the export wrote stays empty."""
+    import io
+    store_of(setup).apply([ask("one")], origin="agent")
+    lines = DecisionStore(setup.project, cache=None, trust=setup.ui._trust(setup.workspace)).export()
+    assert 2 < sum(len(canonical(line)) + 1 for line in lines) < io.DEFAULT_BUFFER_SIZE
+    out, kept = setup.tmp / "shared.jsonl", setup.tmp / "kept.jsonl"
+    done = subprocess.run([sys.executable, "-c", B1_SIZE_LIMIT, str(out), str(kept), str(setup.project)], cwd=ROOT,
+                          env={**os.environ, "AGENTS_SERVICE_DIR": str(setup.service.directory)}, capture_output=True,
+                          text=True, timeout=60)
+    assert done.returncode == 1 and "Traceback" not in done.stderr, done.stderr
+    assert not out.exists() and kept.read_bytes() == b""
