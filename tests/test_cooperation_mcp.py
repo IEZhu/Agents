@@ -157,6 +157,21 @@ async def test_apply_description_states_the_retry_contract():
 
 
 @pytest.mark.asyncio
+async def test_request_descriptions_say_where_repository_and_recipient_ids_come_from():
+    """#633: two sessions read an empty roster as a missing channel; the arguments say where IDs come from."""
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    request = {name: tools[name].inputSchema["properties"]["request"]["description"]
+               for name in ("cooperation_register", "cooperation_read", "cooperation_send")}
+    assert "repository_ and a hash, never owner/name" in request["cooperation_register"]
+    assert "is the recipient_id cooperation_send takes" in request["cooperation_register"]
+    for name in ("cooperation_read", "cooperation_send"):
+        assert "repository_id (the one cooperation_register returned, never owner/name)" in request[name]
+    for phrase in ("that cooperation_read lists and that is not cancelled, a suspect one included",
+                   "a session that has not registered is not listed, which says nothing about the channel"):
+        assert phrase in request["cooperation_send"], request["cooperation_send"]
+
+
+@pytest.mark.asyncio
 async def test_tool_schemas_and_stdio_unavailability(checkouts):
     main, _, _ = checkouts
     schemas = {tool.name: tool for tool in await server.mcp.list_tools()}

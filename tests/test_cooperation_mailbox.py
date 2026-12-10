@@ -145,8 +145,14 @@ def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
     # A participant of another repository and an identifier nobody holds read alike.
     assert refusals[0]["message"] == refusals[1]["message"] == mailbox.UNKNOWN_RECIPIENT
     assert receive(h, b)["messages"] == [] and receive(h, elsewhere)["messages"] == []
-    # The roster the refusal points to is where a sender finds the recipient it meant.
-    assert send(h, a, b)["status"] == "ok"
+    # The roster the refusal points to is where a sender finds the recipient it meant,
+    # and a peer that only listens turns suspect there yet still receives mail.
+    h.now += 121
+    roster = {p["task_id"]: p for p in h.read()["participants"]}
+    assert roster["b"]["status"] == "suspect"
+    listed = {**b, "participant_id": roster["b"]["participant_id"]}
+    assert send(h, a, listed)["status"] == "ok"
+    assert len(receive(h, b)["messages"]) == 1
 
 
 def test_parent_relay_requires_direct_child_and_explicit_mode(h):

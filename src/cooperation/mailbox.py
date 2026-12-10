@@ -17,8 +17,9 @@ MAX_PENDING_MESSAGES = 1000
 # One wording for a recipient that does not exist and for one registered in another
 # repository, so the refusal discloses nothing about participants elsewhere (#633).
 UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository: take recipient_id from the "
-                     "participant_id of an active participant that cooperation_read lists for this "
-                     "repository_id. A session that has not registered is not in that roster.")
+                     "participant_id of a participant that cooperation_read lists for this repository_id, "
+                     "active or suspect but not cancelled. A session that has not registered is not in "
+                     "that roster.")
 TERMINAL_REQUEST_STATES = frozenset({"completed", "declined", "failed", "cancelled", "expired"})
 PROCESSING_TRANSITIONS = {
     "pending": {"accepted", "input_required", "completed", "declined", "failed", "cancelled"},
