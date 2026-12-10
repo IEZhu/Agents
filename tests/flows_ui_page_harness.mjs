@@ -4704,6 +4704,23 @@ if (isDecisions) {
                    buttons: describe(card).buttons, forms: classed(card, "dq-form").length };
     await finish(out);
   }
+  if (scenario === "decisions_b1_confidence") {
+    // R43: how sure, typed as a fraction, out of range and as a whole number, each with an answer.
+    const tiers = cardOf(DQ_TIERS.id);
+    fire(tagged(tiers, "input").find((input) => input.value === "three"), "change");
+    const sure = tagged(tiers, "input").find((input) => input.type === "number");
+    out.tries = [];
+    for (const typed of ["80.5", "49", "101", "abc", "80", ""]) {
+      sure.value = typed;
+      const before = posted().length;
+      fire(button(cardOf(DQ_TIERS.id), "Answer"), "click");
+      await sleep(40);
+      const sent = posted().slice(before);
+      out.tries.push([typed, sent.length ? sent[0][1].confidence ?? null : "nothing",
+                      cardOf(DQ_TIERS.id).children[cardOf(DQ_TIERS.id).children.length - 1].textContent]);
+    }
+    await finish(out);
+  }
   if (scenario === "decisions_keys") {
     out.open_card = describe(cardOf(DQ_KEYS_OPEN.id));
     // An opening another key signed shares nothing: Publish opens the dialog, which names what it shares.

@@ -10695,8 +10695,15 @@ function dqActions(card, entry, chosen) {
   answer.addEventListener("click", () => {
     const body = { action: "answer", text: note.value.trim() };
     if (chosen.option) body.option = chosen.option;
-    const percent = Number.parseInt(confidence.value, 10);
-    if (!Number.isNaN(percent)) body.confidence = percent;
+    const typed = String(confidence.value || "").trim();
+    if (typed) {  // a whole number from 50 to 100 as typed, never one parseInt cut a fraction from
+      const percent = Number(typed);
+      if (!Number.isInteger(percent) || percent < 50 || percent > 100) {
+        setDecisionNote(entry, "How sure you are is a whole number from 50 to 100, or left empty; nothing was sent.");
+        return;
+      }
+      body.confidence = percent;
+    }
     if (expected.value.trim()) body.expected = expected.value.trim();
     if (review.value) body.review_at = review.value;
     if (publish && publish.checked) {

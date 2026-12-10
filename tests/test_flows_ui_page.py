@@ -3184,3 +3184,13 @@ def test_a_review_card_a_newer_version_changed_offers_no_outcome():
     assert review["hidden"] is False and "Needs a newer version" in review["chips"]
     assert any("cannot read, so it takes no action here" in line for line in review["meta"])
     assert "Record outcome" not in review["buttons"] and review["forms"] == 0
+
+
+def test_how_sure_is_sent_as_typed_or_not_at_all():
+    """R43: the answer's How sure field went through parseInt, so 80.5 was sent as 80, which the server takes, and the
+    button submits no form, so the browser's own check of the number field never ran. A value that is not a whole
+    number from 50 to 100 is refused in the page now, and nothing is sent; an empty one stays optional."""
+    tries = run("decisions_b1_confidence")["tries"]
+    refused = "How sure you are is a whole number from 50 to 100, or left empty; nothing was sent."
+    assert tries[:4] == [[typed, "nothing", refused] for typed in ("80.5", "49", "101", "abc")]
+    assert tries[4][:2] == ["80", 80] and tries[5][:2] == ["", None]
