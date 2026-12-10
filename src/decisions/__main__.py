@@ -88,14 +88,19 @@ def _origin(value: str) -> str:
     return value
 
 
+# What verify draws as an escape: the control, format, separator, private use and unassigned categories, and every
+# code point of the core's table of those that draw nothing.
+HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp", "Co", "Cn")
+
+
 def printable(text: object) -> str:
-    """Text as verify prints it: every control, format and line separator character escaped, so a
-    value from the log can neither move the terminal's cursor nor rewrite a line."""
+    """Text as verify prints it: every control, format, separator, private use or unassigned character, and every
+    code point that draws nothing, written as a visible escape (``\\u{XXXX}``), so a value from the log can
+    neither move the terminal's cursor, rewrite a line nor hide text in what verify shows."""
     out = []
     for char in str(text):
-        if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp"):
-            code = ord(char)
-            out.append(f"\\x{code:02x}" if code < 0x100 else f"\\u{code:04x}" if code < 0x10000 else f"\\U{code:08x}")
+        if unicodedata.category(char) in HIDDEN_CATEGORIES or v.INVISIBLE.match(char):
+            out.append(f"\\u{{{ord(char):04X}}}")
         else:
             out.append(char)
     return "".join(out)
