@@ -10086,6 +10086,7 @@ function hideDecisionsPage() {
   dq.timer = null;
   closeDecisionConfirm();
   closeOpenConfirm();
+  closeAcceptConfirm();  // a modal left open would keep the sign-in form from taking input
   $("decisions-page").classList.add("hidden");
 }
 

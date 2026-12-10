@@ -3163,3 +3163,15 @@ def test_the_head_warning_a_write_answers_is_shown_beside_the_listings():
         "The last action on the decision log of agents was written, but the daemon could not note the head it produced "
         "(the daemon's memory of the heads it saw cannot be used: its file cannot be written): until that memory is "
         "mended by hand, a cut of that write would not be seen."]
+
+
+# --- the first bot review of PR 935 ----------------------------------------------------------------------------
+
+
+def test_signing_out_closes_the_accept_the_current_log_dialog():
+    """R46: signing out closed the confirmation dialogs of an answer and an opening, but not Accept the current log,
+    which stayed open as a modal over the sign-in form, holding its stale pair of heads."""
+    signout = run("decisions_b1_signout")
+    assert signout["before"] == {"open": True}
+    assert signout["after"]["signin"] is True and signout["after"]["hidden"] is True
+    assert signout["after"]["open"] is False

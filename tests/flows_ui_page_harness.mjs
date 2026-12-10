@@ -564,7 +564,7 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_marks" && status === "open") mine.push(DQ_MARKS);
     if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
-    const heads = scenario === "decisions_heads" && !dqAccepted;
+    const heads = ["decisions_heads", "decisions_b1_signout"].includes(scenario) && !dqAccepted;
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
     const other = status === "open" || status === "all" ? [DQ_OTHER] : [];
@@ -4682,6 +4682,18 @@ if (isDecisions) {
     out.accepted = { posted: posted(), touches: credentialCalls.length,
                      heads: tagged(byId("dq-heads"), "p").map((line) => texts(line).join("")) };
     out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_b1_signout") {
+    // The first bot review of PR 935 (R46): the session ends while Accept the current log is open.
+    fire(tagged(byId("dq-heads"), "button")[0], "click");
+    out.before = { open: Boolean(byId("dq-accept").open) };
+    refuseSignIn = true;  // the session is revoked with automatic sign-in off
+    signedIn = false;
+    await fireTimers(15000);
+    await sleep(50);
+    out.after = { open: Boolean(byId("dq-accept").open), signin: !byId("signin").classList.contains("hidden"),
+                  hidden: byId("decisions-page").classes.has("hidden"), text: byId("dq-accept-text").textContent };
     await finish(out);
   }
   if (scenario === "decisions_keys") {
