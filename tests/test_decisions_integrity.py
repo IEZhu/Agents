@@ -3000,3 +3000,15 @@ def test_t5_a_wider_limit_comes_only_through_an_addendum_whose_events_are_critic
                 items=[item])
     state = daemon_state_of(setup)
     assert state.ok and uid in state.newer and verified(capsys, "--workspace", str(setup.project))[0] == 0
+
+
+def test_t10_the_listing_sends_at_most_50_items_of_the_exports_list_and_counts_the_rest(setup):
+    store_of(setup).apply([ask("one")], origin="agent")
+    previous, added = lines_of(setup.project)[-1]["header"], []
+    for index in range(60):
+        line = forge(previous, kind="withdraw", uid=f"{index:032x}", visibility="closed", body={"reason": ""})
+        added.append(line)
+        previous = line["header"]
+    append_lines(setup.project, added)
+    entry = listed(setup)
+    assert len(entry["unvouched"]) == 50 and entry["unvouched_total"] == 60 and entry["not_applied"] == 60

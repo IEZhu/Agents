@@ -86,8 +86,10 @@ from .state import read_json
 from .workspaces import WorkspaceError
 
 PREFIX = "/ui/api/decisions"
-# The cards of one workspace a listing sends; the rest are counted in ``omitted``.
+# The cards of one workspace a listing sends; the rest are counted in ``omitted``. So for the items of the
+# export's list, the rest counted in ``unvouched_total``.
 CARDS_MAX = 200
+UNVOUCHED_MAX = 50
 BODY_MAX = 64 * 1024
 ACTIONS = {"answer": ("option", "text", "confidence", "expected", "review_at", "reveal"), "defer": ("until",),
            "comment": ("text",), "reopen": (), "outcome": ("verdict", "note", "links"), "reveal": (), "publish": ()}
@@ -382,6 +384,7 @@ class DecisionsUI:
         if not (state.decisions or state.head["seq"]):
             return None
         decisions = state.decisions
+        unvouched = fold.unvouched(state)
         shown = fold.ordered([item for item in decisions.values() if fold.listed(item, status, now)])
         groups: dict[str, int] = {}
         for item in shown:
@@ -398,8 +401,8 @@ class DecisionsUI:
                 "head_warning": self.heads.check(identity, state, reread=store.state),
                 # What an export would share that the owner did not open, as the export lists it, and how many
                 # events of writes that did not apply the log holds (the product's own writers write none).
-                "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in fold.unvouched(state)],
-                "not_applied": len(state.not_applied)}
+                "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in unvouched[:UNVOUCHED_MAX]],
+                "unvouched_total": len(unvouched), "not_applied": len(state.not_applied)}
 
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)
