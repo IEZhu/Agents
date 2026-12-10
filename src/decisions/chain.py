@@ -232,10 +232,16 @@ class Verifier:
         self._uses(header)
         self._signature_object(header["signature"])
         signer_seen = bool(self.signers)
-        self._log_event(header, body)
+        # In an export, a spec, signer or origin event counts only when its body is there: an exporter shares the
+        # bodies of those of writes that applied, and one of a write that did not apply counts for nothing.
+        if self.seq == 0 and header["kind"] != "spec":
+            raise self.fail("core_missing", "a log opens with the spec event of the core")
+        uncounted = self.shared and body is None and header["kind"] in spec.LOG_KINDS
+        if not uncounted:
+            self._log_event(header, body)
         self._visibility(header)
         try:
-            origin, spki, written = self._signature(header, body)
+            origin, spki, written = (None, None, None) if uncounted else self._signature(header, body)
         except UnknownAlgorithm as error:
             raise self.fail("unknown_algorithm", f"the algorithm {error} needs a newer reader") from None
         except ValueError as error:
@@ -308,12 +314,10 @@ class Verifier:
     def _log_event(self, header: dict, body: dict | None) -> None:
         """A spec, signer or origin event, and the core spec event every log opens with."""
         kind = header["kind"]
-        if self.seq == 0 and kind != "spec":
-            raise self.fail("core_missing", "a log opens with the spec event of the core")
         if kind not in spec.LOG_KINDS:
             return
-        if body is None:
-            raise self.fail("body_missing", f"a {kind} event is always open and shared with its body")
+        if body is None:  # the log holds every body; an export's log event without one is not read here
+            raise self.fail("body_missing", f"a {kind} event is always open and holds its body")
         if kind == "spec":
             self._spec(body)
         elif kind == "signer":

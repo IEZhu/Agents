@@ -31,6 +31,7 @@ signer, origin and spec events it held (``chain.Verifier.settle``).
 """
 from __future__ import annotations
 
+import bisect
 from dataclasses import dataclass, field
 import json
 from typing import Callable, Iterable
@@ -128,6 +129,8 @@ class Folded:
     vouching: list = field(default_factory=list)  # what an export shares that no owner's opening covers, so far
     newer_events: list = field(default_factory=list)  # the critical events of an addendum it lacks
     withheld: list = field(default_factory=list)  # in an export: the events it may share, without their body
+    newer_bodies: list = field(default_factory=list)  # in an export: bodies a newer reader vouches for, not this one
+    unshown: list = field(default_factory=list)  # in an export: events without a body before a shared signed item
     header_bytes: list = field(default_factory=list)  # the canonical bytes of every verified header, by seq - 1
     events: list = field(default_factory=list)  # every verified event, when the fold keeps them
     hashes: list = field(default_factory=lambda: [GENESIS])  # the hash of every verified header, by seq
@@ -166,12 +169,13 @@ class Folded:
         return list(self._led_to.get(key, []))
 
     def shared(self, event: chain.Event) -> bool:
-        """Whether an export shares the event's body: a log event of a kind this reader knows, and an
-        applied event of an open decision that this reader shares (``Decision.shared``): one an applied
-        reveal or publish signed by the enrolled passkey names, signs with its own statement or is, or
-        one that passkey signed and that says open after such a reveal or publish."""
+        """Whether an export shares the event's body: a log event of a kind this reader knows of a write that
+        applied (one of a write that did not apply counts for nothing, and a reader of the export counts a log
+        event only with its body), and an applied event of an open decision that this reader shares
+        (``Decision.shared``): one an applied reveal or publish signed by the enrolled passkey names, signs with
+        its own statement or is, or one that passkey signed and that says open after such a reveal or publish."""
         if event.uid is None:
-            return event.kind in spec.LOG_KINDS
+            return event.kind in spec.LOG_KINDS and event.seq in self.applied
         decision = self.decisions.get(event.uid)
         if decision is None or event.uid not in self.opened or event.uid in self.newer:
             return False
@@ -739,18 +743,19 @@ def readable(state: Folded, event: chain.Event) -> bool:
 def vouched(state: Folded, seen: list[chain.Event]) -> set[int]:
     """In an export: the events of a decision it may share for this reader, computed from the headers and the
     signed statements alone by the rule an export shares by. A reveal or a publish signed by the enrolled
-    passkey (its header says so, with or without its body), what it names when its body is there, the events
-    signed with its statement, and the enrolled passkey's events that say open after it; never an event of a
-    write that broke off, of a decision this reader cannot read, or one this reader cannot show whole. A reader
-    that knows no enrolled passkey vouches for nothing."""
+    passkey that comes with its body (a signed event without its body is held to no statement, so it vouches for
+    nothing), what it names, the events signed with its statement, and the enrolled passkey's events that come
+    with their bodies and say open after it; never an event of a write that broke off, of a decision this reader
+    cannot read, or one this reader cannot show whole. A reader that knows no enrolled passkey vouches for nothing."""
     named: dict[str, set] = {}
     signed: set = set()
     first: dict[str, int] = {}
     for event in seen:
-        if (event.uid is None or event.seq in state.not_applied or event.kind not in spec.SHARING_KINDS
-                or event.uid in state.newer or _enrolled(state, event) is not True):
+        if (event.uid is None or event.body is None or event.seq in state.not_applied
+                or event.kind not in spec.SHARING_KINDS or event.uid in state.newer
+                or _enrolled(state, event) is not True):
             continue
-        if event.body is not None and _entry_list(event.body.get("entries")):
+        if _entry_list(event.body.get("entries")):
             named.setdefault(event.uid, set()).update(event.body["entries"])
         signed.add((event.uid, event.challenge))
         first.setdefault(event.uid, event.seq)
@@ -760,7 +765,7 @@ def vouched(state: Folded, seen: list[chain.Event]) -> set[int]:
                 or not readable(state, event)):
             continue
         owner_open = (event.uid in first and event.seq > first[event.uid] and event.header["visibility"] == "open"
-                      and _enrolled(state, event) is True)
+                      and event.body is not None and _enrolled(state, event) is True)
         if _named_in(state, event, named.get(event.uid, ())) or (event.uid, event.challenge) in signed or owner_open:
             found.add(event.seq)
     return found
@@ -778,36 +783,130 @@ def _named_in(state: Folded, event: chain.Event, named) -> bool:
     return False
 
 
+def _newer_bodies(state: Folded, seen: list[chain.Event]) -> None:
+    """In an export: a body of an event this reader cannot show whole, or of a decision it marks needs_newer_reader,
+    is neither vouched for nor a sign of an edit. Its decision needs a newer reader, which vouches for it: this
+    reader names each such body by its seq and vouches for nothing of that decision, and the file is not intact for
+    it (``Folded.newer_bodies``), which verify answers with a status of its own."""
+    for event in seen:
+        if event.uid is not None and event.body is not None and not readable(state, event):
+            state.newer.add(event.uid)
+    state.newer_bodies.extend({"seq": event.seq, "kind": event.kind, "uid": event.uid} for event in seen
+                              if event.uid in state.newer and event.body is not None)
+
+
 def _withheld(state: Folded, seen: list[chain.Event]) -> None:
     """In an export: every event it may share for this reader that comes without its body (withheld), and the
-    first event of a decision that comes with a body it may not share, which fails the file (body_not_vouched),
-    the mirror of withheld: an edited export can neither put a closed body back nor slip in a wording the owner
-    never saw."""
+    first event that comes with a body it may not share, which fails the file (body_not_vouched), the mirror of
+    withheld: an edited export can neither put a closed body back nor slip in a wording the owner never saw. An
+    event of no decision shares its body only as a spec, signer or origin event; a body of a decision that needs a
+    newer reader is that reader's to vouch for (``_newer_bodies``)."""
+    _newer_bodies(state, seen)
     shareable = vouched(state, seen)
     for event in seen:
         if event.uid is not None and event.body is None and event.seq in shareable:
             state.withheld.append({"seq": event.seq, "kind": event.kind, "uid": event.uid})
     if not state.ok:
         return  # the first failure stands
-    stray = next((event for event in seen if event.uid is not None and event.body is not None
-                  and event.seq not in shareable), None)
+    stray = next((event for event in seen if event.body is not None and (
+        (event.uid is None and event.kind not in spec.LOG_KINDS)
+        or (event.uid is not None and event.uid not in state.newer and event.seq not in shareable))), None)
     if stray is None:
         return
-    why = ("this reader knows no enrolled passkey, and only an opening or a publish of the enrolled passkey "
-           "vouches for a decision's body: pass --signer with the owner's key"
+    why = ("an event of no decision shares its body only as a spec, signer or origin event" if stray.uid is None
+           else "this reader knows no enrolled passkey, and only an opening or a publish of the enrolled passkey "
+                "vouches for a decision's body: pass --signer with the owner's key"
            if state.trust.enrolled is None else "no opening or publish of the enrolled passkey shares it")
     state.integrity = {"ok": False, "seq": stray.seq, "reason": "body_not_vouched",
                        "error": f"the event comes with its body, which this export may not share: {why}"}
 
 
+def _asked_fields(asks: list[chain.Event]) -> tuple[str | None, dict] | None:
+    """The key and the question fields the shared asks of one decision fold to, in seq order, by this core's rules:
+    the first sets the key and its fields over the defaults, each later one names the same key and replaces the
+    fields it sets. None when an ask holds what no writer writes, which the shared check then cannot fold."""
+    key, fields = None, dict(v.DEFAULTS)
+    for event in asks:
+        body = event.body
+        given, named = body.get("fields"), body.get("key")
+        if not _same(lambda value: v.key("key", value), named) or (key is not None and named != key):
+            return None
+        if not (isinstance(given, dict) and set(given) <= set(v.FIELDS) and all(
+                _same(lambda value, name=name: v.STORED_NORMALISERS[name]("fields", value), given[name])
+                for name in given)):
+            return None
+        key = named
+        fields = {**fields, **given}
+    return key, fields
+
+
+def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
+    """In an export: every shared signed item held to the file. A signed event of a decision that comes with its body
+    names, in its item, the decision's key, revision and wording just before the first event of its write signed with
+    the same statement. Where an event of that decision before then comes without its body (closed or withheld), the
+    file does not show the wording the signature was given for: each such event is named (``Folded.unshown``), and
+    the file fails (wording_not_shown) unless the person accepts every one of them by its seq after reading them.
+    Where every one comes with its body, the shared asks are folded by this core's rules and the item is held to
+    them (statement_mismatch). A decision that needs a newer reader is that reader's to hold."""
+    events: dict[str, list[chain.Event]] = {}
+    firsts: dict[tuple, int] = {}  # the first event of each decision signed with each challenge
+    for event in seen:
+        if event.uid is not None and event.seq not in state.not_applied:
+            events.setdefault(event.uid, []).append(event)
+            firsts.setdefault((event.uid, event.challenge), event.seq)
+    failure = None
+    for event in seen:
+        if (event.uid is None or event.body is None or event.header["signature"] is None or event.uid in state.newer
+                or event.seq in state.not_applied or not isinstance(event.body.get("item"), dict)):
+            continue
+        first = firsts[(event.uid, event.challenge)]
+        ordered = events[event.uid]
+        before = ordered[:bisect.bisect_left([one.seq for one in ordered], first)]
+        hidden = [one for one in before if one.body is None]
+        for one in hidden:
+            state.unshown.append({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": event.seq,
+                                  "accepted": one.seq in accepted})
+        if failure is not None:
+            continue
+        refused = [one.seq for one in hidden if one.seq not in accepted]
+        if refused:
+            one = len(refused) == 1
+            failure = {"ok": False, "seq": event.seq, "reason": "wording_not_shown",
+                       "error": f"the signature was given for a wording this file does not show: seq "
+                                f"{', '.join(map(str, refused))} of its decision come{'s' if one else ''} without "
+                                f"{'its body' if one else 'their bodies'}; read {'it' if one else 'them'}, then pass "
+                                f"--accept-unshown {','.join(map(str, refused))} to accept {'it' if one else 'them'}"}
+            continue
+        if hidden:
+            continue  # accepted: the person read that the file does not show what was signed
+        item = event.body["item"]
+        folded = _asked_fields([one for one in before if one.kind == "ask"])
+        if (folded is None or item.get("key") != folded[0] or item.get("revision") != len(before)
+                or not _matches_wording(item.get("content_hash"), folded[1])):
+            failure = {"ok": False, "seq": event.seq, "reason": "statement_mismatch",
+                       "error": "the signed item names another key, revision or wording of its decision than the "
+                                "file's shared events of it fold to"}
+    if failure is not None and state.ok:
+        state.integrity = failure
+
+
+def _matches_wording(content_hash: object, fields: dict) -> bool:
+    """Whether a signed item's content hash is the digest of these question fields, under the algorithm it names."""
+    try:
+        return matches(content_hash, canonical(v.content(fields)))
+    except ValueError:  # a malformed digest, or one under an algorithm this reader cannot compute
+        return False
+
+
 def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
-         verifier: chain.Verifier | None = None, trust: Trust = UNKNOWN) -> Folded:
+         verifier: chain.Verifier | None = None, trust: Trust = UNKNOWN, accepted_unshown=()) -> Folded:
     """Every decision by id, in the order they were created, from the verified batches that apply.
     ``shared`` reads an export, where an event that is not shared has no body: nothing is applied
     then, and only the chain, the bodies it holds, the signatures and what each signed body records
-    are checked, with the events it shares without a body listed. ``trust`` is what the reader knows
-    beyond the log (``trust.py``). A writer passes its own ``verifier`` and keeps it, to check its new
-    lines after the ones read."""
+    are checked, with the events it shares without a body listed and every shared signed item held to
+    the file (``accepted_unshown`` names the events without a body the person accepted before one).
+    ``trust`` is what the reader knows beyond the log (``trust.py``). A writer passes its own ``verifier``
+    and keeps it, to check its new lines after the ones read."""
     verifier = verifier or chain.Verifier(shared=shared, trust=trust)
     state = Folded(trust=verifier.trust)
     state.addenda = verifier.addenda
@@ -868,6 +967,7 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
         verifier.break_off()  # a last write that is not whole counts for nothing, for a writer's next lines too
     if shared:
         _withheld(state, seen)
+        _held_to_the_file(state, seen, frozenset(accepted_unshown))
     state.head = verifier.head
     state.hashes = list(verifier.hashes)
     state.signers = {key: {**{name: signer[name] for name in ("key_id", "public_key", "label", "created_at", "seq")},

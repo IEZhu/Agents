@@ -216,9 +216,9 @@ class DecisionStore:
 
     def export(self, *, include_unvouched=(), guard: Callable[[Folded], None] | None = None) -> list[dict]:
         """The shareable projection: every header, and the body and salt of the events the fold shares
-        (``Folded.shared``): the log's own spec, signer and origin events, and the applied events of
-        the open decisions that a reveal or a publish signed by the enrolled passkey shares. A log
-        whose chain does not verify, or that holds a critical event of the log this version cannot
+        (``Folded.shared``): the log's own spec, signer and origin events of writes that applied, and the
+        applied events of the open decisions that a reveal or a publish signed by the enrolled passkey shares.
+        A log whose chain does not verify, or that holds a critical event of the log this version cannot
         read, is not exported; nor is one that would share what the owner did not open
         (``fold.unvouched``), unless ``include_unvouched`` names the seq of every item of that list: the
         person accepts each by its seq, never all at once. ``guard`` may refuse the folded log before

@@ -5,9 +5,11 @@
     python -m src.decisions verify --workspace <absolute path> [--events] [--signer <key>] [--label <label>]
                                    [--origin <origin>] [--workspace-id <registry id>]
     python -m src.decisions verify --shared <file> [--events] [--signer <key>] [--label <label>] [--origin <origin>]
+                                   [--workspace-id <registry id>] [--accept-unshown <seq,...>]
     python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--label <label>]
                                    [--origin <origin>] [--workspace-id <registry id>]
-                                   [--include-unvouched <seq,...>] [--despite-head-warning] [--no-workspace-id]
+                                   [--include-unvouched <seq,...>] [--accept-unshown <seq,...>]
+                                   [--despite-head-warning] [--no-workspace-id]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged. ``list`` prints the open
@@ -17,11 +19,15 @@ origin it was made at and the statement it signs, and what each signed body reco
 prints what the log holds, which signer is the enrolled passkey, every opening with its signer, the
 writes that did not apply and why, what an export would share that the owner did not open, and each
 failure with its seq, and it exits 1 on a failure. ``export`` writes the shareable projection: every
-header, with the bodies of the log's own events and of what the owner opened or published with the
-enrolled passkey only, and refuses while it would share what the owner did not open unless
-``--include-unvouched`` names the seq of every item of that list; ``verify --shared`` checks such a
-file alone, names an event it marks shareable that comes without its body, and fails on a body it
-does not vouch for.
+header, with the bodies of the log's own events of writes that applied and of what the owner opened or
+published with the enrolled passkey only, and refuses while it would share what the owner did not open
+unless ``--include-unvouched`` names the seq of every item of that list; before it answers it checks the
+file it wrote as ``verify --shared`` does and removes it when that check
+fails. ``verify --shared`` checks such a file alone: it names an event it marks
+shareable that comes without its body, holds a signed event that comes without its body to no statement,
+fails on a body it does not vouch for, holds every shared signed item to the wording the file shows
+(``--accept-unshown`` accepts the events without a body it names), and exits 3 for a file that holds what
+only a newer reader can check.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
 file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
@@ -66,6 +72,9 @@ IMPORT_MAX_BYTES = 64 * 1024 * 1024
 SHARED_MAX_BYTES = 16 * 1024 * 1024
 # The largest file --signer reads: a public key, DER or base64url.
 SIGNER_FILE_MAX = 4_096
+# What verify --shared exits with for a file that holds bodies only a newer reader can vouch for: neither intact (0)
+# nor failed (1) for this version, and apart from argparse's own 2.
+NEEDS_NEWER_STATUS = 3
 
 
 def _workspace(value: str) -> Path:
@@ -265,9 +274,18 @@ def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
 
 def _signed_by(state: fold.Folded, event) -> str:
     """Who signed an event, as verify prints it: the enrolled passkey's key at an origin it does not
-    sign at is named so, never "another key"."""
+    sign at is named so, never "another key". A signed event of an export that comes without its body is
+    held to no statement: it carries a signature that verifies with that key, and what it signs is not shown,
+    so it is never named as signed by anyone."""
     if event.signer is None:
         return "unsigned"
+    if event.body is None:
+        if event.public_key is None:  # a log event of an export that comes without its body: it counts for nothing
+            return "carries a signature of a log event that comes without its body, which counts for nothing here"
+        whose = ("the enrolled passkey's key" if state.trust.key(event.signer, event.public_key) is not None
+                 else "the key of another signer")
+        return (f"carries a signature that verifies with {whose}, {event.signer}, at {event.origin}; what it signs "
+                "is not shown")
     enrolled = state.trust.signed_by_enrolled(event.signer, event.origin, event.public_key)
     if enrolled is False and state.trust.key(event.signer, event.public_key) is not None:
         word = "the enrolled passkey at an origin it does not sign at"
@@ -300,7 +318,8 @@ def head_memory(trust: Trust):
 
 def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
            head_warning: dict | None = None) -> list[str]:
-    """What a checked log holds, one line each, and its failure when it has one."""
+    """What a checked log holds, one line each, and its failure when it has one. Of an export, a signed event
+    that comes without its body is held to no statement, so it is never counted as anyone's."""
     tally = {"signed": 0, "enrolled": 0, "unsigned": 0, "chat": 0, "outcomes": 0, "signed_outcomes": 0,
              "agent_outcomes": 0, "publishes": 0, "comments": 0, "closed": 0}
     openings, listing, anywhere = [], [], []
@@ -311,7 +330,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
         applied = event.seq not in state.not_applied and event.seq not in state.passed and (
             shared or event.seq in state.applied)
         signed = event.signer is not None
-        enrolled = state.trust.signed_by_enrolled(event.signer, event.origin, event.public_key) is True
+        enrolled = body is not None and state.trust.signed_by_enrolled(event.signer, event.origin,
+                                                                        event.public_key) is True
         if enrolled and any_origin and header["uid"] is not None:
             # Counted as the enrolled passkey's at any origin the log recorded: the person checks each origin.
             anywhere.append(f"  seq {event.seq} {header['kind']} at {event.origin}")
@@ -396,42 +416,96 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
     found = fold.unvouched(state)
     lines.append(f"what an export shares that the owner did not open (unvouched): {len(found)}")
     lines.extend(unvouched_lines(found))
+    if shared:
+        lines.extend(unshown_lines(state))
+        lines.extend(newer_lines(state))
     lines.extend(listing)
     if head_warning is not None:
         lines.append(f"head warning: {heads.words(head_warning)}")
-    if state.ok:
-        lines.append("integrity: ok")
-    else:
+    if not state.ok:
         failure = state.integrity
         lines.append(f"failure at seq {failure['seq']}: {failure['reason']}: {failure['error']}")
+    elif shared and state.newer_bodies:
+        lines.append("integrity: not established here: the file holds what only a newer reader can check "
+                     f"(needs_newer_reader); this version exits {NEEDS_NEWER_STATUS} for it")
+    else:
+        lines.append("integrity: ok")
     return [printable(line) for line in lines]
 
 
+def unshown_lines(state: fold.Folded) -> list[str]:
+    """Of an export: each event without its body that comes before a shared signed item of its decision, so the
+    file does not show the wording that signature was given for, with the signed events it stands before."""
+    found: dict[int, dict] = {}
+    for item in state.unshown:
+        entry = found.setdefault(item["seq"], {**item, "signed": []})
+        entry["signed"].append(item["signed"])
+    if not found:
+        return []
+    lines = [f"signatures given for a wording this file does not show: {len(found)} event"
+             f"{'s' if len(found) != 1 else ''} without a body before a shared signed item"]
+    for seq, item in sorted(found.items()):
+        signed = ", ".join(str(one) for one in sorted(set(item["signed"])))
+        lines.append(f"  seq {seq} ({item['kind']}) comes without its body, so the signature at seq {signed} was given "
+                     f"for a wording this file does not show" + (" (accepted)" if item["accepted"] else ""))
+    return lines
+
+
+def newer_lines(state: fold.Folded) -> list[str]:
+    """Of an export: each body this reader cannot show whole or whose decision it marks needs_newer_reader, which
+    it vouches for no more than it reads as an edit."""
+    if not state.newer_bodies:
+        return []
+    decisions = sorted({item["uid"] for item in state.newer_bodies})
+    lines = [f"needs a newer reader: {len(state.newer_bodies)} bod{'y' if len(state.newer_bodies) == 1 else 'ies'} of "
+             f"{len(decisions)} decision{'s' if len(decisions) != 1 else ''} this version cannot read, so it vouches "
+             "for nothing of those decisions"]
+    lines.extend(f"  seq {item['seq']} ({item['kind']}) of decision {item['uid'][:12]}: needs_newer_reader"
+                 for item in state.newer_bodies)
+    return lines
+
+
 def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | None = None,
-                     source: str = "") -> tuple[bool, list[str]]:
+                     source: str = "") -> tuple[int, list[str]]:
+    """Verify's status (0 or 1) and lines for a workspace's log."""
     trust = trust or Trust()
     state = fold.fold(DecisionStore(workspace, cache=None).read(), keep_events=True, trust=trust)
     memory = head_memory(trust)
-    return state.ok, report(state, shared=False, events=events, source=source,
-                            head_warning=memory(state) if memory is not None else None)
+    return (0 if state.ok else 1), report(state, shared=False, events=events, source=source,
+                                          head_warning=memory(state) if memory is not None else None)
 
 
-def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = None,
-                  source: str = "") -> tuple[bool, list[str]]:
+def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = None, source: str = "",
+                  accepted_unshown=()) -> tuple[int, list[str]]:
+    """Verify's status and lines for an export: 0 when it is intact, 1 on a failure, and NEEDS_NEWER_STATUS when it
+    holds bodies only a newer reader can vouch for, which this one neither vouches for nor reads as an edit."""
     with path.open("rb") as handle:
         raw = handle.read(SHARED_MAX_BYTES + 1)
     if len(raw) > SHARED_MAX_BYTES:
         raise StoreError("invalid_request", f"the file is larger than {SHARED_MAX_BYTES} bytes")
-    state = fold.fold(parse_lines(raw, tail_complete=True), shared=True, keep_events=True, trust=trust or Trust())
-    return state.ok, report(state, shared=True, events=events, source=source)
+    state = fold.fold(parse_lines(raw, tail_complete=True), shared=True, keep_events=True, trust=trust or Trust(),
+                      accepted_unshown=accepted_unshown)
+    status = 1 if not state.ok else NEEDS_NEWER_STATUS if state.newer_bodies else 0
+    return status, report(state, shared=True, events=events, source=source)
+
+
+class SharedCheckFailed(StoreError):
+    """The file an export wrote does not pass verify --shared, run on it at once with the export's own trust: it
+    was removed, and ``lines`` say why."""
+
+    def __init__(self, message: str, lines: list[str]):
+        super().__init__("shared_check_failed", message)
+        self.lines = lines
 
 
 def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
-           despite_head_warning: bool = False) -> int:
+           despite_head_warning: bool = False, accepted_unshown=()) -> int:
     """Write the shareable projection to a new file; returns how many events it holds. It refuses
     (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched`` names
     the seq of every item of that list, and while the daemon's memory warns of the log's head, unless
-    ``despite_head_warning``."""
+    ``despite_head_warning``. Before it answers it checks the file it wrote as verify --shared does, with
+    the same trust and the events ``accepted_unshown`` names, and removes the file when that check fails
+    (``SharedCheckFailed``): a log that verifies never gives an export that does not, unnoticed."""
     trust = trust or Trust.of({})
     memory = head_memory(trust)
 
@@ -446,6 +520,17 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(descriptor, "wb") as handle:
         handle.write(data)
+    try:
+        status, said = verify_shared(out, trust=trust, accepted_unshown=accepted_unshown)
+    except BaseException:
+        out.unlink(missing_ok=True)
+        raise
+    if status != 0:
+        out.unlink(missing_ok=True)
+        last = said[-1]
+        raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}",
+                                [line for line in said if line.startswith(("  seq ", "failure", "integrity",
+                                                                          "signatures given", "needs a newer"))])
     return len(lines)
 
 
@@ -457,6 +542,12 @@ def _seqs(value: str) -> list[int]:
     if not found or any(item < 1 for item in found):
         raise argparse.ArgumentTypeError("seqs are whole numbers from 1, separated by commas")
     return found
+
+
+def _unshown_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--accept-unshown", type=_seqs, action="append", default=[], metavar="SEQ,...",
+                        help="accept these events without a body, which a shared signed item of their decision comes "
+                             "after, by their seqs, after reading verify --shared's list of them (repeatable)")
 
 
 def _trust_options(parser: argparse.ArgumentParser) -> None:
@@ -484,12 +575,14 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--shared", type=Path, help="an export written by the export command")
     verified.add_argument("--events", action="store_true", help="print every event, one line each")
     _trust_options(verified)
+    _unshown_option(verified)
     exported = commands.add_parser("export", help="write the shareable projection of the log to a new file")
     exported.add_argument("--workspace", type=_workspace, required=True)
     exported.add_argument("--out", type=Path, required=True)
     exported.add_argument("--include-unvouched", type=_seqs, action="append", default=[], metavar="SEQ,...",
                           help="share these items of what the owner did not open too, by their seqs, after checking "
                                "them with verify (repeatable)")
+    _unshown_option(exported)
     exported.add_argument("--despite-head-warning", action="store_true",
                           help="export although the daemon warns that the log no longer holds a head it saw")
     exported.add_argument("--no-workspace-id", action="store_true",
@@ -501,14 +594,18 @@ def main(argv: list[str] | None = None) -> int:
             tally = import_file(args.file, args.workspace)
             print(f"created {tally['created']}, revised {tally['revised']}, unchanged {tally['unchanged']}")
             return 0
+        accepted_unshown = {seq for group in getattr(args, "accept_unshown", []) for seq in group}
         if args.command == "verify":
             trust, said = trust_of(args, exporting=False)
             if args.workspace is not None:
-                ok, lines = verify_workspace(args.workspace, events=args.events, trust=trust, source=said)
+                if accepted_unshown:
+                    raise StoreError("invalid_request", "--accept-unshown is for verify --shared and export")
+                status, lines = verify_workspace(args.workspace, events=args.events, trust=trust, source=said)
             else:
-                ok, lines = verify_shared(args.shared, events=args.events, trust=trust, source=said)
+                status, lines = verify_shared(args.shared, events=args.events, trust=trust, source=said,
+                                              accepted_unshown=accepted_unshown)
             print("\n".join(lines))
-            return 0 if ok else 1
+            return status
         if args.command == "export":
             trust, _ = trust_of(args, exporting=True)
             if trust.workspace is None and not args.no_workspace_id:
@@ -518,9 +615,12 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 count = export(args.workspace, args.out, trust,
                                include_unvouched={seq for group in args.include_unvouched for seq in group},
-                               despite_head_warning=args.despite_head_warning)
+                               despite_head_warning=args.despite_head_warning, accepted_unshown=accepted_unshown)
             except Unvouched as refused:
                 print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)
+                raise
+            except SharedCheckFailed as failed:
+                print("\n".join(printable(line) for line in failed.lines), file=sys.stderr)
                 raise
             print(f"exported {count} events")
             return 0
