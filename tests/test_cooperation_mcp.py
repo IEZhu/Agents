@@ -171,15 +171,18 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
                    "follow next_snapshot_offset until it is null",
                    "task_ids narrows the roster to the peer's task but does not replace that paging",
                    "a session that has not registered is not listed, which says nothing about the channel",
+                   "suspect can also mean an ended session",
                    "a task's newer attempt can have ended while an older one works",
                    "any registered session chooses its own task_id, so the roster only locates candidates",
                    "confirm the intended participant_id from evidence outside it",
+                   "without such evidence ask the parent or owner rather than guess",
                    "send kind request with expires_at"):
         assert phrase in request["cooperation_send"], request["cooperation_send"]
     # A task_ids filter still pages, so it is never offered as a way around paging.
     assert "or filter by task_ids" not in request["cooperation_send"]
     # Neither status nor registration order identifies a peer, so recency is never offered as the choice.
-    assert "address the newest" not in request["cooperation_send"]
+    for recency in ("newest", "latest", "most recent"):
+        assert recency not in request["cooperation_send"], recency
 
 
 @pytest.mark.asyncio

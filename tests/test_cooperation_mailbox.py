@@ -143,7 +143,8 @@ def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
         assert refusal["error"] == "unauthorized_actor"
         for phrase in ("cooperation_read", "recipient_id", "active or suspect but not cancelled",
                        "nothing was stored and the operation_id may be reused", "next_snapshot_offset",
-                       "task_ids", "another installation", "refreshes your liveness"):
+                       "task_ids", "another installation", "refreshes your liveness",
+                       "the roster only locates candidates"):
             assert phrase in refusal["message"], phrase
     # A participant of another repository and an identifier nobody holds read alike.
     assert refusals[0]["message"] == refusals[1]["message"] == mailbox.UNKNOWN_RECIPIENT
@@ -358,7 +359,14 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     a, gone = h.register("a"), h.register("gone")
     assert h.apply(gone, {"kind": "cancel", "reason": "done"})["status"] == "ok"
     h.now += 121
-    assert send(h, a, gone)["error"] == "scope_denied"
+    refusal = send(h, a, gone)
+    assert refusal["error"] == "scope_denied"
+    # Any session can register a new attempt under the cancelled task_id, so the refusal
+    # names no attempt to use and points at confirming the recipient instead.
+    assert refusal["message"] == mailbox.CANCELLED_RECIPIENT
+    assert "confirm its participant_id from evidence outside the roster" in refusal["message"]
+    for recency in ("newest", "newly registered", "latest", "most recent"):
+        assert recency not in refusal["message"], recency
     states = {p["task_id"]: p for p in h.read()["participants"]}
     # The refresh runs inside the transaction that the refusal rolls back.
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
