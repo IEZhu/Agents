@@ -8,9 +8,9 @@ and the code and never repeats the caller's own text.
 These limits and normalisers decide which events apply, so they are part of the log's format: the
 core specification (docs/decisions-spec/0000-core.md, The fold's rules) holds them in a table, a test
 fails when this module differs from it, and a later version changes one only through an addendum whose
-events are critical. A character is a code point; what whitespace, a control character and a format
-character are is defined here once, by explicit lists rather than by the Unicode tables of the running
-Python, so every reader of every version agrees.
+events are critical. A character is a code point; what whitespace, a refused space, a control character, a
+format character, a character that draws nothing and one that draws no ink are is defined here once, by explicit
+lists rather than by the Unicode tables of the running Python, so every reader of every version agrees.
 """
 from __future__ import annotations
 
@@ -57,13 +57,31 @@ INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115
 INVISIBLE = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
                                      for low, high in INVISIBLE_RANGES) + "]")
 PRESENTATION_SELECTORS = re.compile("[\ufe0e\ufe0f]")
-# Line and paragraph separators (categories Zl and Zp), which no ext string holds either.
+# Code points that draw no ink although they are neither whitespace nor default-ignorable, as Unicode 17.0 describes
+# them: U+2800 BRAILLE PATTERN BLANK, U+303F IDEOGRAPHIC HALF FILL SPACE, U+13441 and U+13442 EGYPTIAN HIEROGLYPH FULL
+# and HALF BLANK, U+16FE4 KHITAN SMALL SCRIPT FILLER and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD. The core's own frozen
+# table, refused wherever the default-ignorable one is.
+BLANK_RANGES = ((0x2800, 0x2800), (0x303F, 0x303F), (0x13441, 0x13442), (0x16FE4, 0x16FE4), (0x1D159, 0x1D159))
+BLANK = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
+                                 for low, high in BLANK_RANGES) + "]")
+# The tab and every space of category Zs other than U+0020: they draw as U+0020 does, so no text, one line, label or
+# ext string takes one. The only whitespace a text holds is U+0020 and the line feed, and a one line holds U+0020 only.
+SPACES = "\t\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u202f\u205f\u3000"
+REFUSED_SPACE = re.compile(f"[{re.escape(SPACES)}]")
+# Line and paragraph separators (categories Zl and Zp), which no text and no ext string holds: a one line turns
+# them into U+0020 with the other whitespace.
 SEPARATORS = re.compile("[\u2028\u2029]")
+# A line of a text indented by more than this many U+0020 is refused: indentation is the one run of spaces a text
+# keeps, and it is drawn, but only so far.
+INDENT_MAX = 12
 _WHITESPACE_RUN = re.compile(f"[{re.escape(WHITESPACE)}]+")
 _WHITESPACE_EDGES = re.compile(f"^[{re.escape(WHITESPACE)}]+|[{re.escape(WHITESPACE)}]+$")
-# A link is never followed by the store, but the page makes an anchor of it: whitespace, quotes,
-# angle brackets and backslashes are refused, so a stored URL needs no escaping anywhere.
-URL_REFUSED = re.compile("[" + re.escape(WHITESPACE) + r'"<>\\\x00-\x1f\x7f-\x9f]')
+_SPACE_RUN = re.compile(" {2,}")
+_EMPTY_LINES = re.compile("\n{3,}")
+# A link is never followed by the store, but the page draws it as a link: it holds only printable ASCII, U+0021 to
+# U+007E, without the quotation mark, the angle brackets and the backslash, so a stored URL needs no escaping anywhere
+# and draws every character it holds (a link to a page whose address is not ASCII is percent-encoded by its writer).
+URL_REFUSED = re.compile(r'[^\x21-\x7e]|["<>\\]')
 LINK_SCHEMES = ("https://", "claude://")
 
 TITLE_MAX = 160
@@ -171,7 +189,7 @@ def _not_text(where: str, limit: int, required: bool) -> DecisionError:
 
 def _checked(where: str, value: str, limit: int, required: bool) -> str:
     """Text as a normaliser leaves it: a character is a code point, one UTF-8 encodes; no control character
-    but the tabs and line breaks plain text keeps, no format character and no code point that draws nothing."""
+    but the line feed a plain text keeps, no format character and no code point that draws nothing or no ink."""
     if required and not value:
         raise _not_text(where, limit, required)
     try:
@@ -183,12 +201,20 @@ def _checked(where: str, value: str, limit: int, required: bool) -> str:
     if FORMAT.search(value):
         raise refuse("invalid_request", f"{where} holds a format character, such as a zero-width space or a "
                                         "direction override, which no text here may hold")
-    if INVISIBLE.search(value):
-        raise refuse("invalid_request", f"{where} holds a character that draws nothing, such as a variation selector "
-                                        "or a Hangul filler, which no text here may hold")
+    if INVISIBLE.search(value) or BLANK.search(value):
+        raise refuse("invalid_request", f"{where} holds a character that draws nothing, such as a variation selector, "
+                                        "a Hangul filler or a blank Braille pattern, which no text here may hold")
     if len(value) > limit:
         raise refuse("invalid_request", f"{where} is {len(value)} characters; at most {limit}")
     return value
+
+
+def _no_spaces(where: str, value: str) -> None:
+    """No tab and no space of category Zs other than U+0020: each draws as U+0020 does, so none is taken, wherever
+    text is taken."""
+    if REFUSED_SPACE.search(value):
+        raise refuse("invalid_request", f"{where} holds a tab or a space other than U+0020, which no text here may "
+                                        "hold")
 
 
 def _trimmed(value: str) -> str:
@@ -202,23 +228,47 @@ def _shown(value: str) -> str:
 
 
 def line(where: str, value: object, limit: int, *, required: bool = False) -> str:
-    """One line: the presentation selectors dropped, then every run of whitespace, line breaks included,
-    becomes one space, and none is left at either end."""
+    """One line: the presentation selectors dropped, a tab or a space other than U+0020 refused, then every run of
+    whitespace, line breaks included, becomes one U+0020, and none is left at either end."""
     if value is None and not required:
         return ""
     if not isinstance(value, str):
         raise _not_text(where, limit, required)
-    return _checked(where, " ".join(part for part in _WHITESPACE_RUN.split(_shown(value)) if part), limit, required)
+    value = _shown(value)
+    _no_spaces(where, value)
+    return _checked(where, " ".join(part for part in _WHITESPACE_RUN.split(value) if part), limit, required)
+
+
+def _lines(where: str, value: str) -> str:
+    """The lines of a text as the text normaliser leaves them: no U+0020 before a line feed, a run of U+0020 after a
+    line's indentation one U+0020, a run of empty lines one empty line, no U+0020 or line feed at either end, and no
+    line indented by more than INDENT_MAX."""
+    found = []
+    for part in value.split("\n"):
+        part = part.rstrip(" ")
+        body = part.lstrip(" ")
+        found.append(part[:len(part) - len(body)] + _SPACE_RUN.sub(" ", body))
+    joined = _EMPTY_LINES.sub("\n\n", "\n".join(found)).strip(" \n")
+    if any(len(part) - len(part.lstrip(" ")) > INDENT_MAX for part in joined.split("\n")):
+        raise refuse("invalid_request", f"{where} indents a line by more than {INDENT_MAX} spaces")
+    return joined
 
 
 def text(where: str, value: object, limit: int, *, required: bool = False) -> str:
-    """Plain text whose line breaks are kept: the presentation selectors dropped, a carriage return, with a
-    line feed after it or not, becomes a line feed, and only the whole text is trimmed of whitespace."""
+    """Plain text whose line breaks are kept: the presentation selectors dropped, a carriage return, with a line feed
+    after it or not, a line feed; a tab, a space other than U+0020 and a line or paragraph separator refused; then every
+    U+0020 before a line feed or at either end removed, a run of U+0020 inside a line after its indentation one U+0020,
+    a run of empty lines one empty line, and a line indented by more than 12 U+0020 refused."""
     if value is None and not required:
         return ""
     if not isinstance(value, str):
         raise _not_text(where, limit, required)
-    return _checked(where, _trimmed(_shown(value).replace("\r\n", "\n").replace("\r", "\n")), limit, required)
+    value = _shown(value).replace("\r\n", "\n").replace("\r", "\n")
+    _no_spaces(where, value)
+    if SEPARATORS.search(value):
+        raise refuse("invalid_request", f"{where} holds a line or paragraph separator; a text breaks its lines with a "
+                                        "line feed")
+    return _checked(where, _lines(where, value), limit, required)
 
 
 def key(where: str, value: object) -> str:
@@ -308,24 +358,19 @@ def follows_from(where: str, value: object) -> list[str]:
 
 
 def url(where: str, value: object) -> str:
-    """A link's address: the presentation selectors dropped and trimmed, then https:// or claude:// and more,
-    with no whitespace, control, format or invisible character, quotation mark (U+0022), angle bracket or
-    backslash."""
-    if not isinstance(value, str) or not _trimmed(_shown(value)):
+    """A link's address: the presentation selectors dropped and U+0020 trimmed at both ends, then https:// or
+    claude:// and more, holding only printable ASCII (U+0021 to U+007E) other than the quotation mark (U+0022), the
+    angle brackets and the backslash."""
+    if not isinstance(value, str) or not _shown(value).strip(" "):
         raise refuse("invalid_request", f"{where} is required text of 1 to {URL_MAX} characters")
-    value = _trimmed(_shown(value))
+    value = _shown(value).strip(" ")
     if len(value) > URL_MAX:
         raise refuse("invalid_request", f"{where} is {len(value)} characters; at most {URL_MAX}")
     scheme = next((scheme for scheme in LINK_SCHEMES if value.startswith(scheme)), None)
-    if (scheme is None or len(value) == len(scheme) or URL_REFUSED.search(value) or FORMAT.search(value)
-            or INVISIBLE.search(value)):
-        raise refuse("invalid_link", f"{where} starts with https:// or claude:// and holds no whitespace, "
-                                     "control character, character that draws nothing, quotation mark, angle "
-                                     "bracket or backslash")
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise refuse("invalid_link", f"{where} holds a character UTF-8 cannot encode") from None
+    if scheme is None or len(value) == len(scheme) or URL_REFUSED.search(value):
+        raise refuse("invalid_link", f"{where} starts with https:// or claude:// and holds only printable ASCII "
+                                     "without a quotation mark, an angle bracket or a backslash (percent-encode the "
+                                     "rest)")
     return value
 
 
@@ -442,10 +487,12 @@ def _strings(value: object):
 
 
 def _drawn_whole(text: str) -> bool:
-    """A string of ext holds no code point that draws nothing and no control, format, line or paragraph separator:
-    refused, never dropped, since ext is an addendum's data, which this core passes on untouched."""
-    return not (INVISIBLE.search(text) or CONTROL.search(text) or "\t" in text or "\n" in text
-                or FORMAT.search(text) or SEPARATORS.search(text))
+    """A string of ext holds no code point that draws nothing or no ink, no control, format, line or paragraph
+    separator, no tab and no space but U+0020, which stands neither at either end nor twice in a row: refused, never
+    normalised, since ext is an addendum's data, which this core passes on untouched."""
+    return not (INVISIBLE.search(text) or BLANK.search(text) or CONTROL.search(text) or "\n" in text
+                or REFUSED_SPACE.search(text) or FORMAT.search(text) or SEPARATORS.search(text)
+                or text.startswith(" ") or text.endswith(" ") or "  " in text)
 
 
 def ext(where: str, value: object, depth: int = EXT_DEPTH_MAX) -> dict:
@@ -470,8 +517,9 @@ def ext(where: str, value: object, depth: int = EXT_DEPTH_MAX) -> dict:
     if size > EXT_MAX_BYTES:
         raise refuse("invalid_request", message)
     if not all(_drawn_whole(item) for item in _strings(value)):
-        raise refuse("invalid_request", f"{where} holds a string with a character that draws nothing or a control, "
-                                        "format or separator character, which no ext string may hold")
+        raise refuse("invalid_request", f"{where} holds a string with a character that draws nothing or no ink, a "
+                                        "control, format or separator character, a tab, a space other than U+0020, "
+                                        "or a U+0020 at an end or beside another, which no ext string may hold")
     return value
 
 
