@@ -121,10 +121,12 @@ def build_origin(key: str, origin: str, at: str) -> dict:
 
 
 def _ext_or_absent(value: dict) -> bool:
+    """No ext, or an ext as a statement or an item holds it: one level less deep than a body's, since it stands one
+    level deeper in its line."""
     if "ext" not in value:
         return True
     try:
-        v.ext("ext", value["ext"])
+        v.ext("ext", value["ext"], depth=v.EXT_SIGNED_DEPTH_MAX)
     except v.DecisionError:
         return False
     return True

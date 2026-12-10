@@ -12,9 +12,11 @@ event's time and body to exactly what its statement and item sign, a signed chal
 write only, one event per item of a statement in each write, no other event of a signed decision in
 its write, and addenda used only after a ``spec`` event introduced them. A write is told by its
 events, never by its batch number alone, and the signer, origin and spec events of a write that
-breaks off or that the fold does not apply count for nothing. The first failure ends the check; what
-comes after a break is not trusted. The fold (``fold.py``) then applies the events, which decides
-what opened and what is shared.
+breaks off or that the fold does not apply count for nothing; in an export such an event comes without
+its body and is not read. A signer event's and a signature object's ``alg`` are read first: one this
+reader does not know needs a newer reader (unknown_algorithm), whatever the other members are. The
+first failure ends the check; what comes after a break is not trusted. The fold (``fold.py``) then
+applies the events, which decides what opened and what is shared.
 """
 from __future__ import annotations
 
@@ -341,6 +343,7 @@ class Verifier:
             self._keep(lambda: self.addenda.pop(addendum, None))
 
     def _signer(self, header: dict, body: dict) -> None:
+        self._known_algorithm(body.get("alg"))  # read first: another algorithm needs a newer reader, whatever else
         key, public = body.get("key_id"), body.get("public_key")
         try:
             spki = webauthn.b64url_decode(public, webauthn.PUBLIC_KEY_MAX, "public_key")
@@ -389,11 +392,19 @@ class Verifier:
             return
         raise self.fail("visibility_without_reveal", "an unsigned event other than a reveal or a publish says open")
 
+    def _known_algorithm(self, alg: object) -> None:
+        """A signer event's or a signature object's alg, read before its other members: one this reader does not know
+        stops the check (unknown_algorithm) whatever the other members are. One that is not text is a malformed
+        member, which the rest of the checks name."""
+        if isinstance(alg, str) and alg != webauthn.ALG_NAME:
+            raise self.fail("unknown_algorithm", f"the signature algorithm {alg[:40]} needs a newer reader")
+
     def _signature_object(self, signature: object) -> None:
         """A signature object holds nothing its assertion does not sign, beside the key id of its signer:
-        exactly key_id, authenticator_data, client_data_json, signature and alg, each text."""
+        exactly key_id, authenticator_data, client_data_json, signature and alg, each text. Its alg is read first."""
         if signature is None:
             return
+        self._known_algorithm(signature.get("alg"))
         if set(signature) != set(SIGNATURE_FIELDS) or not all(isinstance(signature[name], str)
                                                                for name in SIGNATURE_FIELDS):
             raise self.fail("signature_invalid", f"a signature object is {{{', '.join(SIGNATURE_FIELDS)}}}, each text, "
@@ -407,8 +418,6 @@ class Verifier:
         signature = header["signature"]
         if signature is None:
             return None, None, None
-        if signature["alg"] != webauthn.ALG_NAME:
-            raise UnknownAlgorithm(signature["alg"])
         signer = self.signers.get(signature["key_id"])
         if signer is None:
             raise self.fail("unknown_signer", "the signature names a key no earlier signer event holds")

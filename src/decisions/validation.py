@@ -98,8 +98,10 @@ CONFIDENCE_RANGE = (50, 100)
 REVIEW_MAX_DAYS = 730
 EXT_KEYS_MAX = 16
 EXT_MAX_BYTES = 4_096
-# ext sits in a body, which sits in a line: the line's levels of arrays and objects stay within LINE_DEPTH.
+# ext sits in a body, which sits in a line: the line's levels of arrays and objects stay within LINE_DEPTH. In a
+# statement or an item, which sit in a body, it stands one level deeper, so it goes one level less deep.
 EXT_DEPTH_MAX = LINE_DEPTH - 2
+EXT_SIGNED_DEPTH_MAX = LINE_DEPTH - 3
 
 PRIORITIES = ("now", "soon", "later")
 STATUSES = ("open", "answered", "deferred", "withdrawn")
