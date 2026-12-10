@@ -1424,3 +1424,24 @@ def test_uninstall_keeps_readiness_runtime_referenced_by_another_desktop_server(
     updated = json.loads(target.read_bytes())
     assert "Agents-Readiness" not in updated["mcpServers"]
     assert updated["mcpServers"]["user-runtime"] == document["mcpServers"]["user-runtime"]
+
+
+@pytest.mark.parametrize("keep_data", [False, True])
+def test_a_workspace_registered_inside_the_installation_keeps_its_decisions(home, capsys, keep_data):
+    """The first bot review of PR 935 (R23): a registered workspace's project files are reported as kept, but when the
+    workspace was the installation itself, the installation's removal deleted them after the report, with --keep-data
+    too. The removal keeps a registered workspace's project files inside it now, as the report says."""
+    state = darwin_home(home)
+    installation = home / ".agents-core"
+    write(state / "workspaces.json", json.dumps({"w": str(home / "project"), "i": str(installation)}))
+    write(installation / "data/decisions/decisions.jsonl", "{}\n")
+    write(installation / "data/claims/claims.jsonl", "{}\n")
+    write(installation / "data/other/index.bin", "derived")
+    assert main(["--yes", *(["--keep-data"] if keep_data else [])], ctx=context(home, "darwin", keychain_runner()),
+                interactive=False) == 0
+    out = capsys.readouterr().out
+    reported = next(line for line in out.splitlines() if str(installation) in line and "data/decisions" in line)
+    assert "delete them yourself" in reported
+    assert (installation / "data/decisions/decisions.jsonl").read_text(encoding="utf-8") == "{}\n"
+    assert (installation / "data/claims/claims.jsonl").exists()
+    assert not (installation / "data/other").exists() and not (installation / "src").exists()
