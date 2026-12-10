@@ -296,8 +296,8 @@ class DecisionStore:
 
     @contextlib.contextmanager
     def holding(self):
-        """The log's state, folded as a reader folds it, while the writer's lock is held, so no write lands until the
-        block ends: what a change of the daemon's own state decided on the log as it is (an acceptance of its head)
+        """The log's state, folded as a reader folds it, while the writer's lock is held, so no write lands before the
+        caller is done: what a change of the daemon's own state decided on the log as it is (an acceptance of its head)
         runs under. A log that is not there gives its empty state, with nothing locked or created."""
         with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
             if directory is None:
