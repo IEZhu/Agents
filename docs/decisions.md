@@ -491,7 +491,8 @@ following a link. Writers go only through [src/safe_store.py](../src/safe_store.
 exclusive lock on the file, and append; nothing is rewritten or deleted. A writer waits for
 that lock at most ten seconds, then refuses with `store_busy`, so a process that holds it
 keeps no route or tool waiting; the Decisions tab's reads run on threads of their own and
-never wait behind a write. Above 8 MiB the store refuses new events with `store_full`;
+never wait behind a write, and a write of the tab counts in the daemon's work in flight until
+its thread is done, so a shutdown that cancels its request still waits for it. Above 8 MiB the store refuses new events with `store_full`;
 archive the file by hand to start a new queue.
 
 A line is `{header, body, salt}`. The header holds the event's `seq`, `prev` (the hash of the

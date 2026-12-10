@@ -54,7 +54,9 @@ content_changed, before the touch and at the act. A challenge lives in memory on
 session. The POSTs and the enrollment challenge need the UI session, a matching Origin
 and the ``X-Agents-UI`` header where every mutation of the page does (``flows_ui.py``); the reads are
 the page's polls and are not activity. The reads run on threads of their own, so a write that waits
-for a log's lock (at most ``store.LOCK_SECONDS``, then ``store_busy``) never holds the listing back. No
+for a log's lock (at most ``store.LOCK_SECONDS``, then ``store_busy``) never holds the listing back; a
+write counts in the daemon's work in flight until its thread is done, which the drain at shutdown waits
+for even when it cancelled the write's request. No
 answer names a path, and one workspace whose queue cannot be read never keeps the others from the
 listing.
 """
@@ -292,7 +294,8 @@ class DecisionsUI:
         else:
             return self._json({"error": "not_found"}, 404)
         try:
-            answer = await asyncio.get_running_loop().run_in_executor(pool, work)
+            answer = await (self._tracked(pool, work) if path in writes else
+                            asyncio.get_running_loop().run_in_executor(pool, work))
         except DecisionsUIError as error:
             return self._refusal(error.code, str(error), error.status)
         except StoreError as error:  # DecisionError and WorkmapError are StoreError
@@ -307,6 +310,23 @@ class DecisionsUI:
             return self._json(answer)
         except (ValueError, UnicodeError):  # a value JSON cannot carry: one queue never takes a route down
             return self._refusal("unencodable", "the queue holds a value that cannot be sent", 500)
+
+    async def _tracked(self, pool: ThreadPoolExecutor, work):
+        """A write run on the write threads and counted in the daemon's work in flight until its thread is done, not
+        only while a request waits for it: a request cancelled at shutdown leaves its write running, and the daemon's
+        drain, which waits for that count, waits for the write too."""
+        loop, service = asyncio.get_running_loop(), self.service
+        counted = isinstance(getattr(service, "inflight", None), int)
+
+        def release() -> None:
+            service.inflight -= 1
+
+        if counted:
+            service.inflight += 1
+        future = pool.submit(work)
+        if counted:
+            future.add_done_callback(lambda _: loop.call_soon_threadsafe(release))
+        return await asyncio.wrap_future(future)
 
     @staticmethod
     def _json(value, status=200, **kwargs):

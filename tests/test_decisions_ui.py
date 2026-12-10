@@ -399,3 +399,42 @@ async def test_an_action_that_is_not_a_string_is_refused_as_an_unknown_one_is(da
         response = await act(http, workspace=ids["project"], id=uid(project, SOON_KEY), action=action, revision=1)
         assert response.status_code == 400 and response.json()["code"] == "invalid_request", action
         assert response.json()["error"].startswith("invalid_request: action is one of answer"), action
+
+
+@pytest.mark.asyncio
+async def test_a_write_whose_request_was_cancelled_is_counted_until_its_thread_is_done(daemon, monkeypatch):
+    """The first bot review of PR 935 (R36): a write ran on the routes' own threads and was counted in the daemon's
+    work in flight only while its request waited for it; a request cancelled at shutdown left the write running and
+    the drain, which waits for that count, finished without it. The write is counted until its thread is done now."""
+    import threading
+    http, ids, project, _ = daemon
+    await login(http)
+    service = service_of(http)
+    started, go = threading.Event(), threading.Event()
+    real = DecisionStore.apply
+
+    def slow(self, ops, **named):
+        started.set()
+        go.wait(10)
+        return real(self, ops, **named)
+
+    monkeypatch.setattr(DecisionStore, "apply", slow)
+    request = asyncio.create_task(act(http, workspace=ids["project"], id=uid(project, SOON_KEY), action="comment",
+                                      text="written after its request was gone", revision=1))
+    for _ in range(500):
+        if started.is_set():
+            break
+        await asyncio.sleep(0.01)
+    assert started.is_set()
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    await asyncio.sleep(0.05)
+    assert service.inflight == 1  # the request is gone, its write still runs and is counted
+    go.set()
+    for _ in range(500):
+        if service.inflight == 0:
+            break
+        await asyncio.sleep(0.01)
+    assert service.inflight == 0
+    assert DecisionStore(project, cache=None).get(SOON_KEY).comments[-1]["text"] == "written after its request was gone"
