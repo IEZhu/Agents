@@ -3286,6 +3286,27 @@ def test_v1_a_an_answer_to_a_revision_not_yet_published_is_written_closed_and_sh
     assert verified(capsys, "--shared", str(setup.tmp / "published.jsonl"))[0] == 0
 
 
+def test_v1_control_c_the_owner_publishes_the_revision_and_then_answers_it_and_the_export_shows_both(setup, capsys):
+    """Control C, which stays as it was: the owner publishes the revision before answering, so the answer is written
+    open under the wording it was given for, and the export shares that wording and the answer and verifies."""
+    first_wording(setup)
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "db.plan", "reveal")
+    revise_wording(setup)
+    page_act(setup, owner, "db.plan", "publish")
+    page_act(setup, owner, "db.plan", "answer", option="a")
+    answer = lines_of(setup.project)[-1]
+    assert answer["header"]["kind"] == "answer" and answer["header"]["visibility"] == "open"
+    code, text = exported(setup, capsys)
+    assert code == 0 and HARMFUL in text and BENIGN in text
+    path = setup.tmp / "shared.jsonl"
+    uid = card_of(setup.ui.listing("all"), "db.plan")["id"]
+    assert all(present for _, _, present in bodies_of(path, uid))
+    code, out = verified(capsys, "--shared", str(path))
+    assert code == 0 and "answers: 1 signed (1 by the enrolled passkey)" in out
+
+
 def test_v1_a2_an_answer_after_a_reopening_and_a_revision_waits_for_the_publish(setup, capsys):
     """Scenario A2: answered No with Publish open, reopened, revised by a session, answered again; the second
     answer is written closed, so the export never reads as option a of the first wording."""
