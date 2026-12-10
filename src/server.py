@@ -3125,11 +3125,39 @@ def _decision_texts(record: dict):
         yield f"outcomes[{index}].note", outcome, "note"
 
 
+def _keep_fitting_members(payload: dict, members: dict) -> int:
+    """Shorten the mapping ``members`` in place to the most of its members, by name, that keep ``payload`` within
+    the budget; returns how many were dropped. A binary search, as ``_keep_fitting``."""
+    names, full = sorted(members), dict(members)
+
+    def fits(count: int) -> bool:
+        members.clear()
+        members.update((name, full[name]) for name in names[:count])
+        return _decision_fits(payload)
+
+    if fits(len(names)):
+        return 0
+    low, high = 0, len(names) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    fits(low)
+    return len(names) - low
+
+
 def _fit_decision(payload: dict) -> dict:
     """One whole decision within the budget: the oldest history entries go first, then the oldest
-    comments and outcomes, then the longest texts are cut in half until it fits."""
+    comments and outcomes, then the last members of ext by name and the last keys of led_to, which
+    neither holds a limit of its own (ext gathers what every ask set, led_to names every decision
+    that follows this one), then the longest texts are cut in half until it fits. What still does not
+    fit answers result_too_large rather than a result over the budget, each cut counted otherwise."""
     record = payload["decision"]
     omitted = {name: _keep_fitting(payload, record[name], newest=True) for name in ("history", "comments", "outcomes")}
+    omitted["ext"] = _keep_fitting_members(payload, record["ext"])  # extension data before the keys of what followed
+    omitted["led_to"] = _keep_fitting(payload, record["led_to"], newest=False)
     omitted = {name: count for name, count in omitted.items() if count}
     if omitted:
         payload["omitted"] = omitted
@@ -3143,6 +3171,10 @@ def _fit_decision(payload: dict) -> dict:
         cut.add(name)
     if cut:
         payload["cut"] = sorted(cut)
+    if not _decision_fits(payload):
+        return {"status": "error", "code": "result_too_large",
+                "error": f"the decision {record['key']} does not fit a tool result even with its history, comments, "
+                         "outcomes, led_to and ext left out and its texts cut; read it in the Decisions tab"}
     return payload
 
 

@@ -475,8 +475,10 @@ hash, at, now}`, or when that memory cannot be used, `{reason: memory_unavailabl
 (below). Every answer stays
 within the 50,000 characters Claude Code keeps inline ([result size](../src/result_size.py)):
 a listing drops its last items and says how many in `omitted`; one decision drops its oldest
-history entries, then its oldest comments and outcomes (`omitted: {history, comments,
-outcomes}`), and only then halves its longest texts, naming them in `cut`.
+history entries, then its oldest comments and outcomes, then the last members of its `ext` by
+name and the last keys of its `led_to` (`omitted: {history, comments, outcomes, ext,
+led_to}`), and only then halves its longest texts, naming them in `cut`; one that still does
+not fit answers `result_too_large` instead of a result over that limit.
 
 Both tools resolve the workspace exactly as the work-map tools do: over HTTP the workspace
 registered for the connection decides, and over stdio the client's MCP roots. A `workspace`

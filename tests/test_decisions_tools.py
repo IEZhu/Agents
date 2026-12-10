@@ -247,3 +247,34 @@ async def test_the_tools_record_outcomes_list_reviews_and_count_per_signer(serve
     # Agents never open a decision.
     refused_reveal = json.loads(await server.decision_update(ops=[{"op": "reveal", "id": one.id, "revision": 3}]))
     assert refused_reveal["code"] == "ui_only"
+
+
+@pytest.mark.asyncio
+async def test_a_decision_many_follow_from_is_cut_to_fit_and_says_what_it_left_out(served):
+    """The first bot review of PR 935 (R52): the fit cut a decision's history, comments, outcomes and texts, but not
+    led_to, which names every decision that follows from it, nor ext, which gathers what every ask set, so a decision
+    400 others followed from went out over the budget with no word of it. Both are cut now and counted, and a decision
+    that still does not fit answers result_too_large instead of a result over the budget."""
+    store = DecisionStore(served)
+    store.apply([{"op": "ask", "key": "root", "title": "Root", "question": "Q"}], origin="agent")
+    long = "x" * 100
+    for start in range(0, 400, 50):
+        store.apply([{"op": "ask", "key": f"{long}.{index:03d}", "title": "Child", "question": "Q",
+                      "follows_from": ["root"]} for index in range(start, start + 50)], origin="agent")
+    for start in range(0, 40):
+        store.apply([{"op": "ask", "key": "root", "ext": {f"0007/m{start:03d}": "y" * 3900}}], origin="agent")
+    answer = await server.decision_view(key="root")
+    payload = json.loads(answer)
+    assert budget_ok(answer) and payload["status"] == "ok"
+    assert payload["omitted"]["led_to"] > 0 and payload["omitted"]["ext"] > 0
+    assert len(payload["decision"]["led_to"]) + payload["omitted"]["led_to"] == 400
+    assert payload["decision"]["led_to"][0] == f"{long}.000" and payload["decision"]["question"] == "Q"
+    shown = len(payload["decision"]["ext"])
+    assert sorted(payload["decision"]["ext"]) == [f"0007/m{index:03d}" for index in range(shown)]
+    assert shown + payload["omitted"]["ext"] == 40
+    small = server._fit_decision({"status": "ok", "decision": {
+        "key": "tight", "history": [], "comments": [], "outcomes": [], "led_to": [], "ext": {},
+        "title": "", "question": "", "context": "", "recommendation": "", "recommended_by": "", "group": "",
+        "options": [], "blocks": [], "links": [], "source": {}, "answer": None,
+        "follows_from": ["k" * 120] * 600}})  # a field no cut reaches
+    assert small["status"] == "error" and small["code"] == "result_too_large"
