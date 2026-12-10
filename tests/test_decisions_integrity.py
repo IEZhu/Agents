@@ -5865,3 +5865,21 @@ def test_b1_r6_a_signer_file_that_is_a_dangling_link_is_unreadable_not_absent(se
     link_or_skip(signers, setup.tmp / "nowhere.json")
     signing = setup.ui.listing("all")["signing"]
     assert (signing["enrolled"], signing["readable"], signing["signers"]) == (True, False, [])
+
+
+def test_b1_r50_list_says_a_broken_log_fails_never_that_nothing_is_open(setup, capsys):
+    """R50: list folded the log and dropped its integrity, so a log whose first event fails its check printed 'no open
+    decisions' and exited 0, as an empty queue does. It exits 1 naming the failing event now; an empty queue and a
+    healthy one are listed as before."""
+    assert cli_run(capsys, "list", "--workspace", str(setup.project)) == (0, "no open decisions\n")
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    code, said = cli_run(capsys, "list", "--workspace", str(setup.project))
+    assert code == 0 and "one · Decide one" in said and "two · Decide two" in said
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    lines = path.read_bytes().split(b"\n")
+    first = json.loads(lines[0])
+    first["header"]["at"] = "2026-01-01T00:00:00Z"  # the first event's header no longer what the next one links to
+    path.write_bytes(b"\n".join([canonical(first), *lines[1:]]))
+    code, said = cli_run(capsys, "list", "--workspace", str(setup.project))
+    assert code == 1 and "no open decisions" not in said
+    assert "error: chain_broken: the decision log fails its check at event 2 (prev_mismatch)" in said

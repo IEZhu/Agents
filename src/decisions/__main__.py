@@ -15,7 +15,7 @@
 and prints how many decisions it created, revised and left unchanged; it reads its file as ``verify
 --shared`` does, never through a link and never waiting. ``list`` prints the open
 decisions, the deferred ones that are due included, one line each, in the order decision_view lists
-them. ``verify`` checks the hash chain, every body against its commitment, every signature with the
+them, and exits 1 naming the failing event when the log fails its check. ``verify`` checks the hash chain, every body against its commitment, every signature with the
 origin it was made at and the statement it signs, and what each signed body records against it; it
 prints what the log holds, which signer is the enrolled passkey, every opening with its signer, the
 writes that did not apply and why, what an export would share that the owner did not open, and each
@@ -204,9 +204,11 @@ def import_file(path: Path, workspace: Path) -> dict:
     return tally
 
 
-def list_lines(workspace: Path, now: float) -> list[str]:
-    decisions = DecisionStore(workspace, cache=None).decisions().values()
-    shown = fold.ordered([item for item in decisions if fold.listed(item, "open", now)])
+def list_lines(workspace: Path, now: float) -> tuple[list[str], dict | None]:
+    """The open decisions, one line each, and the log's failure when its chain does not verify: the decisions listed
+    are then those the events before it made."""
+    state = DecisionStore(workspace, cache=None).state()
+    shown = fold.ordered([item for item in state.decisions.values() if fold.listed(item, "open", now)])
     lines = []
     for decision in shown:
         fields = decision.fields
@@ -218,7 +220,7 @@ def list_lines(workspace: Path, now: float) -> list[str]:
         if fold.due(decision, now):
             line += " · due"
         lines.append(line)
-    return lines
+    return lines, None if state.ok else dict(state.integrity)
 
 
 # --- the enrolled passkey ---------------------------------------------------------------------------
@@ -799,7 +801,14 @@ def main(argv: list[str] | None = None) -> int:
                 print("\n".join(line for line in said if line.startswith(("needs a newer", "integrity"))
                                 or line.endswith(": needs_newer_reader")), file=sys.stderr)
             return status
-        lines = list_lines(args.workspace, time.time())
+        lines, failure = list_lines(args.workspace, time.time())
+        if failure is not None:  # never "no open decisions" for a log that fails its check
+            if lines:
+                print("\n".join(printable(line) for line in lines))
+            print(printable(f"error: chain_broken: the decision log fails its check at event {failure['seq']} "
+                            f"({failure['reason']}); what is listed is what the events before it made"),
+                  file=sys.stderr)
+            return 1
         print("\n".join(printable(line) for line in lines) if lines else "no open decisions")
         return 0
     except StoreError as error:

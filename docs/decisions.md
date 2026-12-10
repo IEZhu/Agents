@@ -603,7 +603,9 @@ out), from a regular file it opens without following a link or waiting, applies 
 none, up to 1,000 in one write, and prints how many decisions it
 created, revised and left unchanged. Any other operation is refused, the web UI's with
 `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
-order `decision_view` lists them. `verify` checks the chain, every body against its
+order `decision_view` lists them; for a log that fails its check it prints those the events
+before the failure made and exits 1 with the failing event, never "no open decisions".
+`verify` checks the chain, every body against its
 commitment, every signer with its origins, every signature and the reuse of its challenge,
 and each statement against its event and the decision it was signed for. It prints the
 log's head; its signers, each with its fingerprint, the SHA-256 of its public key, its
