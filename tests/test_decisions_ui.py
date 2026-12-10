@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import time
 
 import httpx
@@ -284,34 +285,66 @@ async def test_accepting_the_recommendations_answers_all_or_none(daemon):
     assert len({json.loads(line)["header"]["batch"] for line in events}) == 1
 
 
+def strings_of(value) -> list[str]:
+    """Every string a decoded JSON answer holds, the names of its members too."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [text for name, item in value.items() for text in (name, *strings_of(item))]
+    if isinstance(value, list):
+        return [text for item in value for text in strings_of(item)]
+    return []
+
+
+def assert_no_path(answers, tmp_path) -> None:
+    """No string of any answer names the test's directory or the store's, as the platform writes the path or with
+    forward slashes: a Windows path stands in a JSON text with its backslashes escaped, so the decoded strings are
+    what is held to it."""
+    for response in answers:
+        for text in strings_of(response.json()):
+            for path in (str(tmp_path), tmp_path.as_posix(), "/data/decisions", "\\data\\decisions"):
+                assert path not in text, text[:300]
+
+
 @pytest.mark.asyncio
 async def test_no_answer_names_a_path(daemon, monkeypatch):
     http, ids, project, tmp_path = daemon
     await login(http)
     ws = ids["project"]
-    answers = [(await http.get(path, headers=UI)).text for path in (
+    answers = [await http.get(path, headers=UI) for path in (
         "/ui/api/decisions/list?status=all", f"/ui/api/decisions/one?workspace={ws}&id={uid(project, SOON_KEY)}")]
     # A full queue: the store's own message names its file, the route's does not.
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES",
+    with monkeypatch.context() as patched:  # takes back this patch alone, never the test's service directory
+        patched.setattr(store_module, "MAX_STORE_BYTES",
                         (project / "data" / "decisions" / "decisions.jsonl").stat().st_size + 10)
-    soon = uid(project, SOON_KEY)
-    full = await act(http, workspace=ws, id=soon, action="comment", text="x" * 500, revision=1)
+        full = await act(http, workspace=ws, id=uid(project, SOON_KEY), action="comment", text="x" * 500, revision=1)
     assert full.status_code == 507 and full.json()["code"] == "store_full"
-    answers.append(full.text)
-    monkeypatch.undo()
-    # A store the safe-file helpers refuse: its directory replaced by a link.
+    answers.append(full)
+    assert_no_path(answers, tmp_path)
+
+
+@pytest.mark.asyncio
+async def test_an_unsafe_store_answers_without_a_path(daemon):
+    """A store the safe-file helpers refuse, its directory replaced by a link: the write and the listing say so and
+    name no path. A Windows account without the privilege to make a link skips it."""
+    http, ids, project, tmp_path = daemon
+    await login(http)
+    ws = ids["project"]
+    soon = uid(project, SOON_KEY)
     directory = project / "data" / "decisions"
     directory.rename(project / "data" / "moved")
-    directory.symlink_to(project / "data" / "moved", target_is_directory=True)
+    try:
+        directory.symlink_to(project / "data" / "moved", target_is_directory=True)
+    except OSError as error:
+        if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege is unavailable")
+        raise
     refused = await act(http, workspace=ws, id=soon, action="comment", text="x", revision=1)
     assert refused.status_code == 500 and refused.json()["code"] == "unsafe_store"
-    answers.append(refused.text)
     listed = await http.get("/ui/api/decisions/list", headers=UI)
     entry = next(item for item in listed.json()["workspaces"] if item["workspace"] == ws)
     assert entry["unreadable"] is True
-    answers.append(listed.text)
-    for text in answers:
-        assert str(tmp_path) not in text and "/data/decisions" not in text, text[:300]
+    assert_no_path([refused, listed], tmp_path)
 
 
 @pytest.mark.asyncio
