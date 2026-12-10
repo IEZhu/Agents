@@ -373,7 +373,9 @@ wrote back through the descriptor it wrote them with, never by opening the path 
 them to the bytes it wrote (a file emptied or changed in place meanwhile fails), and checks
 them as `verify --shared` does and with the same enrolled passkey. When that check fails, it empties
 the file and removes it from `--out` while that path still names it (`shared_check_failed`,
-with the check's lines), and when it cannot remove it, the error says that the file still
+with the check's lines): it moves what the path names aside first, under a name of its own,
+and removes only the file it wrote, so a file another process put there goes back and is
+never removed; when it cannot remove its file, the error says that the file still
 stands there and must be removed before the next export; when the check finds what only a newer version can check, it keeps
 the file and exits 3, as `verify --shared` does. So a log that verifies never gives an export
 that does not, unnoticed, and the writes of a log that did not apply, torn or refused, never

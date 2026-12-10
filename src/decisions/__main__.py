@@ -61,6 +61,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import stat
 import sys
 import time
@@ -651,22 +652,42 @@ def _names_written(out: Path, handle) -> bool:
 
 def _remove_written(out: Path, handle) -> str | None:
     """Take back a file the export wrote: empty it through the descriptor it was written with, wherever it is now, and
-    remove it from ``out`` only while that path still names it, so a file another process put there is left as it is.
-    Returns None when nothing this export wrote stands at ``out`` any more, else what still stands there and why, for
-    the person to remove before exporting again."""
+    take it off ``out`` only when that path still names it. Whatever ``out`` names is first moved aside, under a name of
+    this export's own in the same directory, and removed only when it is the file the export wrote; a file another
+    process put at ``out`` goes back there, never over one that took the path since. A look at the path followed by a
+    removal by its name would remove a file that took its place between the two. Returns None when nothing this export
+    wrote stands at ``out`` any more, else what still stands where and why, for the person to remove."""
     try:
         os.ftruncate(handle.fileno(), 0)
         emptied = True
     except OSError:
         emptied = False
-    if not _names_written(out, handle):
-        return None
+    what = "emptied" if emptied else "with the bytes it wrote, since it could not be emptied"
+    aside = out.with_name(f".{out.name}.{secrets.token_hex(8)}.taken-back")
     try:
-        out.unlink()
+        os.rename(out, aside)
+    except FileNotFoundError:
+        return None  # --out names nothing now
     except OSError as error:
-        what = "emptied" if emptied else "with the bytes it wrote, since it could not be emptied"
+        if not _names_written(out, handle):
+            return None  # what stands at --out is not this export's, and stays there
         return (f"the file it wrote could not be removed ({error.strerror or error}) and still stands at --out, {what}; "
                 "remove it before exporting again")
+    if _names_written(aside, handle):
+        try:
+            os.unlink(aside)
+        except OSError as error:
+            return f"the file it wrote could not be removed ({error.strerror or error}) and stands at {aside}, {what}"
+        return None
+    try:  # another process's file stood at --out: back it goes, never over a file that took the path since
+        os.link(aside, out)
+    except OSError as error:
+        return (f"another process's file had taken the place of the file it wrote at --out and could not be put back "
+                f"there ({error.strerror or error}); it stands at {aside}")
+    try:
+        os.unlink(aside)
+    except OSError:
+        return f"another process's file had taken --out's place; it is back there, and also at {aside}"
     return None
 
 

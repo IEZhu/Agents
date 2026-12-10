@@ -6048,3 +6048,40 @@ def test_b1_r49_a_failed_export_says_when_its_file_could_not_be_removed(setup, c
     assert "wording_not_shown" in said and "so it was removed" not in said
     assert "could not be removed (Permission denied) and still stands at --out, emptied" in said
     assert out.read_bytes() == b""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a rename onto a path that holds a file, which only POSIX does")
+def test_b1_r27_a_failed_export_never_removes_a_file_that_took_its_place(setup, capsys, monkeypatch):
+    """R27: a failed export looked at --out and then removed it by its name, so a file another process renamed there
+    between the two was removed in place of the export's own. What --out names is moved aside first now, under a name
+    of the export's own, and removed only when it is the file the export wrote; another file goes back to --out."""
+    tokens = failing_own_check(setup)
+    out, other = setup.tmp / "shared.jsonl", setup.tmp / "other.txt"
+    real_lstat, real_rename = os.lstat, os.rename
+    swapped = []
+
+    def swap() -> None:  # the other process's file takes --out's place, once
+        if not swapped:
+            swapped.append(True)
+            other.write_text("another process's file\n", encoding="utf-8")
+            real_rename(other, out)
+
+    def looked(path, *rest, **named):
+        found = real_lstat(path, *rest, **named)
+        if os.fspath(path) == os.fspath(out):
+            swap()  # just after the export looked at --out
+        return found
+
+    def renamed(source, target, *rest, **named):
+        if os.fspath(source) == os.fspath(out):
+            swap()  # just before the export moves --out aside
+        return real_rename(source, target, *rest, **named)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "lstat", looked)
+        patched.setattr(os, "rename", renamed)
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                             "--include-unvouched", tokens)
+    assert swapped and code == 1 and "error: shared_check_failed:" in said
+    assert out.read_text(encoding="utf-8") == "another process's file\n"
+    assert [path.name for path in setup.tmp.iterdir() if path.name.endswith(".taken-back")] == []
