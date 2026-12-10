@@ -4556,11 +4556,13 @@ if (isDecisions) {
     out.answer_dialog = dialogEntries().map(measure);
     fire(byId("dq-open-cancel"), "click");
     // dqShown as the page calls it: a code point no table holds, which the played font blanks, an accented letter it
-    // draws, the first twice more, one with an advance and no ink, one with ink and no advance, and ASCII, which is
-    // never measured; and the font the page measured in.
+    // draws, the first twice more, one with an advance and no ink, one with ink and no advance, alone and as a run of
+    // three, whose copies after the first draw over it, and ASCII, which is never measured; and the font the page
+    // measured in.
     const drawn = (value) => vm.runInContext(`dqShown(${JSON.stringify(value)})`, context);
     out.measured = { blanked: drawn("a" + OBJ_BLANKED + "b"), kept: drawn("a\u00E9b"), again: drawn(OBJ_BLANKED + OBJ_BLANKED),
-                     wide: drawn("a\u16A1b"), inked: drawn("a\u16A2b"), ascii: drawn("plain text"),
+                     wide: drawn("a\u16A1b"), inked: drawn("a\u16A2b"), stacked: drawn("a\u16A2\u16A2\u16A2b"),
+                     ascii: drawn("plain text"),
                      calls: canvasCalls.filter(([text]) => text === OBJ_BLANKED).length,
                      ascii_calls: canvasCalls.filter(([text]) => text.codePointAt(0) < 0x80).length,
                      fonts: [...new Set(canvasCalls.map(([, font]) => font))] };

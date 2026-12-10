@@ -3095,16 +3095,18 @@ def test_a_code_point_the_pages_font_draws_as_nothing_is_drawn_escaped_where_a_c
     decisions_objchar plays a font that blanks U+16A0, which no table holds: the card, the dialogs and dqShown draw it
     escaped, measured once in the font of the page's body however often it is drawn, while an accented letter the font
     draws, a code point with an advance and no ink (U+16A1) and one with ink and no advance (U+16A2) stay as they are,
-    and ASCII is never measured. Without a canvas context (decisions_objchar_nocanvas) the tables alone apply, and
-    U+16A0 is drawn as it is."""
+    and ASCII is never measured. A run of a code point with no advance draws every copy over the first, so the copies
+    after the first are escaped. Without a canvas context (decisions_objchar_nocanvas) the tables alone apply, and
+    U+16A0 and the run are drawn as they are."""
     body = re.search(r"\nbody \{[^}]*?font: 14px/1\.45 ([^;]+);", PAGE.read_text(encoding="utf-8")).group(1)
     measured = run("decisions_objchar")["measured"]
     assert measured == {"blanked": "a\\u{16A0}b", "kept": "a\u00e9b", "again": "\\u{16A0}\\u{16A0}",
-                        "wide": "a\u16a1b", "inked": "a\u16a2b", "ascii": "plain text", "calls": 1, "ascii_calls": 0,
-                        "fonts": [f"32px {body}"]}
+                        "wide": "a\u16a1b", "inked": "a\u16a2b", "stacked": "a\u16a2\\u{16A2}\\u{16A2}b",
+                        "ascii": "plain text", "calls": 1, "ascii_calls": 0, "fonts": [f"32px {body}"]}
     plain = run("decisions_objchar_nocanvas")["measured"]
     assert plain == {"blanked": "a\u16a0b", "kept": "a\u00e9b", "again": "\u16a0\u16a0", "wide": "a\u16a1b",
-                     "inked": "a\u16a2b", "ascii": "plain text", "calls": 0, "ascii_calls": 0, "fonts": []}
+                     "inked": "a\u16a2b", "stacked": "a\u16a2\u16a2\u16a2b", "ascii": "plain text", "calls": 0,
+                     "ascii_calls": 0, "fonts": []}
 
 
 def test_overlay_marks_and_the_marks_of_a_run_after_the_second_are_drawn_escaped():

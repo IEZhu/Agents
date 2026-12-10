@@ -9859,13 +9859,14 @@ function dqEscape(char) {
 // to which it gives no advance and an empty ink box draws nothing, whatever the tables above say: dqShown draws it as
 // an escape too, so a font or an engine that blanks a code point no table holds is caught where the text is drawn.
 // Each code point is measured once, with the canvas's TextMetrics, and kept; where the page has no canvas context, or
-// one that does not measure ink, the tables alone apply.
+// one that does not measure ink, the tables alone apply. A code point the font gives no advance, ink or not, draws
+// every copy of a run over the first, so dqShown also draws every copy after the first of such a run as an escape.
 const DQ_MEASURE_FONT = '32px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
-const dqMeasured = new Map();
+const dqMeasured = new Map();  // code point -> {blank, flat}: draws nothing; takes no advance
 let dqMeasure;  // the canvas context that measures, null where there is none; undefined until first asked
 
-function dqDrawsNothing(char) {
-  if (char.codePointAt(0) < 0x80) return false;
+function dqMetricsOf(char) {
+  if (char.codePointAt(0) < 0x80) return { blank: false, flat: false };
   if (dqMeasured.has(char)) return dqMeasured.get(char);
   if (dqMeasure === undefined) {
     try {
@@ -9875,7 +9876,7 @@ function dqDrawsNothing(char) {
       dqMeasure = null;  // no document or no canvas: the tables alone apply
     }
   }
-  let blank = false;
+  let blank = false, flat = false;
   if (dqMeasure) {
     try {
       const metrics = dqMeasure.measureText(char);
@@ -9884,19 +9885,27 @@ function dqDrawsNothing(char) {
       if (found.every((value) => typeof value === "number" && Number.isFinite(value))) {
         const [width, left, right, ascent, descent] = found;
         blank = width <= 0 && (left + right <= 0 || ascent + descent <= 0);
+        flat = width <= 0;
       }
     } catch (error) {
       blank = false;  // a context that cannot measure this one: the tables alone apply to it
+      flat = false;
     }
   }
-  dqMeasured.set(char, blank);
-  return blank;
+  const found = { blank, flat };
+  dqMeasured.set(char, found);
+  return found;
+}
+
+function dqDrawsNothing(char) {
+  return dqMetricsOf(char).blank;
 }
 
 // A text as the tab draws it: line feeds as they are, a plain text keeps them; every code point of the tables above,
 // every combining mark of a run after the second, every whitespace other than U+0020 and the line feed, every U+0020
 // before a line feed, and every control, format, separator, private use or unassigned character as \u{XXXX}, and so is
-// every code point the page's font draws as nothing (dqDrawsNothing). A text drawn whole, a queue's text set in an
+// every code point the page's font draws as nothing (dqDrawsNothing), and every copy after the first of a run of a
+// code point the font gives no advance. A text drawn whole, a queue's text set in an
 // element of white-space: pre-wrap (whole), also has every U+0020 at its end escaped, which hangs unseen there; the
 // page's own words end with a space before the next part of their line, which stays a space. Pure but for that
 // measuring, kept per code point: the tests call it.
@@ -9911,13 +9920,15 @@ function dqShown(text, whole = false) {
     else if (chars[index] === " ") hangs[index] = ending;
     else ending = false;
   }
-  let out = "", marks = 0;
+  let out = "", marks = 0, previous = "";
   chars.forEach((char, index) => {
     const code = char.codePointAt(0);
     const ranged = (table) => table.some(([low, high]) => code >= low && code <= high);
     marks = DQ_MARK.test(char) ? marks + 1 : 0;
+    const stacked = char === previous && dqMetricsOf(char).flat;  // a copy drawn over the one before it
+    previous = char;
     const hidden = code !== 0x0A && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || ranged(DQ_OVERLAY)
-      || marks > DQ_MARKS_SHOWN || DQ_SPACES.test(char) || DQ_HIDDEN.test(char) || dqDrawsNothing(char));
+      || marks > DQ_MARKS_SHOWN || DQ_SPACES.test(char) || DQ_HIDDEN.test(char) || dqDrawsNothing(char) || stacked);
     out += hidden ? dqEscape(char) : char;
   });
   return out;
