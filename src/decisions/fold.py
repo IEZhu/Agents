@@ -1178,9 +1178,9 @@ def unvouched(state: Folded) -> list[dict]:
     events of a key that is not the enrolled passkey (or at an origin it does not sign at, or with another
     label or enrollment time) and of spec events of an addendum it does not pin, and the headers of the
     events of writes that did not apply, which the product's own writers never write. Each item names its
-    seq, the token that accepts it (``accept``: its seq and the start of its header's hash) and what it is;
-    a signer item names how many events that key signed, whose signature material an export then carries;
-    ``label`` is the signer event's own text."""
+    seq, the token that accepts it (``accept``: its seq and the first 32 hexadecimal characters of its header's
+    hash) and what it is; a signer item names how many events that key signed, whose signature material an export
+    then carries; ``label`` is the signer event's own text."""
     found = [{**item, "signed": state.signed_by.get(item["key_id"], 0)} if item["what"] == "signer" else dict(item)
              for item in state.vouching]
     found.extend({"seq": item["seq"], "what": "not_applied", "kind": item["kind"], "reason": item["reason"]}
