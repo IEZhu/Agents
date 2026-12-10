@@ -22,6 +22,16 @@ import re
 KEY_DIGEST = re.compile(r"[0-9a-f]{64}")
 
 
+def _encodable(item: object) -> bool:
+    if not isinstance(item, str) or not item:
+        return False
+    try:
+        item.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def key_digest(spki: bytes) -> str:
     """What a reader compares: the whole SHA-256 of a public key's SPKI DER."""
     return hashlib.sha256(spki).hexdigest()
@@ -53,9 +63,9 @@ class Trust:
     @classmethod
     def of(cls, enrolled: dict[str, dict] | None = None, workspace: str | None = None,
            earlier: tuple[str, ...] | list[str] = ()) -> "Trust":
-        """From a mapping of key id to ``{digest, origins, label?}`` (None when not known), the
-        workspace's registry id and its earlier ids."""
-        ids = tuple(dict.fromkeys(item for item in (workspace, *earlier) if item)) if workspace else ()
+        """From a mapping of key id to ``{digest, origins, label?, created_at?}`` (None when not known), the
+        workspace's registry id and its earlier ids; an id UTF-8 cannot encode is no id."""
+        ids = tuple(dict.fromkeys(item for item in (workspace, *earlier) if _encodable(item))) if workspace else ()
         if enrolled is None:
             return cls(None, ids)
         found = tuple(sorted(Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"))

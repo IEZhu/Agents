@@ -1849,8 +1849,12 @@ def carrier_of(text: str) -> str:
 
 
 def cli_run(capsys, *args) -> tuple[int, str]:
+    """The command's exit code and everything it printed; argparse's own refusal exits 2."""
     capsys.readouterr()
-    code = cli.main(list(args))
+    try:
+        code = cli.main(list(args))
+    except SystemExit as stop:
+        code = stop.code if isinstance(stop.code, int) else 2
     captured = capsys.readouterr()
     return code, captured.out + captured.err
 
@@ -2650,3 +2654,79 @@ def test_t12_a_head_memory_that_cannot_be_used_is_a_visible_warning(setup, case)
         setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": 1, "hash": "x"},
                               "head": listed(setup)["chain_head"]}, SESSION)
     assert raised.value.code == "memory_unavailable"
+
+
+def test_t8_a_copied_log_is_read_under_its_earlier_ids_only_as_the_lineage_says_and_the_tab_shows_them(setup, capsys):
+    """Scenario a: the log of workspace A copied into workspace B is refused; once a process adds A's id to B's
+    entry of workspace-lineage.json (a limit, as for the signer file), it is read, and the tab names that id."""
+    store_of(setup).apply([ask("deploy.prod")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "deploy.prod", "answer", option="a")
+    other = setup.tmp / "other"
+    other.mkdir()
+    other_id = setup.registry.register(other)
+    (other / "data" / "decisions").mkdir(parents=True)
+    (other / "data" / "decisions" / "decisions.jsonl").write_bytes(
+        (setup.project / "data" / "decisions" / "decisions.jsonl").read_bytes())
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == other_id)
+    assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
+    lineage_file = setup.service.directory / "workspace-lineage.json"
+    lineage = json.loads(lineage_file.read_text())
+    lineage[other_id]["earlier"] = [setup.workspace, "not-a-registry-id", "\ud800"]
+    lineage_file.write_text(json.dumps(lineage), encoding="utf-8")
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == other_id)
+    assert entry["integrity"] == {"ok": True} and entry["earlier_ids"] == [setup.workspace]
+    code, out = verified(capsys, "--workspace", str(other))
+    assert code == 0 and f"earlier {setup.workspace} (every statement must name one)" in out
+
+
+def test_t8_a_directory_the_registry_does_not_know_is_said_so_and_its_export_waits_for_an_option(setup, capsys):
+    """Scenario b: the same copy into a directory the registry does not know."""
+    from src import server
+    store_of(setup).apply([ask("deploy.prod")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "deploy.prod", "answer", option="a")
+    stray = setup.tmp / "stray"
+    (stray / "data" / "decisions").mkdir(parents=True)
+    (stray / "data" / "decisions" / "decisions.jsonl").write_bytes(
+        (setup.project / "data" / "decisions" / "decisions.jsonl").read_bytes())
+    view = server._decision_read(server._decision_store(stray), None, "all", None, None, 10)
+    assert view["workspace_id"] is None and "no statement" in view["workspace_id_note"]
+    code, out = verified(capsys, "--workspace", str(stray))
+    assert code == 0 and "workspace: none known, so no statement was held to a workspace" in out
+    code, out = cli_run(capsys, "export", "--workspace", str(stray), "--out", str(setup.tmp / "stray.jsonl"))
+    assert code == 1 and "workspace_unknown" in out and not (setup.tmp / "stray.jsonl").exists()
+    assert cli_run(capsys, "export", "--workspace", str(stray), "--out", str(setup.tmp / "stray.jsonl"),
+                   "--no-workspace-id")[0] == 0
+    view = server._decision_read(server._decision_store(setup.project), None, "all", None, None, 10)
+    assert view["workspace_id"] == setup.workspace and "workspace_id_note" not in view
+
+
+def test_t12_a_lineage_id_no_encoder_takes_is_dropped_and_nothing_raises(setup, capsys):
+    import subprocess
+    import sys
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a")
+    lineage_file = setup.service.directory / "workspace-lineage.json"
+    lineage = json.loads(lineage_file.read_text())
+    lineage[setup.workspace]["earlier"] = ["\ud800"]
+    lineage_file.write_text(json.dumps(lineage) + "\n")
+    entry = listed(setup)
+    assert entry.get("unreadable") is None and entry["integrity"] == {"ok": True} and entry["earlier_ids"] == []
+    assert setup.ui.one(setup.workspace, entry["decisions"][0]["id"])["decision"]["status"] == "answered"
+    assert server._decision_store(setup.project).state().ok
+    card = entry["decisions"][0]
+    given = setup.ui.sign_challenge({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "c",
+                                     **shown(card)}, SESSION)
+    assert given["statement"]["kind"] == "comment"
+    done = subprocess.run([sys.executable, "-B", "-m", "src.decisions", "verify", "--workspace", str(setup.project)],
+                          capture_output=True, text=True, cwd=ROOT,
+                          env={**os.environ, "AGENTS_SERVICE_DIR": str(setup.service.directory)})
+    assert done.returncode == 0 and "Traceback" not in done.stderr and "integrity: ok" in done.stdout
+    code, out = cli_run(capsys, "verify", "--workspace", str(setup.project), "--workspace-id", "\udcff")
+    assert code == 2 and "registry" in out  # refused by the command's own check, never a traceback

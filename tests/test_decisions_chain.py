@@ -307,6 +307,7 @@ def test_a_statement_names_the_head_the_log_had_when_it_was_signed(store, clock)
 
 
 # --- the export ---------------------------------------------------------------------------------------------
+# These logs sit in directories no registry knows: the export goes on with --no-workspace-id.
 
 
 def enrolled_owner() -> Authenticator:
@@ -361,7 +362,7 @@ def test_the_export_shares_every_header_and_only_open_bodies(store, clock, tmp_p
     assert store.state().visibility(store.get("secret.hire")) == "open"
     owner_opens(store, enrolled_owner(), "public.port")
     out = tmp_path / "shared.jsonl"
-    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out)]) == 0
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out)]) == 0
     text = out.read_text(encoding="utf-8")
     assert SECRET not in text and "secret.hire" not in text  # nothing of a closed decision but its headers
     assert "OPEN-CONTEXT-TEXT" in text and "OPEN-COMMENT" in text and "public.port" in text
@@ -383,7 +384,7 @@ def test_the_export_shares_every_header_and_only_open_bodies(store, clock, tmp_p
     assert verified(out, capsys, shared=True)[0] == 1
     out.write_text(text, encoding="utf-8")
     # An existing file is never overwritten.
-    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out)]) == 1
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out)]) == 1
     assert "exists" in capsys.readouterr().err
 
 
@@ -391,10 +392,10 @@ def test_a_decision_opened_later_verifies_against_the_headers_shared_before(stor
     hire, port = closed_and_open(store, clock)
     owner = enrolled_owner()
     before = tmp_path / "before.jsonl"
-    cli.main(["export", "--workspace", str(store.root), "--out", str(before)])
+    cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(before)])
     owner_opens(store, owner, "secret.hire")
     after = tmp_path / "after.jsonl"
-    assert cli.main(["export", "--workspace", str(store.root), "--out", str(after)]) == 0
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(after)]) == 0
     earlier = [json.loads(line) for line in before.read_text(encoding="utf-8").splitlines()]
     later = [json.loads(line) for line in after.read_text(encoding="utf-8").splitlines()]
     assert [line["header"] for line in later[:len(earlier)]] == [line["header"] for line in earlier]
@@ -488,12 +489,12 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     owner_opens(store, enrolled_owner(), "one")
     out_file = tmp_path / "shared.jsonl"
     capsys.readouterr()
-    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out_file)]) == 1
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file)]) == 1
     refused = capsys.readouterr().err
     assert "error: unvouched:" in refused and "seq 4: an event of a kind this reader does not know" in refused
     assert '"x9999_tag"' in refused and "a spec event of an addendum this reader does not pin" in refused
     assert not out_file.exists()
-    assert cli.main(["export", "--workspace", str(store.root), "--out", str(out_file), "--include-unvouched"]) == 0
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file), "--include-unvouched"]) == 0
     assert '"9999/tag":"blue"' not in out_file.read_text(encoding="utf-8")
     assert verified(out_file, capsys, shared=True)[0] == 0
 

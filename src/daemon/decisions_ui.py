@@ -9,7 +9,8 @@ a path from the request, behind the UI session and the page header.
   of the question as shown) in the queue's order, with counts by status and by group, the answered
   decisions whose review date has come, counts of the answers per signer, the log's signers (which of
   them is the enrolled passkey), the log's head, whether its chain verifies and, when the log no longer
-  holds the newest head the daemon saw of it, that head (``head_warning``). ``status`` is ``open``
+  holds the newest head the daemon saw of it, that head (``head_warning``), and the workspace's earlier
+  registry ids, which its statements may name too (``earlier_ids``). ``status`` is ``open``
   (the default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
   attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
@@ -375,7 +376,8 @@ class DecisionsUI:
 
     def _queue(self, identity: str, root: Path, status: str, now: float) -> dict | None:
         """One workspace's entry of the listing; None while it has no queue."""
-        store = DecisionStore(root, trust=self._trust(identity))
+        trust = self._trust(identity)
+        store = DecisionStore(root, trust=trust)
         state = store.state()
         if not (state.decisions or state.head["seq"]):
             return None
@@ -385,7 +387,8 @@ class DecisionsUI:
         for item in shown:
             groups[item.fields["group"]] = groups.get(item.fields["group"], 0) + 1
         review = fold.ordered([item for item in decisions.values() if fold.review_due(item, now)])
-        return {"workspace": identity, "name": root.name, "total": len(decisions),
+        return {"workspace": identity, "name": root.name, "earlier_ids": list(trust.workspaces[1:]),
+                "total": len(decisions),
                 "counts": fold.counts(state, decisions.values(), now), "groups": groups,
                 "decisions": [fold.card(state, item, now) for item in shown[:CARDS_MAX]],
                 "omitted": max(0, len(shown) - CARDS_MAX),

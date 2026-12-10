@@ -3135,7 +3135,10 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=
     now = store.clock()
     state = store.state()
     decisions = state.decisions
-    log = {"chain_head": dict(state.head), "integrity": dict(state.integrity)}
+    log = {"chain_head": dict(state.head), "integrity": dict(state.integrity), "workspace_id": store.trust.workspace}
+    if store.trust.workspace is None:
+        log["workspace_id_note"] = ("the daemon's registry does not know this directory, so no statement in its log "
+                                    "was held to a workspace")
     warning = _decision_head_warning(store, state)
     if warning is not None:
         log["head_warning"] = warning

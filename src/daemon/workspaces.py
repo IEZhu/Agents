@@ -69,6 +69,17 @@ class WorkspaceMismatch(WorkspaceError):
                     "that repository's own CLAUDE.md or AGENTS.md instead.")}
 
 
+def is_registry_id(value):
+    """An id in the registry's own form, the canonical text of a UUID; anything else a lineage or a caller names
+    is dropped, so no reader meets an id it cannot encode."""
+    if not isinstance(value, str) or len(value) != 36:
+        return False
+    try:
+        return str(uuid.UUID(value)) == value
+    except ValueError:
+        return False
+
+
 class WorkspaceRegistry:
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -132,18 +143,18 @@ class WorkspaceRegistry:
             raise ValueError("lineage")
         mark = self._directory_mark(root)
         entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
-        earlier = [item for item in entry.get("earlier", []) if isinstance(item, str)]
+        earlier = [item for item in entry.get("earlier", []) if is_registry_id(item)]
         if created:
             for other, saved in lineage.items():
-                if (other == identity or not isinstance(saved, dict) or saved.get("dir") != mark
-                        or records.get(other) in (None, str(root))):
+                if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
+                        or saved.get("dir") != mark or records.get(other) in (None, str(root))):
                     continue
                 try:
                     self.resolve(other)
                     continue  # still a live registration of its own
                 except WorkspaceError:
                     earlier = sorted({*earlier, other, *(item for item in saved.get("earlier", [])
-                                                         if isinstance(item, str))})
+                                                         if is_registry_id(item))})
         if entry.get("dir") == mark and entry.get("earlier", []) == earlier:
             return
         lineage[identity] = {"dir": mark, "earlier": earlier}
@@ -167,7 +178,10 @@ class WorkspaceRegistry:
         return found[0]
 
     def earlier(self, identity):
-        """The ids the workspace had before it was registered again under another path."""
+        """The ids the workspace had before it was registered again under another path, each in the
+        registry's own form: an entry of any other form, which a process that writes this file could put
+        there, is dropped. A process that writes the registry or its lineage widens what a decision log's
+        reader accepts, as one that writes the signer file does (docs/decisions.md)."""
         try:
             lineage = read_json(self.lineage_path, {})
         except (ValueError, OSError):
@@ -175,7 +189,7 @@ class WorkspaceRegistry:
         entry = lineage.get(identity) if isinstance(lineage, dict) else None
         if not isinstance(entry, dict) or not isinstance(entry.get("earlier"), list):
             return ()
-        return tuple(item for item in entry["earlier"] if isinstance(item, str))
+        return tuple(dict.fromkeys(item for item in entry["earlier"] if is_registry_id(item) and item != identity))
 
     def _grant_checkout(self, identity, physical):
         """Called only under the registration lock, never from an MCP tool."""

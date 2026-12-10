@@ -7,7 +7,7 @@
     python -m src.decisions verify --shared <file> [--events] [--signer <key>] [--origin <origin>]
     python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--origin <origin>]
                                    [--workspace-id <registry id>] [--include-unvouched]
-                                   [--despite-head-warning]
+                                   [--despite-head-warning] [--no-workspace-id]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged. ``list`` prints the open
@@ -28,6 +28,8 @@ of the SHA-256 of that DER: the whole key, never a key id alone), with the origi
 or else those the log recorded for it. ``--workspace-id`` names the workspace's registry id, which
 every statement names; without it, verify and export of ``--workspace`` take the id this
 installation's registry holds for that directory, with the ids it kept from earlier registrations.
+When they know no workspace id (a directory the registry does not know), verify says that the
+statements were held to no workspace, and export refuses unless ``--no-workspace-id`` is given.
 Everything verify prints from the log is escaped, and a signer's label comes last and quoted, so a
 value in the log cannot rewrite what the terminal shows nor pass for what verify says. All of them
 work on ``<workspace>/data/decisions/`` directly; no daemon is needed. When this installation's
@@ -69,6 +71,13 @@ def _workspace(value: str) -> Path:
     if not path.is_absolute() or not path.is_dir():
         raise argparse.ArgumentTypeError("the workspace is the absolute path of an existing directory")
     return path
+
+
+def _registry_id(value: str) -> str:
+    from src.daemon.workspaces import is_registry_id
+    if not is_registry_id(value):
+        raise argparse.ArgumentTypeError("a workspace id is the registry's: the 36 characters of a UUID")
+    return value
 
 
 def _origin(value: str) -> str:
@@ -348,6 +357,9 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
         earlier = state.trust.workspaces[1:]
         lines.append(f"workspace: {state.trust.workspace}"
                      + (f", earlier {', '.join(earlier)}" if earlier else "") + " (every statement must name one)")
+    elif not shared:
+        lines.append("workspace: none known, so no statement was held to a workspace: this installation's registry "
+                     "does not know this directory; pass --workspace-id")
     lines.append(f"addenda: {', '.join(f'{key} {value}' for key, value in sorted(state.addenda.items())) or 'none'}")
     if shared:
         lines.append(f"events whose body is not shared (closed): {tally['closed']}")
@@ -427,8 +439,9 @@ def _trust_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--signer", help="the owner's passkey: a file with its public key, or the SHA-256 of it")
     parser.add_argument("--origin", type=_origin, action="append",
                         help="an origin the owner's passkey signs at (repeat for more)")
-    parser.add_argument("--workspace-id", help="the workspace's registry id, which every statement names (by "
-                                               "default the one this installation's registry holds for --workspace)")
+    parser.add_argument("--workspace-id", type=_registry_id,
+                        help="the workspace's registry id, which every statement names (by default the one this "
+                             "installation's registry holds for --workspace)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -452,6 +465,8 @@ def main(argv: list[str] | None = None) -> int:
                           help="share what the owner did not open too, after checking it with verify")
     exported.add_argument("--despite-head-warning", action="store_true",
                           help="export although the daemon warns that the log no longer holds a head it saw")
+    exported.add_argument("--no-workspace-id", action="store_true",
+                          help="export although no workspace id is known, so no statement is held to one")
     _trust_options(exported)
     args = parser.parse_args(argv)
     try:
@@ -469,6 +484,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if ok else 1
         if args.command == "export":
             trust, _ = trust_of(args, exporting=True)
+            if trust.workspace is None and not args.no_workspace_id:
+                raise StoreError("workspace_unknown", "this installation's registry does not know this directory, so "
+                                                      "no statement would be held to a workspace: pass --workspace-id, "
+                                                      "or --no-workspace-id to export it anyway")
             try:
                 count = export(args.workspace, args.out, trust, include_unvouched=args.include_unvouched,
                                despite_head_warning=args.despite_head_warning)
