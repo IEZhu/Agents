@@ -144,6 +144,18 @@ async def test_one_schema_at_a_time_closes_over_its_references():
 
 
 @pytest.mark.asyncio
+async def test_apply_description_states_the_retry_contract():
+    """#797: a refused call is retried under its own operation_id, with the revision the refusal names."""
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    description = tools["cooperation_apply"].inputSchema["properties"]["request"]["description"]
+    for phrase in ("Resend a call that got no answer unchanged, operation_id and body alike",
+                   "A stale_revision refusal wrote nothing and stored no receipt, so its operation_id may carry the retry",
+                   "re-read what the action was decided on when events since can have changed it",
+                   "the revision the refusal names or a later read's, never a guessed later one"):
+        assert phrase in description, description
+
+
+@pytest.mark.asyncio
 async def test_tool_schemas_and_stdio_unavailability(checkouts):
     main, _, _ = checkouts
     schemas = {tool.name: tool for tool in await server.mcp.list_tools()}

@@ -69,7 +69,9 @@ for, an agreement either is or was in or another party of such an agreement,
 recorded an artifact one of them consumes, or, for an `acquire`, claimed a
 conflicting resource; or the revision is ahead of the journal or too old. Read
 before retrying, and never send a revision ahead of the one received
-([protocol](protocol.md#7-api-and-data-contract)).
+([protocol](protocol.md#7-api-and-data-contract)). The refusal wrote nothing
+and stored no receipt, so the retry may reuse its `operation_id` with the
+refusal's `revision` or a later read's; its `message` says the same.
 A `stale_generation` for a participant that is not
 live names it in `participant_id`, and its message says why it was suspected,
 such as `heartbeat_overdue`; `recover` restores it. A participant whose last

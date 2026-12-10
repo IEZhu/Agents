@@ -2435,6 +2435,41 @@ def test_a_revision_ahead_of_the_journal_is_refused(h):
     refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=ahead)
     assert refused["error"] == "stale_revision", refused
     assert refused["revision"] == ahead - 1
+    assert f"retry with expected_revision {ahead - 1}" in refused["message"], refused["message"]
+
+
+def test_a_stale_revision_refusal_says_how_to_retry(h):
+    """#797, option 4: the refusal names the revision to retry with and the rest of the contract."""
+    holder, other = h.register("holder"), h.register("other")
+    seen = h.read()["revision"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, h.proposal([holder, other]), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    current = h.read()["revision"]
+    assert refused["revision"] == current
+    for phrase in (f"expected_revision {seen} was refused at journal revision {current}; nothing was written",
+                   "Read again what the action was decided on",
+                   f"retry with expected_revision {current}, or a later read's",
+                   "the same operation_id may be reused, since a refused call stores no receipt",
+                   "Never send a revision ahead of the journal's"):
+        assert phrase in refused["message"], refused["message"]
+
+
+def test_a_refused_call_is_retried_once_under_its_own_operation_id(h):
+    """A refusal stores no receipt, so its operation_id carries the retry, and the retry commits once (#797)."""
+    holder, other = h.register("holder"), h.register("other")
+    action, operation = h.proposal([holder, other]), str(uuid.uuid4())
+    seen = h.read()["revision"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, action, expected_revision=seen, operation_id=operation)
+    assert refused["error"] == "stale_revision", refused
+    retry = h.request(holder, action, expected_revision=refused["revision"], operation_id=operation)
+    accepted = h.service.apply(retry, h.identity)
+    assert accepted["status"] == "ok", accepted
+    revision = h.read()["revision"]
+    # The same request again answers from the receipt the retry stored and writes nothing.
+    assert h.service.apply(retry, h.identity) == accepted
+    assert h.read()["revision"] == revision
 
 
 def test_a_revision_older_than_the_checked_window_is_stale(h, monkeypatch):
