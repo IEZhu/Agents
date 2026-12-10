@@ -3012,3 +3012,98 @@ def test_t10_the_listing_sends_at_most_50_items_of_the_exports_list_and_counts_t
     append_lines(setup.project, added)
     entry = listed(setup)
     assert len(entry["unvouched"]) == 50 and entry["unvouched_total"] == 60 and entry["not_applied"] == 60
+
+
+# --- guards the mutation run of the third round left uncaught --------------------------------------------------
+
+
+def test_t1_a_signer_file_whose_added_origin_holds_more_than_a_logs_origin_event_is_not_read(setup):
+    """The signer file keeps an added origin's signature as a log's origin event repeats it. A file whose signature
+    holds the credential id beside it is not read, so no origin event copied from it carries one."""
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    setup.service.port = 8766  # the daemon moved
+    given = setup.ui.sign_challenge({"action": "origin"}, SESSION)
+    setup.ui.add_origin({"signed": owner.assertion(given, origin="http://localhost:8766")}, SESSION)
+    assert len(setup.ui.signers.signers()[0]["origins"]) == 2
+    path = setup.service.directory / "decision_signers.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    record = stored["signers"][0]
+    record["origins"][1]["signature"]["credential_id"] = record["credential_id"]
+    path.write_text(json.dumps(stored), encoding="utf-8")
+    with pytest.raises(StoreError) as raised:
+        setup.ui.signers.signers()
+    assert raised.value.code == "signers_unreadable" and setup.ui.signers.trusted() == {}
+
+
+def test_t2_an_export_holding_a_body_this_reader_cannot_show_whole_fails_for_it_named_or_not(setup, capsys,
+                                                                                                one_asked):
+    """The export a newer writer makes of a decision whose opening names an event of a kind this reader does not
+    know holds that event's body: this reader vouches only for what it can show whole, so the file fails there
+    (body_not_vouched) instead of carrying a body this reader cannot show."""
+    owner, uid = one_asked
+    store_of(setup).apply([ask("two")], origin="agent")
+    page_act(setup, owner, "two", "answer", option="a")  # the owner's signer event, as enrolled
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    note = forge(introduced["header"], kind="annotate", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                 of=2, uses=["0001"], body={"note": "a kind addendum 0001 adds"})
+    append_lines(setup.project, [introduced, note])
+    decision = daemon_state_of(setup).get("one")
+    named = [hashed for _, hashed in decision.entries]
+    item = statements.item(decision, payload={"reveal": {"entries": named}})
+    newer_write(setup, owner, [("reveal", uid, {"by": "ui", "entries": named}, item, {"visibility": "open"})],
+                kind="reveal", items=[item])
+    out = setup.tmp / "newer.jsonl"
+    seqs = listed_seqs(setup)
+    code, _ = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                      *(["--include-unvouched", seqs] if seqs else []))
+    assert code == 0
+    found = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    seq = note["header"]["seq"]
+    assert "body" not in found[seq - 1]  # this version's export leaves it out
+    assert verified(capsys, "--shared", str(out))[0] == 0
+    found[seq - 1] = {**found[seq - 1], "body": note["body"], "salt": note["salt"]}
+    out.write_bytes(b"".join(canonical(line) + b"\n" for line in found))
+    code, text = verified(capsys, "--shared", str(out))
+    assert code == 1 and f"failure at seq {seq}: body_not_vouched" in text
+
+
+def test_t6_a_publish_names_only_entries_this_version_shows_whole(setup):
+    """Once a decision is open, an entry this version cannot show whole stays out of the owner's Publish: alone it
+    leaves nothing to publish, and beside an agent's new wording the publish names that wording only."""
+    store_of(setup).apply([ask("docs.licence")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "docs.licence", "reveal")
+    uid = store_of(setup).get("docs.licence").id
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2,
+                       body={"addendum": "0042", "hash": "sha256:" + "1" * 64})
+    hidden = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                   of=2, uses=["0042"], body={"key": "docs.licence", "fields": {"context": "MIT or Apache-2.0."}})
+    append_lines(setup.project, [introduced, hidden])
+    with pytest.raises(StoreError) as raised:
+        page_act(setup, owner, "docs.licence", "publish")
+    assert raised.value.code == "invalid_transition"
+    store_of(setup).apply([{"op": "ask", "key": "docs.licence", "context": "Asked again."}], origin="agent")
+    wording = lines_of(setup.project)[-1]
+    page_act(setup, owner, "docs.licence", "publish")
+    publish = lines_of(setup.project)[-1]
+    assert publish["header"]["kind"] == "publish"
+    assert publish["body"]["entries"] == [digest(canonical(wording["header"]))]
+
+
+def test_t7_the_memory_accepts_only_the_head_the_page_showed(setup):
+    """Between the route's check and the memory's write another reader may move the remembered head: the memory
+    itself takes an acceptance only for the head the page showed, and otherwise changes nothing."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    state = store_of(setup).state()
+    assert setup.ui.heads.check(setup.workspace, state) is None
+    seen = {"seq": state.head["seq"], "hash": state.head["hash"]}
+    path = setup.service.directory / "decision_heads.json"
+    before = path.read_bytes()
+    with pytest.raises(StoreError) as raised:
+        setup.ui.heads.accept(setup.workspace, {**seen, "hash": "sha256:" + "0" * 64}, state)
+    assert raised.value.code == "content_changed" and path.read_bytes() == before
+    assert setup.ui.heads.accept(setup.workspace, seen, state)["hash"] == seen["hash"]
