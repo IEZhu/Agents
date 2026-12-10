@@ -21,16 +21,16 @@ writes that did not apply and why, what an export would share that the owner did
 failure with its seq, and it exits 1 on a failure. ``export`` writes the shareable projection: every
 header, with the bodies of the log's own events of writes that applied and of what the owner opened or
 published with the enrolled passkey only, and refuses while it would share what the owner did not open
-unless ``--include-unvouched`` names every item of that list by its seq and the start of its header's hash,
-as the list prints it; before it answers it checks the bytes it wrote, read back through the descriptor it
-wrote them with, as ``verify --shared`` does, empties and removes the file when that check fails, and exits
-3, keeping it, when the check finds what only a newer reader can check. ``verify --shared`` reads its file
-without following a link or waiting, as a regular file within the log's cap, and checks it alone: it names
-an event it marks shareable that comes without its body, holds a signed event that comes without its body
-to no statement, holds to nothing an event without its body whose signer, signing origin or addendum the
-file does not count, fails on a body it does not vouch for, holds every shared signed item to the wording
-the file shows (``--accept-unshown`` accepts the events without a body it names), and exits 3 for a file
-that holds what only a newer reader can check.
+unless ``--include-unvouched`` names every item of that list by its seq and the first 32 hexadecimal
+characters of its header's hash, as the list prints it; before it answers it checks the bytes it wrote,
+read back through the descriptor it wrote them with, as ``verify --shared`` does, empties and removes the
+file when that check fails, and exits 3, keeping it, when the check finds what only a newer reader can
+check. ``verify --shared`` reads its file without following a link or waiting, as a regular file within
+the log's cap, and checks it alone: it names an event it marks shareable that comes without its body,
+holds a signed event that comes without its body to no statement, holds to nothing an event without its
+body whose signer, signing origin or addendum the file does not count, fails on a body it does not vouch
+for, holds every shared signed item to the wording the file shows (``--accept-unshown`` accepts the events
+without a body it names), and exits 3 for a file that holds what only a newer reader can check.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
 file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
@@ -642,15 +642,16 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
 
 def _accepted(value: str) -> list[tuple[int, str]]:
     """What --include-unvouched names: each item of the export's list as the list prints it, its seq and the first
-    12 hexadecimal characters of its header's hash (``7:ab12cd34ef56``), comma-separated; checked when it is used, so
-    a malformed one is refused as invalid_request."""
+    32 hexadecimal characters (128 bits) of its header's hash (``7:ab12cd34ef56ab12cd34ef56ab12cd34``),
+    comma-separated; checked when it is used, so a malformed one, or one of another length, is refused as
+    invalid_request."""
     found = []
     for item in value.split(","):
         seq, _, header = item.strip().partition(":")
-        if not (seq.isdigit() and int(seq) >= 1 and re.fullmatch(r"[0-9a-f]{12}", header)):
+        if not (seq.isdigit() and int(seq) >= 1 and re.fullmatch(f"[0-9a-f]{{{fold.ACCEPT_HEX}}}", header)):
             raise StoreError("invalid_request", "--include-unvouched takes each item as the list prints it, its seq and "
-                                                "the first 12 hexadecimal characters of its header hash, such as "
-                                                "7:ab12cd34ef56, separated by commas")
+                                                f"the first {fold.ACCEPT_HEX} hexadecimal characters of its header "
+                                                "hash, such as 7:ab12cd34ef56ab12cd34ef56ab12cd34, separated by commas")
         found.append((int(seq), header))
     return found
 
@@ -702,7 +703,7 @@ def main(argv: list[str] | None = None) -> int:
     exported.add_argument("--out", type=Path, required=True)
     exported.add_argument("--include-unvouched", action="append", default=[], metavar="SEQ:HASH,...",
                           help="share these items of what the owner did not open too, each as the list prints it, its "
-                               "seq and the first 12 hexadecimal characters of its header hash, after checking them "
+                               "seq and the first 32 hexadecimal characters of its header hash, after checking them "
                                "with verify (repeatable)")
     _unshown_option(exported)
     exported.add_argument("--despite-head-warning", action="store_true",

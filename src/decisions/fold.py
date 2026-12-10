@@ -1158,11 +1158,17 @@ def _note_vouching(state: Folded, event: chain.Event) -> None:
         found.append({"seq": seq, "what": "spec", "addendum": body.get("addendum"), "hash": body.get("hash")})
 
 
+# How many hexadecimal characters of an item's header hash its token names: 128 bits, so a writer of the log that puts
+# another line of its own at that place after the list was read is refused, since two of its own lines whose hashes
+# share 128 bits take about 2**64 tries to find.
+ACCEPT_HEX = 32
+
+
 def accept_token(state: Folded, seq: int) -> str:
-    """How a person names an item of the export's list to --include-unvouched: its seq and the first 12 hexadecimal
-    characters of its header's hash, so an export refuses an item that is not what stood there when the list was
-    read."""
-    return f"{seq}:{state.hashes[seq].split(':', 1)[1][:12]}"
+    """How a person names an item of the export's list to --include-unvouched: its seq and the first 32 hexadecimal
+    characters (128 bits) of its header's hash, so an export refuses an item that is not what stood there when the list
+    was read."""
+    return f"{seq}:{state.hashes[seq].split(':', 1)[1][:ACCEPT_HEX]}"
 
 
 def unvouched(state: Folded) -> list[dict]:

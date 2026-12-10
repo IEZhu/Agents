@@ -28,6 +28,7 @@ import contextlib
 from dataclasses import dataclass
 import os
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
@@ -51,6 +52,8 @@ MAX_STORE_BYTES = 8 * 1024 * 1024
 ORIGINS = ("agent", "ui")
 # How long a writer waits for the log's lock, which another process may hold, before store_busy.
 LOCK_SECONDS = 10.0
+# The part of an item's header hash its --include-unvouched token names: 128 bits, as the list prints it.
+_TOKEN_HASH = re.compile(f"[0-9a-f]{{{decisions_fold.ACCEPT_HEX}}}")
 
 
 class Unvouched(v.DecisionError):
@@ -220,10 +223,11 @@ class DecisionStore:
         applied events of the open decisions that a reveal or a publish signed by the enrolled passkey shares.
         A log whose chain does not verify, or that holds a critical event of the log this version cannot
         read, is not exported; nor is one that would share what the owner did not open
-        (``fold.unvouched``), unless ``include_unvouched`` names every item of that list as ``(seq, the first 12
-        hexadecimal characters of its header hash)``, the token the list prints: the person accepts each item as
-        it stood when the list was read, never all at once, and one that changed since is refused. ``guard``
-        may refuse the folded log before anything is written (the command line's check of the daemon's
+        (``fold.unvouched``), unless ``include_unvouched`` names every item of that list as ``(seq, the first 32
+        hexadecimal characters of its header hash)``, the token the list prints, which binds 128 bits of the hash
+        (``fold.ACCEPT_HEX``): the person accepts each item as it stood when the list was read, never all at once, a
+        token of another form is refused (invalid_request) and an item that changed since too (content_changed).
+        ``guard`` may refuse the folded log before anything is written (the command line's check of the daemon's
         remembered head)."""
         state = decisions_fold.fold(self.read(), keep_events=True, trust=self.trust)
         if not state.ok:
@@ -235,6 +239,10 @@ class DecisionStore:
             raise v.refuse("needs_newer_reader", "the decision log holds a critical event of a specification addendum "
                                                  "this version does not know; export it with a newer version")
         found = decisions_fold.unvouched(state)
+        if not all(isinstance(header, str) and _TOKEN_HASH.fullmatch(header) for _, header in include_unvouched):
+            raise v.refuse("invalid_request", f"--include-unvouched names each item by its seq and the first "
+                                              f"{decisions_fold.ACCEPT_HEX} hexadecimal characters of its header hash, "
+                                              "as the list prints it")
         accepted = {seq: header for seq, header in include_unvouched}
         stray = sorted(set(accepted) - {item["seq"] for item in found})
         if stray:
