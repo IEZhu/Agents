@@ -219,8 +219,7 @@ def signed_answer(store, passkey, key, *, option="a", head=None, registry="ws-1"
     statement = statements.build("answer", registry, [item], head or state.head, v.iso(store.clock()))
     given = {"challenge_id": "c", "challenge": b64url_encode(statements.challenge(statement))}
     assertion = passkey.assertion(given)
-    signature = {name: assertion[name] for name in ("credential_id", "authenticator_data", "client_data_json",
-                                                    "signature")}
+    signature = {name: assertion[name] for name in ("authenticator_data", "client_data_json", "signature")}
     signature.update(key_id=passkey.key_id, alg="ES256")
     signer = {"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
               "created_at": v.iso(store.clock()), "origin": ORIGIN}
@@ -327,8 +326,7 @@ def owner_opens(store, passkey, key) -> None:
     item = statements.item(decision, payload={"reveal": {"entries": [hashed for _, hashed in decision.entries]}})
     statement = statements.build("reveal", "ws-1", [item], state.head, v.iso(store.clock()))
     assertion = passkey.assertion({"challenge_id": "c", "challenge": b64url_encode(statements.challenge(statement))})
-    signature = {name: assertion[name] for name in ("credential_id", "authenticator_data", "client_data_json",
-                                                    "signature")}
+    signature = {name: assertion[name] for name in ("authenticator_data", "client_data_json", "signature")}
     signature.update(key_id=passkey.key_id, alg="ES256")
     signer = {"key_id": passkey.key_id, "public_key": b64url_encode(passkey.spki), "label": "owner",
               "created_at": "2027-01-15T08:00:00Z", "origin": ORIGIN}

@@ -106,7 +106,7 @@ def material(passkey: Authenticator, statement: dict, origin: str = ORIGIN) -> d
     """The public material of the passkey's assertion over ``statement``, made at ``origin``."""
     made = passkey.assertion({"challenge_id": "c", "challenge": b64url_encode(statements.challenge(statement))},
                              origin=origin)
-    return {"key_id": passkey.key_id, "credential_id": passkey.credential_id, "alg": "ES256",
+    return {"key_id": passkey.key_id, "alg": "ES256",
             **{name: made[name] for name in ("authenticator_data", "client_data_json", "signature")}}
 
 
@@ -1816,3 +1816,97 @@ def test_n13_a_signer_event_written_between_the_challenge_and_the_act_is_a_confl
     with pytest.raises(StoreError) as raised:
         setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
     assert raised.value.code == "origin_conflict" and store_of(setup).get("one").status == "open"
+
+
+# --- the third review: T1 to T12 ------------------------------------------------------------------------------
+# Each scenario of the third review's proofs, played as the reviewer played it, against what the fold, the routes,
+# the tools, verify and the export do about it now.
+
+
+def whole_key(passkey: Authenticator) -> str:
+    """What --signer takes: the 64 hexadecimal characters of the SHA-256 of the whole public key."""
+    return hashlib.sha256(passkey.spki).hexdigest()
+
+
+def carrier_of(text: str) -> str:
+    return b64url_encode(text.encode("utf-8"))
+
+
+def cli_run(capsys, *args) -> tuple[int, str]:
+    capsys.readouterr()
+    code = cli.main(list(args))
+    captured = capsys.readouterr()
+    return code, captured.out + captured.err
+
+
+@pytest.mark.parametrize("listed_first", [False, True])
+def test_t1_a_signature_object_holding_a_member_nothing_signs_breaks_the_log(setup, capsys, listed_first):
+    """Scenarios A and B: the newest signed write rewritten so that its signature objects carry a closed
+    decision's question in a member beside what the assertion signs, before or after the daemon's next read."""
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "public.note", "answer", option="a")
+    signature = next(line for line in lines_of(setup.project) if line["header"]["signature"])["header"]["signature"]
+    assert sorted(signature) == ["alg", "authenticator_data", "client_data_json", "key_id", "signature"]
+    if listed_first:
+        setup.ui.listing("all")
+    found = lines_of(setup.project)
+    start = max(i for i, line in enumerate(found) if line["header"]["signature"]) - 1
+    for line in found[start:]:
+        if line["header"]["signature"] is not None:
+            line["header"]["signature"] = {**line["header"]["signature"], "credential_id": carrier_of(SECRET)}
+    write_lines(setup.project, rechain(found, start))
+    state = store_of(setup).state()
+    assert state.integrity["ok"] is False and state.integrity["reason"] == "signature_invalid"
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert entry["integrity"]["reason"] == "signature_invalid"
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 1 and "signature_invalid" in out
+    code, text = exported(setup, capsys)
+    assert code == 1 and SECRET not in text
+
+
+def test_t1_an_origin_event_copied_with_a_member_of_its_own_breaks_the_log(setup, capsys):
+    """Scenario D: once the passkey added an origin, the signer file holds the signed origin statement; one
+    appended write (the owner's signer event as enrolled, and that origin event with a member of its own)."""
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    setup.service.port = 8766  # the daemon moved
+    given = setup.ui.sign_challenge({"action": "origin"}, SESSION)
+    assert setup.ui.add_origin({"signed": owner.assertion(given, origin="http://localhost:8766")}, SESSION)[
+        "status"] == "added"
+    record = json.loads((setup.service.directory / "decision_signers.json").read_text())["signers"][0]
+    proof = record["origins"][1]
+    # The signer file keeps the origin event's signature as a log repeats it: no credential id.
+    assert sorted(proof["signature"]) == ["alg", "authenticator_data", "client_data_json", "key_id", "signature"]
+    genuine = lines_of(setup.project)
+
+    def appended(signature: dict) -> None:
+        last = genuine[-1]["header"]
+        signer = forge(last, kind="signer", uid=None, visibility="open", of=2, at="2026-12-09T12:00:00Z",
+                       body={"key_id": record["key_id"], "public_key": record["public_key_spki"],
+                             "label": record["label"], "created_at": record["created_at"], "alg": "ES256",
+                             "origin": record["origins"][0]["origin"]})
+        origin = forge(signer["header"], kind="origin", uid=None, visibility="open", batch=signer["header"]["seq"], of=2,
+                       at="2026-12-09T12:00:00Z", signature=signature,
+                       body={"key_id": record["key_id"], "origin": proof["origin"], "statement": proof["statement"]})
+        write_lines(setup.project, genuine + [signer, origin])
+
+    appended({**proof["signature"], "credential_id": carrier_of(SECRET * 12)})
+    state = store_of(setup).state()
+    assert state.integrity["ok"] is False and state.integrity["reason"] == "signature_invalid"
+    assert state.integrity["seq"] == len(genuine) + 2
+    code, text = exported(setup, capsys, "carried.jsonl")
+    assert code == 1 and SECRET not in text
+    # The same write with the signature as the signer file keeps it verifies, and its export carries no free text.
+    appended(dict(proof["signature"]))
+    assert store_of(setup).state().ok
+    card = card_of(setup.ui.listing("all"), "public.note")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    setup.ui.act({**body, "signed": owner.assertion(given, origin="http://localhost:8766")}, SESSION)
+    assert card_of(setup.ui.listing("all"), "public.note")["answer"]["signer_enrolled"] is True
+    code, text = exported(setup, capsys, "honest.jsonl")
+    assert code == 0 and SECRET not in text

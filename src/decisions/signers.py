@@ -41,7 +41,8 @@ def origins(record: dict) -> list[str]:
 
 def _origin_entry(entry: object, index: int, key: str) -> bool:
     """The enrollment's origin is ``{origin}``; an added one carries the statement the passkey signed
-    to add it and the public material of that signature, which a log's origin event repeats."""
+    to add it and the public material of that signature as a log's origin event repeats it: what the
+    assertion signs and the key id, never the credential id."""
     if not isinstance(entry, dict) or not isinstance(entry.get("origin"), str):
         return False
     if not webauthn.LOCAL_ORIGIN.fullmatch(entry["origin"]):
@@ -52,7 +53,7 @@ def _origin_entry(entry: object, index: int, key: str) -> bool:
     return (set(entry) == {"origin", "statement", "signature"} and statements.well_formed(statement)
             and statement["kind"] == statements.ORIGIN and statement["key_id"] == key
             and statement["origin"] == entry["origin"] and isinstance(signature, dict)
-            and set(signature) == {"alg", "authenticator_data", "client_data_json", "credential_id", "key_id", "signature"}
+            and set(signature) == {"alg", "authenticator_data", "client_data_json", "key_id", "signature"}
             and all(isinstance(value, str) for value in signature.values()) and signature["key_id"] == key)
 
 

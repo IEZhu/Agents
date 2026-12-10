@@ -457,9 +457,11 @@ class DecisionsUI:
             except webauthn.WebAuthnError as error:
                 raise StoreError("signature_invalid", f"{error.check}: {error}") from None
             self.signers.counted(signer["key_id"], count)
-        material = {"key_id": signer["key_id"], "credential_id": signer["credential_id"],
-                    "authenticator_data": signed["authenticator_data"], "client_data_json": signed["client_data_json"],
-                    "signature": signed["signature"], "alg": webauthn.ALG_NAME}
+        # What the log keeps of the assertion: what it signs and the key id of its signer, never the credential id
+        # the page posted, which only names the passkey to this route.
+        material = {"key_id": signer["key_id"], "authenticator_data": signed["authenticator_data"],
+                    "client_data_json": signed["client_data_json"], "signature": signed["signature"],
+                    "alg": webauthn.ALG_NAME}
         return pending, signer, material
 
     def _verified(self, signed: object, workspace: object, ops: list[dict], session: str) -> Signed:

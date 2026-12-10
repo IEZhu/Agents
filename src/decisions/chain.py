@@ -31,7 +31,9 @@ HEADER_VERSION = 1
 KIND = re.compile(r"[a-z][a-z0-9_]{0,31}")
 VISIBILITIES = ("closed", "open")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
-SIGNATURE_FIELDS = ("alg", "authenticator_data", "client_data_json", "credential_id", "key_id", "signature")
+# A signature object holds nothing its assertion does not sign, beside the key id of its signer: the
+# credential id a page posts names the passkey to the route and stays in the daemon's signer file.
+SIGNATURE_FIELDS = ("alg", "authenticator_data", "client_data_json", "key_id", "signature")
 LABEL_MAX = v.SIGNER_LABEL_MAX
 QUALITY = ("confidence", "expected", "review_at")
 # The header fields every event has; ``critical`` is optional, and any other field is kept and hashed, on
@@ -87,7 +89,7 @@ class Event:
     @property
     def signer(self) -> str | None:
         signature = self.header["signature"]
-        return signature["key_id"] if signature else None
+        return signature["key_id"] if signature is not None else None
 
 
 def _int(value: object, low: int = 0) -> bool:
@@ -138,13 +140,8 @@ def header_problem(header: dict) -> str | None:
     if extra_members(header) and not uses:
         return "a header member the core does not define needs uses naming the addendum that adds it"
     signature = header["signature"]
-    if signature is not None:
-        if not isinstance(signature, dict) or set(signature) != set(SIGNATURE_FIELDS):
-            return f"signature is null or {{{', '.join(SIGNATURE_FIELDS)}}}"
-        if not all(isinstance(signature[name], str) for name in SIGNATURE_FIELDS):
-            return "every signature field is text"
-        if not KEY_ID.fullmatch(signature["key_id"]):
-            return "signature.key_id is 16 lowercase hexadecimal characters"
+    if signature is not None and not isinstance(signature, dict):
+        return "signature is null or an object"
     kind = header["kind"]
     if kind in spec.LOG_KINDS:
         if uid is not None or header["visibility"] != "open":
@@ -221,6 +218,7 @@ class Verifier:
         except ValueError as error:
             raise self.fail("not_canonical", f"the event holds what canonical JSON cannot carry: {error}") from None
         self._uses(header)
+        self._signature_object(header["signature"])
         signer_seen = bool(self.signers)
         self._log_event(header, body)
         self._visibility(header)
@@ -329,6 +327,18 @@ class Verifier:
             return
         raise self.fail("visibility_without_reveal", "an unsigned event other than a reveal or a publish says open")
 
+    def _signature_object(self, signature: object) -> None:
+        """A signature object holds nothing its assertion does not sign, beside the key id of its signer:
+        exactly key_id, authenticator_data, client_data_json, signature and alg, each text."""
+        if signature is None:
+            return
+        if set(signature) != set(SIGNATURE_FIELDS) or not all(isinstance(signature[name], str)
+                                                               for name in SIGNATURE_FIELDS):
+            raise self.fail("signature_invalid", f"a signature object is {{{', '.join(SIGNATURE_FIELDS)}}}, each text, "
+                                                 "and nothing else")
+        if not KEY_ID.fullmatch(signature["key_id"]):
+            raise self.fail("signature_invalid", "signature.key_id is 16 lowercase hexadecimal characters")
+
     def _signature(self, header: dict, body: dict | None) -> tuple[str | None, bytes | None, str | None]:
         """The assertion of a signed event, the reuse of its challenge and the statement it signs;
         returns the origin it was made at, the signer's public key and the challenge as written."""
@@ -344,7 +354,6 @@ class Verifier:
             auth_data = webauthn.b64url_decode(signature["authenticator_data"], webauthn.AUTHENTICATOR_DATA_MAX)
             client_data = webauthn.b64url_decode(signature["client_data_json"], webauthn.CLIENT_DATA_MAX)
             signed = webauthn.b64url_decode(signature["signature"], webauthn.SIGNATURE_MAX)
-            webauthn.b64url_decode(signature["credential_id"], webauthn.CREDENTIAL_ID_MAX)
         except webauthn.WebAuthnError as error:
             raise self.fail("signature_invalid", str(error)) from None
         statement = None if body is None else body.get("statement")
