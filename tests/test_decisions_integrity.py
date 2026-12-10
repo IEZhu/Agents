@@ -3107,3 +3107,49 @@ def test_t7_the_memory_accepts_only_the_head_the_page_showed(setup):
         setup.ui.heads.accept(setup.workspace, {**seen, "hash": "sha256:" + "0" * 64}, state)
     assert raised.value.code == "content_changed" and path.read_bytes() == before
     assert setup.ui.heads.accept(setup.workspace, seen, state)["hash"] == seen["hash"]
+
+
+def test_t12_an_id_utf8_cannot_encode_is_no_id_to_any_reader(setup):
+    """The registry's own filter drops such a lineage id first; a reader's trust drops it again, so no reader is
+    handed an id its statement check could not encode."""
+    from src.decisions.trust import Trust
+    secret_and_other(setup)  # a log that holds the owner's signed write
+    trust = Trust.of(setup.ui.signers.trusted(), setup.workspace, ["\ud800"])
+    assert trust.workspaces == (setup.workspace,)
+    assert DecisionStore(setup.project, cache=None, trust=trust).state().ok
+
+
+def test_t11_a_record_nested_deeper_than_32_levels_fails_whatever_way_it_reaches_the_chain(setup):
+    """parse_lines counts a line's nesting before it parses it; the chain counts a parsed record's again, so a
+    record that reaches it another way (a writer's own new line) is held to the same limit."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    found = lines_of(setup.project)
+    deep: object = "x"
+    for _ in range(31):
+        deep = [deep]
+    found[-1]["body"]["ext"] = {"0042/deep": deep}  # the line, its body, its ext and 31 lists: 34 levels
+    verifier = chain.Verifier()
+    for line in found[:-1]:
+        verifier.check(line)
+    with pytest.raises(chain.Failure) as raised:
+        verifier.check(found[-1])
+    assert raised.value.reason == "not_canonical"
+
+
+@pytest.mark.parametrize("revision_named, outcome", [(0, "refused"), (1, "statement_mismatch")])
+def test_t11_a_signed_answer_a_rule_refuses_fails_the_log_first_when_its_statement_names_another_revision(
+        setup, one_asked, revision_named, outcome):
+    """Every reader holds a signed event's statement to its decision before any rule may refuse the event: an
+    answer with an option the decision does not offer is refused when its statement matches, and fails the log
+    when its statement names another revision, whatever the rule would say."""
+    owner, uid = one_asked
+    decision = daemon_state_of(setup).get("one")
+    item = {**statements.item(decision, payload={"answer": {"option": "z", "text": ""}}),
+            "revision": decision.revision + revision_named}
+    newer_write(setup, owner, [("answer", uid, {"option": "z", "text": "", "by": "ui"}, item, {})], kind="answer",
+                items=[item])
+    state = daemon_state_of(setup)
+    if outcome == "refused":
+        assert state.ok and state.get("one").status == "open" and len(state.skipped) == 1
+    else:
+        assert state.integrity["ok"] is False and state.integrity["reason"] == "statement_mismatch"
