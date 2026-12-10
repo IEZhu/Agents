@@ -3000,8 +3000,9 @@ def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export
                         "process holds its lock, so the daemon cannot tell whether its end was rewritten, and nothing "
                         "of it is signed here until that memory is mended by hand.")
     assert heads["unvouched"] == {"hidden": False, "lines": [
-        "An export of agents would share 1 item you did not open; it lists them and shares one only when you name its seq:",
-        'seq 30: an event of a write that did not apply (unknown_decision), kind "withdraw"']}
+        "An export of agents would share 1 item you did not open; it lists them and shares one only when you name it as "
+        "listed, by its seq and the start of its header's hash:",
+        'seq 30 (30:3030303030ab): an event of a write that did not apply (unknown_decision), kind "withdraw"']}
     assert heads["footer"].startswith("Decision logs: agents: 42 events, head sha256:abababababababab…, earlier ids "
                                       "0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f, 3 events of writes that did not apply · ")
     opening = next(line for line in heads["forced"]["meta"] if line.startswith("Opened "))
@@ -3019,3 +3020,52 @@ def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export
     assert accepted[0] == "/ui/api/decisions/accept-head" and accepted[1] == {**body, "signed": accepted[1]["signed"]}
     assert heads["accepted"]["touches"] == 1 and len(heads["accepted"]["heads"]) == 1  # the accepted log warns no more
     assert heads["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+# --- the fourth security review's fixes in the Decisions tab -----------------------------------------------
+
+
+def test_text_that_draws_nothing_is_drawn_escaped_on_the_card_and_in_both_dialogs():
+    """V2, the review's scenario decisions_invisible: a question ending with 47 variation selectors (a closed
+    decision's text, one per byte) and extension data of tag characters. The card and the Open and Answer-and-open
+    dialogs drew them as nothing; every such code point is now drawn as a visible escape, ext beyond printable ASCII
+    too, and nothing is posted or touched by looking."""
+    shown = run("decisions_invisible")
+    assert shown["card"]["question"] == {"hidden": 0, "escapes": 47}
+    assert shown["card"]["starts"] == "Which licence?" and shown["card"]["first_escapes"].startswith("\\u{E01")
+    assert shown["open_dialog"] == [{"hidden": 0, "escapes": 94}]
+    assert 'Extension data: {"0042/note":"ok\\u{E004C}' in shown["open_texts"][0]
+    assert shown["answer_dialog"][0] == {"hidden": 0, "escapes": 94} and shown["answer_dialog"][1]["hidden"] == 0
+    assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_an_answer_on_an_open_decision_with_new_entries_publishes_them_with_it_after_the_dialog():
+    """V1: an open decision a session revised after the opening says that an answer given now is not shared until the
+    revision is published; Publish open on its answer form opens the Publish dialog with the revision and the answer,
+    and the one write it signs publishes them together."""
+    published = run("decisions_answer_publish")
+    opening = next(line for line in published["card"]["meta"] if line.startswith("Opened "))
+    assert "An answer given now is not shared until those entries are published" in opening
+    assert published["checkbox"] == ["Publish open: share this answer with the 1 entry not yet published. This cannot "
+                                     "be undone."]
+    dialog = published["dialog"]
+    assert {name: dialog[name] for name in ("open", "title", "ok", "posted", "touches")} == {
+        "open": True, "title": "Answer and publish these entries?", "ok": "Answer and publish them", "posted": 0,
+        "touches": 0}
+    assert dialog["entries"][0].startswith("Asked · ") and dialog["entries"][0].endswith("Question: Use port 8080?")
+    assert dialog["entries"][-1] == "Your answer, signed with the publishOption: Yes"
+    challenge, act = published["after"]["posted"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and challenge[1]["publish"] is True
+    assert "reveal" not in challenge[1] and act[1]["publish"] is True and "signed" in act[1]
+    assert published["after"]["touches"] == 1
+
+
+def test_the_head_warning_a_write_answers_is_shown_beside_the_listings():
+    """V7: an act that answers head_warning (the write stands, its head could not be noted) is said in the tab; the
+    page read head_warning from the listing alone."""
+    written = run("decisions_written")
+    assert written["heads"]["hidden"] is False
+    assert written["heads"]["lines"] == [
+        "The last action on the decision log of agents was written, but the daemon could not note the head it produced "
+        "(the daemon's memory of the heads it saw cannot be used: its file cannot be written): until that memory is "
+        "mended by hand, a cut of that write would not be seen."]

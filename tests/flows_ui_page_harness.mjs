@@ -384,11 +384,43 @@ const DQ_AO = dqDecision({ key: "docs.licence", id: "dddddddddddddddd", title: "
 const DQ_FORCED = dqDecision({ key: "plan.forced", id: "eeeeeeeeeeeeeeee", title: "Opened by someone else", question: "Q?",
   group: "Release", visibility: "open", opened_at: workmapAgo(30), unpublished: 2,
   opening: { at: workmapAgo(30), seq: 6, signer: null, signer_enrolled: false } });
+// decisions_invisible (the fourth review's scenario): a closed decision whose question ends with code points that
+// draw nothing (variation selectors, one per byte of another, closed decision's text) and whose extension data holds a
+// string of tag characters; the server refuses such text now, and the page draws whatever it is sent escaped.
+const INV_SECRET = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a";
+const invSelectors = (value) => [...new TextEncoder().encode(value)]
+  .map((byte) => String.fromCodePoint(byte < 16 ? 0xFE00 + byte : 0xE0100 + byte - 16)).join("");
+const invTags = (value) => [...value].map((char) => String.fromCodePoint(0xE0000 + char.codePointAt(0))).join("");
+const INV_QUESTION = "Which licence?" + invSelectors(INV_SECRET);
+const INV_EXT = { "0042/note": "ok" + invTags(INV_SECRET) };
+const DQ_INV = dqDecision({ key: "docs.licence", id: "abababababababab", title: "Docs licence", question: INV_QUESTION,
+  context: "MIT or Apache-2.0.", group: "Release", revision: 1,
+  options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }], ext: INV_EXT,
+  _history: [
+    { kind: "ask", at: workmapAgo(200), seq: 3, set: ["context", "options", "question", "title"], created: true,
+      fields: { title: "Docs licence", question: INV_QUESTION, context: "MIT or Apache-2.0.",
+                options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }] },
+      pending_keys: [], ext: INV_EXT, signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// decisions_answer_publish: an open decision the passkey published, whose question a session revised since; an answer
+// given now is shared only with that revision, by one Publish.
+const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Database plan", question: "Use port 8080?",
+  group: "Release", revision: 3, visibility: "open", opened_at: workmapAgo(60), published: true, unpublished: 1,
+  opening: { at: workmapAgo(60), seq: 4, signer: "a1b2c3d4e5f60718", signer_enrolled: true },
+  options: [{ key: "a", label: "Yes", detail: "" }, { key: "b", label: "No", detail: "" }],
+  _history: [
+    { kind: "ask", at: workmapAgo(90), seq: 2, set: ["options", "question", "title"], created: true,
+      fields: { title: "Database plan", question: "Delete everything?" }, pending_keys: [], signer: null,
+      signer_enrolled: false, whole: true, shared: true },
+    { kind: "reveal", at: workmapAgo(60), seq: 4, entries: 1, signer: "a1b2c3d4e5f60718", signer_enrolled: true,
+      whole: true, shared: true },
+    { kind: "ask", at: workmapAgo(30), seq: 5, set: ["question"], created: false, fields: { question: "Use port 8080?" },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
 const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys",
-  "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open", "decisions_heads"].includes(scenario);
+  "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open", "decisions_heads", "decisions_invisible",
+  "decisions_answer_publish"].includes(scenario);
 const dqLocal = ["decisions_stale", "decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap",
   "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open",
-  "decisions_heads"].includes(scenario);
+  "decisions_heads", "decisions_invisible", "decisions_answer_publish"].includes(scenario);
 let dqAccepted = false;  // decisions_heads: the owner accepted the log as it is now
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
@@ -414,6 +446,8 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_keys" && status === "open") mine.push(DQ_KEYS_OPEN, DQ_KEYS_PENDING);
     if (scenario === "decisions_stale" && status === "open") mine.push(DQ_STALE_OPEN, DQ_STALE_CLOSED);
     if (scenario === "decisions_answer_open" && status === "open") mine.push(DQ_AO);
+    if (scenario === "decisions_invisible" && status === "open") mine.push(DQ_INV);
+    if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
     const heads = scenario === "decisions_heads" && !dqAccepted;
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
@@ -432,7 +466,8 @@ function decisionsAnswer(method, path, body, headers) {
                                       at: "2026-12-09T10:00:00Z", now: "sha256:" + "41".repeat(32) },
                       earlier_ids: ["0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f"], not_applied: 3,
                       unvouched: [{ seq: 30, what: "not_applied", kind: "withdraw", reason: "unknown_decision",
-                                    text: "seq 30: an event of a write that did not apply (unknown_decision), kind \"withdraw\"" }] }
+                                    accept: "30:3030303030ab",
+                                    text: "seq 30 (30:3030303030ab): an event of a write that did not apply (unknown_decision), kind \"withdraw\"" }] }
                    : {}) },
       { workspace: "ws-2", name: "other", total: 1, counts: { ...counts, open: 1, answered: 0, now: 0, blocking: 0 },
         groups: groups(other), decisions: other, omitted: 0, review: [], stats: {},
@@ -477,7 +512,10 @@ function decisionsAnswer(method, path, body, headers) {
       dqConflict = false;
       return [409, { status: "error", code: "stale_revision", error: "stale_revision: ops[0]: the decision is at revision 2, not 1" }];
     }
-    return [200, { status: "applied", workspace: body.workspace, result: { id: body.id } }];
+    // decisions_written: the write stands, and the daemon could not note the head it produced.
+    return [200, { status: "applied", workspace: body.workspace, result: { id: body.id },
+                   head_warning: scenario === "decisions_written" ? { reason: "memory_unavailable",
+                     error: "the daemon's memory of the heads it saw cannot be used: its file cannot be written" } : null }];
   }
   if (url.pathname === "/ui/api/decisions/batch") return [200, { status: "applied", workspace: body.workspace, results: [] }];
   if (url.pathname === "/ui/api/decisions/accept-head") {
@@ -4307,6 +4345,56 @@ if (isDecisions) {
     await sleep(60);
     out.opened_posted = posted().slice(-2);
     out.touches = credentialCalls.length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_invisible") {
+    // What draws nothing, by the core's table of Unicode 17.0's Default_Ignorable_Code_Point.
+    const ignorable = /[\u{AD}\u{34F}\u{61C}\u{115F}\u{1160}\u{17B4}\u{17B5}\u{180B}-\u{180F}\u{200B}-\u{200F}\u{202A}-\u{202E}\u{2060}-\u{206F}\u{3164}\u{FE00}-\u{FE0F}\u{FEFF}\u{FFA0}\u{FFF0}-\u{FFF8}]|[\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+    const measure = (value) => ({ hidden: [...value].filter((char) => ignorable.test(char)).length,
+                                  escapes: (value.match(/\\u\{[0-9A-F]{4,6}\}/g) || []).length });
+    const mine = cardOf(DQ_INV.id);
+    const question = classed(mine, "dq-text").map((line) => line.textContent)[0];
+    out.card = { question: measure(question), starts: question.slice(0, 14),
+                 first_escapes: question.slice(14, 14 + 3 * 9) };
+    fire(button(mine, "Open this decision"), "click");
+    out.open_dialog = dialogEntries().map(measure);
+    out.open_texts = dialogEntries();
+    fire(byId("dq-open-cancel"), "click");
+    const again = cardOf(DQ_INV.id), inputs = tagged(again, "input");
+    fire(inputs.find((input) => input.value === "a"), "change");
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    fire(button(again, "Answer"), "click");
+    out.answer_dialog = dialogEntries().map(measure);
+    fire(byId("dq-open-cancel"), "click");
+    out.posted = posted().length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_answer_publish") {
+    const mine = cardOf(DQ_AP.id);
+    out.card = describe(mine);
+    out.checkbox = classed(mine, "dq-publish").map((label) => texts(label).join(""));
+    const inputs = tagged(mine, "input");
+    fire(inputs.find((input) => input.value === "a"), "change");
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    fire(button(mine, "Answer"), "click");
+    out.dialog = { open: Boolean(byId("dq-open").open), title: byId("dq-open-title").textContent,
+                   ok: byId("dq-open-ok").textContent, entries: dialogEntries(), posted: posted().length,
+                   touches: credentialCalls.length };
+    fire(byId("dq-open-ok"), "click");
+    await sleep(60);
+    out.after = { posted: posted(), touches: credentialCalls.length };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_written") {
+    const tiers = cardOf(DQ_TIERS.id);
+    fire(tagged(tiers, "input").find((input) => input.value === "three"), "change");
+    fire(button(tiers, "Answer"), "click");
+    await sleep(60);
+    out.heads = { hidden: byId("dq-heads").classes.has("hidden"),
+                  lines: tagged(byId("dq-heads"), "p").map((line) => texts(line).join("")) };
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);
   }

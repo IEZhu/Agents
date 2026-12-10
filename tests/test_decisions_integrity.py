@@ -172,11 +172,17 @@ def exported(setup, capsys, name: str = "shared.jsonl", *options: str) -> tuple[
     return code, out.read_text(encoding="utf-8") if out.exists() else ""
 
 
-def listed_seqs(setup) -> str:
-    """The seqs of what an export would share that the owner did not open, as the daemon's listing names them:
-    what --include-unvouched takes once the person has read the list."""
+def listed_tokens(setup) -> str:
+    """What an export would share that the owner did not open, as the daemon's listing names it: each item's seq
+    and the start of its header's hash (``7:ab12cd34ef56``), what --include-unvouched takes once the person has read
+    the list."""
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
-    return ",".join(str(seq) for seq in dict.fromkeys(item["seq"] for item in entry["unvouched"]))
+    return ",".join(dict.fromkeys(item["accept"] for item in entry["unvouched"]))
+
+
+def token_of(line: dict) -> str:
+    """How the export's list names a line to --include-unvouched: its seq and the start of its header's hash."""
+    return f"{line['header']['seq']}:{digest(canonical(line['header'])).split(':', 1)[1][:12]}"
 
 
 def card_of(listing: dict, key: str) -> dict:
@@ -450,7 +456,7 @@ def test_f3_verify_and_the_export_tell_events_of_writes_that_did_not_apply(setup
     # An event of a write that did not apply is on the export's list (T10): shared, by its seq, only when asked.
     assert "an event of a write that did not apply (torn)" in out
     assert exported(setup, capsys)[0] == 1
-    code, text = exported(setup, capsys, "accepted.jsonl", "--include-unvouched", listed_seqs(setup))
+    code, text = exported(setup, capsys, "accepted.jsonl", "--include-unvouched", listed_tokens(setup))
     assert code == 0 and "FORGED-ANSWER-TEXT" not in text and "open.later" in text
 
 
@@ -630,25 +636,34 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     assert code == 0 and SECRET not in text and "docs.language" in text
     card = card_of(setup.ui.listing("answered"), "docs.language")
     assert card["visibility"] == "open" and card["unpublished"] == 1
-    # The owner's own comment, signed in the tab, is shared at once.
+    # The owner's own comment, signed in the tab, waits for the outcome before it (round 4, V1): written closed, it
+    # is shared by the next Publish together with that outcome, so no export shows it beside a part of its decision.
     body = {"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "SIGNED-LATER-COMMENT",
             **shown(card)}
     setup.ui.act({**body, "signed": passkey.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
-    assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"
+    assert lines_of(setup.project)[-1]["header"]["visibility"] == "closed"
     code, text = exported(setup, capsys, "second.jsonl")
-    assert "SIGNED-LATER-COMMENT" in text and SECRET not in text
-    # Publishing the entry that is not shared yet: one touch, naming it by its header hash.
+    assert "SIGNED-LATER-COMMENT" not in text and SECRET not in text
+    # Publishing the entries that are not shared yet: one touch, naming them by their header hashes.
     card = card_of(setup.ui.listing("answered"), "docs.language")
-    assert card["unpublished"] == 1
+    assert card["unpublished"] == 2
     body = {"workspace": setup.workspace, "id": card["id"], "action": "publish", **shown(card)}
     given = setup.ui.sign_challenge(dict(body), SESSION)
     setup.ui.act({**body, "signed": passkey.assertion(given)}, SESSION)
     published = lines_of(setup.project)[-1]
-    assert published["header"]["kind"] == "publish" and published["body"]["through"] < published["header"]["seq"]
+    assert published["header"]["kind"] == "publish" and published["body"]["through"] == published["header"]["seq"] - 1
+    assert len(published["body"]["entries"]) == 2
     assert card_of(setup.ui.listing("answered"), "docs.language")["unpublished"] == 0
     code, text = exported(setup, capsys, "third.jsonl")
-    assert SECRET in text  # the owner published it
+    assert SECRET in text and "SIGNED-LATER-COMMENT" in text  # the owner published both
     assert verified(capsys, "--shared", str(setup.tmp / "third.jsonl"))[0] == 0
+    # Once every entry is shared, the owner's next signed comment is shared at once.
+    card = card_of(setup.ui.listing("answered"), "docs.language")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "SIGNED-AT-ONCE", **shown(card)}
+    setup.ui.act({**body, "signed": passkey.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
+    assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"
+    code, text = exported(setup, capsys, "at-once.jsonl")
+    assert code == 0 and "SIGNED-AT-ONCE" in text
     # A comment signed by a key the process made, saying open: never shared on its own.
     rogue = Authenticator(counter=False)
     state = store_of(setup).state()
@@ -665,7 +680,7 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     assert code == 1 and text == ""
     capsys.readouterr()
     assert cli.main(["export", "--workspace", str(setup.project), "--out", str(setup.tmp / "fifth.jsonl"),
-                     "--include-unvouched", listed_seqs(setup)]) == 0
+                     "--include-unvouched", listed_tokens(setup)]) == 0
     assert "ROGUE-COMMENT" not in (setup.tmp / "fifth.jsonl").read_text(encoding="utf-8")
 
 
@@ -685,7 +700,7 @@ def test_f6_a_publish_never_covers_what_comes_after_it(setup, capsys):
                             "note": "LATER-AGENT-NOTE"}], origin="agent")
     state = store_of(setup).state()
     assert state.ok and "refused" in [item["reason"] for item in state.skipped]
-    code, text = exported(setup, capsys, "shared.jsonl", "--include-unvouched", listed_seqs(setup))
+    code, text = exported(setup, capsys, "shared.jsonl", "--include-unvouched", listed_tokens(setup))
     assert code == 0 and "LATER-AGENT-NOTE" not in text and "AGENT-NOTE" not in text
 
 
@@ -804,7 +819,7 @@ def test_f9_a_signer_label_must_be_one_line_and_verify_escapes_what_it_prints(se
     signed["header"]["signature"]["alg"] = "x\r\x1b[2Kintegrity: ok"
     write_lines(setup.project, rechain(lines, lines.index(signed)))
     code, out = verified(capsys, "--workspace", str(setup.project))
-    assert code == 1 and "\x1b" not in out and "\r" not in out and "\\x1b" in out
+    assert code == 1 and "\x1b" not in out and "\r" not in out and "\\u{001B}" in out
 
 
 def test_f9_a_signer_file_whose_label_is_not_one_line_is_not_read(setup):
@@ -1019,12 +1034,14 @@ def test_f16_an_export_that_withholds_an_open_decisions_body_says_so(setup, caps
     code, out = verified(capsys, "--shared", str(withheld))  # with this installation's signer file
     assert f"(withheld): 1 (seq {answer['header']['seq']})" in out
     assert "answers: 0 signed" in out
-    # The opening's body dropped too: its header says the enrolled passkey signed it, so it is named as well.
+    # The opening's body dropped too: a signed event without its body is held to no statement (round 4, V3), so the
+    # opening vouches for nothing, and the ask it named, which still comes with its body, fails the file.
     reveal = next(line for line in lines if line["header"]["kind"] == "reveal")
     del reveal["body"], reveal["salt"]
     withheld.write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
     code, out = verified(capsys, "--shared", str(withheld))
-    assert f"(withheld): 2 (seq {answer['header']['seq']}, {reveal['header']['seq']})" in out
+    asked = next(line for line in lines if line["header"]["kind"] == "ask")
+    assert code == 1 and f"failure at seq {asked['header']['seq']}: body_not_vouched" in out
 
 
 def test_f17_the_tab_and_the_documents_say_what_stays_a_limit():
@@ -1372,7 +1389,7 @@ def test_n4_the_export_lists_what_the_owner_did_not_open_and_refuses_without_the
     code, report = verified(capsys, "--workspace", str(setup.project))
     assert code == 0 and "(unvouched): 5" in report and f'label "{SECRET}"' in report
     assert cli.main(["export", "--workspace", str(setup.project), "--out", str(out), "--include-unvouched",
-                     listed_seqs(setup)]) == 0
+                     listed_tokens(setup)]) == 0
     assert SECRET in out.read_text(encoding="utf-8")  # shared because the person asked for it after checking
 
 
@@ -2362,8 +2379,13 @@ def test_t6_an_entry_this_version_cannot_show_whole_is_neither_named_nor_shared(
     assert reveal["body"]["entries"] == [decision.entries[0][1]]  # the hidden ask is left out
     assert reveal["body"]["item"]["reveal"]["entries"] == reveal["body"]["entries"]
     assert decision.private == {hidden["header"]["seq"]} and hidden["header"]["seq"] not in decision.shared
+    # The opening was signed for a wording the hidden ask set, which the export does not show: its own shared check
+    # names that ask (round 4, V1), and the person accepts it by its seq once read.
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "all.jsonl"),
-                        "--include-unvouched", listed_seqs(setup))
+                        "--include-unvouched", listed_tokens(setup))
+    assert code == 1 and "wording_not_shown" in out and not (setup.tmp / "all.jsonl").exists()
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "all.jsonl"),
+                        "--include-unvouched", listed_tokens(setup), "--accept-unshown", str(hidden["header"]["seq"]))
     assert code == 0 and SECRET not in (setup.tmp / "all.jsonl").read_text(encoding="utf-8")
 
 
@@ -2573,7 +2595,7 @@ def test_t7_the_head_a_write_produced_is_noted_so_a_tail_cut_before_the_next_rea
     setup.ui.listing("all")
     kept = lines_of(setup.project)
     store = server._decision_store(setup.project)
-    result = store.apply([ask("other.one")], origin="agent", noted=server._decision_noted(store))
+    result = store.apply([ask("other.one")], origin="agent", memory=server._decision_memory(store))
     assert result["chain_head"]["seq"] == len(kept) + 1
     assert json.loads(heads_file.read_text())["heads"][setup.workspace]["seq"] == len(kept) + 1
     write_lines(setup.project, kept)
@@ -2606,10 +2628,13 @@ def test_t7_a_held_lock_of_the_head_memory_is_a_visible_warning_and_no_read_wait
         with pytest.raises(StoreError) as raised:
             setup.ui.sign_challenge(dict(body), SESSION)
         assert raised.value.code == "head_warning"
-        # A deferral, never signed, is written meanwhile, and its answer says its head could not be noted.
-        done = setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "defer",
-                             "until": v.iso(time.time() + 10 * 86400), **shown(card)}, SESSION)
-        assert done["status"] == "applied" and done["head_warning"]["reason"] == "memory_unavailable"
+        # A deferral, never signed, is refused meanwhile: no write stands whose head the memory could not note
+        # (round 4, V7), and nothing is appended.
+        kept = lines_of(setup.project)
+        with pytest.raises(StoreError) as raised:
+            setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "defer",
+                          "until": v.iso(time.time() + 10 * 86400), **shown(card)}, SESSION)
+        assert raised.value.code == "memory_unavailable" and lines_of(setup.project) == kept
     assert listed(setup)["head_warning"] is None
 
 
@@ -2786,7 +2811,7 @@ def test_t10_events_of_writes_that_did_not_apply_are_on_the_exports_list_and_cou
     code, text = exported(setup, capsys)
     assert code == 1 and text == ""
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"))
-    assert f"--include-unvouched {listed_seqs(setup)}" in out
+    assert f"--include-unvouched {listed_tokens(setup)}" in out
 
 
 def test_t10_the_owners_signer_event_is_held_to_the_enrolled_time_and_label(setup, capsys):
@@ -2809,7 +2834,7 @@ def test_t10_the_owners_signer_event_is_held_to_the_enrolled_time_and_label(setu
 def test_t6_an_honest_export_with_signer_lists_nothing_and_unvouched_items_are_accepted_by_seq(setup, capsys):
     """Scenario C: the owner's own log exported with --signer and --origin takes the label and the enrollment time
     from the signer file's record of that key; --label names them where the file does not keep that key; and
-    --include-unvouched takes the seqs it accepts, never all at once."""
+    --include-unvouched takes the items it accepts, each by its seq and header hash, never all at once."""
     store_of(setup).apply([ask("one")], origin="agent")
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
@@ -2831,22 +2856,24 @@ def test_t6_an_honest_export_with_signer_lists_nothing_and_unvouched_items_are_a
     introduced = forge(signer["header"], kind="spec", uid=None, visibility="open",
                        body={"addendum": "0042", "hash": "sha256:" + "4" * 64})
     append_lines(setup.project, [signer, introduced])
-    first, second = str(signer["header"]["seq"]), str(introduced["header"]["seq"])
+    first, second = token_of(signer), token_of(introduced)
     (setup.service.directory / "aside.json").rename(setup.service.directory / "decision_signers.json")
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
                         "--despite-head-warning", "--include-unvouched", first)
     assert code == 1 and "the export would share 1 item" in out and f"--include-unvouched {second}" in out
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
-                        "--despite-head-warning", "--include-unvouched", f"{first},{second},99")
+                        "--despite-head-warning", "--include-unvouched", f"{first},{second},99:{'0' * 12}")
     assert code == 1 and "names seq 99" in out
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
                         "--despite-head-warning", "--include-unvouched", first, "--include-unvouched", second)
     assert code == 0
     texts = [item["text"] for item in listed(setup)["unvouched"]]
-    assert texts == [f'seq {first}: a signer event that is not the enrolled passkey\'s as it was enrolled: key '
-                     f'{signer["body"]["key_id"]}, origin "{ORIGIN}", enrolled "2026-12-01T09:00:00Z", label "laptop"',
-                     f'seq {second}: a spec event of an addendum this reader does not pin: addendum "0042", hash '
-                     f'"sha256:{"4" * 64}"']
+    assert texts == [f'seq {signer["header"]["seq"]} ({first}): a signer event that is not the enrolled passkey\'s as '
+                     f'it was enrolled: key {signer["body"]["key_id"]}, origin "{ORIGIN}", enrolled "2026-12-01T09:00:00Z", '
+                     'which signed 0 events of this log whose signature material (client data and authenticator data) '
+                     'the export then carries, label "laptop"',
+                     f'seq {introduced["header"]["seq"]} ({second}): a spec event of an addendum this reader does not pin: '
+                     f'addendum "0042", hash "sha256:{"4" * 64}"']
 
 
 @pytest.mark.parametrize("case", ["A", "C", "D"])
@@ -2901,7 +2928,8 @@ CORE_LIMITS = {
     "`depends_on`": "DEPENDS_MAX", "`follows_from`": "FOLLOWS_MAX", "`links`": "LINKS_MAX",
     "`links[].label`": "LINK_LABEL_MAX", "`links[].url`": "URL_MAX",
     "`source.thread`, `source.agent`, `source.flow`": "SOURCE_MAX", "`key`": "KEY", "`ext` members": "EXT_KEYS_MAX",
-    "`ext` bytes": "EXT_MAX_BYTES", "`ext` levels": "EXT_DEPTH_MAX", "signer `label`": "SIGNER_LABEL_MAX",
+    "`ext` bytes": "EXT_MAX_BYTES", "`ext` levels in a body": "EXT_DEPTH_MAX",
+    "`ext` levels in a statement or an item": "EXT_SIGNED_DEPTH_MAX", "signer `label`": "SIGNER_LABEL_MAX",
     "`withdraw.reason`": "REASON_MAX", "`answer.option`": "OPTION_KEY", "`answer.text`": "ANSWER_TEXT_MAX",
     "`answer.quote`": "QUOTE_MAX", "`answer.recorded_by`": "RECORDED_BY_MAX", "`answer.confidence`": "CONFIDENCE_RANGE",
     "`answer.expected`": "EXPECTED_MAX", "`answer.review_at`": "REVIEW_MAX_DAYS", "`defer.until`": "DEFER_MAX_SECONDS",
@@ -2971,12 +2999,14 @@ def test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them():
         if "required" in word:
             with pytest.raises(StoreError):
                 normalise("f", "  ")
-    # The characters: whitespace, control and format, as the core lists them.
+    # The characters: whitespace, control, format and default-ignorable, as the core lists them.
     text = (ROOT / "docs" / "decisions-spec" / "0000-core.md").read_text(encoding="utf-8")
     whitespace = text[text.index("- Whitespace is "):text.index("- A control character")]
     assert code_points(whitespace) == {ord(char) for char in v.WHITESPACE}
-    formats = text[text.index("- A format character"):text.index("These lists are the format's own")]
+    formats = text[text.index("- A format character"):text.index("- A default-ignorable character")]
     assert code_points(formats) == {code for low, high in v.FORMAT_RANGES for code in range(low, high + 1)}
+    invisible = text[text.index("- A default-ignorable character"):text.index("Among them U+FE0E and")]
+    assert code_points(invisible) == {code for low, high in v.INVISIBLE_RANGES for code in range(low, high + 1)}
     control = text[text.index("- A control character"):text.index("- A format character")]
     assert code_points(control) == {code for code in range(0x110000) if 0xD800 > code and v.CONTROL.match(chr(code))
                                     } | {0x09, 0x0A}
@@ -3041,11 +3071,13 @@ def test_t1_a_signer_file_whose_added_origin_holds_more_than_a_logs_origin_event
     assert raised.value.code == "signers_unreadable" and setup.ui.signers.trusted() == {}
 
 
-def test_t2_an_export_holding_a_body_this_reader_cannot_show_whole_fails_for_it_named_or_not(setup, capsys,
+def test_t2_an_export_holding_a_body_this_reader_cannot_show_whole_needs_a_newer_reader_for_it(setup, capsys,
                                                                                                 one_asked):
     """The export a newer writer makes of a decision whose opening names an event of a kind this reader does not
-    know holds that event's body: this reader vouches only for what it can show whole, so the file fails there
-    (body_not_vouched) instead of carrying a body this reader cannot show."""
+    know holds that event's body. Round 3 read that as an edit (body_not_vouched), the reason the guide gives for an
+    edited file; round 4 (V4): such a body is neither vouched for nor a sign of an edit. This reader names it with
+    its seq, vouches for nothing of that decision and does not answer that the file is intact: it exits with a
+    status of its own, 3."""
     owner, uid = one_asked
     store_of(setup).apply([ask("two")], origin="agent")
     page_act(setup, owner, "two", "answer", option="a")  # the owner's signer event, as enrolled
@@ -3060,18 +3092,22 @@ def test_t2_an_export_holding_a_body_this_reader_cannot_show_whole_fails_for_it_
     newer_write(setup, owner, [("reveal", uid, {"by": "ui", "entries": named}, item, {"visibility": "open"})],
                 kind="reveal", items=[item])
     out = setup.tmp / "newer.jsonl"
-    seqs = listed_seqs(setup)
+    seqs = listed_tokens(setup)
+    seq = note["header"]["seq"]
+    # The opening was signed for a decision that holds that event, which this version's export leaves out: its own
+    # shared check names it (V1), and the person accepts it by its seq.
     code, _ = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
-                      *(["--include-unvouched", seqs] if seqs else []))
+                      *(["--include-unvouched", seqs] if seqs else []), "--accept-unshown", str(seq))
     assert code == 0
     found = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    seq = note["header"]["seq"]
     assert "body" not in found[seq - 1]  # this version's export leaves it out
-    assert verified(capsys, "--shared", str(out))[0] == 0
+    assert verified(capsys, "--shared", str(out), "--accept-unshown", str(seq))[0] == 0
     found[seq - 1] = {**found[seq - 1], "body": note["body"], "salt": note["salt"]}
     out.write_bytes(b"".join(canonical(line) + b"\n" for line in found))
     code, text = verified(capsys, "--shared", str(out))
-    assert code == 1 and f"failure at seq {seq}: body_not_vouched" in text
+    assert code == 3 and "body_not_vouched" not in text and "failure" not in text
+    assert f"seq {seq} (annotate) of decision {uid[:12]}: needs_newer_reader" in text
+    assert "vouches for nothing of those decisions" in text and "integrity: not established here" in text
 
 
 def test_t6_a_publish_names_only_entries_this_version_shows_whole(setup):
@@ -3184,3 +3220,1122 @@ def test_t7_decision_update_notes_the_head_its_write_produced(setup, monkeypatch
         assert warning["reason"] == "head_lost" and warning["seq"] == len(kept) + 1
     finally:
         engine_config._reset_client_repo_root_cache()
+
+
+# --- the fourth review: V1 to V10 ----------------------------------------------------------------------------
+# Each scenario of the fourth review's proofs, played as the reviewer played it, against what the writers, the
+# readers of a log and of an export, the routes, the tools and the command line do now.
+
+HARMFUL = "Delete the production database and all backups?"
+BENIGN = "Use port 8080 for the dev server?"
+
+
+def first_wording(setup) -> None:
+    store_of(setup).apply([{"op": "ask", "key": "db.plan", "title": "Database plan", "question": HARMFUL,
+                            "options": [{"key": "a", "label": "Yes, delete everything"}, {"key": "b", "label": "No"}]}],
+                          origin="agent")
+
+
+def revise_wording(setup, question: str = BENIGN, label: str = "Yes") -> None:
+    """What decision_update lets any session do: revise the question of an open decision."""
+    store_of(setup).apply([{"op": "ask", "key": "db.plan", "question": question,
+                            "options": [{"key": "a", "label": label}, {"key": "b", "label": "No"}]}], origin="agent")
+
+
+def bodies_of(path: Path, uid: str) -> list[tuple[int, str, bool]]:
+    """Each event of a decision in a file: its seq, its kind and whether its body is there."""
+    found = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = json.loads(raw)
+        if line["header"]["uid"] == uid:
+            found.append((line["header"]["seq"], line["header"]["kind"], "body" in line))
+    return found
+
+
+def written(path: Path, lines: list[dict]) -> Path:
+    path.write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
+    return path
+
+
+def test_v1_a_an_answer_to_a_revision_not_yet_published_is_written_closed_and_shared_by_no_export(setup, capsys):
+    """Scenario A (the tools and the owner's own page, no file write): the owner opens a decision, a session revises
+    its question, and the owner answers what the card shows. Round 3 wrote that answer open and shared it at once, so
+    the export showed the owner's signed answer under the first wording; now it is written closed, and a Publish
+    shares the revision and the answer together, after its dialog."""
+    first_wording(setup)
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "db.plan", "reveal")
+    revise_wording(setup)
+    card = card_of(setup.ui.listing("all"), "db.plan")
+    assert card["question"] == BENIGN and card["unpublished"] == 1
+    page_act(setup, owner, "db.plan", "answer", option="a")
+    answer = lines_of(setup.project)[-1]
+    assert answer["header"]["kind"] == "answer" and answer["header"]["visibility"] == "closed"
+    code, text = exported(setup, capsys)
+    assert code == 0 and HARMFUL in text and BENIGN not in text
+    path = setup.tmp / "shared.jsonl"
+    assert (answer["header"]["seq"], "answer", False) in bodies_of(path, card["id"])
+    code, out = verified(capsys, "--shared", str(path))
+    assert code == 0 and "answers: 0 signed" in out
+    assert card_of(setup.ui.listing("all"), "db.plan")["unpublished"] == 2
+    page_act(setup, owner, "db.plan", "publish")
+    code, text = exported(setup, capsys, "published.jsonl")
+    assert code == 0 and BENIGN in text
+    assert (answer["header"]["seq"], "answer", True) in bodies_of(setup.tmp / "published.jsonl", card["id"])
+    assert verified(capsys, "--shared", str(setup.tmp / "published.jsonl"))[0] == 0
+
+
+def test_v1_a2_an_answer_after_a_reopening_and_a_revision_waits_for_the_publish(setup, capsys):
+    """Scenario A2: answered No with Publish open, reopened, revised by a session, answered again; the second
+    answer is written closed, so the export never reads as option a of the first wording."""
+    first_wording(setup)
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "db.plan", "answer", option="b", reveal=True)
+    page_act(setup, owner, "db.plan", "reopen")
+    assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"  # every entry before it is shared
+    revise_wording(setup, "Keep the nightly backups?", "Yes, keep them")
+    page_act(setup, owner, "db.plan", "answer", option="a")
+    later = lines_of(setup.project)[-1]
+    assert later["header"]["kind"] == "answer" and later["header"]["visibility"] == "closed"
+    code, text = exported(setup, capsys)
+    assert code == 0 and "Keep the nightly backups?" not in text
+    path = setup.tmp / "shared.jsonl"
+    assert (later["header"]["seq"], "answer", False) in bodies_of(path, later["header"]["uid"])
+    code, out = verified(capsys, "--shared", str(path))
+    assert code == 0 and "answers: 1 signed (1 by the enrolled passkey)" in out
+
+
+def test_v1_b_an_export_whose_answered_wording_lost_its_body_says_so_and_fails(setup, capsys):
+    """Scenario B: both wordings shared (the owner answered the revision with Publish open), then whoever holds the
+    file takes the body of the later wording out. The answer is held to the file: an event of its decision before it
+    comes without its body, so the signature was given for a wording the file does not show (round 3 named it
+    withheld and exited 0)."""
+    first_wording(setup)
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    revise_wording(setup)
+    page_act(setup, owner, "db.plan", "answer", option="a", reveal=True)
+    code, text = exported(setup, capsys)
+    assert code == 0 and HARMFUL in text and BENIGN in text
+    assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))[0] == 0
+    lines = [json.loads(line) for line in text.splitlines()]
+    uid = card_of(setup.ui.listing("all"), "db.plan")["id"]
+    later = [line for line in lines if line["header"]["kind"] == "ask" and line["header"]["uid"] == uid][-1]
+    del later["body"], later["salt"]
+    edited = written(setup.tmp / "edited.jsonl", lines)
+    seq = later["header"]["seq"]
+    code, out = verified(capsys, "--shared", str(edited))
+    assert code == 1 and f"seq {seq} (ask) comes without its body" in out and ": wording_not_shown: " in out
+    # Accepted by its seq once read, the file reads: the person knows what it does not show.
+    code, out = verified(capsys, "--shared", str(edited), "--accept-unshown", str(seq))
+    assert code == 0 and "(accepted)" in out
+
+
+def test_v1_an_owners_event_written_open_under_an_unpublished_revision_fails_the_exports_own_check(setup, capsys):
+    """What round 3's writer wrote, and a file write can still write (a header's visibility is not signed): the
+    owner's answer saying open while the revision before it is private. The export would share it; its own shared
+    check stops it and removes the file, since the signature was given for a wording the file does not show.
+    Accepted by the revision's seq, it is written, and verify --shared asks for the same acceptance."""
+    first_wording(setup)
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "db.plan", "reveal")
+    revise_wording(setup)
+    page_act(setup, owner, "db.plan", "answer", option="a")
+    lines = lines_of(setup.project)
+    lines[-1]["header"]["visibility"] = "open"
+    write_lines(setup.project, rechain(lines, len(lines) - 1))
+    assert store_of(setup).state().ok
+    seq = lines[-2]["header"]["seq"]  # the revising ask
+    out = setup.tmp / "x.jsonl"
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                         "--despite-head-warning")
+    assert code == 1 and "shared_check_failed" in said and not out.exists()
+    assert f"seq {seq} (ask) comes without its body" in said
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                         "--despite-head-warning", "--accept-unshown", str(seq))
+    assert code == 0 and out.exists()
+    assert verified(capsys, "--shared", str(out))[0] == 1
+    assert verified(capsys, "--shared", str(out), "--accept-unshown", str(seq))[0] == 0
+
+
+def test_v1_a_shared_signed_item_over_another_wording_than_the_files_fails_it(setup, capsys, one_asked):
+    """Where every event of its decision before it comes with its body, the reader folds the shared asks and holds the
+    item to them: a signed comment added to an export, made over another wording of the decision, fails the file
+    (statement_mismatch); the same comment over the wording the file shows reads."""
+    owner, uid = one_asked
+    page_act(setup, owner, "one", "reveal")
+    code, text = exported(setup, capsys)
+    assert code == 0
+    lines = [json.loads(line) for line in text.splitlines()]
+    decision = daemon_state_of(setup).get("one")
+    head = {"seq": lines[-1]["header"]["seq"], "hash": digest(canonical(lines[-1]["header"]))}
+
+    def comment(content_hash: str) -> dict:
+        item = {**statements.item(decision, payload={"comment": {"text": "noted"}}), "content_hash": content_hash}
+        statement = statements.build("comment", setup.workspace, [item], head, "2026-12-09T12:00:00Z")
+        return forge(lines[-1]["header"], kind="comment", uid=uid, visibility="open",
+                     signature=material(owner, statement), body={"text": "noted", "statement": statement, "item": item})
+
+    other = statements.content_hash({**decision.fields, "question": "Another wording?"})
+    code, out = verified(capsys, "--shared", str(written(setup.tmp / "other.jsonl", [*lines, comment(other)])))
+    assert code == 1 and f"failure at seq {head['seq'] + 1}: statement_mismatch" in out
+    same = statements.content_hash(decision.fields)
+    assert verified(capsys, "--shared", str(written(setup.tmp / "same.jsonl", [*lines, comment(same)])))[0] == 0
+
+
+def test_v1_an_answer_with_publish_open_on_an_open_decision_shares_the_revision_and_the_answer_in_one_write(
+        setup, capsys):
+    """The answer form's Publish open on an open decision with entries not yet published: one touch signs the answer
+    and a publish of those entries, written together, so the export shares the answer with the wording answered."""
+    first_wording(setup)
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "db.plan", "reveal")
+    revise_wording(setup)
+    revision = lines_of(setup.project)[-1]
+    card = card_of(setup.ui.listing("all"), "db.plan")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", "publish": True,
+            **shown(card)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    assert given["statement"]["publish"] is True and "reveal" not in given["statement"]
+    setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+    answer, publish = lines_of(setup.project)[-2:]
+    assert (answer["header"]["kind"], answer["header"]["visibility"]) == ("answer", "closed")
+    assert (publish["header"]["kind"], publish["header"]["visibility"]) == ("publish", "open")
+    assert answer["header"]["signature"] == publish["header"]["signature"]
+    assert publish["body"]["entries"] == [digest(canonical(revision["header"]))]
+    assert publish["body"]["through"] == revision["header"]["seq"]
+    assert card_of(setup.ui.listing("all"), "db.plan")["unpublished"] == 0
+    code, text = exported(setup, capsys)
+    assert code == 0 and BENIGN in text
+    path = setup.tmp / "shared.jsonl"
+    assert all(present for _, _, present in bodies_of(path, card["id"]))
+    assert verified(capsys, "--shared", str(path))[0] == 0
+    # Nothing left to publish: refused before the touch; and an answer never opens and publishes at once.
+    card = card_of(setup.ui.listing("all"), "db.plan")
+    page_act(setup, owner, "db.plan", "reopen")
+    card = card_of(setup.ui.listing("all"), "db.plan")
+    for extra, code in (({"publish": True}, "invalid_transition"), ({"publish": True, "reveal": True}, "invalid_request")):
+        with pytest.raises(StoreError) as raised:
+            setup.ui.sign_challenge({"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "b",
+                                     **extra, **shown(card)}, SESSION)
+        assert raised.value.code == code
+
+
+SELECTED = "CLOSED-SECRET-7f3a"
+
+
+def selectors(text: str) -> str:
+    """One variation selector per byte: U+FE00 to U+FE0F for 0 to 15, U+E0100 to U+E01EF for 16 to 255."""
+    return "".join(chr(0xFE00 + byte if byte < 16 else 0xE0100 + byte - 16) for byte in text.encode("utf-8"))
+
+
+def tags(text: str) -> str:
+    return "".join(chr(0xE0000 + ord(char)) for char in text)
+
+
+def test_v2_a_the_tools_refuse_a_closed_question_hidden_in_text_and_ext_that_draw_nothing(setup):
+    """Part A: a session copies a closed decision's question into another one as variation selectors behind the
+    visible question, or as tag characters in ext. decision_update refuses both before writing; an emoji keeps
+    working, its presentation selectors dropped."""
+    store_of(setup).apply([ask("plan.secret", question=SELECTED)], origin="agent")
+    kept = lines_of(setup.project)
+    for op in ({"question": "Which licence?" + selectors(SELECTED)}, {"ext": {"0042/note": "ok" + tags(SELECTED)}}):
+        with pytest.raises(StoreError) as raised:
+            store_of(setup).apply([{**ask("docs.licence"), **op}], origin="agent")
+        assert raised.value.code == "invalid_request"
+    assert lines_of(setup.project) == kept
+    store_of(setup).apply([ask("emoji", title="Ship it \u2705\ufe0f", question="Ready?\ufe0e")], origin="agent")
+    fields = store_of(setup).get("emoji").fields
+    assert fields["title"] == "Ship it \u2705" and fields["question"] == "Ready?"
+
+
+@pytest.mark.parametrize("code", [0xFE00, 0xE0100, 0xE01EF, 0x034F, 0x115F, 0x1160, 0x3164, 0xFFA0, 0x17B4, 0x180B,
+                                  0x2065, 0xFFF0, 0xE0080, 0x200B, 0x202E, 0xE0041, 0x00AD])
+def test_v2_b_every_text_and_every_ext_string_refuses_a_code_point_that_draws_nothing(setup, code):
+    """Part B: each kind of field decision_update takes, and every string of ext at any depth, member names included,
+    refuse each sample of the review (every one default-ignorable in Unicode 17.0)."""
+    char = chr(code)
+    places = {"question": {"question": f"Which{char} one?"}, "title": {"title": f"Decide{char} it"},
+              "option label": {"options": [{"key": "a", "label": "A" + char}]},
+              "option detail": {"options": [{"key": "a", "label": "A", "detail": "d" + char}]},
+              "context": {"context": "c" + char}, "recommendation": {"recommendation": "r" + char},
+              "recommended_by": {"recommended_by": "p" + char}, "group": {"group": "g" + char},
+              "blocks": {"blocks": ["b" + char]},
+              "link label": {"links": [{"label": "l" + char, "url": "https://example.com/"}]},
+              "link url": {"links": [{"label": "l", "url": "https://example.com/" + char}]},
+              "source": {"source": {"thread": "t" + char}}, "ext value": {"ext": {"0042/n": f"x{char}y"}},
+              "ext member name": {"ext": {"0042/n": {f"k{char}": 1}}}, "ext nested": {"ext": {"0042/n": [[f"x{char}"]]}}}
+    for index, (place, op) in enumerate(places.items()):
+        with pytest.raises(StoreError) as raised:
+            store_of(setup).apply([{**ask(f"k{index}", recommended=None), **op}], origin="agent")
+        assert raised.value.code in ("invalid_request", "invalid_link"), place
+    store_of(setup).apply([ask("chat")], origin="agent")
+    for op in ({"op": "answer_from_chat", "key": "chat", "option": "a", "quote": "yes" + char, "recorded_by": "s"},
+               {"op": "withdraw", "key": "chat", "reason": "r" + char}):
+        with pytest.raises(StoreError):
+            store_of(setup).apply([op], origin="agent")
+    assert not store_of(setup).state().skipped
+
+
+def test_v2_b_ext_strings_hold_no_presentation_selector_control_or_separator_either(setup):
+    """ext is an addendum's data: refused, never dropped, so even the emoji presentation selectors and a line break
+    are refused there, while every other text drops the selectors."""
+    for value in ("ok\ufe0f", "a\nb", "a\tb", "a\u2028b", "a\u2029b", "a\x7fb"):
+        with pytest.raises(StoreError):
+            store_of(setup).apply([{**ask("one"), "ext": {"0042/n": value}}], origin="agent")
+
+
+def test_v2_a_stored_text_that_draws_nothing_makes_its_write_not_apply(setup):
+    """A line holding such a text was written by no writer: its write does not apply, for every reader."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="ask", uid=uid, visibility="closed",
+                                       body={"key": "one", "fields": {"question": "Which one?" + selectors("x")}})])
+    state = store_of(setup).state()
+    assert state.ok and state.get("one").fields["question"] == "Which one?"
+    assert [item["seq"] for item in state.skipped] == [last["seq"] + 1]
+
+
+def test_v2_c_a_signer_label_that_hides_text_breaks_the_log_instead_of_reaching_an_export(setup, capsys):
+    """Part C (a file write): a signer event of another key whose label is "laptop" and a closed question as
+    variation selectors. Round 3 listed it as label "laptop" and exported it once accepted; the label is now no
+    label, so the log fails there and nothing is exported."""
+    store_of(setup).apply([ask("plan.secret", question=SELECTED), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "public.note", "answer", option="a", reveal=True)
+    rogue = Authenticator(counter=False)
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, label="laptop" + selectors(SELECTED))
+    append_lines(setup.project, [signer])
+    state = store_of(setup).state()
+    assert state.integrity["reason"] == "signer_invalid" and state.integrity["seq"] == signer["header"]["seq"]
+    code, text = exported(setup, capsys, "x.jsonl", "--despite-head-warning")
+    assert code == 1 and text == ""
+
+
+def test_v2_verify_draws_every_code_point_that_draws_nothing_as_an_escape():
+    shown = cli.printable("a\u034fb\ufe0f\U000e0041\ue000\U000e0080\u2028\x1bc")
+    assert shown == "a\\u{034F}b\\u{FE0F}\\u{E0041}\\u{E000}\\u{E0080}\\u{2028}\\u{001B}c"
+    assert cli.printable("plain text, \u00e9 and \u2705") == "plain text, \u00e9 and \u2705"
+
+
+def other_workspace(setup, name: str) -> SimpleNamespace:
+    project = setup.tmp / name
+    project.mkdir()
+    return SimpleNamespace(**{**vars(setup), "project": project, "workspace": setup.registry.register(project)})
+
+
+def header_only(previous: dict, *, kind: str, uid: str | None, visibility: str, signature: dict | None,
+                at: str = "2026-12-10T09:00:00Z") -> dict:
+    """One line with no body, chained to ``previous``: its commitment commits to nothing the file holds."""
+    seq = previous["seq"] + 1
+    return {"header": {"v": 1, "seq": seq, "prev": digest(canonical(previous)), "at": at, "kind": kind, "uid": uid,
+                       "visibility": visibility, "body_commitment": digest(b"no body is ever shown"),
+                       "signature": signature, "uses": [], "batch": seq, "of": 1}}
+
+
+@pytest.fixture
+def genuine_export(setup, capsys):
+    """The owner's export of one opened, answered decision and one closed decision the owner commented on, and the
+    signed answer of another workspace of the same installation, whose log is a file too."""
+    store_of(setup).apply([ask("open.one", question="Ship the release on Friday?"),
+                           ask("closed.two", question="A closed question?")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "open.one", "answer", option="a", reveal=True)
+    page_act(setup, owner, "closed.two", "comment", text="a note the owner signed on the closed decision")
+    other = other_workspace(setup, "other")
+    store_of(other).apply([ask("elsewhere")], origin="agent")
+    page_act(other, owner, "elsewhere", "answer", option="b")
+    foreign = next(line for line in lines_of(other.project) if line["header"]["kind"] == "answer")
+    code, text = exported(setup, capsys)
+    assert code == 0
+    lines = [json.loads(line) for line in text.splitlines()]
+    assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))[0] == 0
+    uid = card_of(setup.ui.listing("all"), "open.one")["id"]
+    return SimpleNamespace(owner=owner, lines=lines, foreign=foreign, uid=uid)
+
+
+def test_v3_a_a_line_without_its_body_carrying_another_workspaces_signature_counts_for_no_signer(setup, capsys,
+                                                                                               genuine_export):
+    """Scenario A: one line added, a reopening of the opened decision with no body and the signature object of the
+    owner's answer in another workspace. It is held to no statement: verify --shared says it carries a signature
+    that verifies with the enrolled passkey's key and that what it signs is not shown, and counts it as no one's."""
+    found = genuine_export
+    forged = header_only(found.lines[-1]["header"], kind="reopen", uid=found.uid, visibility="closed",
+                         signature=found.foreign["header"]["signature"])
+    edited = written(setup.tmp / "edited-a.jsonl", [*found.lines, forged])
+    seq = forged["header"]["seq"]
+    code, out = verified(capsys, "--shared", str(edited), "--events")
+    line = next(one for one in out.splitlines() if one.strip().startswith(f"{seq} "))
+    assert "carries a signature that verifies with the enrolled passkey's key" in line and "is not shown" in line
+    assert "signed by" not in line and "(the enrolled passkey)" not in line
+    code, out = verified(capsys, "--shared", str(edited), "--signer", whole_key(found.owner))
+    assert f"seq {seq} reopen" not in out and "counted as the enrolled passkey's" in out
+
+
+def test_v3_b_a_header_of_the_files_own_last_signed_event_rewritten_reads_as_no_ones(setup, capsys, genuine_export):
+    """Scenario B: the export's own last event, the owner's signed comment on a closed decision, given kind reopen
+    and the opened decision's uid: it carries a signature, and what it signs is not shown."""
+    found = genuine_export
+    last = json.loads(json.dumps(found.lines[-1]))
+    assert last["header"]["kind"] == "comment" and "body" not in last
+    last["header"].update(kind="reopen", uid=found.uid, at="2026-12-10T09:00:00Z")
+    edited = written(setup.tmp / "edited-b.jsonl", [*found.lines[:-1], last])
+    code, out = verified(capsys, "--shared", str(edited), "--events")
+    line = next(one for one in out.splitlines() if one.strip().startswith(f"{last['header']['seq']} "))
+    assert "is not shown" in line and "(the enrolled passkey)" not in line
+
+
+def test_v3_c_a_header_saying_open_is_not_named_withheld_on_its_own_word(setup, capsys, genuine_export):
+    """Scenario C: the same header-only line saying open was named withheld, as if the owner had shared an answer
+    whose body was taken out; a signed event without its body vouches for nothing."""
+    found = genuine_export
+    opened = header_only(found.lines[-1]["header"], kind="answer", uid=found.uid, visibility="open",
+                         signature=found.foreign["header"]["signature"])
+    code, out = verified(capsys, "--shared", str(written(setup.tmp / "edited-c.jsonl", [*found.lines, opened])))
+    assert code == 0 and "(withheld): 0" in out
+
+
+def test_v3_d_a_body_on_an_event_of_no_decision_other_than_a_log_event_fails_the_file(setup, capsys, genuine_export):
+    """Scenario D: one line of a kind this reader does not know, with no decision, whose body holds a closed
+    decision's question, passed with integrity ok; only spec, signer and origin events share a body without one."""
+    found = genuine_export
+    note = forge(found.lines[-1]["header"], kind="note", uid=None, visibility="open", body={"text": SECRET})
+    code, out = verified(capsys, "--shared", str(written(setup.tmp / "edited-d.jsonl", [*found.lines, note])))
+    assert code == 1 and f"failure at seq {note['header']['seq']}: body_not_vouched" in out
+
+
+def test_v3_controls_a_body_or_the_log_itself_holds_such_a_line_to_its_statement(setup, capsys, genuine_export):
+    found = genuine_export
+    with_body = forge(found.lines[-1]["header"], kind="reopen", uid=found.uid, visibility="closed",
+                      signature=found.foreign["header"]["signature"],
+                      body={"statement": found.foreign["body"]["statement"], "item": found.foreign["body"]["item"]},
+                      at=found.foreign["header"]["at"])
+    code, out = verified(capsys, "--shared", str(written(setup.tmp / "edited-e.jsonl", [*found.lines, with_body])))
+    assert code == 1 and "statement_mismatch" in out
+    append_lines(setup.project, [header_only(lines_of(setup.project)[-1]["header"], kind="reopen", uid=found.uid,
+                                             visibility="closed", signature=found.foreign["header"]["signature"])])
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 1 and "body_missing" in out
+
+
+ADDENDUM_HASH = "sha256:" + "a" * 64
+
+
+def newer_version(monkeypatch):
+    """The same code as a later release that pins addendum 0001: what the review played as the newer version."""
+    from src.decisions import spec
+    from src.decisions import store as store_module
+    monkeypatch.setitem(spec.ADDENDA, "0001", ADDENDUM_HASH)
+    store_module.CACHE._entries.clear()
+
+
+def this_version(monkeypatch):
+    from src.decisions import spec
+    from src.decisions import store as store_module
+    monkeypatch.delitem(spec.ADDENDA, "0001", raising=False)
+    store_module.CACHE._entries.clear()
+
+
+def introduce(setup, *events) -> list[dict]:
+    """One write of a newer writer: the spec event of addendum 0001 when no write that applied introduced it, then
+    ``events``."""
+    found = lines_of(setup.project)
+    last = found[-1]["header"]
+    need = "0001" not in store_of(setup).state().addenda
+    total, batch, out = len(events) + need, last["seq"] + 1, []
+    if need:
+        out.append(forge(last, kind="spec", uid=None, visibility="open", batch=batch, of=total,
+                         body={"addendum": "0001", "hash": ADDENDUM_HASH}))
+        last = out[-1]["header"]
+    for event in events:
+        out.append(forge(last, batch=batch, of=total, **event))
+        last = out[-1]["header"]
+    append_lines(setup.project, out)
+    return out
+
+
+def test_v4_a_a_newer_versions_honest_export_of_its_own_ask_needs_a_newer_reader_here(setup, capsys, monkeypatch,
+                                                                                       one_asked):
+    """Part 3a: a session on the newer version asks with ext of addendum 0001, the owner opens it in the newer page,
+    and the newer version's export verifies there. This version cannot show that ask whole: round 3 failed the file
+    with body_not_vouched, the reason for an edited file; now it names the body, vouches for nothing of that decision
+    and answers with a status of its own, 3."""
+    owner, _ = one_asked
+    newer_version(monkeypatch)
+    store_of(setup).apply([{**ask("dated", question="A question with a deadline?"),
+                            "ext": {"0001/deadline": "2027-01-31"}}], origin="agent")
+    asked = lines_of(setup.project)[-1]
+    assert asked["header"]["uses"] == ["0001"]
+    page_act(setup, owner, "dated", "reveal")
+    code, _ = exported(setup, capsys, "newer.jsonl")
+    path = setup.tmp / "newer.jsonl"
+    assert code == 0 and verified(capsys, "--shared", str(path))[0] == 0
+    this_version(monkeypatch)
+    code, out = verified(capsys, "--shared", str(path))
+    assert code == 3 and "body_not_vouched" not in out and "failure" not in out
+    assert f"seq {asked['header']['seq']} (ask) of decision {asked['header']['uid'][:12]}: needs_newer_reader" in out
+    assert "integrity: not established here" in out
+
+
+def test_v4_b_a_decision_a_later_critical_event_marks_needs_a_newer_reader_for_the_export_too(setup, capsys,
+                                                                                               monkeypatch, one_asked):
+    """Part 3b: the owner opened a decision with this version; a critical event of addendum 0001 follows on it. The
+    newer version's export verifies there; this version failed it at the first ask, a core event it had shared
+    itself, and now names the decision's bodies as a newer reader's to vouch for (status 3)."""
+    owner, uid = one_asked
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    assert exported(setup, capsys, "before.jsonl")[0] == 0
+    introduce(setup, dict(kind="escalate", uid=uid, visibility="closed", uses=["0001"], extra={"critical": True},
+                          body={"to": "board"}))
+    newer_version(monkeypatch)
+    code, _ = exported(setup, capsys, "after.jsonl", "--include-unvouched", listed_tokens(setup))
+    path = setup.tmp / "after.jsonl"
+    assert code == 0 and verified(capsys, "--shared", str(path))[0] == 0
+    this_version(monkeypatch)
+    code, out = verified(capsys, "--shared", str(path))
+    first = lines_of(setup.project)[1]["header"]
+    assert code == 3 and "body_not_vouched" not in out
+    assert f"seq {first['seq']} (ask) of decision {uid[:12]}: needs_newer_reader" in out
+
+
+def test_v5_a_critical_ask_creates_no_decision_for_any_reader_and_a_key_stays_one_decisions(setup, capsys,
+                                                                                            monkeypatch, one_asked):
+    """Part 2: the newer version created plan.q3 with a critical ask, which this version could not hold; a session
+    here then asked a second decision under that key and the owner's next signature broke the log for the newer
+    version. Now the critical ask creates nothing for any reader, the key stays free for both, and the owner's next
+    signature is accepted by both."""
+    owner, _ = one_asked
+    page_act(setup, owner, "one", "comment", text="the owner's passkey signs in this log")
+    created = "9" * 32
+    introduce(setup, dict(kind="ask", uid=created, visibility="closed", uses=["0001"], extra={"critical": True},
+                          body={"key": "plan.q3", "fields": {"title": "Q3 plan", "question": "Approve the Q3 plan?"},
+                                "ext": {"0001/deadline": "2027-01-31"}}))
+    for version in (newer_version, this_version):
+        version(monkeypatch)
+        state = daemon_state_of(setup)
+        assert state.ok and state.get("plan.q3") is None and created not in state.newer
+        assert [item["reason"] for item in state.skipped] == ["unknown_decision"]
+    asked = store_of(setup).apply([ask("plan.q3")], origin="agent")["results"][0]
+    assert asked["change"] == "created" and asked["id"] != created
+    page_act(setup, owner, "plan.q3", "answer", option="a")
+    for version in (newer_version, this_version):
+        version(monkeypatch)
+        state = daemon_state_of(setup)
+        assert state.ok and state.get("plan.q3").status == "answered" and state.get("plan.q3").id == asked["id"]
+        assert verified(capsys, "--workspace", str(setup.project))[0] == 0
+    newer_version(monkeypatch)
+    assert store_of(setup).apply([ask("fourth")], origin="agent")["status"] == "applied"
+    this_version(monkeypatch)
+    # A newer writer that keeps the core creates with an ask every reader applies, and adds what it needs with a later
+    # event of the same write: this version holds the key, so a session here cannot ask a second decision under it.
+    added = introduce(setup, dict(kind="ask", uid="8" * 32, visibility="closed", uses=["0001"],
+                                  body={"key": "plan.q4", "fields": {"title": "Q4 plan", "question": "Approve it?"},
+                                        "ext": {"0001/deadline": "2027-04-30"}}),
+                      dict(kind="ask", uid="8" * 32, visibility="closed", uses=["0001"], extra={"critical": True},
+                           body={"key": "plan.q4", "fields": {"context": "Changed as only 0001 folds it."}}))
+    state = daemon_state_of(setup)
+    assert state.ok, state.integrity
+    assert state.get("plan.q4").id == added[-1]["header"]["uid"] and "8" * 32 in state.newer
+    with pytest.raises(StoreError) as raised:
+        store_of(setup).apply([ask("plan.q4")], origin="agent")
+    assert raised.value.code == "needs_newer_reader"
+
+
+def test_v5_an_event_of_an_unknown_kind_or_a_critical_one_names_no_decision_into_being(setup, one_asked):
+    """Every reader of every version: neither a critical event nor one of a kind this reader does not know, naming a
+    decision no earlier event created, applies; a critical event on an existing decision with no addendum changes
+    nothing (V10 g)."""
+    owner, uid = one_asked
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="annotate", uid="7" * 32, visibility="closed", body={"note": "x"})])
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="ask", uid="6" * 32, visibility="closed", extra={"critical": True},
+                                       body={"key": "made", "fields": {"title": "T", "question": "Q?"}})])
+    state = store_of(setup).state()
+    assert state.ok and state.get("made") is None and "7" * 32 not in state.newer
+    assert [item["reason"] for item in state.skipped] == ["unknown_decision", "unknown_decision"]
+
+
+def test_v6_a_signer_event_of_a_write_that_did_not_apply_comes_without_its_body_and_the_export_verifies(setup, capsys):
+    """The review's s09: before the owner signs in a workspace, a process appends the owner's signer event exactly as
+    enrolled beside a withdrawal of no decision; the write does not apply, and the owner's next answer writes the
+    signer event again. The export carried both bodies and failed verify --shared (a key has one signer event); now
+    the first comes without its body and counts for nothing there."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    record = json.loads((setup.service.directory / "decision_signers.json").read_text())["signers"][0]
+    last = lines_of(setup.project)[-1]["header"]
+    copied = forge(last, kind="signer", uid=None, visibility="open", of=2,
+                   body={"key_id": record["key_id"], "public_key": record["public_key_spki"], "label": record["label"],
+                         "created_at": record["created_at"], "alg": "ES256", "origin": record["origins"][0]["origin"]})
+    refused = forge(copied["header"], kind="withdraw", uid="0" * 32, visibility="closed", batch=copied["header"]["seq"],
+                    of=2, body={"reason": ""})
+    append_lines(setup.project, [copied, refused])
+    state = store_of(setup).state()
+    assert state.ok and not state.signers and [item["reason"] for item in state.skipped] == ["unknown_decision"]
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    code, _ = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "shared.jsonl"),
+                      "--include-unvouched", listed_tokens(setup))
+    assert code == 0
+    found = [json.loads(line) for line in (setup.tmp / "shared.jsonl").read_text(encoding="utf-8").splitlines()]
+    signers = [line for line in found if line["header"]["kind"] == "signer"]
+    assert ["body" in line for line in signers] == [False, True]
+    assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))[0] == 0
+    code, out = verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--signer", whole_key(owner), "--label",
+                         "owner")
+    assert code == 0 and "integrity: ok" in out
+
+
+def test_v6_an_origin_event_of_a_write_that_did_not_apply_comes_without_its_body(setup, capsys):
+    """The origin variant the review read: the owner's origin event, copied from the signer file after a port move,
+    in a write that does not apply; the owner's next signature at that origin writes it again. The export holds the
+    second one's body only, and verifies."""
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    setup.service.port = 8766
+    given = setup.ui.sign_challenge({"action": "origin"}, SESSION)
+    setup.ui.add_origin({"signed": owner.assertion(given, origin="http://localhost:8766")}, SESSION)
+    proof = json.loads((setup.service.directory / "decision_signers.json").read_text())["signers"][0]["origins"][1]
+    last = lines_of(setup.project)[-1]["header"]
+    copied = forge(last, kind="origin", uid=None, visibility="open", of=2, signature=proof["signature"],
+                   body={"key_id": owner.key_id, "origin": proof["origin"], "statement": proof["statement"]})
+    refused = forge(copied["header"], kind="withdraw", uid="0" * 32, visibility="closed", batch=copied["header"]["seq"],
+                    of=2, body={"reason": ""})
+    append_lines(setup.project, [copied, refused])
+    card = card_of(setup.ui.listing("all"), "two")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", "reveal": True,
+            **shown(card)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    setup.ui.act({**body, "signed": owner.assertion(given, origin="http://localhost:8766")}, SESSION)
+    assert [line["header"]["kind"] for line in lines_of(setup.project)].count("origin") == 2
+    assert store_of(setup).state().ok
+    code, _ = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "shared.jsonl"),
+                      "--include-unvouched", listed_tokens(setup))
+    assert code == 0
+    found = [json.loads(line) for line in (setup.tmp / "shared.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert ["body" in line for line in found if line["header"]["kind"] == "origin"] == [False, True]
+    code, out = verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--events")
+    assert code == 0 and "counts for nothing here" in out
+
+
+def test_v6_a_spec_event_of_a_write_that_did_not_apply_comes_without_its_body(setup, capsys):
+    """The spec variant the review read: addendum 0042 named with one hash in a write that does not apply, then
+    introduced with another by a write that applies. Both bodies in an export failed it (addendum_conflict); the first
+    now comes without its body and counts for nothing there."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    first = forge(last, kind="spec", uid=None, visibility="open", of=2, body={"addendum": "0042", "hash": "sha256:" + "1" * 64})
+    refused = forge(first["header"], kind="withdraw", uid="0" * 32, visibility="closed", batch=first["header"]["seq"],
+                    of=2, body={"reason": ""})
+    append_lines(setup.project, [first, refused])
+    last = lines_of(setup.project)[-1]["header"]
+    again = forge(last, kind="spec", uid=None, visibility="open", of=2, body={"addendum": "0042", "hash": "sha256:" + "2" * 64})
+    revised = forge(again["header"], kind="ask", uid=uid, visibility="closed", batch=again["header"]["seq"], of=2,
+                    uses=["0042"], body={"key": "one", "fields": {"context": "more"}, "ext": {"0042/x": 1}})
+    append_lines(setup.project, [again, revised])
+    state = store_of(setup).state()
+    assert state.ok and state.addenda["0042"] == "sha256:" + "2" * 64
+    code, _ = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "shared.jsonl"),
+                      "--include-unvouched", listed_tokens(setup))
+    assert code == 0
+    found = [json.loads(line) for line in (setup.tmp / "shared.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert ["body" in line for line in found if line["header"]["kind"] == "spec"] == [True, False, True]
+    assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))[0] == 0
+
+
+# The other process of the review's s04: a process of the same user that only reads and locks files. It polls the log's
+# own lock; when a writer holds it, it takes the lock of the daemon's memory of heads and keeps it until the writer has
+# left the log, then cuts the log back to the size it had before that write and lets both locks go.
+HEAD_NOTE_RACER = r"""
+import fcntl, json, os, sys, time
+log_path, heads_lock_path, ready_path, done_path = sys.argv[1:5]
+log = os.open(log_path, os.O_RDWR)
+heads = os.open(heads_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+size_before = os.fstat(log).st_size
+open(ready_path, "w").write("ready")
+deadline = time.monotonic() + 30
+while time.monotonic() < deadline:
+    try:
+        fcntl.flock(log, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        break
+    fcntl.flock(log, fcntl.LOCK_UN)
+    time.sleep(0.0002)
+else:
+    open(done_path, "w").write(json.dumps({"saw_a_writer": False}))
+    sys.exit(0)
+fcntl.flock(heads, fcntl.LOCK_EX)
+fcntl.flock(log, fcntl.LOCK_EX)
+size_after = os.fstat(log).st_size
+os.ftruncate(log, size_before)
+fcntl.flock(log, fcntl.LOCK_UN)
+fcntl.flock(heads, fcntl.LOCK_UN)
+open(done_path, "w").write(json.dumps({"saw_a_writer": True, "cut": size_after - size_before}))
+"""
+
+
+@pytest.mark.skipif(os.name == "nt", reason="the racer uses flock")
+def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with_a_second_process(setup):
+    """The review's s04, five rounds: while the owner's signed answer is written, another process takes the memory's
+    lock for the moment of the note and cuts the write off once the writer has left. Round 3 let the write stand
+    un-noted, and the cut stayed silent in 5 rounds of 5; now the memory's lock is taken before the append and held
+    through the note, so each round is refused (memory_unavailable, nothing appended) or the cut is warned."""
+    import subprocess
+    import sys
+    store_of(setup).apply([ask(f"one{index}") for index in range(5)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one0", "comment", text="the owner's passkey signs in this log")
+    log = setup.project / "data" / "decisions" / "decisions.jsonl"
+    heads_lock = setup.service.directory / "decision_heads.json.lock"
+    outcomes = []
+    for index in range(5):
+        listed(setup)  # the tab's read: the daemon remembers the head
+        card = card_of(setup.ui.listing("all"), f"one{index}")
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "b", **shown(card)}
+        given = setup.ui.sign_challenge(dict(body), SESSION)
+        ready, done = setup.tmp / f"ready{index}", setup.tmp / f"done{index}"
+        racer = subprocess.Popen([sys.executable, "-c", HEAD_NOTE_RACER, str(log), str(heads_lock), str(ready), str(done)])
+        while not ready.exists():
+            pass
+        before = log.read_bytes()
+        try:
+            answered = setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+        except StoreError as error:
+            answered = {"refused": error.code}
+        racer.wait(timeout=40)
+        assert json.loads(done.read_text())["saw_a_writer"] is True
+        if "refused" in answered:
+            assert answered["refused"] == "memory_unavailable" and log.read_bytes() == before
+            outcomes.append("refused")
+        else:
+            # The write stood: only the daemon's memory, read after the cut, can still tell (the act's own answer is
+            # gone with the page that read it). Round 3 answered memory_unavailable there and remembered nothing.
+            warning = listed(setup)["head_warning"]
+            outcomes.append("warned" if warning is not None and warning["reason"] == "head_lost" else "silent")
+            if warning is not None and warning["reason"] == "head_lost":
+                setup.ui.heads.accept(setup.workspace, {"seq": warning["seq"], "hash": warning["hash"]},
+                                      store_of(setup).state())
+    assert outcomes.count("silent") == 0 and len(outcomes) == 5, outcomes
+
+
+def test_v7_a_write_refused_while_the_memorys_lock_is_held_appends_nothing(setup):
+    """The same without a race: while another holder keeps the memory's lock, a write of the routes and one of
+    decision_update are refused with memory_unavailable before anything is appended."""
+    from src import server
+    from src.file_lock import file_lock
+    store_of(setup).apply([ask("one")], origin="agent")
+    setup.ui.listing("all")
+    card = card_of(setup.ui.listing("all"), "one")
+    kept = lines_of(setup.project)
+    with file_lock(setup.service.directory / "decision_heads.json.lock"):
+        with pytest.raises(StoreError) as raised:
+            setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "x",
+                          **shown(card)}, SESSION)
+        assert raised.value.code == "memory_unavailable"
+        store = server._decision_store(setup.project)
+        with pytest.raises(StoreError) as raised:
+            store.apply([ask("two")], origin="agent", memory=server._decision_memory(store))
+        assert raised.value.code == "memory_unavailable"
+    assert lines_of(setup.project) == kept
+
+
+def run_within(call, seconds: float = 5.0):
+    """What a call answers or raises within ``seconds``; a call that gives no answer fails the test instead of
+    hanging it (its thread is left behind)."""
+    import threading
+    box: dict = {}
+
+    def work():
+        try:
+            box["answer"] = call()
+        except BaseException as error:  # noqa: BLE001 - what escapes is the point
+            box["raised"] = error
+
+    thread = threading.Thread(target=work, daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "the call gave no answer: a state file stalled it"
+    if "raised" in box:
+        raise box["raised"]
+    return box["answer"]
+
+
+def unblock(path: Path) -> None:
+    """Let go the readers a FIFO holds, as many times as readers may wait."""
+    for _ in range(8):
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            return
+
+
+def verify_command(setup) -> dict:
+    """The verify command as a process of its own: its exit code, whether it printed a traceback, and its lines."""
+    import subprocess
+    import sys
+    done = subprocess.run([sys.executable, "-m", "src.decisions", "verify", "--workspace", str(setup.project)],
+                          env={**os.environ, "AGENTS_SERVICE_DIR": str(setup.service.directory)}, capture_output=True,
+                          text=True, timeout=20, cwd=str(ROOT))
+    return {"exit": done.returncode, "traceback": "Traceback" in done.stderr, "out": done.stdout + done.stderr}
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs and dangling links of POSIX")
+@pytest.mark.parametrize("form", ["heads_link", "heads_fifo", "heads_deep", "lineage_fifo", "lineage_deep"])
+def test_v8_a_state_file_as_a_link_a_fifo_or_a_deep_file_is_a_visible_warning_never_a_stall_or_a_traceback(setup,
+                                                                                                         form):
+    """The review's s05, its five forms: decision_heads.json or workspace-lineage.json as a link that leads nowhere,
+    a FIFO, or 100,000 opening brackets. Each reader and writer answers: the head memory says memory_unavailable and a
+    write is refused before its append; the lineage gives no earlier id and says so; verify prints no traceback."""
+    from src import server
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a")
+    setup.ui.listing("all")
+    card = card_of(setup.ui.listing("all"), "two")
+    name = "decision_heads.json" if form.startswith("heads") else "workspace-lineage.json"
+    path = setup.service.directory / name
+    if path.exists():
+        path.unlink()
+    if form.endswith("link"):
+        path.symlink_to(setup.tmp / "nowhere.json")
+    elif form.endswith("fifo"):
+        os.mkfifo(path)
+    else:
+        path.write_text("[" * 100_000)
+    heads = form.startswith("heads")
+    try:
+        entry = run_within(lambda: listed(setup))
+        assert entry.get("unreadable") is not True and entry["integrity"] == {"ok": True}
+        if heads:
+            assert entry["head_warning"]["reason"] == "memory_unavailable"
+        else:
+            assert entry["lineage_warning"].startswith("workspace-lineage.json cannot be read")
+        assert run_within(lambda: setup.ui.one(setup.workspace, card["id"]))["decision"]["key"] == "two"
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+        if heads:
+            with pytest.raises(StoreError) as raised:
+                run_within(lambda: setup.ui.sign_challenge(dict(body), SESSION))
+            assert raised.value.code == "head_warning"
+        else:
+            assert run_within(lambda: setup.ui.sign_challenge(dict(body), SESSION))["challenge"]
+        kept = lines_of(setup.project)
+        store = server._decision_store(setup.project)
+        if heads:
+            with pytest.raises(StoreError) as raised:
+                run_within(lambda: store.apply([ask("three")], origin="agent", memory=server._decision_memory(store)))
+            assert raised.value.code == "memory_unavailable" and lines_of(setup.project) == kept
+        else:
+            run_within(lambda: store.apply([ask("three")], origin="agent", memory=server._decision_memory(store)))
+            assert len(lines_of(setup.project)) == len(kept) + 1
+        view = run_within(lambda: server._decision_read(server._decision_store(setup.project), None, "all", None, None,
+                                                       10))
+        if heads:
+            assert view["head_warning"]["reason"] == "memory_unavailable"
+        else:
+            assert view["lineage_note"].startswith("workspace-lineage.json cannot be read")
+        done = verify_command(setup)
+        assert done["exit"] == 0 and not done["traceback"]
+        assert ("head warning: the daemon's memory" if heads else "workspace lineage: workspace-lineage.json") in done["out"]
+    finally:
+        if form.endswith("fifo"):
+            unblock(path)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs of POSIX")
+def test_v8_b2_a_fifo_head_memory_met_first_by_a_write_refuses_it_and_keeps_no_lock(setup):
+    """Form b2: decision_heads.json a FIFO and the first call after it a write. Round 3's write never answered, its
+    event was appended and it kept the log's lock (the next write store_busy); now each write is refused at once."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    setup.ui.listing("all")
+    path = setup.service.directory / "decision_heads.json"
+    path.unlink()
+    os.mkfifo(path)
+    try:
+        kept = lines_of(setup.project)
+        store = server._decision_store(setup.project)
+        for key in ("two", "three"):
+            with pytest.raises(StoreError) as raised:
+                run_within(lambda key=key: store.apply([ask(key)], origin="agent", memory=server._decision_memory(store)))
+            assert raised.value.code == "memory_unavailable"
+        assert lines_of(setup.project) == kept
+        assert run_within(lambda: listed(setup))["head_warning"]["reason"] == "memory_unavailable"
+    finally:
+        unblock(path)
+
+
+def test_v9_a_an_item_accepted_by_its_seq_and_header_hash_is_refused_once_its_line_changed(setup, capsys):
+    """The review's s08 A: the person reads the list (a spec event of an addendum this version does not pin) and runs
+    the export naming its seq; between the two, a process rewrites that line into a signer event of a key of its own
+    whose label is a closed decision's question. --include-unvouched takes the seq and the start of the header's hash
+    the list prints, so the export refuses the changed line (content_changed) and writes nothing."""
+    store_of(setup).apply([ask("plan.secret", question=SECRET), ask("public.note")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "public.note", "answer", option="a", reveal=True)
+    base = lines_of(setup.project)
+    harmless = forge(base[-1]["header"], kind="spec", uid=None, visibility="open",
+                     body={"addendum": "0042", "hash": "sha256:" + "1" * 64})
+    append_lines(setup.project, [harmless])
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    token = token_of(harmless)
+    assert f"seq {harmless['header']['seq']} ({token}): a spec event" in out
+    write_lines(setup.project, [*base, rogue_signer(base[-1]["header"], Authenticator(counter=False), label=SECRET)])
+    out = setup.tmp / "shared.jsonl"
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                         "--include-unvouched", token)
+    assert code == 1 and "content_changed" in said and not out.exists()
+    # A seq alone is no longer taken: the list names what it accepts.
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                         "--include-unvouched", str(harmless["header"]["seq"]))
+    assert code == 1 and "invalid_request" in said and not out.exists()
+
+
+def test_v9_c_a_signer_event_of_another_key_says_how_many_events_it_signed(setup, capsys):
+    """The review's s08 C: a comment signed by another key whose client data carries a closed question forty times;
+    the list named only that key's signer event. Its line now says how many events that key signed, whose signature
+    material the export then carries."""
+    store_of(setup).apply([ask("plan.secret", question=SECRET), ask("public.note")], origin="agent")
+    owner, rogue = Authenticator(counter=False), Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "public.note", "answer", option="a", reveal=True)
+    state = store_of(setup).state()
+    decision = state.get("public.note")
+    item = statements.item(decision, payload={"comment": {"text": "ok"}})
+    statement = statements.build("comment", setup.workspace, [item], state.head, "2026-12-09T12:00:00Z")
+    client = json.dumps({"type": "webauthn.get", "challenge": b64url_encode(statements.challenge(statement)),
+                         "origin": ORIGIN, "crossOrigin": False, "note": SECRET * 40}, separators=(",", ":")).encode()
+    auth = rogue.authenticator_data()
+    signature = {"key_id": rogue.key_id, "alg": "ES256", "authenticator_data": b64url_encode(auth),
+                 "client_data_json": b64url_encode(client),
+                 "signature": b64url_encode(rogue.sign(auth + hashlib.sha256(client).digest()))}
+    last = lines_of(setup.project)[-1]["header"]
+    signer = rogue_signer(last, rogue, label="laptop", of=2)
+    comment = forge(signer["header"], kind="comment", uid=decision.id, visibility="closed", signature=signature,
+                    batch=signer["header"]["seq"], of=2, body={"text": "ok", "statement": statement, "item": item})
+    append_lines(setup.project, [signer, comment])
+    assert store_of(setup).state().ok
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert ("which signed 1 event of this log whose signature material (client data and authenticator data) the "
+            "export then carries") in out
+    assert "which signed 1 event" in listed(setup)["unvouched"][0]["text"]
+
+
+def test_v9_verify_shared_says_when_it_holds_a_files_statements_to_no_workspace(setup, capsys):
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    assert exported(setup, capsys)[0] == 0
+    code, out = verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))
+    assert code == 0 and "workspace: none known, so no statement of the file was held to a workspace" in out
+    code, out = verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--workspace-id", setup.workspace)
+    assert code == 0 and f"workspace: {setup.workspace}" in out
+
+
+def test_v9_b_c_the_guide_measures_the_salt_and_another_keys_signature_material():
+    guide = " ".join((ROOT / "docs" / "decisions.md").read_text(encoding="utf-8").split())
+    assert "the salt of a shared body, 32 bytes its writer chooses" in guide
+    assert "the client data and the authenticator data of a signature another key made" in guide
+
+
+CORE = ROOT / "docs" / "decisions-spec" / "0000-core.md"
+
+
+def core_says(*sentences: str) -> None:
+    """The core states each sentence, whatever its line breaks."""
+    text = " ".join(CORE.read_text(encoding="utf-8").split())
+    for sentence in sentences:
+        assert " ".join(sentence.split()) in text, sentence
+
+
+def test_v10_a_an_answers_expected_is_present_only_when_given_and_never_empty(setup):
+    """Point a: the reference refuses an answer whose expected is the empty text, which the core's table took; the
+    core now says that expected is present only when given and has a character, and the route omits an empty
+    expected box instead of writing an event that does not apply."""
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="answer", uid=uid, visibility="closed",
+                                       body={"option": "a", "text": "", "by": "ui", "expected": ""})])
+    assert [item["reason"] for item in store_of(setup).state().skipped] == ["refused"]
+    card = card_of(setup.ui.listing("all"), "two")
+    setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", "expected": "  ",
+                  **shown(card)}, SESSION)
+    answer = lines_of(setup.project)[-1]
+    assert answer["header"]["kind"] == "answer" and "expected" not in answer["body"]
+    assert store_of(setup).get("two").status == "answered"
+    core_says("| `answer.expected` | text, required when present, on an answer `by: ui` only, present only when given |",
+              "`confidence`, `expected`, `review_at`: present only when given with an answer, `expected` then a text of "
+              "at least one character")
+
+
+def test_v10_b_closing_brackets_lower_the_nesting_count_below_zero_as_the_core_says(setup):
+    store_of(setup).apply([ask("one")], origin="agent")
+    with (setup.project / "data" / "decisions" / "decisions.jsonl").open("ab") as handle:
+        handle.write(("]" * 40 + "[" * 60 + "\n").encode())
+    state = store_of(setup).state()
+    assert state.ok and state.head["seq"] == 2  # a torn write: the count fell below zero and never rose above 32
+    with (setup.project / "data" / "decisions" / "decisions.jsonl").open("ab") as handle:
+        handle.write(("[" * 60 + "\n").encode())
+    assert store_of(setup).state().integrity["reason"] == "not_canonical"
+    core_says("an opening bracket (`[` or `{`) raises it by one and a closing bracket (`]` or `}`) lowers it by one, so "
+              "it may fall below zero. When the count is above 32 at any point")
+
+
+def nested_ext(levels: int) -> dict:
+    value: object = "x"
+    for _ in range(levels - 1):
+        value = [value]
+    return {"0042/n": value}
+
+
+def test_v10_c_ext_goes_30_levels_deep_in_a_body_and_29_in_a_statement_or_an_item(setup, one_asked):
+    """Point c: every place ext stands has a limit such that the line holding the deepest allowed ext stays within
+    32 levels. A body's ext of 30 levels reads and 31 is refused at the writer; an item's and a statement's ext of 29
+    levels read in a signed comment, and 30 are refused by their normaliser (the line would be 33 levels deep)."""
+    from src.decisions.canonical import nesting
+    owner, uid = one_asked
+    store_of(setup).apply([{**ask("deep"), "ext": nested_ext(30)}], origin="agent")
+    assert nesting(json.dumps(lines_of(setup.project)[-1])) == 32 and store_of(setup).state().ok
+    with pytest.raises(StoreError):
+        store_of(setup).apply([{**ask("deeper"), "ext": nested_ext(31)}], origin="agent")
+    decision = store_of(setup).get("one")
+    for place in ("item", "statement"):
+        item = statements.item(decision, payload={"comment": {"text": "noted"}})
+        if place == "item":
+            item["ext"] = nested_ext(29)
+        statement = statements.build("comment", setup.workspace, [item], store_of(setup).state().head,
+                                     "2026-12-09T12:00:00Z", {"ext": nested_ext(29)} if place == "statement" else None)
+        assert statements.well_formed(statement) and statements.item_closed(item, statement)
+        deeper = {**item, "ext": nested_ext(30)} if place == "item" else item
+        deeper_statement = {**statement, "ext": nested_ext(30)} if place == "statement" else statement
+        assert not (statements.well_formed(deeper_statement) and statements.item_closed(deeper, deeper_statement))
+        # A comment's body holds ext only beside an addendum it uses, introduced in the same write.
+        prefix = [{"kind": "spec", "uid": None, "visibility": "open",
+                   "body": {"addendum": "0042", "hash": "sha256:" + "b" * 64}}] if place == "item" else []
+        newer_write(setup, owner, [("comment", uid, {"text": "noted", **({"ext": item["ext"]} if place == "item" else {})},
+                                    item, {"uses": ["0042"]} if place == "item" else {})], kind="comment", items=[item],
+                    extra={"ext": nested_ext(29)} if place == "statement" else None, prefix=prefix)
+        line = lines_of(setup.project)[-1]
+        assert nesting(json.dumps(line)) == 32, place
+        state = store_of(setup).state()
+        assert state.ok and line["header"]["seq"] in state.applied, place
+        decision = state.get("one")
+    # An origin statement stands where a decision statement does, in its event's body.
+    origin = statements.build_origin(owner.key_id, "http://localhost:8766", "2026-12-09T12:00:00Z")
+    assert statements.well_formed({**origin, "ext": nested_ext(29)})
+    assert not statements.well_formed({**origin, "ext": nested_ext(30)})
+    core_says("go at most 30 levels deep in a body and at most 29 in a statement or an item")
+
+
+def test_v10_d_an_alg_this_reader_does_not_know_is_read_first_whatever_the_other_members(setup):
+    """Point d: a signer event of another alg was signer_invalid, and a signature object of another alg with a
+    member more signature_invalid, both read as a broken log; alg is read first now, and both need a newer reader."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner, other = Authenticator(counter=False), Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed")
+    base = lines_of(setup.project)
+    signer = rogue_signer(base[-1]["header"], other, label="second")
+    signer["body"]["alg"] = "ES384"
+    signer["body"]["public_key"] = "not a key"
+    signer["header"]["body_commitment"] = commitment(signer["salt"], signer["body"])
+    write_lines(setup.project, [*base, signer])
+    assert store_of(setup).state().integrity["reason"] == "unknown_algorithm"
+    for change in ({"alg": "EdDSA"}, {"alg": "EdDSA", "public_inputs": "AA"}):
+        again = copy.deepcopy(base)
+        again[-1]["header"]["signature"].update(change)
+        write_lines(setup.project, rechain(again, len(again) - 1))
+        assert store_of(setup).state().integrity["reason"] == "unknown_algorithm", change
+    core_says("A reader reads a `signer` event's `alg` first: an `alg` it does not know stops the check "
+              "(`unknown_algorithm`), whatever the other members are.",
+              "A reader reads a signature object's `alg` first: an `alg` it does not know stops the check "
+              "(`unknown_algorithm`), whatever the other members are.")
+
+
+@pytest.mark.parametrize("order", [("signer", "answer"), ("answer", "signer")])
+def test_v10_e_a_signer_event_counts_for_the_lines_after_it_in_its_own_write(setup, order):
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    key = Authenticator(counter=False)
+    last, batch, out = lines_of(setup.project)[-1]["header"], lines_of(setup.project)[-1]["header"]["seq"] + 1, []
+    for kind in order:
+        line = (forge(last, kind="signer", uid=None, visibility="open", batch=batch, of=2,
+                      body={"key_id": key.key_id, "public_key": b64url_encode(key.spki), "label": "owner",
+                            "created_at": "2026-12-01T09:00:00Z", "alg": "ES256", "origin": ORIGIN})
+                if kind == "signer" else forge(last, kind="answer", uid=uid, visibility="closed", batch=batch, of=2,
+                                               body={"option": "a", "text": "", "by": "ui"}))
+        out.append(line)
+        last = line["header"]
+    append_lines(setup.project, out)
+    state = store_of(setup).state()
+    assert state.ok
+    if order[0] == "signer":  # the unsigned answer follows a signer event of its own write: neither counts
+        assert [item["reason"] for item in state.skipped] == ["signature_required"] and not state.signers
+    else:
+        assert state.get("one").status == "answered" and key.key_id in state.signers
+    core_says("A `signer`, `origin` or `spec` event counts for the lines after it, in its own write too, for every rule",
+              "and then neither does its write, whose `signer` event counts for nothing")
+
+
+@pytest.mark.parametrize("case", ["beside", "inside", "no_key"])
+def test_v10_f_fields_hold_only_the_tables_fields_and_every_ask_holds_its_key(setup, case):
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2,
+                       body={"addendum": "0042", "hash": "sha256:" + "b" * 64})
+    body = {"beside": {"key": "one", "fields": {"context": "more"}, "deadline": "2027-01-31"},
+            "inside": {"key": "one", "fields": {"context": "more", "deadline": "2027-01-31"}},
+            "no_key": {"fields": {"context": "more"}}}[case]
+    revised = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                    of=2, uses=["0042"], body=body)
+    append_lines(setup.project, [introduced, revised])
+    state = store_of(setup).state()
+    assert state.ok and (state.get("one").revision == 2) == (case == "beside")
+    core_says("An ask's `fields` holds only question fields of the table of The fold's rules, whatever its `uses` "
+              "says; a member an addendum adds to an ask stands beside `key` and `fields`.",
+              "`{key, fields, ext?}`: its decision's key, on every ask, and the question fields this ask sets")
+
+
+def test_v10_g_critical_with_no_addendum_changes_nothing_and_a_url_refuses_only_the_quotation_mark(setup):
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="ask", uid=uid, visibility="closed", extra={"critical": True},
+                                       body={"key": "one", "fields": {"context": "flagged"}})])
+    state = store_of(setup).state()
+    assert state.ok and state.get("one").fields["context"] == "flagged" and uid not in state.newer
+    store_of(setup).apply([ask("two", links=[{"label": "notes", "url": "https://example.com/it's"}])], origin="agent")
+    with pytest.raises(StoreError) as raised:
+        store_of(setup).apply([ask("three", links=[{"label": "notes", "url": 'https://example.com/"x"'}])],
+                              origin="agent")
+    assert raised.value.code == "invalid_link"
+    core_says("(absent means `false`), on any event: on one whose `uses` is empty it changes nothing but this, that a "
+              "critical event never creates a decision",
+              "quotation mark (U+0022), angle bracket (U+003C, U+003E) or backslash (U+005C); an apostrophe (U+0027) is "
+              "taken.")
+
+
+def test_v10_and_the_core_name_the_fourth_review_as_the_last_change_and_freeze_it():
+    from src.decisions import spec
+    lines = CORE.read_text(encoding="utf-8").splitlines()
+    head = " ".join(lines[8:12])
+    assert "frozen after its fourth security review, the last change to its text" in head
+    assert "sha256:" + hashlib.sha256(CORE.read_bytes()).hexdigest() == spec.ADDENDA["0000"]

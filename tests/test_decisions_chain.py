@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import re
 import threading
 
 import pytest
@@ -89,9 +90,9 @@ def append_raw(store, entries: list[tuple[dict, dict]], *, at: str | None = None
     write(store, lines)
 
 
-def verified(path_or_workspace, capsys, *, shared=False) -> tuple[int, str]:
+def verified(path_or_workspace, capsys, *options, shared=False) -> tuple[int, str]:
     capsys.readouterr()
-    args = ["verify", "--shared" if shared else "--workspace", str(path_or_workspace)]
+    args = ["verify", "--shared" if shared else "--workspace", str(path_or_workspace), *options]
     code = cli.main(args)
     return code, capsys.readouterr().out
 
@@ -492,15 +493,22 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     capsys.readouterr()
     assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file)]) == 1
     refused = capsys.readouterr().err
-    assert "error: unvouched:" in refused and "seq 4: an event of a kind this reader does not know" in refused
+    assert "error: unvouched:" in refused and "an event of a kind this reader does not know" in refused
+    assert re.search(r"seq 4 \(4:[0-9a-f]{12}\): an event of a kind", refused)
     assert '"x9999_tag"' in refused and "a spec event of an addendum this reader does not pin" in refused
     assert not out_file.exists()
     installation = Trust.of(SignerBook(state_dir()).trusted())  # what the export reads with
-    seqs = ",".join(str(item["seq"]) for item in fold.unvouched(fold.fold(read(store), trust=installation)))
+    tokens = ",".join(dict.fromkeys(item["accept"] for item in fold.unvouched(fold.fold(read(store), trust=installation))))
+    # The owner's opening was signed for a wording that holds both events this reader cannot show: the export's own
+    # shared check names them, and they are accepted by their seqs once read.
     assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file),
-                     "--include-unvouched", seqs]) == 0
+                     "--include-unvouched", tokens]) == 1
+    assert "wording_not_shown" in capsys.readouterr().err and not out_file.exists()
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file),
+                     "--include-unvouched", tokens, "--accept-unshown", "3,4"]) == 0
     assert '"9999/tag":"blue"' not in out_file.read_text(encoding="utf-8")
-    assert verified(out_file, capsys, shared=True)[0] == 0
+    assert verified(out_file, capsys, shared=True)[0] == 1
+    assert verified(out_file, capsys, "--accept-unshown", "3,4", shared=True)[0] == 0
 
 
 def test_a_critical_event_of_an_unknown_addendum_asks_for_a_newer_reader(store, newer, monkeypatch, clock):
