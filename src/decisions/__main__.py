@@ -313,10 +313,11 @@ def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
     book = installation_signers()
     if book.enrolled():
         try:
-            book.signers()
+            read = book.signers()  # read once: the sentence below describes the records the reader trusts
         except StoreError:
             return Trust.of({}, workspace, earlier), "this installation's signer file cannot be read, so no signer counts"
-        records = {key: {**entry, "origins": list(origins) or entry["origins"]} for key, entry in book.trusted().items()}
+        records = {key: {**entry, "origins": list(origins) or entry["origins"]}
+                   for key, entry in book.trusted(read).items()}
         return Trust.of(records, workspace, earlier), "from this installation's signer file"
     if exporting:
         return Trust.of({}, workspace, earlier), "none: no passkey is enrolled in this installation"

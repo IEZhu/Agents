@@ -229,8 +229,11 @@ either, and asks the decision again under a new key instead.
   and one that writes the whole registration is the limit below) and keeps the signer,
   `{key_id, credential_id, public_key_spki, label, created_at, sign_count, origins}`, in
   `decision_signers.json` of its private state directory (0600, replaced atomically), never
-  in a workspace. `origins` starts with the daemon's origin. The key id is the first 16
-  hexadecimal characters of the SHA-256 of the public key; the tab shows a fingerprint of
+  in a workspace, and read as its other state files are: without following a link or
+  waiting, as a regular file of at most 1 MiB, so a link, a FIFO or another kind of file
+  there answers `signers_unreadable` at once, the tab then naming no signer and answers
+  staying refused unsigned. `origins` starts with the daemon's origin. The key id is the
+  first 16 hexadecimal characters of the SHA-256 of the public key; the tab shows a fingerprint of
   128 bits of the same hash, which is what the user compares with their passkey. One passkey
   is enrolled through the page; while one is, another is refused with `signer_enrolled`, and
   the tab says so when the user's own enrollment meets one.

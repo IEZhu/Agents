@@ -5831,3 +5831,37 @@ def test_b1_r25_two_enrolled_passkeys_are_read_in_order_never_raised_on(setup):
     signers.write_text(json.dumps({"v": 1, "signers": [record, other]}), encoding="utf-8")
     store_of(setup).apply([ask("one")], origin="agent")
     assert card_of(setup.ui.listing("all"), "one")["status"] == "open"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs of POSIX")
+def test_b1_r6_r21_a_signer_file_that_is_a_fifo_answers_at_once(setup, capsys):
+    """R6, R21: the signer file was read with read_bytes, so a FIFO in its place held the tab's reads and the command
+    line's verify with no answer and no end. It is read as the daemon's other state files are now: at once, as
+    signers_unreadable, and an explicit --signer still verifies with its key."""
+    owner, _ = opened_one(setup)
+    signers = setup.service.directory / "decision_signers.json"
+    signers.rename(setup.tmp / "kept.json")
+    os.mkfifo(signers)
+    key = setup.tmp / "owner.spki"
+    key.write_bytes(owner.spki)
+    try:
+        signing = run_within(lambda: setup.ui.listing("all"))["signing"]
+        assert (signing["enrolled"], signing["readable"], signing["signers"]) == (True, False, [])
+        code, out = run_within(lambda: cli_run(capsys, "verify", "--workspace", str(setup.project)))
+        assert code == 0 and "this installation's signer file cannot be read, so no signer counts" in out
+        code, out = run_within(lambda: cli_run(capsys, "verify", "--workspace", str(setup.project), "--signer",
+                                               str(key)))
+        assert code == 0 and "from --signer" in out and ", the enrolled passkey," in out
+    finally:
+        unblock(signers)
+
+
+def test_b1_r6_a_signer_file_that_is_a_dangling_link_is_unreadable_not_absent(setup):
+    """R6: a link that leads nowhere read as no file, so the tab said a passkey was enrolled and readable with no
+    signer, and drew no notice to mend it. It answers signers_unreadable now, as any link in its place does."""
+    opened_one(setup)
+    signers = setup.service.directory / "decision_signers.json"
+    signers.unlink()
+    link_or_skip(signers, setup.tmp / "nowhere.json")
+    signing = setup.ui.listing("all")["signing"]
+    assert (signing["enrolled"], signing["readable"], signing["signers"]) == (True, False, [])

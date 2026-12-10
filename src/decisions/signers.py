@@ -20,7 +20,7 @@ import json
 from pathlib import Path
 import threading
 
-from src.daemon.state import atomic_private
+from src.daemon.state import StateFileError, atomic_private, read_state_json
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
@@ -32,6 +32,10 @@ VERSION = 1
 LABEL_MAX = v.SIGNER_LABEL_MAX
 # The origins one passkey signs at: the one it was enrolled at and those it added since.
 ORIGINS_MAX = 16
+# The file's bounds: a record's sixteen origins each carry a signed statement, far below the size; the deepest member is
+# a statement or a signature inside an origin entry, six levels down.
+FILE_MAX_BYTES = 1024 * 1024
+FILE_DEPTH = 6
 
 
 def origins(record: dict) -> list[str]:
@@ -92,31 +96,31 @@ class SignerBook:
         return self.path.exists() or self.path.is_symlink()
 
     def signers(self) -> list[dict]:
+        """The enrolled signers; none while there is no file. The file is read as the daemon's other state files are,
+        never through a link and never waiting, as a regular file within its bounds: a FIFO, a link (one that leads
+        nowhere too), a directory, or a file too large, too deep or not JSON answers signers_unreadable at once."""
         try:
-            raw = self.path.read_bytes()
-        except FileNotFoundError:
+            value = read_state_json(self.path, None, limit=FILE_MAX_BYTES, depth=FILE_DEPTH)
+        except (StateFileError, OSError):
+            raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read") from None
+        if value is None:
             return []
-        except OSError:
-            raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read") from None
-        try:
-            value = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read") from None
         records = value.get("signers") if isinstance(value, dict) and value.get("v") == VERSION else None
         if not isinstance(records, list) or not all(_valid(record) for record in records):
             raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read")
         return records
 
-    def trusted(self) -> dict[str, dict]:
+    def trusted(self, records: list[dict] | None = None) -> dict[str, dict]:
         """Each enrolled key id with the SHA-256 of its whole public key, the origins it signs at, its
         label and when it was enrolled, for a reader of the logs (``Trust.of``); none when the file cannot
-        be read, so nothing counts as the enrolled passkey's then."""
+        be read, so nothing counts as the enrolled passkey's then. ``records`` are signers already read, so a
+        caller that said what it read describes the same records."""
         try:
             return {record["key_id"]: {"digest": key_digest(webauthn.b64url_decode(record["public_key_spki"],
                                                                                    webauthn.PUBLIC_KEY_MAX)),
                                        "origins": origins(record), "label": record["label"],
                                        "created_at": record["created_at"]}
-                    for record in self.signers()}
+                    for record in (self.signers() if records is None else records)}
         except StoreError:
             return {}
 
