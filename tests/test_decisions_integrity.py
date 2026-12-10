@@ -6188,3 +6188,52 @@ def test_b1_r7_a_head_memory_that_would_outgrow_its_bound_is_kept_as_it_was(setu
     assert listed(setup)["head_warning"] is None  # the first workspace's memory still reads
     held = lambda: setup.ui.heads.held(setup.workspace)  # noqa: E731
     assert store_of(setup).apply([ask("two")], origin="agent", memory=held)["status"] == "applied"
+
+
+class B1Clock:
+    """A monotonic clock the test moves: sleeping moves it on, and nothing else does."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def test_b1_r35_a_lock_let_go_just_after_the_deadline_is_not_taken(setup, monkeypatch):
+    """R35: the lock's retry slept its whole poll even past the deadline and tried once more, so a holder that let go
+    just after it was taken for one that let go in time, and the lock was taken late instead of store_busy. The store's
+    lock and the head memory's cap each sleep at the deadline and make no attempt after it now. Played on a clock the
+    test moves, with polls of 3/32 of a second and a holder that lets go at 0.26 s, after a deadline of 0.25 s."""
+    from src import safe_store
+    from src.decisions import heads as heads_module
+    clock = B1Clock()
+    monkeypatch.setattr(safe_store, "time", clock)
+    monkeypatch.setattr(safe_store, "LOCK_POLL_SECONDS", 3 / 32)
+    attempts = []
+
+    def attempt() -> None:
+        attempts.append(clock.now)
+        if clock.now < 0.26:
+            raise BlockingIOError
+
+    with pytest.raises(StoreError) as raised:
+        safe_store._retry_until(0.25, attempt)
+    assert raised.value.code == "store_busy" and max(attempts) < 0.25 and clock.now == 0.25
+    clock.now = 0.0
+    monkeypatch.setattr(heads_module, "time", clock)
+    monkeypatch.setattr(heads_module, "_POLL_SECONDS", 3 / 32)
+    real = heads_module.file_lock
+
+    def locked(path, *, blocking=True, shared=False):
+        if clock.now < 0.26:
+            raise BlockingIOError
+        return real(path, blocking=blocking, shared=shared)
+
+    monkeypatch.setattr(heads_module, "file_lock", locked)
+    warning = setup.ui.heads.check(setup.workspace, store_of(setup).state())
+    assert warning["reason"] == "memory_unavailable" and "another process holds its lock" in warning["error"]
+    assert clock.now == 0.25

@@ -124,10 +124,12 @@ class HeadBook:
                     try:
                         held.enter_context(file_lock(self.directory / (FILE + ".lock"), blocking=False))
                         break
-                    except BlockingIOError:
+                    except BlockingIOError:  # as safe_store's lock: no sleep past the deadline, no try after it
+                        remaining = deadline - time.monotonic()
+                        if remaining > 0:
+                            time.sleep(min(_POLL_SECONDS, remaining))
                         if time.monotonic() >= deadline:
                             raise Unavailable("another process holds its lock") from None
-                        time.sleep(_POLL_SECONDS)
                     except OSError:
                         raise Unavailable("its lock file cannot be opened (is it a link?)") from None
                 yield

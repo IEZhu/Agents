@@ -345,15 +345,19 @@ def exclusive(handle, path: Path, *, timeout: float | None = None):
 
 
 def _retry_until(deadline: float, attempt) -> None:
-    """``attempt`` until it does not raise BlockingIOError, or store_busy once ``deadline`` passed."""
+    """``attempt`` until it does not raise BlockingIOError, or store_busy once ``deadline`` passed: the first attempt
+    never waits, no sleep runs past the deadline, and no attempt is made once it has passed, so a holder that lets go
+    just after it is never taken for one that let go in time."""
     while True:
         try:
             attempt()
             return
         except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(LOCK_POLL_SECONDS, remaining))
             if time.monotonic() >= deadline:
                 raise StoreError("store_busy", "another process holds the store's lock; try again shortly") from None
-            time.sleep(LOCK_POLL_SECONDS)
 
 
 def read_records(raw: bytes, max_bytes: int, path: Path, *,
