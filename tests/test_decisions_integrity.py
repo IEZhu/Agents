@@ -6314,3 +6314,29 @@ def test_b1_r10_r26_registering_again_mends_a_lineage_its_first_registration_cou
     assert setup.registry.earlier(new_id) == (setup.workspace,)
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
     assert entry["integrity"] == {"ok": True}
+
+
+def test_b1_r9_a_log_moved_aside_is_listed_with_its_warning_and_a_never_used_workspace_is_not(setup):
+    """R9: the listing left out a workspace whose log held no decision and no event before it looked at the remembered
+    head, so a log the daemon had seen and that was moved aside showed neither the warning nor Accept the current log.
+    Such a log is listed with its warning now; a workspace that never had a queue stays out, and no head is noted for
+    it."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the daemon saw the log
+    never = setup.tmp / "never-used"
+    never.mkdir()
+    unused = setup.registry.register(never)
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    path.rename(setup.tmp / "aside.jsonl")  # the owner moves the log aside
+    listing = setup.ui.listing("all")
+    entry = next(item for item in listing["workspaces"] if item["workspace"] == setup.workspace)
+    assert entry["head_warning"]["reason"] == "head_lost" and entry["head_warning"]["now"] is None
+    assert entry["decisions"] == [] and entry["chain_head"]["seq"] == 0
+    assert unused not in {item["workspace"] for item in listing["workspaces"]}
+    memory = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    assert unused not in memory
+    done = setup.ui.accept_head({"workspace": setup.workspace, "seen": {name: entry["head_warning"][name]
+                                                                       for name in ("seq", "hash")},
+                                 "head": entry["chain_head"]}, SESSION)
+    assert done["status"] == "accepted" and done["head"]["seq"] == 0
+    assert setup.workspace not in {item["workspace"] for item in setup.ui.listing("all")["workspaces"]}

@@ -4,7 +4,8 @@ A queue lives in ``<workspace>/data/decisions/`` (``src/decisions/store.py``); t
 queues of the workspaces in the daemon's registry, addressed by the registry's workspace id and never by
 a path from the request, behind the UI session and the page header.
 
-- ``GET /ui/api/decisions/list?status=``: per registered workspace that has a queue (its id and display
+- ``GET /ui/api/decisions/list?status=``: per registered workspace that has a queue, or whose log lost a head the
+  daemon remembers (one moved aside or cut to nothing, listed with that warning) (its id and display
   name), the decisions the status shows as cards (every field but the history, with the content hash
   of the question as shown) in the queue's order, with counts by status and by group, the answered
   decisions whose review date has come, counts of the answers per signer, the log's signers (which of
@@ -396,13 +397,17 @@ class DecisionsUI:
         return {"status": status, "workspaces": out, "waiting": waiting, "signing": self._signing_state()}
 
     def _queue(self, identity: str, root: Path, status: str, now: float) -> dict | None:
-        """One workspace's entry of the listing; None while it has no queue."""
+        """One workspace's entry of the listing; None while it has no queue and the daemon remembers no head of it that
+        it lost: a log moved aside or cut to nothing is listed with its warning, a workspace never used is not."""
         earlier, lineage = self._lineage(identity)
         trust = self._trust(identity, earlier)
         store = DecisionStore(root, trust=trust)
         state = store.state()
         if not (state.decisions or state.head["seq"]):
-            return None
+            # Asked without noting, so a workspace with no queue gets no entry in the memory.
+            gone = self.heads.check(identity, state, note=False, reread=store.state, earlier=trust.workspaces[1:])
+            if gone is None or gone["reason"] != heads.LOST:
+                return None
         decisions = state.decisions
         unvouched = fold.unvouched(state)
         shown = fold.ordered([item for item in decisions.values() if fold.listed(item, status, now)])
