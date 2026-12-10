@@ -494,7 +494,7 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file)]) == 1
     refused = capsys.readouterr().err
     assert "error: unvouched:" in refused and "an event of a kind this reader does not know" in refused
-    assert re.search(r"seq 4 \(4:[0-9a-f]{12}\): an event of a kind", refused)
+    assert re.search(r"seq 4 \(4:[0-9a-f]{32}\): an event of a kind", refused)
     assert '"x9999_tag"' in refused and "a spec event of an addendum this reader does not pin" in refused
     assert not out_file.exists()
     installation = Trust.of(SignerBook(state_dir()).trusted())  # what the export reads with

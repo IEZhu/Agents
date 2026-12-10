@@ -401,6 +401,37 @@ const DQ_INV = dqDecision({ key: "docs.licence", id: "abababababababab", title: 
       fields: { title: "Docs licence", question: INV_QUESTION, context: "MIT or Apache-2.0.",
                 options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }] },
       pending_keys: [], ext: INV_EXT, signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// decisions_whitespace (the fifth review's scenario): a closed decision whose question's first line ends with one U+0020
+// per 0 bit and one U+0009 per 1 bit of another, closed decision's text, which hangs unseen before the line feed under
+// the card's white-space: pre-wrap, and whose title ends with U+2800 BRAILLE PATTERN BLANK, which draws a blank cell.
+// The server refuses such text now; the page draws whatever it is sent escaped.
+const WS_SECRET = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a";
+const wsBits = (value) => [...new TextEncoder().encode(value)]
+  .map((byte) => [7, 6, 5, 4, 3, 2, 1, 0].map((shift) => ((byte >> shift) & 1 ? "\t" : " ")).join("")).join("");
+// The bytes back from the first run of eight or more U+0020 and U+0009 that ends a line, as a reader of the drawn text.
+const wsFromBits = (value) => {
+  for (const line of value.split("\n").slice(0, -1)) {
+    const run = (line.match(/[ \t]+$/) || [""])[0];
+    if (run.length >= 8) {
+      const bytes = [];
+      for (let index = 0; index + 8 <= run.length; index += 8) {
+        bytes.push(parseInt([...run.slice(index, index + 8)].map((char) => (char === "\t" ? "1" : "0")).join(""), 2));
+      }
+      return new TextDecoder().decode(new Uint8Array(bytes));
+    }
+  }
+  return "";
+};
+const WS_QUESTION = "Which licence?" + wsBits(WS_SECRET) + "  \nMIT or Apache-2.0.  ";
+const WS_TITLE = "Docs licence" + "\u2800".repeat(12);
+const DQ_WS = dqDecision({ key: "docs.whitespace", id: "cdcdcdcdcdcdcdcd", title: WS_TITLE, question: WS_QUESTION,
+  group: "Release", revision: 1,
+  options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }],
+  _history: [
+    { kind: "ask", at: workmapAgo(200), seq: 3, set: ["options", "question", "title"], created: true,
+      fields: { title: WS_TITLE, question: WS_QUESTION,
+                options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }] },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
 // decisions_answer_publish: an open decision the passkey published, whose question a session revised since; an answer
 // given now is shared only with that revision, by one Publish.
 const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Database plan", question: "Use port 8080?",
@@ -417,10 +448,10 @@ const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Datab
       pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
 const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys",
   "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open", "decisions_heads", "decisions_invisible",
-  "decisions_answer_publish"].includes(scenario);
+  "decisions_answer_publish", "decisions_whitespace"].includes(scenario);
 const dqLocal = ["decisions_stale", "decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap",
   "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open",
-  "decisions_heads", "decisions_invisible", "decisions_answer_publish"].includes(scenario);
+  "decisions_heads", "decisions_invisible", "decisions_answer_publish", "decisions_whitespace"].includes(scenario);
 let dqAccepted = false;  // decisions_heads: the owner accepted the log as it is now
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
@@ -447,6 +478,7 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_stale" && status === "open") mine.push(DQ_STALE_OPEN, DQ_STALE_CLOSED);
     if (scenario === "decisions_answer_open" && status === "open") mine.push(DQ_AO);
     if (scenario === "decisions_invisible" && status === "open") mine.push(DQ_INV);
+    if (scenario === "decisions_whitespace" && status === "open") mine.push(DQ_WS);
     if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
     const heads = scenario === "decisions_heads" && !dqAccepted;
@@ -466,8 +498,8 @@ function decisionsAnswer(method, path, body, headers) {
                                       at: "2026-12-09T10:00:00Z", now: "sha256:" + "41".repeat(32) },
                       earlier_ids: ["0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f"], not_applied: 3,
                       unvouched: [{ seq: 30, what: "not_applied", kind: "withdraw", reason: "unknown_decision",
-                                    accept: "30:3030303030ab",
-                                    text: "seq 30 (30:3030303030ab): an event of a write that did not apply (unknown_decision), kind \"withdraw\"" }] }
+                                    accept: "30:303030303030303030303030303030ab",
+                                    text: "seq 30 (30:303030303030303030303030303030ab): an event of a write that did not apply (unknown_decision), kind \"withdraw\"" }] }
                    : {}) },
       { workspace: "ws-2", name: "other", total: 1, counts: { ...counts, open: 1, answered: 0, now: 0, blocking: 0 },
         groups: groups(other), decisions: other, omitted: 0, review: [], stats: {},
@@ -4365,6 +4397,32 @@ if (isDecisions) {
     out.open_texts = dialogEntries();
     fire(byId("dq-open-cancel"), "click");
     const again = cardOf(DQ_INV.id), inputs = tagged(again, "input");
+    fire(inputs.find((input) => input.value === "a"), "change");
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    fire(button(again, "Answer"), "click");
+    out.answer_dialog = dialogEntries().map(measure);
+    fire(byId("dq-open-cancel"), "click");
+    out.posted = posted().length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_whitespace") {
+    // What would draw nothing: U+0020 and U+0009 that end a line or the text (they hang under white-space: pre-wrap)
+    // and U+2800. Each is drawn as a visible escape now, so nothing of the closed text is read back from what is drawn.
+    const measure = (value) => ({
+      hanging: (value.match(/[ \t\u00A0]+(?=\n|$)/g) || []).join("").length,
+      tabs: (value.match(/\t/g) || []).length,
+      blank: (value.match(/\u2800/g) || []).length,
+      escapes: (value.match(/\\u\{[0-9A-F]{4,6}\}/g) || []).length,
+      read_back: wsFromBits(value) });
+    const mine = cardOf(DQ_WS.id);
+    const question = classed(mine, "dq-text").map((line) => line.textContent)[0];
+    out.card = { title: measure(tagged(mine, "h4")[0].textContent), question: measure(question),
+                 starts: question.slice(0, 14), ends: question.slice(-30) };
+    fire(button(mine, "Open this decision"), "click");
+    out.open_dialog = { name: measure(byId("dq-open-name").textContent), entries: dialogEntries().map(measure) };
+    fire(byId("dq-open-cancel"), "click");
+    const again = cardOf(DQ_WS.id), inputs = tagged(again, "input");
     fire(inputs.find((input) => input.value === "a"), "change");
     inputs.find((input) => input.type === "checkbox").checked = true;
     fire(button(again, "Answer"), "click");

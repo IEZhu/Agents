@@ -3002,7 +3002,8 @@ def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export
     assert heads["unvouched"] == {"hidden": False, "lines": [
         "An export of agents would share 1 item you did not open; it lists them and shares one only when you name it as "
         "listed, by its seq and the start of its header's hash:",
-        'seq 30 (30:3030303030ab): an event of a write that did not apply (unknown_decision), kind "withdraw"']}
+        'seq 30 (30:303030303030303030303030303030ab): an event of a write that did not apply (unknown_decision), '
+        'kind "withdraw"']}
     assert heads["footer"].startswith("Decision logs: agents: 42 events, head sha256:abababababababab…, earlier ids "
                                       "0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f, 3 events of writes that did not apply · ")
     # A log whose registry lineage cannot be read says so in the footer, beside its head (V8).
@@ -3040,6 +3041,26 @@ def test_text_that_draws_nothing_is_drawn_escaped_on_the_card_and_in_both_dialog
     assert shown["open_dialog"] == [{"hidden": 0, "escapes": 94}]
     assert 'Extension data: {"0042/note":"ok\\u{E004C}' in shown["open_texts"][0]
     assert shown["answer_dialog"][0] == {"hidden": 0, "escapes": 94} and shown["answer_dialog"][1]["hidden"] == 0
+    assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_white_space_that_hangs_and_blank_code_points_are_drawn_escaped_on_the_card_and_in_both_dialogs():
+    """W1, the fifth review's scenario decisions_whitespace: a question whose first line ends with one U+0020 per 0 bit
+    and one U+0009 per 1 bit of a closed decision's text, and a title ending with twelve U+2800. The card and the Open
+    and Answer-and-open dialogs drew them as nothing under white-space: pre-wrap; every tab, every U+0020 that ends a
+    line or the text and every blank code point is drawn as a visible escape now, so nothing is read back from what is
+    drawn, and nothing is posted or touched by looking."""
+    secret = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a"
+    bits = "".join("\t" if (byte >> shift) & 1 else " " for byte in secret.encode("utf-8") for shift in range(7, -1, -1))
+    first = "Which licence?" + bits + "  "
+    escapes = bits.count("\t") + len(first) - len(first.rstrip(" ")) + 2  # and the text's own two trailing spaces
+    shown = run("decisions_whitespace")
+    nothing = {"hanging": 0, "tabs": 0, "blank": 0, "read_back": ""}
+    card = shown["card"]
+    assert card["title"] == {**nothing, "escapes": 12} and card["question"] == {**nothing, "escapes": escapes}
+    assert card["starts"] == "Which licence?" and card["ends"].endswith("Apache-2.0.\\u{0020}\\u{0020}")
+    assert shown["open_dialog"] == {"name": {**nothing, "escapes": 12}, "entries": [{**nothing, "escapes": escapes + 12}]}
+    assert shown["answer_dialog"][0] == {**nothing, "escapes": escapes + 12}
     assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 

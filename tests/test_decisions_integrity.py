@@ -12,6 +12,10 @@ import os
 import re
 from pathlib import Path
 import shutil
+import stat
+import subprocess
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -174,15 +178,16 @@ def exported(setup, capsys, name: str = "shared.jsonl", *options: str) -> tuple[
 
 def listed_tokens(setup) -> str:
     """What an export would share that the owner did not open, as the daemon's listing names it: each item's seq
-    and the start of its header's hash (``7:ab12cd34ef56``), what --include-unvouched takes once the person has read
-    the list."""
+    and the first 32 hexadecimal characters of its header's hash, what --include-unvouched takes once the person has
+    read the list."""
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
     return ",".join(dict.fromkeys(item["accept"] for item in entry["unvouched"]))
 
 
 def token_of(line: dict) -> str:
-    """How the export's list names a line to --include-unvouched: its seq and the start of its header's hash."""
-    return f"{line['header']['seq']}:{digest(canonical(line['header'])).split(':', 1)[1][:12]}"
+    """How the export's list names a line to --include-unvouched: its seq and the first 32 hexadecimal characters
+    (128 bits) of its header's hash."""
+    return f"{line['header']['seq']}:{digest(canonical(line['header'])).split(':', 1)[1][:32]}"
 
 
 def card_of(listing: dict, key: str) -> dict:
@@ -870,10 +875,10 @@ def test_f10_an_unexpected_error_on_one_line_is_a_failure_at_its_seq(setup, monk
     store_of(setup).apply([ask("two")], origin="agent")
     original = chain.Verifier._uses
 
-    def broken(self, header):
+    def broken(self, header, *rest):
         if header["seq"] == 3:
             raise RuntimeError("a reader's own bug")
-        return original(self, header)
+        return original(self, header, *rest)
 
     monkeypatch.setattr(chain.Verifier, "_uses", broken)
     integrity = store_of(setup).state().integrity
@@ -2862,7 +2867,7 @@ def test_t6_an_honest_export_with_signer_lists_nothing_and_unvouched_items_are_a
                         "--despite-head-warning", "--include-unvouched", first)
     assert code == 1 and "the export would share 1 item" in out and f"--include-unvouched {second}" in out
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
-                        "--despite-head-warning", "--include-unvouched", f"{first},{second},99:{'0' * 12}")
+                        "--despite-head-warning", "--include-unvouched", f"{first},{second},99:{'0' * 32}")
     assert code == 1 and "names seq 99" in out
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
                         "--despite-head-warning", "--include-unvouched", first, "--include-unvouched", second)
@@ -2975,10 +2980,10 @@ def test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them():
     for field, constant in CORE_LIMITS.items():
         if constant is not None:
             assert int(rows[field][1]) == limit_of(constant), field
-    # Every limit validation.py holds is one the core names.
+    # Every limit validation.py holds is one the core names: in a table, or a text's indentation in its sentence.
     limits = {name for name in dir(v) if name.isupper() and ("MAX" in name or name == "CONFIDENCE_RANGE")}
-    assert limits - {"MAX_OPS", "IMPORT_MAX_OPS"} == {name for name in CORE_LIMITS.values() if name} - {"OPTION_KEY",
-                                                                                                            "KEY"}
+    assert limits - {"MAX_OPS", "IMPORT_MAX_OPS", "INDENT_MAX"} == {name for name in CORE_LIMITS.values() if name} - {
+        "OPTION_KEY", "KEY"}
     # The question fields' normalisers behave as the core names them: one line or text, required or not, and their
     # limit in characters.
     for field in v.FIELDS:
@@ -3010,6 +3015,14 @@ def test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them():
     control = text[text.index("- A control character"):text.index("- A format character")]
     assert code_points(control) == {code for code in range(0x110000) if 0xD800 > code and v.CONTROL.match(chr(code))
                                     } | {0x09, 0x0A}
+    # Round 5 (W1): the blank code points and the refused spaces, and a text's indentation.
+    blank = text[text.index("- A blank character"):text.index("- A refused space")]
+    assert code_points(blank) == {code for low, high in v.BLANK_RANGES for code in range(low, high + 1)}
+    refused = text[text.index("- A refused space"):text.index("Each draws as U+0020 does")]
+    assert "category Zs other than U+0020" in refused
+    assert code_points(refused) - {0x20} == {ord(char) for char in v.SPACES}
+    sentence = " ".join(text[text.index("- Text, in this order"):text.index("- A label is")].split())
+    assert f"a line indented by more than {v.INDENT_MAX} U+0020 is refused" in sentence
 
 
 def test_t5_a_wider_limit_comes_only_through_an_addendum_whose_events_are_critical(setup, capsys, one_asked,
@@ -4487,9 +4500,647 @@ def test_v10_g_critical_with_no_addendum_changes_nothing_and_a_url_refuses_only_
               "taken.")
 
 
-def test_v10_and_the_core_name_the_fourth_review_as_the_last_change_and_freeze_it():
+def test_w0_the_core_names_the_fifth_review_as_the_last_change_and_is_frozen_after_it():
+    """Round 5 changed the core in place once more (W1, W2, W4) and froze it after the fifth review: its lines 9 to 13
+    say so, and spec.py pins the SHA-256 of its bytes."""
     from src.decisions import spec
     lines = CORE.read_text(encoding="utf-8").splitlines()
-    head = " ".join(lines[8:12])
-    assert "frozen after its fourth security review, the last change to its text" in head
+    head = " ".join(" ".join(lines[8:13]).split())
+    assert "frozen after its fifth security review, the last change to its text" in head
+    assert "through the fixes of its first five security reviews, and it never changes again" in head
     assert "sha256:" + hashlib.sha256(CORE.read_bytes()).hexdigest() == spec.ADDENDA["0000"]
+
+
+# --- the fifth review: W1 to W4 ----------------------------------------------------------------------------
+# Each scenario of the fifth review's proofs, played as the reviewer played it, against what the writers, the readers,
+# the page and the command line do now.
+
+WS_SECRET = "Lay off the team in Q3? " + SECRET
+
+
+def white_bits(text: str, *, zero: str = " ", one: str = "\t") -> str:
+    """One ``zero`` per 0 bit and one ``one`` per 1 bit of the text's UTF-8 bytes."""
+    return "".join(one if (byte >> shift) & 1 else zero for byte in text.encode("utf-8") for shift in range(7, -1, -1))
+
+
+def read_back(text: str) -> str:
+    """The bytes back from the first run of eight or more U+0020 and U+0009 that ends a line of ``text``."""
+    for part in text.split("\n")[:-1]:
+        run = part[len(part.rstrip(" \t")):]
+        if len(run) >= 8:
+            return bytes(int("".join("1" if char == "\t" else "0" for char in run[index:index + 8]), 2)
+                         for index in range(0, len(run) - len(run) % 8, 8)).decode("utf-8", "replace")
+    return ""
+
+
+# The core's refused spaces and blank code points (round 5, The fold's rules), written out here so a reader of any
+# version is held to them.
+REFUSED_SPACES = {"\t", "\u00a0", "\u1680", *map(chr, range(0x2000, 0x200B)), "\u202f", "\u205f", "\u3000"}
+BLANK_CODES = {"\u2800", "\u303f", "\U00013441", "\U00013442", "\U00016fe4", "\U0001d159"}
+
+
+def draws_nothing(value: str) -> bool:
+    """Whether a stored text holds what draws nothing: a tab, a space other than U+0020, a default-ignorable or blank
+    code point, a U+0020 before a line feed or at an end, or a run of U+0020 after a line's indentation."""
+    if set(value) & (REFUSED_SPACES | BLANK_CODES) or v.INVISIBLE.search(value):
+        return True
+    return value != value.strip(" \n") or any(part != part.rstrip(" ") or "  " in part.lstrip(" ")
+                                              for part in value.split("\n"))
+
+
+def test_w1_a_a_closed_question_in_white_space_before_a_line_feed_is_refused_or_taken_away(setup, capsys):
+    """Part A: a session reads a closed decision's question with the tools and asks another whose first line ends with
+    one U+0020 per 0 bit and one U+0009 per 1 bit of it. Round 4 applied it, the owner answered with Publish open, and
+    the closed text read back from the export. A tab is refused now; with spaces alone the run that ends the line is
+    taken away, so the owner opens and exports nothing of it."""
+    store_of(setup).apply([ask("plan.secret", title="Staffing", question=WS_SECRET)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    read = store_of(setup).get("plan.secret").fields["question"]  # what decision_view answers a session
+    kept = lines_of(setup.project)
+    with pytest.raises(StoreError) as raised:
+        store_of(setup).apply([ask("docs.licence", question="Which licence?" + white_bits(read)
+                                   + "\nMIT or Apache-2.0.")], origin="agent")
+    assert raised.value.code == "invalid_request" and lines_of(setup.project) == kept
+    spaced = "Which licence?" + white_bits(read, one="  ") + "\nMIT or Apache-2.0."
+    store_of(setup).apply([ask("docs.licence", question=spaced)], origin="agent")
+    assert store_of(setup).get("docs.licence").fields["question"] == "Which licence?\nMIT or Apache-2.0."
+    page_act(setup, owner, "docs.licence", "answer", option="a", reveal=True)
+    code, text = exported(setup, capsys)
+    assert code == 0 and SECRET not in text
+    asked = [json.loads(line)["body"]["fields"] for line in text.splitlines()
+             if "fields" in (json.loads(line).get("body") or {})]
+    assert [fields["question"] for fields in asked] == ["Which licence?\nMIT or Apache-2.0."]
+    assert read_back(asked[0]["question"]) == ""
+    assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"))[0] == 0
+
+
+W1_CARRIERS = {
+    "U+0020 and U+0009 before a line feed": "x" + " \t" * 8 + "\ny",
+    "U+0020 and U+00A0 before a line feed": "x" + " \xa0" * 8 + "\ny",
+    "U+2000 to U+200A, U+202F, U+205F and U+3000 before a line feed":
+        "x" + "".join(chr(code) for code in (*range(0x2000, 0x200B), 0x202F, 0x205F, 0x3000)) + "\ny",
+    "a line of white space alone": "x\n" + " \t" * 8 + "\ny",
+    "U+0020 alone before a line feed": "x" + " " * 9 + "\ny",
+    "U+2800 at the end": "x" + "\u2800" * 8,
+    "U+2800 and U+0020 before a line feed": "x" + "\u2800 " * 8 + "\ny",
+    "two U+0020 at the end": "x  ",
+    "runs of U+2800 between single spaces": "x " + " ".join("\u2800" * count for count in (1, 2, 1, 1, 2)),
+    "runs of U+0020 inside a line": "x    y   z",
+    **{f"U+{code:04X}, a blank code point": "x" + chr(code) for code in (0x303F, 0x13441, 0x13442, 0x16FE4, 0x1D159)},
+}
+
+
+def carried_in(field: str, value: str) -> dict:
+    """An ask that puts ``value`` in one kind of field the review's part B names."""
+    return {"question": {"question": value}, "title": {"title": value},
+            "option label": {"options": [{"key": "a", "label": value}, {"key": "b", "label": "B"}]},
+            "option detail": {"options": [{"key": "a", "label": "A", "detail": value}, {"key": "b", "label": "B"}]},
+            "context": {"context": value}, "recommendation": {"recommendation": value},
+            "recommended_by": {"recommended_by": value}, "group": {"group": value}, "blocks": {"blocks": [value]},
+            "link label": {"links": [{"label": value, "url": "https://example.com/p"}]},
+            "link url": {"links": [{"label": "Plan", "url": "https://example.com/p" + value}]},
+            "source": {"source": {"thread": value}}, "ext": {"ext": {"0042/note": value}},
+            "ext member name": {"ext": {"0042/note": {value: 1}}}}[field]
+
+
+def stored_in(decision, field: str):
+    """What the queue kept of a value ``carried_in`` put in that kind of field."""
+    fields = decision.fields
+    read = {"question": lambda: fields["question"], "title": lambda: fields["title"],
+            "option label": lambda: fields["options"][0]["label"],
+            "option detail": lambda: fields["options"][0]["detail"], "context": lambda: fields["context"],
+            "recommendation": lambda: fields["recommendation"], "recommended_by": lambda: fields["recommended_by"],
+            "group": lambda: fields["group"], "blocks": lambda: fields["blocks"][0],
+            "link label": lambda: fields["links"][0]["label"], "link url": lambda: fields["links"][0]["url"],
+            "source": lambda: fields["source"].get("thread", ""), "ext": lambda: decision.ext.get("0042/note"),
+            "ext member name": lambda: next(iter(decision.ext["0042/note"]))}
+    return read[field]()
+
+
+@pytest.mark.parametrize("carrier", sorted(W1_CARRIERS))
+def test_w1_b_every_carrier_is_refused_or_normalised_away_in_every_kind_of_field(setup, carrier):
+    """Part B: what each kind of field decision_update takes of white space that draws nothing and of the blank code
+    points. Round 4 took all of them as written; each is refused now, or the normaliser leaves none of it (ext strings,
+    which are never normalised, are refused)."""
+    value = W1_CARRIERS[carrier]
+    leaked = []
+    fields = ("question", "title", "option label", "option detail", "context", "recommendation", "recommended_by",
+              "group", "blocks", "link label", "link url", "source", "ext", "ext member name")
+    for index, field in enumerate(fields):
+        try:
+            store_of(setup).apply([{**ask(f"k{index}"), **carried_in(field, value)}], origin="agent")
+        except StoreError as refused:
+            assert refused.code in ("invalid_request", "invalid_link"), field
+            continue
+        kept = stored_in(store_of(setup).get(f"k{index}"), field)
+        if field.startswith("ext") or draws_nothing(kept):
+            leaked.append(field)
+    store_of(setup).apply([ask("chat"), ask("gone"), ask("seen")], origin="agent")
+    store_of(setup).apply([{"op": "answer_from_chat", "key": "seen", "option": "a", "quote": "yes",
+                            "recorded_by": "s"}], origin="agent")
+    for name, op, read in (
+            ("quote", {"op": "answer_from_chat", "key": "chat", "option": "a", "quote": value, "recorded_by": "s"},
+             lambda state: state.get("chat").answer and state.get("chat").answer["quote"]),
+            ("reason", {"op": "withdraw", "key": "gone", "reason": value},
+             lambda state: next((entry.get("reason") for entry in state.get("gone").history
+                                 if entry["kind"] == "withdraw"), None)),
+            ("note", {"op": "outcome", "key": "seen", "verdict": "better", "note": value, "agent": "watcher"},
+             lambda state: state.get("seen").outcomes and state.get("seen").outcomes[-1]["note"]),
+            ("agent", {"op": "outcome", "key": "seen", "verdict": "better", "note": "", "agent": value},
+             lambda state: state.get("seen").outcomes and state.get("seen").outcomes[-1]["agent"])):
+        try:
+            store_of(setup).apply([op], origin="agent")
+        except StoreError as refused:
+            assert refused.code == "invalid_request", name
+            continue
+        if draws_nothing(read(store_of(setup).state())):
+            leaked.append(name)
+    assert leaked == []
+    assert store_of(setup).state().ok and not store_of(setup).state().skipped
+
+
+def test_w1_the_normalisers_keep_a_lines_indentation_and_nothing_else_that_draws_nothing():
+    """The text normaliser in the core's order: the presentation selectors dropped, a carriage return a line feed, a
+    tab, a space other than U+0020 and a line or paragraph separator refused, every U+0020 before a line feed and at
+    either end removed, a run of U+0020 after a line's indentation one U+0020, a run of empty lines one, and an
+    indentation of more than 12 refused. A one line refuses the same spaces; a url is printable ASCII; an ext string
+    is refused rather than normalised."""
+    assert v.text("q", "  Which   one?  \r\n\n\n\n   indented   twice  \n\n", 100) == "Which one?\n\n   indented twice"
+    assert v.text("q", "a\n" + " " * 12 + "b", 100) == "a\n" + " " * 12 + "b"
+    assert v.text("q", "Ready?\ufe0e", 100) == "Ready?"
+    for refused in ("a\n" + " " * 13 + "b", "a\u2028b", "a\u2029b", "a\tb", "a\u3000b", "a\xa0b", "a\u2800",
+                    "a\U0001d159b", "a\U00016fe4"):
+        with pytest.raises(StoreError):
+            v.text("q", refused, 100)
+    assert v.line("t", " a \n\x0b b \u2028 c ", 100) == "a b c"
+    for refused in ("a\tb", "a\xa0b", "a\u202fb", "a\u303f"):
+        with pytest.raises(StoreError):
+            v.line("t", refused, 100)
+    assert v.url("u", "  https://example.com/a'b  ") == "https://example.com/a'b"
+    for refused in ("https://example.com/\xe9", "https://example.com/\u2800", "https://example.com/a b",
+                    "https://example.com/a\tb", "https://example.com/\xa0"):
+        with pytest.raises(StoreError) as raised:
+            v.url("u", refused)
+        assert raised.value.code == "invalid_link"
+    assert v.ext("e", {"0042/n": "a b", "0042/m": {"k k": ["x y"]}}) == {"0042/n": "a b", "0042/m": {"k k": ["x y"]}}
+    for refused in (" a", "a ", "a  b", "a\xa0b", "a\u2800", {"k  k": 1}, ["a\tb"]):
+        with pytest.raises(StoreError):
+            v.ext("e", {"0042/n": refused})
+
+
+@pytest.mark.parametrize("fields", [{"question": "Which one?  \nPick."}, {"question": "Which\tone?"},
+                                    {"title": "Decide\xa0one"}, {"context": "a\n\n\nb"},
+                                    {"question": "x\n" + " " * 13 + "y"}, {"title": "Decide one\u2800"},
+                                    {"question": "a  b"}, {"context": "ends "},
+                                    {"links": [{"label": "Plan", "url": "https://example.com/\xe9"}]}])
+def test_w1_a_line_written_by_hand_whose_text_is_not_in_the_normalisers_form_does_not_apply(setup, fields):
+    """A reader holds a line written by hand to the same rules: an ask whose text is not as the normaliser leaves it, or
+    holds a refused character, does not apply, and neither does its write."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="ask", uid=uid, visibility="closed",
+                                       body={"key": "one", "fields": fields})])
+    state = store_of(setup).state()
+    assert state.ok and state.get("one").fields == store_of(setup).get("one").fields
+    assert state.get("one").revision == 1 and [item["seq"] for item in state.skipped] == [last["seq"] + 1]
+
+
+def test_w1_c_verify_draws_hanging_white_space_and_blank_code_points_as_escapes():
+    """Part C: verify's printable left U+0020, U+0009, U+00A0 and U+2800 as they were; it draws every whitespace other
+    than U+0020, every U+0020 that ends a line or the text, and every blank code point as a visible escape now."""
+    assert cli.printable("Which?  \nPick.") == "Which?\\u{0020}\\u{0020}\\u{000A}Pick."
+    assert cli.printable("a\tb\xa0c\u3000d") == "a\\u{0009}b\\u{00A0}c\\u{3000}d"
+    assert cli.printable("laptop\u2800\u2800") == "laptop\\u{2800}\\u{2800}"
+    assert cli.printable("x\u303f\U00013441\U00016fe4\U0001d159") == "x\\u{303F}\\u{13441}\\u{16FE4}\\u{1D159}"
+    assert cli.printable("ends  ") == "ends\\u{0020}\\u{0020}"
+    assert cli.printable("  an indented line, a b c") == "  an indented line, a b c"
+
+
+def page_table(html: str, name: str) -> set[int]:
+    found = re.search(rf"const {name} = (\[\[.*?\]\]);", html, re.S).group(1)
+    return {code for low, high in re.findall(r"\[(0x[0-9A-F]+), (0x[0-9A-F]+)\]", found)
+            for code in range(int(low, 16), int(high, 16) + 1)}
+
+
+def test_w1_the_page_draws_escaped_every_code_point_the_cores_tables_refuse():
+    """Defence in depth: the tab's tables of what it draws as an escape are the core's, held to validation.py here."""
+    html = (ROOT / "src" / "daemon" / "flows_ui.html").read_text(encoding="utf-8")
+    assert page_table(html, "DQ_INVISIBLE") == {code for low, high in v.INVISIBLE_RANGES for code in range(low, high + 1)}
+    assert page_table(html, "DQ_BLANK") == {code for low, high in v.BLANK_RANGES for code in range(low, high + 1)}
+    spaces = re.search(r"const DQ_SPACES = /\[(.*?)\]/u;", html).group(1)
+    listed = {int(code, 16) for code in re.findall(r"\\u([0-9A-F]{4})(?!-)", spaces)}
+    listed |= {code for low, high in re.findall(r"\\u([0-9A-F]{4})-\\u([0-9A-F]{4})", spaces)
+               for code in range(int(low, 16), int(high, 16) + 1)}
+    assert listed | ({0x09} if "\\t" in spaces else set()) == {ord(char) for char in v.SPACES}
+
+
+def torn_first_signed_write(setup) -> tuple[Authenticator, list[dict]]:
+    """The owner's first signed write in a workspace (signer, answer, reveal) loses its last line, as a crash tears an
+    append; the owner accepts the log as it is by hand and answers again."""
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    whole = lines_of(setup.project)
+    torn = [line for line in whole if line["header"]["batch"] == whole[-1]["header"]["batch"]]
+    assert [line["header"]["kind"] for line in torn] == ["signer", "answer", "reveal"]
+    write_lines(setup.project, whole[:-1])
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    return owner, torn
+
+
+def export_then_verify(setup, capsys, *options: str) -> tuple[int, int, str, list[dict]]:
+    """The owner's export with the items of its list accepted as listed, and verify --shared of the file: both exit
+    codes, what verify printed and the lines of the file."""
+    out = setup.tmp / "shared.jsonl"
+    tokens = listed_tokens(setup)
+    exported_code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                                  *(["--include-unvouched", tokens] if tokens else []), *options)
+    if not out.exists():
+        return exported_code, -1, said, []
+    code, text = verified(capsys, "--shared", str(out))
+    return exported_code, code, text, [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+
+
+def test_w2_a_a_torn_first_signed_write_leaves_a_log_whose_export_verifies(setup, capsys):
+    """p04 case a, no other process: the torn write's signer event comes without its body, so its signed answer names
+    a key the file does not count. Round 4 refused the export (unknown_signer) until the log was cut by hand; the
+    answer is held to nothing now: the export and verify --shared pass, and that answer is counted as no one's."""
+    owner, torn = torn_first_signed_write(setup)
+    assert store_of(setup).state().ok
+    exported_code, code, out, lines = export_then_verify(setup, capsys)
+    answer = torn[1]["header"]["seq"]
+    assert exported_code == 0 and code == 0 and "integrity: ok" in out
+    assert "body" not in lines[answer - 1] and lines[answer - 1]["header"]["signature"]["key_id"] == owner.key_id
+    assert (f"  seq {answer} (answer): its signer {owner.key_id} is not counted in this file, so it is counted as no "
+            "one's") in out
+    assert "answers: 1 signed (1 by the enrolled passkey)" in out and "events held to nothing" in out
+    code, out = verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--events")
+    assert f"carries a signature of key {owner.key_id}, held to nothing: its signer" in out
+
+
+def refused_write(setup, events: list) -> int:
+    """One write a process appends that does not apply: ``events`` (kind, uid, visibility, body, signature, uses) and a
+    withdrawal of no decision after them. Returns the seq of its first event."""
+    previous = lines_of(setup.project)[-1]["header"]
+    batch, size = previous["seq"] + 1, len(events) + 1
+    found = []
+    for kind, uid, visibility, body, signature, uses in [*events, ("withdraw", "0" * 32, "closed", {"reason": ""},
+                                                                   None, [])]:
+        line = forge(previous, kind=kind, uid=uid, visibility=visibility, body=body, signature=signature, batch=batch,
+                     of=size, uses=uses)
+        found.append(line)
+        previous = line["header"]
+    append_lines(setup.project, found)
+    state = store_of(setup).state()
+    assert state.ok and {name: state.skipped[-1][name] for name in ("seq", "events")} == {"seq": batch, "events": size}
+    return batch
+
+
+def opened_one(setup) -> tuple[Authenticator, object]:
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    return owner, daemon_state_of(setup).get("one")
+
+
+def comment_signed(setup, passkey: Authenticator, decision, *, origin: str = ORIGIN, count: int | None = None,
+                   text: str = "noted", at: str = "2026-12-09T12:00:00Z") -> tuple[dict, dict]:
+    """A comment on ``decision`` as ``passkey`` signs it, built against the log as it is now: its body and the public
+    material of the assertion, made at ``origin`` with the signature counter ``count``."""
+    state = daemon_state_of(setup)
+    item = statements.item(decision, payload={"comment": {"text": text}})
+    statement = statements.build("comment", setup.workspace, [item], state.head, at)
+    made = passkey.assertion({"challenge_id": "c", "challenge": b64url_encode(statements.challenge(statement))},
+                             origin=origin, count=count)
+    signature = {"key_id": passkey.key_id, "alg": "ES256",
+                 **{name: made[name] for name in ("authenticator_data", "client_data_json", "signature")}}
+    return {"text": text, "statement": statement, "item": item}, signature
+
+
+def test_w2_b_a_refused_write_of_a_signer_and_a_comment_it_signs_leaves_a_log_whose_export_verifies(setup, capsys):
+    """p04 case b, a process that writes the file: one write that does not apply, a signer event of a key of its own, a
+    comment that key signs and a withdrawal of no decision. The comment is held to nothing in the export; with its body
+    it fails as before (unknown_signer)."""
+    owner, decision = opened_one(setup)
+    rogue = Authenticator(counter=False)
+    body, signature = comment_signed(setup, rogue, decision)
+    signer_body = {"key_id": rogue.key_id, "public_key": b64url_encode(rogue.spki), "label": "laptop",
+                   "created_at": "2026-12-01T09:00:00Z", "alg": "ES256", "origin": ORIGIN}
+    batch = refused_write(setup, [("signer", None, "open", signer_body, None, []),
+                                  ("comment", decision.id, "closed", body, signature, [])])
+    exported_code, code, out, lines = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    assert f"  seq {batch + 1} (comment): its signer {rogue.key_id} is not counted in this file" in out
+    log = lines_of(setup.project)
+    lines[batch] = {**lines[batch], "body": log[batch]["body"], "salt": log[batch]["salt"]}
+    (setup.tmp / "edited.jsonl").write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "edited.jsonl"))
+    assert code == 1 and f"failure at seq {batch + 1}: unknown_signer" in out
+
+
+def test_w2_c_a_refused_write_of_a_spec_event_and_an_ask_that_uses_it_leaves_a_log_whose_export_verifies(setup,
+                                                                                                         capsys):
+    """p04 case c: one write that does not apply, a spec event of addendum 0042, an ask that uses it and a withdrawal of
+    no decision. The ask is held to nothing in the export; with its body it fails as before (addendum_not_introduced)."""
+    owner, decision = opened_one(setup)
+    batch = refused_write(setup, [("spec", None, "open", {"addendum": "0042", "hash": "sha256:" + "4" * 64}, None, []),
+                                  ("ask", "5" * 32, "closed", {"key": "made", "fields": {"title": "T", "question": "Q?"},
+                                                               "ext": {"0042/x": 1}}, None, ["0042"])])
+    exported_code, code, out, lines = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    assert f"  seq {batch + 1} (ask): the addendum it uses, 0042, is not counted in this file" in out
+    log = lines_of(setup.project)
+    lines[batch] = {**lines[batch], "body": log[batch]["body"], "salt": log[batch]["salt"]}
+    (setup.tmp / "edited.jsonl").write_bytes(b"".join(canonical(line) + b"\n" for line in lines))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "edited.jsonl"))
+    assert code == 1 and f"failure at seq {batch + 1}: addendum_not_introduced" in out
+
+
+def test_w2_control_the_signer_event_alone_in_a_write_that_did_not_apply_still_exports(setup, capsys):
+    """p04's control, the fourth review's s09: the owner's signer event copied into a write that does not apply, then
+    the owner's own answer. It passed in round 4 and still does."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    record = json.loads((setup.service.directory / "decision_signers.json").read_text())["signers"][0]
+    refused_write(setup, [("signer", None, "open", {"key_id": record["key_id"], "public_key": record["public_key_spki"],
+                                                    "label": record["label"], "created_at": record["created_at"],
+                                                    "alg": "ES256", "origin": record["origins"][0]["origin"]},
+                           None, [])])
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    exported_code, code, out, _ = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0 and "events held to nothing, whose signer, signing origin or addendum this " \
+                                                "file does not count: 0" in out
+
+
+def test_w2_a_signature_made_at_an_origin_a_refused_write_added_is_held_to_nothing(setup, capsys):
+    """No other rule of an export's reader fails on what a write that did not apply holds: an origin event adding a
+    port to the owner's key and the owner's comment made there, in one refused write. The origin event comes without
+    its body, so the comment names an origin the file does not count; it is held to nothing, never signature_invalid."""
+    owner, decision = opened_one(setup)
+    other = "http://localhost:8766"
+    proof = statements.build_origin(owner.key_id, other, "2026-12-09T11:59:00Z")
+    body, signature = comment_signed(setup, owner, decision, origin=other)
+    batch = refused_write(setup, [("origin", None, "open", {"key_id": owner.key_id, "origin": other, "statement": proof},
+                                   material(owner, proof, other), []),
+                                  ("comment", decision.id, "closed", body, signature, [])])
+    exported_code, code, out, _ = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    assert (f'  seq {batch + 1} (comment): the origin its signature was made at, "{other}", is not counted in this '
+            "file for its key") in out
+
+
+def test_w2_a_critical_event_of_a_refused_write_held_to_nothing_marks_nothing(setup, capsys):
+    """A refused write holding a spec event of 0042 and a critical event of the opened decision that uses 0042: in the
+    log it marks nothing; in the export it is held to nothing and marks nothing either, so the export verifies."""
+    owner, decision = opened_one(setup)
+    refused_write(setup, [("spec", None, "open", {"addendum": "0042", "hash": "sha256:" + "4" * 64}, None, []),
+                          ("note", decision.id, "closed", {"text": "x"}, None, ["0042"])])
+    lines = lines_of(setup.project)
+    lines[-2]["header"]["critical"] = True  # a header member the core defines: the line is chained again
+    write_lines(setup.project, rechain(lines, len(lines) - 2))
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    state = store_of(setup).state()
+    assert state.ok and decision.id not in state.newer
+    exported_code, code, out, _ = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0 and "needs a newer reader: none" in out
+
+
+def test_w2_a_critical_event_of_a_refused_write_whose_addendum_counts_asks_for_a_newer_reader_not_a_failure(setup,
+                                                                                                           capsys):
+    """The same critical event when its addendum's spec event applied earlier: the export's reader cannot tell its write
+    did not apply and marks the decision for a newer reader. The export keeps the file and says so (status 3, as
+    verify --shared answers), where round 4 removed it as a failure of its own shared check."""
+    owner, decision = opened_one(setup)
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="spec", uid=None, visibility="open",
+                                       body={"addendum": "0042", "hash": "sha256:" + "4" * 64})])
+    refused_write(setup, [("note", decision.id, "closed", {"text": "x"}, None, ["0042"])])
+    lines = lines_of(setup.project)
+    lines[-2]["header"]["critical"] = True
+    write_lines(setup.project, rechain(lines, len(lines) - 2))
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    state = store_of(setup).state()
+    assert state.ok and decision.id not in state.newer
+    exported_code, code, out, found = export_then_verify(setup, capsys)
+    assert exported_code == 3 and code == 3 and found and "failure" not in out
+    assert "integrity: not established here" in out and f"of decision {decision.id[:12]}: needs_newer_reader" in out
+
+
+def test_w2_a_signature_counter_of_a_refused_write_holds_no_later_event_of_an_export_to_it(setup, capsys):
+    """Another key's comment in a refused write at counter 1000, then an applied comment of that key at counter 5: the
+    log takes back the refused write's counter, and the export's reader, which cannot tell that write from one that
+    applied, no longer holds an event without its body to the counter (sign_count in round 4)."""
+    owner, decision = opened_one(setup)
+    rogue = Authenticator(counter=True)
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [rogue_signer(last, rogue, label="laptop")])
+    body, signature = comment_signed(setup, rogue, decision, count=1000, text="first")
+    refused_write(setup, [("comment", decision.id, "closed", body, signature, [])])
+    body, signature = comment_signed(setup, rogue, decision, count=5, text="second", at="2026-12-09T12:05:00Z")
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="comment", uid=decision.id, visibility="closed", body=body,
+                                       signature=signature)])
+    state = store_of(setup).state()
+    assert state.ok and len(state.get("one").comments) == 1
+    exported_code, code, _, _ = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+
+
+def test_w2_a_refused_write_before_the_owners_shared_signature_is_not_counted_by_it(setup, capsys):
+    """A refused write that revises the opened decision's question, then the owner's signed comment on it: the comment's
+    revision counts exactly the events of the decision that come with their bodies, so the event of the refused write
+    is one it does not count, and the export verifies without --accept-unshown (wording_not_shown in round 4)."""
+    owner, decision = opened_one(setup)
+    batch = refused_write(setup, [("ask", decision.id, "closed", {"key": "one", "fields": {"question": "Hidden?"}},
+                                   None, [])])
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    page_act(setup, owner, "one", "comment", text="seen")
+    assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"
+    exported_code, code, out, _ = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    assert f"  seq {batch} (ask) is not among the events the signature at seq " in out
+
+
+def test_w2_an_applied_event_this_version_cannot_show_before_a_shared_signature_still_needs_accepting(setup, capsys):
+    """Unchanged by round 5: an applied event of a kind this version does not know, before the owner's shared signature
+    on its decision, is one the signature counts, so the file does not show the wording it was given for; the export
+    says so and goes on only once the person accepts that event by its seq."""
+    owner, decision = opened_one(setup)
+    last = lines_of(setup.project)[-1]["header"]
+    note = forge(last, kind="note", uid=decision.id, visibility="closed", body={"text": "x"})
+    append_lines(setup.project, [note])
+    page_act(setup, owner, "one", "comment", text="seen")
+    exported_code, _, said, _ = export_then_verify(setup, capsys)
+    assert exported_code == 1 and "wording_not_shown" in said
+    seq = str(note["header"]["seq"])
+    (setup.tmp / "shared.jsonl").unlink(missing_ok=True)
+    exported_code, code, _, _ = export_then_verify(setup, capsys, "--accept-unshown", seq)
+    assert exported_code == 0 and code == 1
+    assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--accept-unshown", seq)[0] == 0
+
+
+def test_w3_a_the_exports_own_check_reads_what_it_wrote_and_never_waits_on_a_fifo_put_in_its_place(setup, capsys,
+                                                                                                  monkeypatch):
+    """p05 part A: a process that writes files renames a FIFO onto the export's --out between its write and its own
+    shared check. Round 4 opened that path again and waited on the FIFO, with no answer and no end; the export checks
+    the bytes through the descriptor it wrote them with now, answers at once, and leaves the FIFO as it is."""
+    opened_one(setup)
+    out, fifo = setup.tmp / "shared.jsonl", setup.tmp / "fifo"
+    os.mkfifo(fifo)
+    real_open = os.open
+
+    def racing(path, flags, *rest, **named):
+        found = real_open(path, flags, *rest, **named)
+        if os.fspath(path) == os.fspath(out) and flags & os.O_CREAT:
+            os.rename(fifo, out)  # the FIFO takes the export's place the moment the export made it
+        return found
+
+    monkeypatch.setattr(os, "open", racing)
+    done: dict = {}
+    worker = threading.Thread(target=lambda: done.update(code=cli.main(["export", "--workspace", str(setup.project),
+                                                                        "--out", str(out)])), daemon=True)
+    worker.start()
+    worker.join(10)
+    answered = not worker.is_alive()
+    if not answered:  # round 4's export waits on the FIFO: a writer that opens and closes it lets the read end
+        os.close(real_open(out, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(10)
+    assert answered and done.get("code") == 0
+    assert stat.S_ISFIFO(os.lstat(out).st_mode)
+
+
+def test_w3_a_an_export_that_fails_its_own_check_takes_back_only_the_file_it_wrote(setup, capsys, monkeypatch):
+    """When its own check fails, the export takes back what it wrote through its own descriptor, and removes --out only
+    while that path still names its file: a file another process renamed there is left as it is. Round 4 checked
+    whatever stood at the path, so the other file passed the check in the export's place."""
+    owner, decision = opened_one(setup)
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="note", uid=decision.id, visibility="closed", body={"text": "x"})])
+    page_act(setup, owner, "one", "comment", text="seen")  # a shared signature over an event this version cannot show
+    tokens = listed_tokens(setup)
+    out, bystander = setup.tmp / "shared.jsonl", setup.tmp / "bystander.txt"
+    bystander.write_text("another process's file\n", encoding="utf-8")
+    real_open = os.open
+
+    def racing(path, flags, *rest, **named):
+        found = real_open(path, flags, *rest, **named)
+        if os.fspath(path) == os.fspath(out) and flags & os.O_CREAT:
+            os.rename(bystander, out)
+        return found
+
+    monkeypatch.setattr(os, "open", racing)
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out), "--include-unvouched",
+                         tokens)
+    assert code == 1 and "shared_check_failed" in said and "wording_not_shown" in said
+    assert out.read_text(encoding="utf-8") == "another process's file\n"
+
+
+def test_w3_b_verify_shared_answers_at_once_for_a_fifo_a_link_a_directory_or_a_file_too_large(setup, capsys):
+    """p05 part B: verify --shared of a FIFO waited with no answer in round 4. It opens its input without following a
+    link and without waiting now, and takes only a regular file within the log's cap: anything else is a visible
+    refusal, never a stall or a traceback."""
+    fifo = setup.tmp / "given.jsonl"
+    os.mkfifo(fifo)
+    done = subprocess.run([sys.executable, "-m", "src.decisions", "verify", "--shared", str(fifo)], cwd=ROOT,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "Traceback" not in done.stderr
+    assert "error: invalid_request: --shared names a FIFO, a directory or another file that is not a regular" in done.stderr
+    real = setup.tmp / "real.jsonl"
+    real.write_bytes(b"")
+    (setup.tmp / "link.jsonl").symlink_to(real)
+    code, said = cli_run(capsys, "verify", "--shared", str(setup.tmp / "link.jsonl"))
+    assert code == 1 and "--shared names a symbolic link" in said
+    code, said = cli_run(capsys, "verify", "--shared", str(setup.tmp))
+    assert code == 1 and "that is not a regular file" in said
+    large = setup.tmp / "large.jsonl"
+    large.write_bytes(b"x" * (8 * 1024 * 1024 + 1))
+    code, said = cli_run(capsys, "verify", "--shared", str(large))
+    assert code == 1 and "the file is larger than 8388608 bytes" in said
+
+
+# A 48-bit pair, found once by a birthday search over the salts as the fifth review's p02 finds one: under a fixed pin of
+# the core, a log's second line is either a spec event of addendum 0042 or a signer event whose label is a closed
+# question, and the hashes of the two headers share their first 12 hexadecimal characters.
+W4_CORE = "sha256:c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+W4_AT = "2026-12-10T09:00:00Z"
+W4_SALTS = ("0000000000000000000000000000000000000000000000000000000000000000",
+            "6861726d6c6573732d6c696e652d73616c742d77342d303a0000000000a9eb49",
+            "6361727279696e672d6c696e652d73616c742d77342d303a0000000000694f69")
+W4_KEY = ("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGoJjuqf6hhdI999rfnIkgQYQ"
+          "o0hICRu-ixcPJ7mAJjaWXxu5EoNxltv8tks31HUpeU1bziGr1SeCJ51ToTuZXw")
+
+
+def w4_lines() -> tuple[dict, dict, dict]:
+    """The core's spec event, then the harmless line and the carrying one, either of which follows it at seq 2."""
+    first = {"header": {"v": 1, "seq": 1, "prev": "sha256:" + "0" * 64, "at": W4_AT, "kind": "spec", "uid": None,
+                        "visibility": "open", "signature": None, "uses": [], "batch": 1, "of": 1},
+             "body": {"addendum": "0000", "hash": W4_CORE}, "salt": W4_SALTS[0]}
+
+    def second(kind: str, body: dict, salt: str) -> dict:
+        return {"header": {"v": 1, "seq": 2, "prev": digest(canonical(first["header"])), "at": W4_AT, "kind": kind,
+                           "uid": None, "visibility": "open", "body_commitment": commitment(salt, body),
+                           "signature": None, "uses": [], "batch": 2, "of": 1}, "body": body, "salt": salt}
+
+    first["header"]["body_commitment"] = commitment(W4_SALTS[0], first["body"])
+    spki = b64url_decode(W4_KEY, 512)
+    harmless = second("spec", {"addendum": "0042", "hash": "sha256:" + "1" * 64}, W4_SALTS[1])
+    carrying = second("signer", {"key_id": hashlib.sha256(spki).hexdigest()[:16], "public_key": W4_KEY,
+                                 "label": WS_SECRET, "created_at": "2026-12-01T09:00:00Z", "alg": "ES256",
+                                 "origin": ORIGIN}, W4_SALTS[2])
+    return first, harmless, carrying
+
+
+def w4_token(line: dict, length: int) -> str:
+    return f"{line['header']['seq']}:{digest(canonical(line['header'])).split(':', 1)[1][:length]}"
+
+
+def test_w4_an_accept_token_binds_128_bits_so_a_writers_own_48_bit_pair_is_refused(setup, capsys, monkeypatch):
+    """p02 at the new length: a process that writes the log puts the harmless line in, lets the person read verify's
+    list, and swaps in its own carrying line whose header hash shares the first 48 bits. With round 4's token of 12
+    hexadecimal characters the export took the swap and shared the closed question; the list names each item by 32
+    now, and the same swap is refused (content_changed)."""
+    from src.decisions import spec
+    monkeypatch.setitem(spec.ADDENDA, "0000", W4_CORE)
+    first, harmless, carrying = w4_lines()
+    assert w4_token(harmless, 12) == w4_token(carrying, 12) and w4_token(harmless, 32) != w4_token(carrying, 32)
+    (setup.project / "data" / "decisions").mkdir(parents=True, mode=0o700)
+    write_lines(setup.project, [first, harmless])
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    listed = re.search(r"  seq 2 \((2:[0-9a-f]+)\): a spec event", out).group(1)
+    assert code == 0 and listed == w4_token(harmless, 32)
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert [item["accept"] for item in entry["unvouched"]] == [listed]  # the tab's notice names it so too
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"))
+    assert code == 1 and f"--include-unvouched {listed} to share" in said  # and so does the export's refusal
+    write_lines(setup.project, [first, carrying])  # the writer swaps in its own line after the list was read
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"),
+                         "--include-unvouched", listed)
+    assert code == 1 and "error: content_changed:" in said and not (setup.tmp / "x.jsonl").exists()
+
+
+def test_w4_a_token_of_another_length_is_refused_by_the_command_and_by_the_store(setup, capsys, monkeypatch):
+    """Only the seq and the first 32 hexadecimal characters name an item: round 4's 12, or one character fewer or more,
+    is refused (invalid_request), at the command line and by the store; the token as listed exports."""
+    from src.decisions import spec
+    monkeypatch.setitem(spec.ADDENDA, "0000", W4_CORE)
+    first, harmless, _ = w4_lines()
+    (setup.project / "data" / "decisions").mkdir(parents=True, mode=0o700)
+    write_lines(setup.project, [first, harmless])
+    listed = w4_token(harmless, 32)
+    for token in (w4_token(harmless, 12), listed[:-1], listed + "0"):
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"),
+                             "--include-unvouched", token)
+        assert code == 1 and "error: invalid_request: --include-unvouched takes each item" in said, token
+    with pytest.raises(StoreError) as raised:
+        DecisionStore(setup.project, cache=None).export(include_unvouched=[(2, w4_token(harmless, 12).split(":")[1])])
+    assert raised.value.code == "invalid_request"
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"),
+                         "--include-unvouched", listed)
+    assert code == 0 and (setup.tmp / "x.jsonl").exists()
