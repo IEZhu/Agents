@@ -10185,6 +10185,19 @@ function dqEmptyText(data) {
 function renderDecisions() {
   const data = dq.data;
   if (!data) return;
+  // The field that has the keyboard: drawing the list again takes its card out, which loses the browser's focus,
+  // and puts it back when the card is kept as it was; the focus and what was selected in the field go back with it.
+  const active = document.activeElement;
+  const selected = active && typeof active.selectionStart === "number"
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  renderDecisionsNow(data);
+  if (active && active !== document.activeElement && ["dq-body", "dq-review-list"].some((id) => $(id).contains(active))) {
+    active.focus({ preventScroll: true });
+    if (selected && typeof active.setSelectionRange === "function") active.setSelectionRange(...selected);
+  }
+}
+
+function renderDecisionsNow(data) {
   renderDecisionCounts(data);
   renderDecisionGroups(data);
   renderDecisionSigning(data);

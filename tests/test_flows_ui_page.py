@@ -3284,3 +3284,12 @@ def test_enrolling_a_passkey_redraws_the_cards_whose_controls_it_decides():
     assert refresh["after"]["rebuilt"] is True and "Publish 1 new entry" in refresh["after"]["buttons"]
     assert refresh["after"]["publish"] == ["Publish open: share this answer with the 1 entry not yet published. This "
                                            "cannot be undone."]
+
+
+def test_a_poll_keeps_the_keyboard_in_the_field_of_an_unchanged_card():
+    """R45: a poll that found another decision changed drew the list again, which took the card being typed in out and
+    put it back with its text but without the keyboard's focus. The field that had the focus gets it back, with what
+    was selected in it, when its card was kept."""
+    focus = run("decisions_b1_focus")["focus"]
+    assert focus["kept"] is True and focus["rebuilt"] == "Which port, really?" and focus["value"] == "half a note"
+    assert focus["active"] is True and focus["selected"] == [4, 6, "forward"]

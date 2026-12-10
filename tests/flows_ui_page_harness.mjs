@@ -55,13 +55,19 @@ function element(id = "", tag = "") {
     addEventListener(type, handler) { (handlers[type] = handlers[type] || []).push(handler); },
     appendChild(child) { self.children.push(child); },
     append() {},
-    replaceChildren() { self.children = []; self.scrollTop = 0; },  // a browser resets scrolling here
+    replaceChildren() {  // a browser resets scrolling here, and takes the focus from a field it takes out
+      if (trackFocus && documentStub.activeElement && self.contains(documentStub.activeElement)) {
+        documentStub.activeElement = null;
+      }
+      self.children = [];
+      self.scrollTop = 0;
+    },
     setAttribute(name, value) { self.attrs[name] = String(value); if (name === "id" && !elements.has(value)) elements.set(value, self); },
     scrollIntoView() { self.scrolled += 1; },
     contains: (node) => node === self || self.children.some((child) => child.nodeType !== 3 && child.contains(node)),
     removeAttribute(name) { delete self.attrs[name]; }, getAttribute: (name) => (name in self.attrs ? self.attrs[name] : null),
     querySelector: () => element(), querySelectorAll: () => [], showModal() { self.open = true; }, close() { self.open = false; },
-    focus() { self.focused += 1; },
+    focus() { self.focused += 1; if (trackFocus) documentStub.activeElement = self; },
   };
   return self;
 }
@@ -75,6 +81,7 @@ const isSync = scenario.startsWith("sync");
 const isAutodev = scenario.startsWith("autodev");
 const isWorkmap = scenario.startsWith("workmap");
 const isDecisions = scenario.startsWith("decisions");
+const trackFocus = scenario === "decisions_b1_focus";  // R45: the document follows which element has the focus
 let signedIn = ["search", "render", "persona_race", "agents", "history", "history_adopt", "memory", "memory_codex"].includes(scenario) || isUi || isSync
   || isAutodev || isWorkmap || isDecisions;
 const revisions = {};  // sync_notice: a flow's revision after another machine changed it
@@ -4890,6 +4897,19 @@ if (isDecisions) {
     const after = cardOf(DQ_TIERS.id);
     out.conflict.all = { rebuilt: after !== before, card: describe(after) };
     out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_b1_focus") {
+    // R45: the user types in an unchanged card's note while a poll finds another decision changed.
+    const tiers = cardOf(DQ_TIERS.id), note = tagged(tiers, "textarea")[0];
+    note.focus();
+    note.value = "half a note";
+    Object.assign(note, { selectionStart: 4, selectionEnd: 6, selectionDirection: "forward",
+                          setSelectionRange(start, end, direction) { note.selected = [start, end, direction]; } });
+    Object.assign(DQ_PORT, { revision: 2, title: "Which port, really?" });
+    await fireTimers(15000);
+    out.focus = { kept: cardOf(DQ_TIERS.id) === tiers, rebuilt: tagged(cardOf(DQ_PORT.id), "h4")[0].textContent,
+                  active: documentStub.activeElement === note, value: note.value, selected: note.selected || null };
     await finish(out);
   }
   if (scenario === "decisions_b1_conflict_race") {
