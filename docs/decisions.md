@@ -303,9 +303,10 @@ reopening the decision takes its answer, and the date, away.
 The **stats** count, per signer key id (`unsigned` for the web UI's unsigned answers, `chat`
 for those recorded from the chat), the answered decisions, how many followed the
 recommendation (`followed`, `overridden`, `no_recommendation`, and `followed_share`), the
-verdict of each decision's latest outcome split the same way, and the calibration: among
-the answers that gave a confidence and have an outcome, the mean confidence beside the share
-of `better` or `as_expected` verdicts. They hold counts only, never a text, so the answers of
+verdict of the latest outcome recorded after each decision's current answer split the same
+way, and the calibration: among the answers that gave a confidence and have such an
+outcome, the mean confidence beside the share of `better` or `as_expected` verdicts. An
+outcome of an answer a reopening took away stays in the history and judges no later answer. They hold counts only, never a text, so the answers of
 different people can be compared later.
 
 ## Closed and open decisions

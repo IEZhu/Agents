@@ -1267,11 +1267,23 @@ def _stats_group() -> dict:
             "_confidence": 0, "_good": 0, "_measured": 0}
 
 
+def _current_verdict(decision: Decision) -> str | None:
+    """The verdict of the latest outcome recorded after the decision's current answer, by the order of the events, so an
+    answer and its outcome written in one second still count; None when no outcome followed it. The outcomes of an
+    answer a reopening took away stay in the history and judge no answer given after them."""
+    answered = max((entry["seq"] for entry in decision.history if entry["kind"] == "answer" and "option" in entry),
+                   default=None)
+    after = [entry["verdict"] for entry in decision.history
+             if answered is not None and entry["kind"] == "outcome" and "verdict" in entry and entry["seq"] > answered]
+    return after[-1] if after else None
+
+
 def stats(decisions: Iterable[Decision]) -> dict:
     """Counts of the answered decisions per signer key (``unsigned`` for the web UI's unsigned answers,
     ``chat`` for those recorded from the chat): how many, how many followed the recommendation, the
-    latest outcome's verdict split by followed and overridden, and calibration: the mean confidence
-    beside the share of better or as_expected outcomes. Counts only, never a text."""
+    verdict of the latest outcome of the current answer split by followed and overridden, and calibration:
+    the mean confidence beside the share of better or as_expected outcomes, each answer held only to the
+    outcomes recorded after it. Counts only, never a text."""
     groups: dict[str, dict] = {}
     for decision in decisions:
         answer = decision.answer
@@ -1283,7 +1295,7 @@ def stats(decisions: Iterable[Decision]) -> dict:
         followed = answer.get("followed_recommendation")
         bucket = "no_recommendation" if followed is None else "followed" if followed else "overridden"
         group[bucket] += 1
-        verdict = decision.outcomes[-1]["verdict"] if decision.outcomes else None
+        verdict = _current_verdict(decision)
         if verdict is not None:
             group["outcomes"][bucket][verdict] += 1
         if verdict is not None and answer.get("confidence") is not None:

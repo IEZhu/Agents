@@ -6475,3 +6475,25 @@ def test_b1_r34_a_write_that_fails_its_check_registers_no_signer(setup, one_aske
     assert state.signers == {}
     entry = listed(setup)
     assert entry["integrity"]["ok"] is False and entry["signers"] == []
+
+
+def test_b1_r33_an_answer_is_calibrated_only_against_the_outcomes_recorded_after_it(setup):
+    """R33: the stats took a decision's latest outcome for its current answer, so an answer judged worse, reopened and
+    answered again with a confidence of 80 counted as a measured failure of the new answer, which no outcome had
+    judged. The current answer is held only to the outcomes recorded after it, by the order of the events; the earlier
+    outcome stays in the history."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    page_act(setup, None, "one", "answer", option="a", confidence=60)
+    store_of(setup).apply([{"op": "outcome", "key": "one", "verdict": "worse", "agent": "tester"}], origin="agent")
+    page_act(setup, None, "one", "reopen")
+    page_act(setup, None, "one", "answer", option="b", confidence=80)
+    stats = listed(setup)["stats"]["unsigned"]
+    assert stats["answered"] == 1 and stats["overridden"] == 1
+    assert stats["calibration"] == {"measured": 0, "mean_confidence": None, "good_share": None}
+    assert stats["outcomes"]["overridden"]["worse"] == 0  # the earlier answer's verdict judges no later one
+    assert [entry["verdict"] for entry in card_of(setup.ui.listing("all"), "one")["history"]
+            if entry["kind"] == "outcome"] == ["worse"]
+    store_of(setup).apply([{"op": "outcome", "key": "one", "verdict": "better", "agent": "tester"}], origin="agent")
+    stats = listed(setup)["stats"]["unsigned"]
+    assert stats["calibration"] == {"measured": 1, "mean_confidence": 80.0, "good_share": 1.0}
+    assert stats["outcomes"]["overridden"]["better"] == 1
