@@ -3194,3 +3194,13 @@ def test_how_sure_is_sent_as_typed_or_not_at_all():
     refused = "How sure you are is a whole number from 50 to 100, or left empty; nothing was sent."
     assert tries[:4] == [[typed, "nothing", refused] for typed in ("80.5", "49", "101", "abc")]
     assert tries[4][:2] == ["80", 80] and tries[5][:2] == ["", None]
+
+
+def test_a_refused_batch_says_why_unless_its_decisions_changed():
+    """R41: every 409 of a batch was answered with 'some of these decisions changed meanwhile', the daemon's port move
+    too, whose origin_unrecorded asks the user to add the new address; trying again never helps there. The changed
+    message is kept for stale_revision and content_changed, and any other refusal is said as the daemon words it."""
+    alerts = run("decisions_b1_batch_refused")["alerts"]
+    assert alerts[0] == ("origin_unrecorded: your passkey has not signed at http://localhost:8766 before; add this "
+                         "address in the Decisions tab first")
+    assert alerts[1].startswith("Some of these decisions changed meanwhile, so none was answered.")

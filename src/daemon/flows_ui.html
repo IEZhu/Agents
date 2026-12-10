@@ -10889,7 +10889,8 @@ async function acceptDecisions() {
     closeDecisionConfirm();
     if (error.signedOut) return;
     await loadDecisions(true);
-    decisionsAlert(error.status === 409
+    const code = error.data && error.data.code;  // another 409, such as an address the passkey has not signed at, says its own
+    decisionsAlert(code === "stale_revision" || code === "content_changed"
       ? "Some of these decisions changed meanwhile, so none was answered. They are shown as they are now: check them and accept again."
       : dqRefusal(error));
     return;

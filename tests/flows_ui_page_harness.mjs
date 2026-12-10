@@ -538,6 +538,7 @@ const decisionCalls = [];  // every decisions request the page sent: [method, pa
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
 let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
 let dqConflict = scenario === "decisions_conflict";  // the next answer meets a newer revision (409)
+let dqBatchRefusals = 0;  // decisions_b1_batch_refused: how many batches the daemon refused
 let dqOriginAdded = false;  // decisions_origin: the passkey added the page's new origin
 const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
 const bytesOf = (values) => new Uint8Array(values).buffer;
@@ -635,6 +636,13 @@ function decisionsAnswer(method, path, body, headers) {
     return [200, { status: "applied", workspace: body.workspace, result: { id: body.id },
                    head_warning: scenario === "decisions_written" ? { reason: "memory_unavailable",
                      error: "the daemon's memory of the heads it saw cannot be used: its file cannot be written" } : null }];
+  }
+  if (url.pathname === "/ui/api/decisions/batch" && scenario === "decisions_b1_batch_refused") {
+    dqBatchRefusals += 1;  // R41: first the daemon's new port, then a decision that changed meanwhile
+    return dqBatchRefusals === 1
+      ? [409, { status: "error", code: "origin_unrecorded", error: "origin_unrecorded: your passkey has not signed at "
+                + "http://localhost:8766 before; add this address in the Decisions tab first" }]
+      : [409, { status: "error", code: "stale_revision", error: "stale_revision: ops[0]: the decision is at revision 2, not 1" }];
   }
   if (url.pathname === "/ui/api/decisions/batch") return [200, { status: "applied", workspace: body.workspace, results: [] }];
   if (url.pathname === "/ui/api/decisions/accept-head") {
@@ -4718,6 +4726,18 @@ if (isDecisions) {
       const sent = posted().slice(before);
       out.tries.push([typed, sent.length ? sent[0][1].confidence ?? null : "nothing",
                       cardOf(DQ_TIERS.id).children[cardOf(DQ_TIERS.id).children.length - 1].textContent]);
+    }
+    await finish(out);
+  }
+  if (scenario === "decisions_b1_batch_refused") {
+    out.alerts = [];
+    for (let round = 0; round < 2; round += 1) {
+      const accept = tagged(classed(byId("dq-body"), "dq-section")[0], "button")
+        .find((item) => item.textContent.startsWith("Accept recommendations"));
+      fire(accept, "click");
+      fire(byId("dq-confirm-ok"), "click");
+      await sleep(60);
+      out.alerts.push(byId("dq-alert").textContent);
     }
     await finish(out);
   }
