@@ -26,6 +26,15 @@ a path from the request, behind the UI session and the page header.
   navigator.credentials.get; with ``action: origin``, the statement that adds this page's origin.
 - ``POST /ui/api/decisions/origin`` ``{signed}``: the enrolled passkey adds this page's origin, after
   the daemon's port moved.
+- ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, signed?}``: the owner accepts a log
+  that no longer holds the head the daemon remembers, as the page showed both heads; signed, with
+  ``action: accept_head`` at sign-challenge, once a passkey is enrolled. Daemon state, never a log event.
+
+Every write notes the head it produced in the daemon's memory of heads (``heads.py``) while its writer
+still holds the log's lock, and its answer carries ``head_warning`` when that memory could not be used.
+Sign-challenge refuses (``head_warning``) while a workspace's log no longer holds the head the daemon
+remembers, or while that memory cannot be used: the owner's next signature would vouch for a tail the
+daemon cannot tell from a rewritten one.
 
 Once a passkey is enrolled, or once the workspace's log holds a signer event, the user's answers,
 outcomes, openings, publishes and comments, and a reopening of a signed answer, need its signature:
@@ -59,6 +68,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from src.decisions import fold
+from src.decisions import heads
 from src.decisions import signers as signer_book
 from src.decisions import statement as statements
 from src.decisions import validation as v
@@ -82,6 +92,7 @@ ACTIONS = {"answer": ("option", "text", "confidence", "expected", "review_at", "
            "comment": ("text",), "reopen": (), "outcome": ("verdict", "note", "links"), "reveal": (), "publish": ()}
 SIGN_ACTIONS = ("answer", "accept_recommended", "outcome", "reveal", "publish", "comment", "reopen")
 ORIGIN_ACTION = "origin"
+ACCEPT_ACTION = statements.ACCEPT
 LIST_FILTERS = (*v.STATUSES, "review_due", "all")
 SIGNED_FIELDS = ("challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature")
 ENROLL_FIELDS = ("challenge_id", "label", "credential_id", "public_key", "public_key_algorithm", "client_data_json",
@@ -96,14 +107,16 @@ _STATUS = {"stale_revision": 409, "content_changed": 409, "unknown_decision": 40
            "workspace_invalid": 400, "workspace_required": 400, "signature_required": 403, "signer_enrolled": 409,
            "no_signer": 409, "chain_broken": 409, "needs_newer_reader": 409, "already_open": 409,
            "signers_unreadable": 500, "origin_unrecorded": 409, "challenges_busy": 429,
-           "signer_mismatch": 409, "origin_conflict": 409, "store_busy": 503}
+           "signer_mismatch": 409, "origin_conflict": 409, "store_busy": 503, "head_warning": 409,
+           "memory_unavailable": 503}
 # Refusals whose message names no path; any other is answered with a plain sentence instead.
 _PLAIN = {"invalid_request", "invalid_link", "unknown_option", "unknown_decision", "stale_revision",
           "decision_closed", "invalid_transition", "ui_only", "content_changed", "signature_required",
           "signature_invalid", "statement_mismatch", "challenge_unknown", "challenge_expired", "challenge_used",
           "signer_enrolled", "no_signer", "chain_broken", "needs_newer_reader", "already_open",
           "addendum_conflict", "signers_unreadable", "origin_unrecorded", "challenges_busy", "signer_mismatch",
-          "visibility_without_reveal", "origin_conflict", "store_busy", "reference_invalid"}
+          "visibility_without_reveal", "origin_conflict", "store_busy", "reference_invalid", "head_warning",
+          "memory_unavailable"}
 _WORDS = {"store_full": "the decision queue is full; archive its file by hand to start a new one"}
 _executors: dict[str, ThreadPoolExecutor] = {}
 _executor_lock = threading.Lock()
@@ -209,7 +222,8 @@ class DecisionsUI:
                  PREFIX + "/one": lambda: self.one(query.get("workspace", ""), query.get("id", "")),
                  PREFIX + "/enroll-challenge": lambda: self.enroll_challenge(session)}
         writes = {PREFIX + "/act": self.act, PREFIX + "/batch": self.batch, PREFIX + "/enroll": self.enroll,
-                  PREFIX + "/sign-challenge": self.sign_challenge, PREFIX + "/origin": self.add_origin}
+                  PREFIX + "/sign-challenge": self.sign_challenge, PREFIX + "/origin": self.add_origin,
+                  PREFIX + "/accept-head": self.accept_head}
         if path in reads:
             if request.method != "GET":
                 return self._json({"error": "method_not_allowed"}, 405, headers={"Allow": "GET"})
@@ -361,7 +375,8 @@ class DecisionsUI:
 
     def _queue(self, identity: str, root: Path, status: str, now: float) -> dict | None:
         """One workspace's entry of the listing; None while it has no queue."""
-        state = DecisionStore(root, trust=self._trust(identity)).state()
+        store = DecisionStore(root, trust=self._trust(identity))
+        state = store.state()
         if not (state.decisions or state.head["seq"]):
             return None
         decisions = state.decisions
@@ -377,7 +392,7 @@ class DecisionsUI:
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
                 "chain_head": dict(state.head), "integrity": dict(state.integrity),
-                "head_warning": self.heads.check(identity, state)}
+                "head_warning": self.heads.check(identity, state, reread=store.state)}
 
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)
@@ -386,7 +401,7 @@ class DecisionsUI:
         if found is None:
             raise StoreError("unknown_decision", "no decision has this id")
         return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock()),
-                "head_warning": self.heads.check(workspace, state)}
+                "head_warning": self.heads.check(workspace, state, reread=store.state)}
 
     # --- the user's actions --------------------------------------------------------------------------
 
@@ -429,12 +444,15 @@ class DecisionsUI:
     def _apply(self, store: DecisionStore, ops: list[dict], body: dict, session: str) -> dict:
         """The operations applied, signed when the body carries a signature, and refused unsigned once
         a passkey is enrolled; the store refuses them too once the log holds a signer event, whether
-        or not the signer file is there."""
+        or not the signer file is there. The head the write produced is noted while the writer still
+        holds the log's lock, so a tail cut before the next read is seen too."""
         signed = body.get("signed")
+        workspace = body.get("workspace")
+        noted = (lambda written: self.heads.check(workspace, written))  # noqa: E731
         if signed is None:
-            return store.apply(ops, origin="ui", signature_required=self.signers.enrolled())
-        context = self._verified(signed, body.get("workspace"), ops, session)
-        return store.apply(ops, origin="ui", signed=context, signature_required=True)
+            return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), noted=noted)
+        context = self._verified(signed, workspace, ops, session)
+        return store.apply(ops, origin="ui", signed=context, signature_required=True, noted=noted)
 
     def _asserted(self, signed: object, session: str, kind: str) -> tuple[Pending, dict, dict]:
         """The assertion checked against the challenge this session was given and the enrolled
@@ -484,16 +502,19 @@ class DecisionsUI:
     def act(self, body: dict, session: str) -> dict:
         ops = self._act_ops(body, extra=("signed",))
         store = self._store(body.get("workspace"))
-        result = self._apply(store, ops, body, session)["results"][0]
+        applied = self._apply(store, ops, body, session)
+        result = applied["results"][0]
         state = store.state()
         return {"status": "applied", "workspace": body["workspace"], "result": result,
-                "decision": fold.card(state, state.decisions[result["id"]], self.clock())}
+                "decision": fold.card(state, state.decisions[result["id"]], self.clock()),
+                "head_warning": applied.get("head_warning")}
 
     def batch(self, body: dict, session: str) -> dict:
         ops = self._batch_ops(body, extra=("signed",))
         store = self._store(body.get("workspace"))
-        return {"status": "applied", "workspace": body["workspace"],
-                "results": self._apply(store, ops, body, session)["results"]}
+        applied = self._apply(store, ops, body, session)
+        return {"status": "applied", "workspace": body["workspace"], "results": applied["results"],
+                "head_warning": applied.get("head_warning")}
 
     # --- passkeys ------------------------------------------------------------------------------------
 
@@ -536,8 +557,11 @@ class DecisionsUI:
         action = body.get("action")
         if action == ORIGIN_ACTION:
             return self._origin_challenge(body, session)
+        if action == ACCEPT_ACTION:
+            return self._accept_challenge(body, session)
         if action not in SIGN_ACTIONS:
-            raise StoreError("invalid_request", f"action is one of {', '.join(SIGN_ACTIONS)}, {ORIGIN_ACTION}")
+            raise StoreError("invalid_request", f"action is one of {', '.join(SIGN_ACTIONS)}, {ORIGIN_ACTION}, "
+                                                f"{ACCEPT_ACTION}")
         if action == "accept_recommended":
             ops = self._batch_ops(body)
         else:
@@ -578,6 +602,11 @@ class DecisionsUI:
                                                     "the key that signed an answer reopens it; ask the decision again "
                                                     "under a new key instead")
             items.append(statements.item(decision, payload=self._payload(op, decision, state)))
+        # The owner's next signature vouches for the log up to the head its statement names: never for a tail the
+        # daemon cannot tell from a rewritten one. After the per-decision checks, whose conflict redraws the card.
+        warning = self.heads.check(body["workspace"], state, reread=store.state)
+        if warning is not None:
+            raise StoreError("head_warning", f"{heads.words(warning)}; nothing is asked of the passkey until then")
         first = parsed[0]
         if action == "answer":
             extra = {name: first[name] for name in fold.QUALITY if name in first}
@@ -639,6 +668,66 @@ class DecisionsUI:
             through, entries = publish_entries(state, decision)
             return {"publish": {"through": through, "entries": entries}}
         return None
+
+    # --- the remembered head -------------------------------------------------------------------------
+
+    @staticmethod
+    def _head_pair(value: object, where: str) -> dict:
+        if (not isinstance(value, dict) or set(value) != {"seq", "hash"} or not isinstance(value["seq"], int)
+                or isinstance(value["seq"], bool) or not isinstance(value["hash"], str)):
+            raise StoreError("invalid_request", f"{where} is {{seq, hash}} as the page showed it")
+        return {"seq": value["seq"], "hash": value["hash"]}
+
+    def _head_lost(self, body: dict) -> tuple[str, dict, dict, object]:
+        """The workspace, the remembered head and the log's head as the page showed them, after checking that
+        they are still the warning and the log as they are now."""
+        seen, head = self._head_pair(body.get("seen"), "seen"), self._head_pair(body.get("head"), "head")
+        store = self._store(body.get("workspace"))
+        state = store.state()
+        warning = self.heads.check(body["workspace"], state, note=False)
+        if warning is None:
+            raise StoreError("invalid_transition", "this workspace's log holds the head the daemon saw; there is "
+                                                   "nothing to accept")
+        if warning["reason"] != heads.LOST:
+            raise StoreError("memory_unavailable", f"{warning['error']}; mend decision_heads.json in the daemon's "
+                                                   "state directory by hand")
+        if {"seq": warning["seq"], "hash": warning["hash"]} != seen or dict(state.head) != head:
+            raise StoreError("content_changed", "the log or the remembered head changed after the page showed them; "
+                                                "nothing was changed")
+        return body["workspace"], seen, head, state
+
+    def _accept_challenge(self, body: dict, session: str) -> dict:
+        """The statement that accepts a workspace's log as it is now, for the passkey to sign."""
+        if set(body) - {"action", "workspace", "seen", "head"}:
+            raise StoreError("invalid_request", f"{ACCEPT_ACTION} takes action, workspace, seen and head")
+        signers = self.signers.signers()
+        if not signers:
+            raise StoreError("no_signer", "no passkey is enrolled; accept the log without signing")
+        workspace, seen, head, _ = self._head_lost(body)
+        statement = statements.build_accept(workspace, seen, head, v.iso(self.clock()))
+        challenge = statements.challenge(statement)
+        identity = self.challenges.issue(Pending(ACCEPT_ACTION, session, challenge, self.clock() + CHALLENGE_SECONDS,
+                                                 workspace=workspace, statement=statement))
+        return {"challenge_id": identity, "challenge": webauthn.b64url_encode(challenge), "statement": statement,
+                "rp_id": webauthn.RP_ID, "allow_credentials": [record["credential_id"] for record in signers],
+                "timeout": CHALLENGE_SECONDS * 1000}
+
+    def accept_head(self, body: dict, session: str) -> dict:
+        """The owner accepts a workspace's log as it is now, after the page showed the head the daemon remembers
+        and the head the log holds: the daemon's memory takes the log's head. Signed with one touch once a
+        passkey is enrolled; daemon state, never a log event."""
+        if set(body) - {"workspace", "seen", "head", "signed"}:
+            raise StoreError("invalid_request", "accept-head takes workspace, seen, head and signed")
+        workspace, seen, head, state = self._head_lost(body)
+        if self.signers.enrolled():
+            if body.get("signed") is None:
+                raise StoreError("signature_required", "a passkey is enrolled, so accepting the log is signed with it")
+            pending, _, _ = self._asserted(body["signed"], session, ACCEPT_ACTION)
+            if pending.workspace != workspace or pending.statement["seen"] != seen or pending.statement["head"] != head:
+                raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
+        elif "signed" in body:
+            raise StoreError("no_signer", "no passkey is enrolled to sign this")
+        return {"status": "accepted", "workspace": workspace, "head": self.heads.accept(workspace, seen, state)}
 
     # --- origins ------------------------------------------------------------------------------------
 

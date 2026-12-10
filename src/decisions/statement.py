@@ -25,6 +25,8 @@ from src.decisions.webauthn import LOCAL_ORIGIN
 
 VERSION = 1
 ORIGIN = "origin"
+# The owner's acceptance of a log the daemon warned about: signed in the tab, kept in the daemon's state only.
+ACCEPT = "accept_head"
 # The decision statements: what one touch signs about 1 to 50 decisions.
 DECISION_KINDS = ("answer", "accept_recommended", "outcome", "reveal", "publish", "comment", "reopen")
 KINDS = (*DECISION_KINDS, ORIGIN)
@@ -98,6 +100,13 @@ def build(kind: str, registry_id: str, items: list[dict], head: dict, at: str, e
                  "nonce": nonce()}
     statement.update(extra or {})
     return statement
+
+
+def build_accept(registry_id: str, seen: dict, head: dict, at: str) -> dict:
+    """What the owner signs to accept a workspace's log as it is now, after the daemon saw a head it no longer
+    holds: daemon state, never a log event, and of no kind a log's statements have."""
+    return {"v": VERSION, "kind": ACCEPT, "workspace": workspace_digest(registry_id), "seen": dict(seen),
+            "head": dict(head), "at": at, "nonce": nonce()}
 
 
 def build_origin(key: str, origin: str, at: str) -> dict:

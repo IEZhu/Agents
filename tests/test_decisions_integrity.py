@@ -162,11 +162,11 @@ def verified(capsys, *args) -> tuple[int, str]:
     return code, capsys.readouterr().out
 
 
-def exported(setup, capsys, name: str = "shared.jsonl") -> tuple[int, str]:
+def exported(setup, capsys, name: str = "shared.jsonl", *options: str) -> tuple[int, str]:
     """The owner's export, made with this installation's signer file; the text is empty when it is refused."""
     out = setup.tmp / name
     capsys.readouterr()
-    code = cli.main(["export", "--workspace", str(setup.project), "--out", str(out)])
+    code = cli.main(["export", "--workspace", str(setup.project), "--out", str(out), *options])
     capsys.readouterr()
     return code, out.read_text(encoding="utf-8") if out.exists() else ""
 
@@ -467,6 +467,9 @@ def test_f4_a_question_rewritten_in_place_is_refused_before_the_touch_and_at_the
     with pytest.raises(StoreError) as raised:  # before the user is asked to touch the sensor
         setup.ui.sign_challenge(dict(body), SESSION)
     assert raised.value.code == "content_changed"
+    # The daemon saw the log before the rewrite and warns of it; the owner has checked it and removes the
+    # remembered head by hand (T7), so the next signature is asked for.
+    (setup.service.directory / "decision_heads.json").unlink()
     # A challenge given for the question as it was, then the question rewritten: the act refuses it too.
     other = card_of(setup.ui.listing("open"), "dev.host")
     body = {"workspace": setup.workspace, "id": other["id"], "action": "answer", "option": "a",
@@ -1266,7 +1269,9 @@ def test_n3_an_unsigned_reveal_put_in_front_of_the_signer_event_shares_nothing(s
     write_lines(setup.project, renumber(rewritten, index))
     state = store_of(setup).state()
     assert state.ok and state.visibility(state.get("secret.plan")) == "open"
-    code, text = exported(setup, capsys)
+    # The daemon saw the log before the rewrite: the export refuses until told to go on despite its warning (T7).
+    assert exported(setup, capsys)[0] == 1
+    code, text = exported(setup, capsys, "despite.jsonl", "--despite-head-warning")
     assert code == 0 and SECRET not in text
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert "unsigned, which shares nothing until the enrolled passkey publishes it" in out
@@ -1476,7 +1481,9 @@ def test_n6_an_entry_rewritten_in_place_is_refused_before_the_touch_and_at_the_a
     with pytest.raises(StoreError) as raised:
         setup.ui.sign_challenge(dict(body), SESSION)
     assert raised.value.code == "content_changed"
-    # A rewrite between the challenge and the act is refused at the act.
+    # The remembered head removed by hand once the owner checked the log (T7): a rewrite between the challenge and
+    # the act is refused at the act.
+    (setup.service.directory / "decision_heads.json").unlink()
     body = {"workspace": setup.workspace, "id": polled["id"], "action": "publish", **shown(polled)}
     given = setup.ui.sign_challenge(dict(body), SESSION)
     found = lines_of(setup.project)
@@ -1790,7 +1797,7 @@ def test_n3_the_owners_signed_event_is_shared_only_once_the_passkey_published_it
     found[-1]["header"]["visibility"] = "open"
     write_lines(setup.project, rechain(found, len(found) - 1))
     assert store_of(setup).state().ok
-    code, text = exported(setup, capsys)
+    code, text = exported(setup, capsys, "shared.jsonl", "--despite-head-warning")  # the rewritten tail is warned of
     assert code == 0 and SECRET not in text and "docs.language" not in text
 
 
@@ -2511,3 +2518,135 @@ def test_t11_a_signed_event_of_an_unknown_kind_is_held_to_its_statements_time(se
         write_lines(setup.project, kept + [introduced, event])
         integrity = store_of(setup).state().integrity
         assert integrity["ok"] is ok and (ok or integrity["reason"] == "statement_mismatch")
+
+
+def listed(setup) -> dict:
+    return next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+
+
+def test_t7_the_head_a_write_produced_is_noted_so_a_tail_cut_before_the_next_read_is_seen(setup):
+    """Scenario A: the owner's signed answer, then the write cut off before the page asks for the listing again;
+    the same after a write of decision_update."""
+    from src import server
+    store_of(setup).apply([ask("deploy.window")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    setup.ui.listing("all")
+    before = lines_of(setup.project)
+    done = page_act(setup, owner, "deploy.window", "answer", option="b")
+    heads_file = setup.service.directory / "decision_heads.json"
+    assert json.loads(heads_file.read_text())["heads"][setup.workspace]["seq"] == len(lines_of(setup.project))
+    assert done["head_warning"] is None
+    write_lines(setup.project, before)  # the signed write cut off before the next read
+    warning = listed(setup)["head_warning"]
+    assert warning["reason"] == "head_lost" and warning["seq"] == len(before) + 2 and warning["now"] is None
+    view = server._decision_read(server._decision_store(setup.project), None, "all", None, None, 10)
+    assert view["head_warning"]["reason"] == "head_lost"
+    # A write of decision_update notes its head too.
+    heads_file.unlink()
+    setup.ui.listing("all")
+    kept = lines_of(setup.project)
+    store = server._decision_store(setup.project)
+    result = store.apply([ask("other.one")], origin="agent", noted=server._decision_noted(store))
+    assert result["chain_head"]["seq"] == len(kept) + 1
+    assert json.loads(heads_file.read_text())["heads"][setup.workspace]["seq"] == len(kept) + 1
+    write_lines(setup.project, kept)
+    assert listed(setup)["head_warning"]["seq"] == len(kept) + 1
+
+
+def test_t7_a_held_lock_of_the_head_memory_is_a_visible_warning_and_no_read_waits_on_it(setup):
+    """Scenario B: another holder of decision_heads.json.lock stops no listing and no tool read; each answers
+    that the memory cannot be used, and nothing is signed meanwhile."""
+    import time
+    from src import server
+    from src.file_lock import file_lock
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    card = card_of(setup.ui.listing("all"), "one")
+    with file_lock(setup.service.directory / "decision_heads.json.lock"):
+        started = time.monotonic()
+        warning = listed(setup)["head_warning"]
+        assert time.monotonic() - started < 5
+        assert warning["reason"] == "memory_unavailable" and "another process holds its lock" in warning["error"]
+        view = server._decision_read(server._decision_store(setup.project), None, "all", None, None, 10)
+        assert view["head_warning"]["reason"] == "memory_unavailable"
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+        with pytest.raises(StoreError) as raised:
+            setup.ui.sign_challenge(dict(body), SESSION)
+        assert raised.value.code == "head_warning"
+        # A deferral, never signed, is written meanwhile, and its answer says its head could not be noted.
+        done = setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "defer",
+                             "until": v.iso(time.time() + 10 * 86400), **shown(card)}, SESSION)
+        assert done["status"] == "applied" and done["head_warning"]["reason"] == "memory_unavailable"
+    assert listed(setup)["head_warning"] is None
+
+
+def test_t7_verify_and_export_say_what_the_head_memory_says_and_export_waits_for_an_option(setup, capsys):
+    """Scenario C: after a cut the tab reports, verify says so and export refuses unless told to go on."""
+    store_of(setup).apply([ask("deploy.window")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    before = lines_of(setup.project)
+    page_act(setup, owner, "deploy.window", "answer", option="b")
+    write_lines(setup.project, before)
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 0 and "head warning: the daemon saw event" in out and "no longer holds it" in out
+    code, text = exported(setup, capsys)
+    assert code == 1 and text == ""
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"))
+    assert "head_warning" in out and "--despite-head-warning" in out
+    assert exported(setup, capsys, "despite.jsonl", "--despite-head-warning")[0] == 0
+    # verify and export only read the memory: the warning still stands.
+    assert listed(setup)["head_warning"]["reason"] == "head_lost"
+
+
+def test_t7_the_owner_accepts_the_current_log_with_one_touch_after_seeing_both_heads(setup):
+    store_of(setup).apply([ask("deploy.window"), ask("other")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    before = lines_of(setup.project)
+    page_act(setup, owner, "deploy.window", "answer", option="b")
+    write_lines(setup.project, before)
+    entry = listed(setup)
+    warning = entry["head_warning"]
+    seen = {"seq": warning["seq"], "hash": warning["hash"]}
+    body = {"workspace": setup.workspace, "seen": seen, "head": entry["chain_head"]}
+    with pytest.raises(StoreError) as raised:  # a passkey is enrolled: unsigned, refused
+        setup.ui.accept_head(dict(body), SESSION)
+    assert raised.value.code == "signature_required"
+    with pytest.raises(StoreError) as raised:  # the page must show the log as it is now
+        setup.ui.sign_challenge({"action": "accept_head", **body, "head": {"seq": 1, "hash": "sha256:" + "0" * 64}},
+                                SESSION)
+    assert raised.value.code == "content_changed"
+    given = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+    assert given["statement"]["kind"] == "accept_head" and given["statement"]["seen"] == seen
+    done = setup.ui.accept_head({**body, "signed": owner.assertion(given)}, SESSION)
+    assert done["status"] == "accepted" and done["head"]["seq"] == entry["chain_head"]["seq"]
+    assert listed(setup)["head_warning"] is None
+    assert store_of(setup).state().ok and all(not line["header"]["signature"] for line in lines_of(setup.project))
+    page_act(setup, owner, "other", "answer", option="a")  # the next signature is asked for again
+
+
+@pytest.mark.parametrize("case", ["lock_is_a_link", "file_unreadable", "entry_malformed"])
+def test_t12_a_head_memory_that_cannot_be_used_is_a_visible_warning(setup, case):
+    store_of(setup).apply([ask("one")], origin="agent")
+    setup.ui.listing("all")
+    directory = setup.service.directory
+    if case == "lock_is_a_link":
+        lock = directory / "decision_heads.json.lock"
+        if lock.exists():
+            lock.unlink()
+        lock.symlink_to(setup.tmp / "elsewhere")
+    elif case == "file_unreadable":
+        (directory / "decision_heads.json").write_text("{not json", encoding="utf-8")
+    else:
+        (directory / "decision_heads.json").write_text(json.dumps({"v": 1, "heads": {setup.workspace: {"seq": "x"}}}),
+                                                       encoding="utf-8")
+    store_of(setup).apply([ask("two")], origin="agent")
+    warning = listed(setup)["head_warning"]
+    assert warning["reason"] == "memory_unavailable" and warning["error"].startswith("the daemon's memory")
+    with pytest.raises(StoreError) as raised:
+        setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": 1, "hash": "x"},
+                              "head": listed(setup)["chain_head"]}, SESSION)
+    assert raised.value.code == "memory_unavailable"

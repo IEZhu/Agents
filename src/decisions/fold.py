@@ -185,6 +185,10 @@ class Folded:
         seq = head.get("seq")
         return isinstance(seq, int) and 0 <= seq < len(self.hashes) and self.hashes[seq] == head.get("hash")
 
+    def hash_at(self, seq: int) -> str | None:
+        """The sha256 digest of the verified header at ``seq``, or None when the chain is shorter."""
+        return self.hashes[seq] if 0 <= seq < len(self.hashes) else None
+
 
 def addendum_known(state: Folded, addendum: str) -> bool:
     """An addendum this reader knows, introduced in this log under the hash this reader pins."""

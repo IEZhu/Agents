@@ -84,7 +84,8 @@ def test_an_ask_creates_a_decision_with_every_field_and_the_defaults(store):
     decision_id = only(store).id
     assert v.UID.fullmatch(decision_id)  # random, never derived from the key
     assert result == {"status": "applied", "results": [{"key": "processes.tiers", "id": decision_id, "revision": 1,
-                                                        "status": "open", "change": "created"}]}
+                                                        "status": "open", "change": "created"}],
+                      "chain_head": store.state().head}  # the head the write produced, kept by the daemon's memory
     record = record_of(store)
     assert record["id"] == decision_id and record["status"] == "open" and record["revision"] == 1
     assert record["question"] == "Which tiers?\nThe model needs one."  # line breaks kept

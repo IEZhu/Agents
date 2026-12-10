@@ -65,6 +65,21 @@ class Unvouched(v.DecisionError):
 
 
 @dataclass
+class Written:
+    """The chain as one write left it, under its writer's lock: what the daemon's memory of heads notes."""
+
+    head: dict
+    hashes: list
+
+    def holds(self, head: dict) -> bool:
+        seq = head.get("seq")
+        return isinstance(seq, int) and 0 <= seq < len(self.hashes) and self.hashes[seq] == head.get("hash")
+
+    def hash_at(self, seq: int) -> str | None:
+        return self.hashes[seq] if 0 <= seq < len(self.hashes) else None
+
+
+@dataclass
 class Signed:
     """A passkey's signature over a statement, already checked by the route that received it: the
     public material for the headers, the statement and each decision's item for the bodies, the signer
@@ -198,17 +213,20 @@ class DecisionStore:
     def get(self, key: object) -> Decision | None:
         return self.state().get(v.key("key", key))
 
-    def export(self, *, include_unvouched: bool = False) -> list[dict]:
+    def export(self, *, include_unvouched: bool = False, guard: Callable[[Folded], None] | None = None) -> list[dict]:
         """The shareable projection: every header, and the body and salt of the events the fold shares
         (``Folded.shared``): the log's own spec, signer and origin events, and the applied events of
         the open decisions that a reveal or a publish signed by the enrolled passkey shares. A log
         whose chain does not verify, or that holds a critical event of the log this version cannot
         read, is not exported; nor is one that would share what the owner did not open
-        (``fold.unvouched``), unless ``include_unvouched`` says to share it anyway."""
+        (``fold.unvouched``), unless ``include_unvouched`` says to share it anyway. ``guard`` may refuse the
+        folded log before anything is written (the command line's check of the daemon's remembered head)."""
         state = decisions_fold.fold(self.read(), keep_events=True, trust=self.trust)
         if not state.ok:
             raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}: "
                                            f"{state.integrity['reason']}")
+        if guard is not None:
+            guard(state)
         if state.needs_newer_reader:
             raise v.refuse("needs_newer_reader", "the decision log holds a critical event of a specification addendum "
                                                  "this version does not know; export it with a newer version")
@@ -245,7 +263,7 @@ class DecisionStore:
             yield handle, state, verifier
 
     def apply(self, ops: object, *, origin: str, max_ops: int = v.MAX_OPS, signed: Signed | None = None,
-              signature_required: bool = False) -> dict:
+              signature_required: bool = False, noted: Callable[[Written], dict | None] | None = None) -> dict:
         """Apply the operations of one call together, or none of them.
 
         ``origin`` is ``agent`` for decision_update and the import command, ``ui`` for the web UI;
@@ -254,7 +272,9 @@ class DecisionStore:
         and answers ``unchanged``. The user's answers, outcomes, openings, publishes, comments and
         reopenings of a signed answer carry ``signed`` when a passkey signed them; one without it is
         refused with signature_required when ``signature_required`` says a passkey is enrolled, or when
-        the log holds a signer event already.
+        the log holds a signer event already. ``noted`` is called with the head the write produced while
+        the writer still holds the log's lock (the daemon's memory of heads keeps it); what it answers, a
+        warning, comes back as ``head_warning``, beside ``chain_head``.
         """
         if origin not in ORIGINS:
             raise ValueError(origin)
@@ -290,7 +310,12 @@ class DecisionStore:
                     raise v.refuse(code, f"the log would not verify this write ({failure.reason})") from None
             data = b"".join(canonical(line) + b"\n" for line in lines)
             safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
-        return {"status": "applied", "results": results}
+            written = Written(dict(verifier.head), list(verifier.hashes))
+            warning = noted(written) if noted is not None else None
+        result = {"status": "applied", "results": results, "chain_head": written.head}
+        if warning is not None:
+            result["head_warning"] = warning
+        return result
 
 
 class _Writer:

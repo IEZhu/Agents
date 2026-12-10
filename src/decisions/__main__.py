@@ -7,6 +7,7 @@
     python -m src.decisions verify --shared <file> [--events] [--signer <key>] [--origin <origin>]
     python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--origin <origin>]
                                    [--workspace-id <registry id>] [--include-unvouched]
+                                   [--despite-head-warning]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged. ``list`` prints the open
@@ -29,7 +30,10 @@ every statement names; without it, verify and export of ``--workspace`` take the
 installation's registry holds for that directory, with the ids it kept from earlier registrations.
 Everything verify prints from the log is escaped, and a signer's label comes last and quoted, so a
 value in the log cannot rewrite what the terminal shows nor pass for what verify says. All of them
-work on ``<workspace>/data/decisions/`` directly; no daemon is needed.
+work on ``<workspace>/data/decisions/`` directly; no daemon is needed. When this installation's
+registry knows the workspace, verify and export also read the daemon's memory of the newest head it
+saw of the log (``heads.py``) without changing it: verify prints a warning that stands, and export
+refuses while one does unless ``--despite-head-warning`` is given.
 """
 from __future__ import annotations
 
@@ -42,6 +46,7 @@ import time
 import unicodedata
 
 from src.decisions import fold
+from src.decisions import heads
 from src.decisions import validation as v
 from src.decisions import webauthn
 from src.decisions.canonical import canonical
@@ -266,7 +271,18 @@ def unvouched_lines(items: list[dict]) -> list[str]:
     return lines
 
 
-def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") -> list[str]:
+def head_memory(trust: Trust):
+    """What reads the daemon's memory of the newest head it saw of the workspace's log, without changing it,
+    when the reader knows the workspace's registry id; None otherwise."""
+    if trust.workspace is None:
+        return None
+    from src.daemon.state import state_dir
+    book = heads.HeadBook(state_dir())
+    return lambda state: book.check(trust.workspace, state, note=False)
+
+
+def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
+           head_warning: dict | None = None) -> list[str]:
     """What a checked log holds, one line each, and its failure when it has one."""
     tally = {"signed": 0, "enrolled": 0, "unsigned": 0, "chat": 0, "outcomes": 0, "signed_outcomes": 0,
              "agent_outcomes": 0, "publishes": 0, "comments": 0, "closed": 0}
@@ -356,6 +372,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") 
     lines.append(f"what an export shares that the owner did not open (unvouched): {len(found)}")
     lines.extend(unvouched_lines(found))
     lines.extend(listing)
+    if head_warning is not None:
+        lines.append(f"head warning: {heads.words(head_warning)}")
     if state.ok:
         lines.append("integrity: ok")
     else:
@@ -366,8 +384,11 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "") 
 
 def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | None = None,
                      source: str = "") -> tuple[bool, list[str]]:
-    state = fold.fold(DecisionStore(workspace, cache=None).read(), keep_events=True, trust=trust or Trust())
-    return state.ok, report(state, shared=False, events=events, source=source)
+    trust = trust or Trust()
+    state = fold.fold(DecisionStore(workspace, cache=None).read(), keep_events=True, trust=trust)
+    memory = head_memory(trust)
+    return state.ok, report(state, shared=False, events=events, source=source,
+                            head_warning=memory(state) if memory is not None else None)
 
 
 def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = None,
@@ -380,10 +401,21 @@ def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = Non
     return state.ok, report(state, shared=True, events=events, source=source)
 
 
-def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched: bool = False) -> int:
+def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched: bool = False,
+           despite_head_warning: bool = False) -> int:
     """Write the shareable projection to a new file; returns how many events it holds. It refuses
-    (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched``."""
-    lines = DecisionStore(workspace, cache=None, trust=trust or Trust.of({})).export(include_unvouched=include_unvouched)
+    (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched``, and
+    while the daemon's memory warns of the log's head, unless ``despite_head_warning``."""
+    trust = trust or Trust.of({})
+    memory = head_memory(trust)
+
+    def guard(state: fold.Folded) -> None:
+        warning = memory(state) if memory is not None else None
+        if warning is not None and not despite_head_warning:
+            raise StoreError("head_warning", f"{heads.words(warning)}; pass --despite-head-warning to export it "
+                                             "anyway")
+
+    lines = DecisionStore(workspace, cache=None, trust=trust).export(include_unvouched=include_unvouched, guard=guard)
     data = b"".join(canonical(line) + b"\n" for line in lines)
     descriptor = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     with os.fdopen(descriptor, "wb") as handle:
@@ -418,6 +450,8 @@ def main(argv: list[str] | None = None) -> int:
     exported.add_argument("--out", type=Path, required=True)
     exported.add_argument("--include-unvouched", action="store_true",
                           help="share what the owner did not open too, after checking it with verify")
+    exported.add_argument("--despite-head-warning", action="store_true",
+                          help="export although the daemon warns that the log no longer holds a head it saw")
     _trust_options(exported)
     args = parser.parse_args(argv)
     try:
@@ -436,7 +470,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "export":
             trust, _ = trust_of(args, exporting=True)
             try:
-                count = export(args.workspace, args.out, trust, include_unvouched=args.include_unvouched)
+                count = export(args.workspace, args.out, trust, include_unvouched=args.include_unvouched,
+                               despite_head_warning=args.despite_head_warning)
             except Unvouched as refused:
                 print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)
                 raise

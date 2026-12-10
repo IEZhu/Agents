@@ -3024,7 +3024,7 @@ async def decision_update(
     """
     debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _store_call("decision_update", ctx, workspace, writing=True, make_store=_decision_store,
-                             work=lambda store: store.apply(ops, origin="agent"))
+                             work=lambda store: store.apply(ops, origin="agent", noted=_decision_noted(store)))
 
 
 def _decision_store(root) -> DecisionStore:
@@ -3041,9 +3041,16 @@ def _decision_store(root) -> DecisionStore:
 
 
 def _decision_head_warning(store: DecisionStore, state) -> dict | None:
-    """The newest head this installation saw of the workspace's log, when the log no longer holds it."""
+    """The newest head this installation saw of the workspace's log, when the log no longer holds it, or why
+    its memory of heads cannot be used; a fold a write overtook is read again before it warns."""
     from src.daemon.state import state_dir
-    return HeadBook(state_dir()).check(store.trust.workspace, state)
+    return HeadBook(state_dir()).check(store.trust.workspace, state, reread=store.state)
+
+
+def _decision_noted(store: DecisionStore):
+    """What keeps the head a write of decision_update produced, while the writer holds the log's lock."""
+    from src.daemon.state import state_dir
+    return lambda written: HeadBook(state_dir()).check(store.trust.workspace, written)
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace
