@@ -149,9 +149,10 @@ async def test_apply_description_states_the_retry_contract():
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
     description = tools["cooperation_apply"].inputSchema["properties"]["request"]["description"]
     for phrase in ("Resend a call that got no answer unchanged, operation_id and body alike",
-                   "A stale_revision refusal wrote nothing and stored no receipt, so its operation_id may carry the retry",
-                   "re-read what the action was decided on when events since can have changed it",
-                   "the revision the refusal names or a later read's, never a guessed later one"):
+                   "A stale_revision refusal writes nothing, stores no receipt and refreshes no liveness",
+                   "read again, check the action against the read",
+                   "resend it with the read's revision, never the refusal's revision or a guessed one",
+                   "the same operation_id may be reused"):
         assert phrase in description, description
 
 

@@ -15,7 +15,7 @@ from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
 from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
                                     parse_read, parse_register)
-from src.cooperation.service import REGISTER_GUIDANCE, CooperationService, _published_next_free
+from src.cooperation.service import REGISTER_GUIDANCE, STALE_REVISION_RETRY, CooperationService, _published_next_free
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -2435,7 +2435,7 @@ def test_a_revision_ahead_of_the_journal_is_refused(h):
     refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=ahead)
     assert refused["error"] == "stale_revision", refused
     assert refused["revision"] == ahead - 1
-    assert f"retry with expected_revision {ahead - 1}" in refused["message"], refused["message"]
+    assert refused["message"] == STALE_REVISION_RETRY
 
 
 def test_a_stale_revision_refusal_says_how_to_retry(h):
@@ -2447,12 +2447,14 @@ def test_a_stale_revision_refusal_says_how_to_retry(h):
     assert refused["error"] == "stale_revision", refused
     current = h.read()["revision"]
     assert refused["revision"] == current
-    for phrase in (f"expected_revision {seen} was refused at journal revision {current}; nothing was written",
-                   "Read again what the action was decided on",
-                   f"retry with expected_revision {current}, or a later read's",
-                   "the same operation_id may be reused, since a refused call stores no receipt",
-                   "Never send a revision ahead of the journal's"):
+    for phrase in ("Nothing was written and no receipt was stored.",
+                   "Read again, check the action against what the read returns, and resend it with that read's revision",
+                   "the same operation_id may be reused",
+                   "Do not resend the revision field of this refusal",
+                   "A refused call refreshes no liveness"):
         assert phrase in refused["message"], refused["message"]
+    # The refusal hands out no number to resend: neither the one it refused nor its own.
+    assert str(seen) not in refused["message"] and str(current) not in refused["message"]
 
 
 def test_a_refused_call_is_retried_once_under_its_own_operation_id(h):
@@ -2463,13 +2465,63 @@ def test_a_refused_call_is_retried_once_under_its_own_operation_id(h):
     assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
     refused = h.apply(holder, action, expected_revision=seen, operation_id=operation)
     assert refused["error"] == "stale_revision", refused
-    retry = h.request(holder, action, expected_revision=refused["revision"], operation_id=operation)
+    # The contract's path: read again, then resend with the read's revision.
+    retry = h.request(holder, action, expected_revision=h.read()["revision"], operation_id=operation)
     accepted = h.service.apply(retry, h.identity)
     assert accepted["status"] == "ok", accepted
     revision = h.read()["revision"]
     # The same request again answers from the receipt the retry stored and writes nothing.
     assert h.service.apply(retry, h.identity) == accepted
     assert h.read()["revision"] == revision
+
+
+def test_a_refused_call_refreshes_no_liveness(h):
+    """#797: only an accepted action moves last_seen, so retrying refused calls keeps no claim holder live."""
+    holder, other = h.register("holder"), h.register("other")
+    seen = h.read()["revision"]
+    before = _participant(h, holder)["last_seen"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    h.now += 60
+    refused = h.apply(holder, h.proposal([holder, other]), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    assert _participant(h, holder)["last_seen"] == before
+
+
+def test_a_refusal_rolls_back_its_own_reconciliation(h):
+    """#797: a refusal's revision can count reconciliation the refused call rolled back; the read's is the one to resend."""
+    peer = h.register("peer")
+    assert h.acquire(peer, resource("peer.py"), checkpoint={"trigger": "unit done", "max_interval_seconds": 1})["status"] == "ok"
+    h.now += 100
+    caller = h.register("caller")
+    seen = h.read()["revision"]
+    # 125 seconds after its last call and past its unit's window, the peer lapses; nobody
+    # reads, so the lapse is still unrecorded, while the caller registered 25 seconds ago.
+    h.now += 25
+
+    def journal():
+        with h.service.store.transaction(write=False) as db:
+            return (db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                    db.execute("SELECT revision FROM repositories WHERE id=?", (h.identity.repository_id,)).fetchone()[0])
+
+    before = journal()
+    operation = str(uuid.uuid4())
+
+    def declare(revision):
+        # Built by hand: the harness reads, and so reconciles, before every request.
+        return parse_apply({"protocol": PROTOCOL, "repository_id": h.identity.repository_id,
+                            "participant_id": caller["participant_id"], "capability": caller["capability"],
+                            "operation_id": operation, "expected_revision": revision,
+                            "expected_generation": caller["generation"],
+                            "action": {"kind": "declare_intent", "resources": [resource("next.py")],
+                                       "checkpoint": {"trigger": "unit done"}}})
+
+    refused = h.service.apply(declare(seen), h.identity)
+    assert refused["error"] == "stale_revision", refused
+    # The refusal counted the peer's reconciliation, then rolled it back with everything else.
+    assert refused["revision"] > before[1], refused
+    assert journal() == before
+    accepted = h.service.apply(declare(h.read()["revision"]), h.identity)
+    assert accepted["status"] == "ok", accepted
 
 
 def test_a_revision_older_than_the_checked_window_is_stale(h, monkeypatch):

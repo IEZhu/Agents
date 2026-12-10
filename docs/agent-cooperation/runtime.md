@@ -61,7 +61,7 @@ Cooperation success responses have top-level `protocol` and `status="ok"`;
 there is no `data` wrapper. Errors have `status="error"`, a string `error` code
 and `message`, with bounded revision/claim diagnostics where relevant. For
 `stale_revision` or `stale_generation`, read current state and reconcile before
-constructing a new operation. An `acquire`, `heartbeat`, `checkpoint` or
+retrying. An `acquire`, `heartbeat`, `checkpoint` or
 `release` sent with the revision of the participant's own last call is not
 refused because unrelated sessions wrote since. `stale_revision` on one of
 them means an event after that revision named the caller, the child it relays
@@ -69,9 +69,12 @@ for, an agreement either is or was in or another party of such an agreement,
 recorded an artifact one of them consumes, or, for an `acquire`, claimed a
 conflicting resource; or the revision is ahead of the journal or too old. Read
 before retrying, and never send a revision ahead of the one received
-([protocol](protocol.md#7-api-and-data-contract)). The refusal wrote nothing
-and stored no receipt, so the retry may reuse its `operation_id` with the
-refusal's `revision` or a later read's; its `message` says the same.
+([protocol](protocol.md#7-api-and-data-contract)). The refusal wrote nothing,
+stored no receipt and refreshed no liveness: the retry may reuse its
+`operation_id` and carries the revision of that read, never the refusal's
+`revision`, which can count reconciliation the refused call rolled back, and a
+claim holder keeps its own `heartbeat` going meanwhile; the refusal's
+`message` says the same.
 A `stale_generation` for a participant that is not
 live names it in `participant_id`, and its message says why it was suspected,
 such as `heartbeat_overdue`; `recover` restores it. A participant whose last
@@ -174,7 +177,7 @@ Schema version 4 adds request records and private notifications. Versions 1–3 
 
 Close nonterminal agreements before cancelling their participant. If that ordering was missed, the same participant's still-valid capability can submit a fresh `cancel` action naming its agreement, with the current repository revision and its unchanged generation. This records cancellation, preserving failed checks and the participant's terminal state; it does not complete the work, revive the participant, release claims or authorize execution. Revoked capabilities, foreign agreements and parent relays remain denied. This metadata-only cleanup also works after coordinator restart or with admission disabled.
 
-For `cooperation_apply`, `operation_id` is unique per repository and actor within the action-receipt namespace; mailbox send/ack use their own shared namespace. Identical retries return the original durable receipt even after revisions advance. A changed body under the same ID returns `idempotency_conflict`. After an ambiguous timeout, retry exactly the same request or read current state; do not invent another ID. Response schemas are validated before committing the receipt.
+For `cooperation_apply`, `operation_id` is unique per repository and actor within the action-receipt namespace; mailbox send/ack use their own shared namespace. Identical retries return the original durable receipt even after revisions advance. A changed body under the ID of a committed call returns `idempotency_conflict`; a refused call stored no receipt, so its retry may change the body. After an ambiguous timeout, retry exactly the same request or read current state; do not invent another ID. Response schemas are validated before committing the receipt.
 
 Committed agreement dependencies retain provenance and cannot be removed by an individual intent update. The declared graph remains acyclic even after artifact acceptance, preventing artifact replacement from reopening a cycle. Reconciliation freezes every member of a cyclic strongly connected component, including overlapping cycles, while leaving unrelated work schedulable. Cancellation of a producer does not fabricate its consumer's artifact acceptance.
 
