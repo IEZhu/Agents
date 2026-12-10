@@ -2982,8 +2982,8 @@ def test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them():
             assert int(rows[field][1]) == limit_of(constant), field
     # Every limit validation.py holds is one the core names: in a table, or a text's indentation in its sentence.
     limits = {name for name in dir(v) if name.isupper() and ("MAX" in name or name == "CONFIDENCE_RANGE")}
-    assert limits - {"MAX_OPS", "IMPORT_MAX_OPS", "INDENT_MAX"} == {name for name in CORE_LIMITS.values() if name} - {
-        "OPTION_KEY", "KEY"}
+    assert limits - {"MAX_OPS", "IMPORT_MAX_OPS", "INDENT_MAX", "MARK_RUN_MAX"} == {
+        name for name in CORE_LIMITS.values() if name} - {"OPTION_KEY", "KEY"}
     # The question fields' normalisers behave as the core names them: one line or text, required or not, and their
     # limit in characters.
     for field in v.FIELDS:
@@ -3023,6 +3023,13 @@ def test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them():
     assert code_points(refused) - {0x20} == {ord(char) for char in v.SPACES}
     sentence = " ".join(text[text.index("- Text, in this order"):text.index("- A label is")].split())
     assert f"a line indented by more than {v.INDENT_MAX} U+0020 is refused" in sentence
+    # Round 6 (M2): the overlay marks as the core lists them, and the bound of a run of marks in its sentences.
+    overlay = text[text.index("- An overlay mark"):text.index("These lists are the format's own")]
+    assert code_points(overlay) == {code for low, high in v.OVERLAY_RANGES for code in range(low, high + 1)}
+    marks = " ".join(text[text.index("- A mark is"):text.index("- An overlay mark")].split())
+    assert f"holds a run of more than {v.MARK_RUN_MAX} marks in a row" in marks
+    normalisers = " ".join(text[text.index("- Every normaliser of a text"):text.index("- A label is")].split())
+    assert normalisers.count(f"no run of more than {v.MARK_RUN_MAX} marks") == 2
 
 
 def test_t5_a_wider_limit_comes_only_through_an_addendum_whose_events_are_critical(setup, capsys, one_asked,
@@ -4500,14 +4507,16 @@ def test_v10_g_critical_with_no_addendum_changes_nothing_and_a_url_refuses_only_
               "taken.")
 
 
-def test_w0_the_core_names_the_fifth_review_as_the_last_change_and_is_frozen_after_it():
-    """Round 5 changed the core in place once more (W1, W2, W4) and froze it after the fifth review: its lines 9 to 13
-    say so, and spec.py pins the SHA-256 of its bytes."""
+def test_x0_the_core_names_the_sixth_review_as_the_last_change_and_is_frozen_after_round_6():
+    """Round 5 froze the core after the fifth review; the sixth review showed three decisions only the core could make
+    (U+FFFC, runs of combining marks, the count rule's sentence), so round 6 changed it in place once more and froze it
+    after round 6: its lines 10 to 12 say so, and spec.py pins the SHA-256 of its bytes."""
     from src.decisions import spec
     lines = CORE.read_text(encoding="utf-8").splitlines()
-    head = " ".join(" ".join(lines[8:13]).split())
-    assert "frozen after its fifth security review, the last change to its text" in head
-    assert "through the fixes of its first five security reviews, and it never changes again" in head
+    head = " ".join(" ".join(lines[9:12]).split())
+    assert "This core is frozen after round 6, the fixes of its sixth security review, the last change to its text" in head
+    assert "through the fixes of its first six security reviews, and it never changes again" in head
+    assert "fifth" not in head and "five" not in head
     assert "sha256:" + hashlib.sha256(CORE.read_bytes()).hexdigest() == spec.ADDENDA["0000"]
 
 
