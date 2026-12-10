@@ -85,7 +85,7 @@ Four properties carry the design:
 - A target is keyed by its named read and parameters, so three sessions watching one pull request cause one poll.
 - Creation is idempotent on the pair of owner and `operation_id`.
 - A watch resolves once, in one transaction.
-- Predicates are level-triggered: they test a state, so a missed poll or a restart loses no event.
+- Predicates are level-triggered: they test a state, so a missed poll or a restart loses no change that is still visible at the next read, such as a merge or a close. A change undone between two reads is not seen: a head that moves from A to B and back to A looks unchanged, so `head_changed` reports only a head that differs from the one the watch started with. Catching such a reversal needs a history of pushes, which stage 2's webhooks provide.
 
 ### Register, then read
 
@@ -118,7 +118,7 @@ Outside the first wave: Copilot review requests (GraphQL only, R6), owner action
 
 ### The poller and the request budget
 
-The daemon keeps one budget per GitHub user:
+The daemon keeps one budget per GitHub user (unauthenticated reads have their own, described after this list):
 
 - Requests are conditional GETs with `If-None-Match` or `If-Modified-Since`. GitHub's REST best-practices documentation says an authorized conditional request answered 304 does not count against the primary limit; this was not verified live.
 - At most 60 requests are issued per minute, one at a time.
@@ -128,6 +128,8 @@ The daemon keeps one budget per GitHub user:
 - The budget never fails a watch; it only slows it, and `watch_list` says why.
 - Cadence: 30 seconds for the first 10 minutes after a watch is created or its target changes, then 60 seconds, doubling up to 300 seconds (up to 120 seconds for `pull`).
 - The budget is shared with the `gh` CLI and autodev, so the poller reads `x-ratelimit-remaining` from every answer instead of counting only its own requests.
+
+Unauthenticated reads, D1's last fallback, draw on GitHub's separate limit of 60 requests per hour for the originating IP address, not on a user's 5,000, so the thresholds above do not apply to them. They get a budget of their own: at most 4 targets, each polled no more often than every 5 minutes, which is 48 requests an hour, with the rest kept in reserve; every answer counts, because whether a 304 counts against this limit is not established. Below 10 remaining requests polling stops until `x-ratelimit-reset`, timers keep running, and `watch_list` says that the watch runs unauthenticated and at what cadence.
 
 A GraphQL batch is not a basis: a POST is never conditional, and each poll costs at least one point.
 
@@ -141,8 +143,8 @@ The weak point is ETag stability, unmeasured for `pull` (GitHub recomputes `merg
 
 ### Deadlines and outcomes
 
-- Every watch has an absolute deadline at most 7 days ahead, the cap `src/cooperation/quota.py` already applies (`MAX_WAIT_SECONDS`). Callers preferably pass `timeout_seconds` (60 to 604,800), which the daemon converts on its own clock; a deadline already past or beyond the cap is refused.
-- At the deadline the state is read again first. The watch fires if the source dates the event no later than the deadline (`merged_at`, `completed_at`, `submitted_at`), and otherwise expires with its last observation. The same rule runs after daemon downtime and after the Mac sleeps.
+- Every watch has an absolute deadline at most 7 days ahead. That is the bound `MAX_WAIT_SECONDS` in `src/cooperation/quota.py` sets, but that constant caps only a reviewer's stated pause, so PR 1 adds a limit of the watch service's own and validates it. Callers preferably pass `timeout_seconds` (60 to 604,800), which the daemon converts on its own clock; a deadline already past or beyond the cap is refused.
+- At the deadline the state is read again first. A predicate whose source dates the event (`merged_at`, `completed_at`, `submitted_at`) fires if that time is no later than the deadline, and otherwise expires with its last observation. A predicate whose source carries no time (`labels`, `head_changed`) fires if the state read at the deadline satisfies it, with an outcome that says the time of the change is unknown, and otherwise expires. The same rule runs after daemon downtime and after the Mac sleeps.
 - A timeout is a reason to read again, never proof that nothing happened.
 - An outcome's reason is one of the design study's `event`, `deadline`, `superseded`, `blocked_after_deadline` (a bot's window opens only after the deadline), `not_found` and `cancelled`, plus two review corrections: `pr_closed`, which replaces `unreachable` for any close, merge included, and `failed`, after repeated identical errors.
 - A `review` watch defaults to 60 minutes (a review correction), against delays of 4 to 22 minutes for CodeRabbit and 2.5 to 4 minutes for Copilot in the inventory's table.
@@ -155,7 +157,7 @@ Review correction: merging or closing a pull request resolves every watch bound 
 
 Review correction: in the design study a session creates its own watches, and the rule that it must do so rests on the model's memory. F1 to F6 all happened because nobody armed a watch, so arming belongs to what a session already executes:
 
-- the `pr-review` flow ([flows/pr-review.md](../../flows/pr-review.md)), when it opens a pull request, creates a `pull_request` watch until `closed` with a 7-day deadline and, on every push, `review` and `checks` watches for the new head;
+- the `pr-review` flow ([flows/pr-review.md](../../flows/pr-review.md)), when it opens a pull request, creates a `pull_request` watch until `closed` with a 7-day deadline and, on every push, `review` and `checks` watches for the new head (the first with PR 5, the other two with PR 6, which brings their predicates);
 - autodev creates a `review` watch when a run ends in `waiting_bots`;
 - the rule "report a pull request ready to merge only while a merge watch is active" stays as a safeguard.
 
@@ -193,7 +195,7 @@ Agreements whose merge trigger is free text are not integrated; that is stage 2.
 - **Authentication and missing objects.** A 401 puts the service into a degraded state; a 404 resolves the watch `not_found`.
 - **Budget.** Exhaustion slows watches and never fails them.
 - **Restart.** Updates restart the daemon. On start the service reloads active watches and their ETags, so the first polls are conditional again, and evaluates the deadlines that passed during the downtime before letting them expire. A restart of the cooperation coordinator, which marks every participant suspect, leaves watches alone, and a suspect participant can still read its notifications (`allow_terminal`).
-- **Daemon down.** While the daemon is stopped or updating, nothing is polled; level-triggered predicates and evaluation before expiry recover what happened meanwhile.
+- **Daemon down.** While the daemon is stopped or updating, nothing is polled; level-triggered predicates and evaluation before expiry recover every change still visible when polling resumes.
 
 ### Security
 
@@ -255,7 +257,7 @@ Only Claude Code was researched. The delivery channels above are Claude Code's; 
 | F15 | GitHub's cron slots stayed silent for hours | GitHub's scheduler failed, not Agents-Core's polling, and the event triggers in `roadmap-map.yml` and `copilot-review-autodev.yml` already work around it; a predicate "an expected workflow run by a deadline" can come later | Not covered |
 | F16 | Hourly cloud runs selected nothing for hours unnoticed; cloud sessions cannot reach the cooperation coordinator | `labels` sees the `autodev:*` label state and `cloud_task_run` the branches of cloud runs; a run that selected nothing leaves no trace on GitHub, and cloud sessions get `store_unavailable`. Full coverage needs cloud runs that report to the hosted coordinator (stage 2) | Partly |
 | F17 | Auto-fix did not follow the next pull request (#610); enabling it mid-PR replayed 36 comments; one session held 8 watchers on #614 | Watches armed by the flow on every pull request; predicates with `after` do not replay old items; one target per pull request for all sessions. Auto-fix itself belongs to the host and is outside the plan | Covered in Agents-Core's part |
-| F18 | Another session's push to #610's branch; a held commit lost when #594 merged | `head_changed` catches the push; the lost commit is only detected (the session learns of the merge and moves the commit), not prevented, because the owner merges at any time | Partly |
+| F18 | Another session's push to #610's branch; a held commit lost when #594 merged | `head_changed` catches the push while the head still differs at the next read; the lost commit is only detected (the session learns of the merge and moves the commit), not prevented, because the owner merges at any time | Partly |
 | F19 | (a) The `asyncRewake` watcher silently dead for eight days; (b) a `pgrep` wait loop matched itself; (c) a watcher per superseded head woke the session with stale reports | (a) Liveness registration and a list of watches with no live channel, while `asyncRewake`'s silent-exit class remains; (b) one waiter command replaces hand-written loops; (c) `superseded`, `TaskStop` and outcomes coalesced within 30 seconds | Partly |
 
 Totals: 13 covered, 5 partly (F13, F14, F16, F18, F19), 1 not covered (F15).
@@ -295,7 +297,7 @@ Tests on a fake `Transport`: a 304 with a validator is "not modified"; a 304 wit
 
 Scope: `src/watch/poller.py` and `src/watch/predicates.py`; the `pull` target; `pull_request` (`merged`, `closed`, `head_changed`, `ready_for_review`, `labels`); `pr_closed` for all of a pull request's watches; the timer guard; the first evaluation at creation; the budget and cadence; the repository check against the workspace's remotes; the credential chain of D1 (`gh auth token`, then `GH_TOKEN` or `GITHUB_TOKEN`, then unauthenticated reads of public repositories); errors and `failed`; per-target 200 and 304 counters.
 
-Tests: a 304 does not count against the ceiling; the ceiling stretches the cadence; `retry-after` pauses all polling; a 404 gives `not_found`; three owners share one target; a restart stays conditional; the rule "event no later than the deadline"; a merge before the watch exists fires at once (F1); a merge closes the timer and the other watches (F4, F5); `head_changed` (F18); malformed JSON gives `failed` (F8); a hostile title and labels never reach the outcome.
+Tests: a 304 does not count against the ceiling; the ceiling stretches the cadence; `retry-after` pauses all polling; a 404 gives `not_found`; three owners share one target; a restart stays conditional; the rule "event no later than the deadline", and an undated predicate that holds at the deadline fires; a merge before the watch exists fires at once (F1); a merge closes the timer and the other watches (F4, F5); `head_changed` (F18); malformed JSON gives `failed` (F8); a hostile title and labels never reach the outcome.
 
 ### PR 4: watch hooks for Claude Code
 
@@ -305,15 +307,17 @@ Tests: payload parsing; ids per session; one wake per outcome; the fixed templat
 
 ### PR 5: arm watches from pr-review
 
-Scope: `flows/pr-review.md`, when it opens a pull request, creates a `pull_request` watch until `closed` (7 days) and starts the waiter; on every push it creates `review` and `checks` watches for the new head; before reporting "ready to merge" it requires an active merge watch. `scripts/dev/wait_copilot.sh`, `scripts/dev/watch_new_branch.sh` and `scripts/dev/watch_github_run.py` are described as equivalents of `watch_create`.
+Scope: `flows/pr-review.md`, when it opens a pull request, creates a `pull_request` watch until `closed` (7 days) and starts the waiter; before reporting "ready to merge" it requires an active merge watch. `scripts/dev/wait_copilot.sh`, `scripts/dev/watch_new_branch.sh` and `scripts/dev/watch_github_run.py` are described as equivalents of `watch_create`.
 
-Tests: `scripts/check_docs.py`, and a text test that the flow arms watches when the pull request opens and on every push.
+PR 5 arms only the `pull_request` watch, the one predicate PR 3 provides; the flow's `review` and `checks` watches on every push come with PR 6, so the flow never arms a predicate the service cannot evaluate.
+
+Tests: `scripts/check_docs.py`, and a text test that the flow arms the merge watch when the pull request opens.
 
 ### PR 6: checks, review, labels, workflow and cloud predicates
 
-Scope: the targets `check_runs`, `commit_status`, `pull_reviews`, `pull_comments`, `issue_comments`, `matching_refs` and `workflow_run`; `review` with `paused` and `next_free_at`, the `after` field, `trusted_bot` and `reviewer_identity`; `cloud_task_run`.
+Scope: the targets `check_runs`, `commit_status`, `pull_reviews`, `pull_comments`, `issue_comments`, `matching_refs` and `workflow_run`; `review` with `paused` and `next_free_at`, the `after` field, `trusted_bot` and `reviewer_identity`; `cloud_task_run`; in `flows/pr-review.md`, the `review` and `checks` watches for each pushed head.
 
-Tests on recorded fixtures of the inventory's cases: a skipped check before the request (F10); an incremental CodeRabbit review (F11); the owner's reply is not a review (F12); Copilot on the second page (F13); a new bot reply in `pull_comments` (F13); the window is read only from the trusted id; hostile comments never reach the outcome.
+Tests on recorded fixtures of the inventory's cases: a skipped check before the request (F10); an incremental CodeRabbit review (F11); the owner's reply is not a review (F12); Copilot on the second page (F13); a new bot reply in `pull_comments` (F13); the window is read only from the trusted id; hostile comments never reach the outcome; a text test that the flow arms `review` and `checks` watches on every push.
 
 ### PR 7: autodev and reviewer windows on watches
 
@@ -357,7 +361,7 @@ D1 and D8 are decided; the other eight are pending, each with the recommended op
 - Waking depends on a live session: the waiter dies with it, `asyncRewake` is bounded by the hook timeout and verified only in the desktop app on Claude Code 2.1.287 or later, and `Monitor` lasts at most 30 minutes.
 - The budget is shared with interactive `gh` and autodev, and ETag stability is unmeasured: counted requests may be 2 to 5 times the estimate, which the ceiling bounds.
 - Prompt injection through GitHub text, answered by typed fields and fixed templates.
-- The daemon is a single point of failure: nothing is polled while it is down or updating; level-triggered predicates and evaluation before expiry recover.
+- The daemon is a single point of failure: nothing is polled while it is down or updating; level-triggered predicates and evaluation before expiry recover every change still visible when polling resumes, not a head that moved and came back.
 - SQLite contention between the poller and tool calls, kept small with short `BEGIN IMMEDIATE` transactions.
 - The credential comes from `gh` or the environment, so it works wherever `gh` runs; with neither, only public repositories and timers work.
 - Every wake is a turn and costs tokens, which coalescing and a wake limit bound.
