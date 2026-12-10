@@ -460,7 +460,7 @@ class Verifier:
         challenge = None if statement is None else statements.challenge(statement)
         written, made_at = webauthn.challenge_of(client_data), webauthn.origin_of(client_data)
         if written is None or made_at is None:  # held to nothing or not, a signature object names both
-            raise self.fail("signature_invalid", "client_data: the client data has no type, challenge and origin")
+            raise self.fail("signature_invalid", "client_data: the client data names no challenge and origin")
         origin_event = header["kind"] == statements.ORIGIN
         if held is None and bodiless:
             if signer is None:
