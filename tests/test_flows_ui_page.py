@@ -3066,6 +3066,69 @@ def test_white_space_that_hangs_and_blank_code_points_are_drawn_escaped_on_the_c
     assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 
+# --- the sixth security review's fixes in the Decisions tab -----------------------------------------------
+
+OBJ_SECRET = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a"
+
+
+def test_u_fffc_is_drawn_escaped_on_the_card_and_in_both_dialogs():
+    """M1, the sixth review's scenario decisions_objchar: a question that follows each visible character with 0 to 15
+    U+FFFC, four bits of a closed decision's text each, and a title ending with twelve more. The page's font on a Mac
+    draws U+FFFC with no advance and no ink, so the card and the Open and Answer-and-open dialogs drew the cover text
+    alone; U+FFFC is in the blank table now and drawn as a visible escape everywhere, with a canvas or without one, so
+    nothing is read back from what is drawn, and nothing is posted or touched by looking."""
+    objects = sum((byte >> 4) + (byte & 15) for byte in OBJ_SECRET.encode("utf-8"))
+    for scenario, blanked in (("decisions_objchar", 0), ("decisions_objchar_nocanvas", 1)):
+        shown = run(scenario)
+        escaped = {"objects": 0, "blanked": blanked, "read_back": ""}
+        title = {**escaped, "escapes": 12 + 1 - blanked}
+        assert shown["card"]["title"] == title and shown["card"]["question"] == {
+            "objects": 0, "blanked": 0, "read_back": "", "escapes": objects}
+        assert shown["open_dialog"] == {"name": title, "entries": [{**escaped, "escapes": objects + 13 - blanked}]}
+        assert shown["answer_dialog"][0] == {**escaped, "escapes": objects + 13 - blanked}
+        assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_code_point_the_pages_font_draws_as_nothing_is_drawn_escaped_where_a_canvas_measures_it():
+    """M1's defence in depth: dqShown measures each code point outside ASCII once, in the page's own font, with the
+    canvas's TextMetrics, and draws one to which the font gives no advance and an empty ink box as an escape.
+    decisions_objchar plays a font that blanks U+16A0, which no table holds: the card, the dialogs and dqShown draw it
+    escaped, measured once in the font of the page's body however often it is drawn, an accented letter the font draws
+    stays as it is, and ASCII is never measured. Without a canvas context (decisions_objchar_nocanvas) the tables alone
+    apply, and U+16A0 is drawn as it is."""
+    body = re.search(r"\nbody \{[^}]*?font: 14px/1\.45 ([^;]+);", PAGE.read_text(encoding="utf-8")).group(1)
+    measured = run("decisions_objchar")["measured"]
+    assert measured == {"blanked": "a\\u{16A0}b", "kept": "a\u00e9b", "again": "\\u{16A0}\\u{16A0}",
+                        "ascii": "plain text", "calls": 1, "ascii_calls": 0, "fonts": [f"32px {body}"]}
+    plain = run("decisions_objchar_nocanvas")["measured"]
+    assert plain == {"blanked": "a\u16a0b", "kept": "a\u00e9b", "again": "\u16a0\u16a0", "ascii": "plain text",
+                     "calls": 0, "ascii_calls": 0, "fonts": []}
+
+
+def test_overlay_marks_and_the_marks_of_a_run_after_the_second_are_drawn_escaped():
+    """M2, the sixth review's scenario decisions_marks: a question holding a bar of three U+2588, the first followed by
+    one overlay mark per bit of a closed decision's text, and a context with a letter that carries five combining marks
+    and one that carries two. The card and both dialogs drew the marks over the bar, whose ink covers them; every overlay
+    mark and every mark of a run after the second is drawn as a visible escape now, and the letter with two marks as it
+    is. The page's overlay table is the core's, and its mark test, by the browser's own Unicode data, takes the core's
+    table of marks when that data is Unicode 17.0's."""
+    from src.decisions import validation
+    shown = run("decisions_marks")
+    bits = 8 * len(OBJ_SECRET.encode("utf-8"))
+    card = shown["card"]
+    assert card["question"] == {"overlays": 0, "escapes": bits, "read_back": ""}
+    assert card["starts"] == "The Q3 budget is \u2588"
+    assert card["context"] == "Costs ve\u0301\u0302\\u{0303}\\u{0304}\\u{0305}ry much; e\u0323\u0302 is drawn as it is."
+    assert shown["open_dialog"] == [{"overlays": 0, "escapes": bits + 3, "read_back": ""}]
+    assert shown["answer_dialog"][0] == {"overlays": 0, "escapes": bits + 3, "read_back": ""}
+    assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+    tables = shown["tables"]
+    assert [tuple(pair) for pair in tables["overlay"]] == list(validation.OVERLAY_RANGES) and tables["shown"] == 2
+    if tables["unicode"] == "17.0":  # another Node's Unicode data has marks of its own version
+        marks = {code for low, high in tables["marks"] for code in range(low, high + 1)}
+        assert marks == {code for low, high in validation.MARK_RANGES for code in range(low, high + 1)}
+
+
 def test_an_answer_on_an_open_decision_with_new_entries_publishes_them_with_it_after_the_dialog():
     """V1: an open decision a session revised after the opening says that an answer given now is not shared until the
     revision is published; Publish open on its answer form opens the Publish dialog with the revision and the answer,

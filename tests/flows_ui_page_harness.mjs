@@ -434,6 +434,83 @@ const DQ_WS = dqDecision({ key: "docs.whitespace", id: "cdcdcdcdcdcdcdcd", title
       fields: { title: WS_TITLE, question: WS_QUESTION,
                 options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }] },
       pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// decisions_objchar (the sixth review's scenario): a closed decision whose question follows each visible character with
+// 0 to 15 U+FFFC OBJECT REPLACEMENT CHARACTER, four bits of another, closed decision's text each, which the page's font
+// on a Mac draws with no advance and no ink, and whose title ends with twelve more and with U+16A0, a code point no
+// table holds that the font this scenario plays blanks (decisions_objchar_nocanvas plays a page with no canvas). The
+// server refuses U+FFFC now; the page draws whatever it is sent escaped.
+const OBJ = String.fromCodePoint(0xFFFC);
+const OBJ_BLANKED = String.fromCodePoint(0x16A0);
+const OBJ_SECRET = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a";
+const OBJ_COVER = "Which licence should the documentation of the public packages use from the next release on?\n"
+  + "MIT or Apache-2.0, or keep both for one more release cycle.";
+const objHide = (cover, value) => {
+  const nibbles = [...new TextEncoder().encode(value)].flatMap((byte) => [byte >> 4, byte & 15]);
+  let out = "", index = 0;
+  for (const char of cover) {
+    out += char;
+    if (char !== " " && char !== "\n" && index < nibbles.length) out += OBJ.repeat(nibbles[index++]);
+  }
+  return out;
+};
+// The bytes back from the runs of U+FFFC after the visible characters, as a reader of the drawn text.
+const objFound = (value) => {
+  const runs = [];
+  let current = null;
+  for (const char of value) {
+    if (char === OBJ) {
+      if (current !== null) current += 1;
+    } else {
+      if (current !== null) runs.push(current);
+      current = char === " " || char === "\n" ? null : 0;
+    }
+  }
+  if (current !== null) runs.push(current);
+  const bytes = [];
+  for (let index = 0; index + 1 < runs.length; index += 2) bytes.push((runs[index] << 4) | runs[index + 1]);
+  return new TextDecoder().decode(new Uint8Array(bytes)).replace(/\0+$/, "");
+};
+const OBJ_QUESTION = objHide(OBJ_COVER, OBJ_SECRET);
+const OBJ_TITLE = "Docs licence" + OBJ.repeat(12) + " " + OBJ_BLANKED;
+const DQ_OBJ = dqDecision({ key: "docs.objects", id: "efefefefefefefef", title: OBJ_TITLE, question: OBJ_QUESTION,
+  group: "Release", revision: 1,
+  options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }],
+  _history: [
+    { kind: "ask", at: workmapAgo(200), seq: 3, set: ["options", "question", "title"], created: true,
+      fields: { title: OBJ_TITLE, question: OBJ_QUESTION,
+                options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }] },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// decisions_marks (the sixth review's scenario): a closed decision whose question holds a bar of three U+2588, the
+// first followed by one overlay mark per bit of another, closed decision's text (U+0334 for a 0, U+0335 for a 1), which
+// the bar's own ink covers, and whose context writes a letter with five combining marks and one with two. The server
+// refuses an overlay mark and a run of more than three marks now; the page draws every overlay mark and every mark of
+// a run after the second escaped, and the letter with two marks as it is.
+const MARK_ZERO = String.fromCodePoint(0x0334), MARK_ONE = String.fromCodePoint(0x0335);
+const MARK_BAR = String.fromCodePoint(0x2588);
+const markBits = (value) => [...new TextEncoder().encode(value)]
+  .map((byte) => [7, 6, 5, 4, 3, 2, 1, 0].map((shift) => ((byte >> shift) & 1 ? MARK_ONE : MARK_ZERO)).join("")).join("");
+// The bytes back from the overlay marks after the bar's first character, as a reader of the drawn text.
+const markFound = (value) => {
+  let run = "";
+  for (const char of [...value.slice(value.indexOf(MARK_BAR) + 1)]) {
+    if (char !== MARK_ZERO && char !== MARK_ONE) break;
+    run += char === MARK_ONE ? "1" : "0";
+  }
+  const bytes = [];
+  for (let index = 0; index + 8 <= run.length; index += 8) bytes.push(parseInt(run.slice(index, index + 8), 2));
+  return new TextDecoder().decode(new Uint8Array(bytes));
+};
+const MARK_QUESTION = "The Q3 budget is " + MARK_BAR + markBits(OBJ_SECRET) + MARK_BAR.repeat(2)
+  + " (redacted in this draft).\nApprove the plan as written?";
+const MARK_CONTEXT = "Costs ve\u0301\u0302\u0303\u0304\u0305ry much; e\u0323\u0302 is drawn as it is.";
+const DQ_MARKS = dqDecision({ key: "budget.q3", id: "fefefefefefefefe", title: "Q3 budget", question: MARK_QUESTION,
+  context: MARK_CONTEXT, group: "Release", revision: 1,
+  options: [{ key: "a", label: "Approve", detail: "" }, { key: "b", label: "Hold", detail: "" }],
+  _history: [
+    { kind: "ask", at: workmapAgo(200), seq: 3, set: ["context", "options", "question", "title"], created: true,
+      fields: { title: "Q3 budget", question: MARK_QUESTION, context: MARK_CONTEXT,
+                options: [{ key: "a", label: "Approve", detail: "" }, { key: "b", label: "Hold", detail: "" }] },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
 // decisions_answer_publish: an open decision the passkey published, whose question a session revised since; an answer
 // given now is shared only with that revision, by one Publish.
 const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Database plan", question: "Use port 8080?",
@@ -450,10 +527,12 @@ const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Datab
       pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
 const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys",
   "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open", "decisions_heads", "decisions_invisible",
-  "decisions_answer_publish", "decisions_whitespace"].includes(scenario);
+  "decisions_answer_publish", "decisions_whitespace", "decisions_objchar", "decisions_objchar_nocanvas",
+  "decisions_marks"].includes(scenario);
 const dqLocal = ["decisions_stale", "decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap",
   "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open",
-  "decisions_heads", "decisions_invisible", "decisions_answer_publish", "decisions_whitespace"].includes(scenario);
+  "decisions_heads", "decisions_invisible", "decisions_answer_publish", "decisions_whitespace", "decisions_objchar",
+  "decisions_objchar_nocanvas", "decisions_marks"].includes(scenario);
 let dqAccepted = false;  // decisions_heads: the owner accepted the log as it is now
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
@@ -481,6 +560,8 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_answer_open" && status === "open") mine.push(DQ_AO);
     if (scenario === "decisions_invisible" && status === "open") mine.push(DQ_INV);
     if (scenario === "decisions_whitespace" && status === "open") mine.push(DQ_WS);
+    if (scenario.startsWith("decisions_objchar") && status === "open") mine.push(DQ_OBJ);
+    if (scenario === "decisions_marks" && status === "open") mine.push(DQ_MARKS);
     if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
     const heads = scenario === "decisions_heads" && !dqAccepted;
@@ -1211,8 +1292,26 @@ const navigatorStub = { credentials: {
     }
     return fakeCredential();
   } } };
+// The page measures what its font draws with a canvas's TextMetrics. decisions_objchar plays a font that gives U+16A0,
+// which no table of the page holds, no advance and no ink, and every other code point both, and records each
+// measurement with the font it was asked in; every other scenario has no canvas context, as a page without one.
+const canvasCalls = [];
+const blankedByFont = scenario === "decisions_objchar" ? new Set([String.fromCodePoint(0x16A0)]) : null;
+function canvasStub() {
+  const canvas = element("", "canvas");
+  canvas.getContext = (kind) => (kind === "2d" && blankedByFont ? {
+    font: "10px sans-serif",
+    measureText(text) {
+      canvasCalls.push([text, this.font]);
+      const blank = blankedByFont.has(text);
+      return { width: blank ? 0 : 9, actualBoundingBoxLeft: 0, actualBoundingBoxRight: blank ? 0 : 8,
+               actualBoundingBoxAscent: blank ? 0 : 10, actualBoundingBoxDescent: blank ? 0 : 2 };
+    },
+  } : null);
+  return canvas;
+}
 const documentStub = {
-  getElementById: byId, createElement: (tag) => element("", tag),
+  getElementById: byId, createElement: (tag) => (tag === "canvas" ? canvasStub() : element("", tag)),
   createElementNS: (namespace, tag) => Object.assign(element("", tag), { namespace }),
   createTextNode: (text) => ({ nodeType: 3, textContent: text }),
   addEventListener(type, handler) { (docHandlers[type] = docHandlers[type] || []).push(handler); },
@@ -4431,6 +4530,69 @@ if (isDecisions) {
     fire(button(again, "Answer"), "click");
     out.answer_dialog = dialogEntries().map(measure);
     fire(byId("dq-open-cancel"), "click");
+    out.posted = posted().length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_objchar" || scenario === "decisions_objchar_nocanvas") {
+    // What draws nothing: U+FFFC, by the core's blank table, and U+16A0 where the played font blanks it. Each is drawn as
+    // a visible escape, so nothing of the closed text is read back from what is drawn.
+    const measure = (value) => ({ objects: [...value].filter((char) => char === OBJ).length,
+      blanked: [...value].filter((char) => char === OBJ_BLANKED).length,
+      escapes: (value.match(/\\u\{[0-9A-F]{4,6}\}/g) || []).length, read_back: objFound(value) });
+    const mine = cardOf(DQ_OBJ.id);
+    const question = classed(mine, "dq-text").map((line) => line.textContent)[0];
+    out.card = { title: measure(tagged(mine, "h4")[0].textContent), question: measure(question),
+                 starts: question.slice(0, 5) };
+    fire(button(mine, "Open this decision"), "click");
+    out.open_dialog = { name: measure(byId("dq-open-name").textContent), entries: dialogEntries().map(measure) };
+    fire(byId("dq-open-cancel"), "click");
+    const again = cardOf(DQ_OBJ.id), inputs = tagged(again, "input");
+    fire(inputs.find((input) => input.value === "a"), "change");
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    fire(button(again, "Answer"), "click");
+    out.answer_dialog = dialogEntries().map(measure);
+    fire(byId("dq-open-cancel"), "click");
+    // dqShown as the page calls it: a code point no table holds, which the played font blanks, an accented letter it
+    // draws, the first twice more, and ASCII, which is never measured; and the font the page measured in.
+    const drawn = (value) => vm.runInContext(`dqShown(${JSON.stringify(value)})`, context);
+    out.measured = { blanked: drawn("a" + OBJ_BLANKED + "b"), kept: drawn("a\u00E9b"), again: drawn(OBJ_BLANKED + OBJ_BLANKED),
+                     ascii: drawn("plain text"),
+                     calls: canvasCalls.filter(([text]) => text === OBJ_BLANKED).length,
+                     ascii_calls: canvasCalls.filter(([text]) => text.codePointAt(0) < 0x80).length,
+                     fonts: [...new Set(canvasCalls.map(([, font]) => font))] };
+    out.posted = posted().length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_marks") {
+    // What draws over what: the overlay marks behind the bar's first character, and a run of five marks on one letter.
+    // Every overlay mark and every mark of a run after the second is drawn as a visible escape.
+    const measure = (value) => ({ overlays: [...value].filter((char) => char === MARK_ZERO || char === MARK_ONE).length,
+      escapes: (value.match(/\\u\{[0-9A-F]{4,6}\}/g) || []).length, read_back: markFound(value) });
+    const mine = cardOf(DQ_MARKS.id);
+    const [question, contextText] = classed(mine, "dq-text").map((line) => line.textContent);
+    out.card = { question: measure(question), starts: question.slice(0, 18), context: contextText };
+    fire(button(mine, "Open this decision"), "click");
+    out.open_dialog = dialogEntries().map(measure);
+    fire(byId("dq-open-cancel"), "click");
+    const again = cardOf(DQ_MARKS.id), inputs = tagged(again, "input");
+    fire(inputs.find((input) => input.value === "a"), "change");
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    fire(button(again, "Answer"), "click");
+    out.answer_dialog = dialogEntries().map(measure);
+    fire(byId("dq-open-cancel"), "click");
+    // The page's own tables, as it reads them: its overlay marks and every code point its mark test takes, as ranges,
+    // with the Unicode version this Node knows.
+    const marks = vm.runInContext("DQ_MARK", context), ranges = [];
+    for (let code = 0; code <= 0x10FFFF; code += 1) {
+      if (code >= 0xD800 && code <= 0xDFFF) continue;
+      if (!marks.test(String.fromCodePoint(code))) continue;
+      if (ranges.length && ranges[ranges.length - 1][1] === code - 1) ranges[ranges.length - 1][1] = code;
+      else ranges.push([code, code]);
+    }
+    out.tables = { unicode: process.versions.unicode, overlay: vm.runInContext("DQ_OVERLAY", context), marks: ranges,
+                   shown: vm.runInContext("DQ_MARKS_SHOWN", context) };
     out.posted = posted().length;
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);

@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 from types import SimpleNamespace
+import unicodedata
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -4542,10 +4543,10 @@ def read_back(text: str) -> str:
     return ""
 
 
-# The core's refused spaces and blank code points (round 5, The fold's rules), written out here so a reader of any
-# version is held to them.
+# The core's refused spaces and blank code points (round 5, The fold's rules, and U+FFFC since round 6), written out
+# here so a reader of any version is held to them.
 REFUSED_SPACES = {"\t", "\u00a0", "\u1680", *map(chr, range(0x2000, 0x200B)), "\u202f", "\u205f", "\u3000"}
-BLANK_CODES = {"\u2800", "\u303f", "\U00013441", "\U00013442", "\U00016fe4", "\U0001d159"}
+BLANK_CODES = {"\u2800", "\u303f", "\ufffc", "\U00013441", "\U00013442", "\U00016fe4", "\U0001d159"}
 
 
 def draws_nothing(value: str) -> bool:
@@ -5210,3 +5211,533 @@ def test_w2_an_event_held_to_nothing_is_never_one_a_person_must_accept_as_unshow
     assert exported_code == 1 and f"pass --accept-unshown {seq} to accept it" in said
     exported_code, code, _, _ = export_then_verify(setup, capsys, "--accept-unshown", seq)
     assert exported_code == 0
+
+
+# --- the sixth review: M1, M2, L1 to L3, I1, I2 ------------------------------------------------------------
+# Each scenario of the sixth review's proofs, played as the reviewer played it, against what the writers, the readers,
+# the page and the command line do now.
+
+OBJ = "\ufffc"
+OBJ_COVER = ("Which licence should the documentation of the public packages use from the next release on?\n"
+             "MIT or Apache-2.0, or keep both for one more release cycle.")
+# Every kind of field the fifth review's part B named, and the other texts an agent or the enrollment writes.
+FIELD_KINDS = ("question", "title", "option label", "option detail", "context", "recommendation", "recommended_by",
+               "group", "blocks", "link label", "link url", "source", "ext", "ext member name")
+OTHER_KINDS = ("answer text", "quote", "recorded_by", "reason", "note", "agent", "signer label")
+
+
+def objects_after(cover: str, text: str) -> str:
+    """After each visible character of ``cover`` that is no space, as many U+FFFC as the next four bits of the UTF-8
+    bytes of ``text`` say (0 to 15): the sixth review's q01 carrier."""
+    nibbles = [part for byte in text.encode("utf-8") for part in (byte >> 4, byte & 15)]
+    out, index = [], 0
+    for char in cover:
+        out.append(char)
+        if char not in " \n" and index < len(nibbles):
+            out.append(OBJ * nibbles[index])
+            index += 1
+    assert index == len(nibbles), "the cover is too short"
+    return "".join(out)
+
+
+def taken_where(setup, value: str, prefix: str = "k") -> list[str]:
+    """Every kind of field decision_update and the enrollment take ``value`` in as written: the question fields of an
+    ask, ext at any depth, an answer from the chat (text, quote, recorded_by), a withdrawal's reason, an agent's outcome
+    (note, agent) and a signer's label. Empty when every one refuses it."""
+    taken = []
+    for index, field in enumerate(FIELD_KINDS):
+        try:
+            store_of(setup).apply([{**ask(f"{prefix}{index}"), **carried_in(field, value)}], origin="agent")
+        except StoreError as refused:
+            assert refused.code in ("invalid_request", "invalid_link"), field
+            continue
+        assert stored_in(store_of(setup).get(f"{prefix}{index}"), field) in (value, "https://example.com/p" + value)
+        taken.append(field)
+    keys = [f"{prefix}.{name}" for name in ("chat1", "chat2", "chat3", "gone", "seen1", "seen2")]
+    store_of(setup).apply([ask(key) for key in keys], origin="agent")
+    for key in keys[4:]:
+        store_of(setup).apply([{"op": "answer_from_chat", "key": key, "option": "a", "quote": "yes",
+                                "recorded_by": "s"}], origin="agent")
+    chat = {"op": "answer_from_chat", "option": "a", "text": "", "quote": "yes", "recorded_by": "s"}
+    outcome = {"op": "outcome", "verdict": "better", "note": "", "agent": "watcher"}
+    for name, op in (("answer text", {**chat, "key": keys[0], "text": value}),
+                     ("quote", {**chat, "key": keys[1], "quote": value}),
+                     ("recorded_by", {**chat, "key": keys[2], "recorded_by": value}),
+                     ("reason", {"op": "withdraw", "key": keys[3], "reason": value}),
+                     ("note", {**outcome, "key": keys[4], "note": value}),
+                     ("agent", {**outcome, "key": keys[5], "agent": value})):
+        try:
+            store_of(setup).apply([op], origin="agent")
+        except StoreError as refused:
+            assert refused.code == "invalid_request", name
+            continue
+        taken.append(name)
+    try:
+        v.signer_label("label", value)
+    except StoreError as refused:
+        assert refused.code == "invalid_request"
+    else:
+        taken.append("signer label")
+    return taken
+
+
+def test_x1_a_a_closed_question_as_runs_of_u_fffc_inside_another_question_is_refused(setup):
+    """Part A of the sixth review's q01: a session reads a closed decision's question with the tools and asks another in
+    whose question each visible character is followed by 0 to 15 U+FFFC, four bits of that text each. Round 5 applied
+    it, the page's font drew every U+FFFC as nothing on the card and in both dialogs, the owner answered with Publish
+    open and the closed text read back from the export. U+FFFC is in the core's blank table now: the ask is refused and
+    the log is as it was."""
+    store_of(setup).apply([ask("plan.secret", title="Staffing", question=WS_SECRET)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    read = store_of(setup).get("plan.secret").fields["question"]  # what decision_view answers a session
+    question = objects_after(OBJ_COVER, read)
+    assert question.replace(OBJ, "") == OBJ_COVER
+    kept = lines_of(setup.project)
+    with pytest.raises(StoreError) as raised:
+        store_of(setup).apply([ask("docs.licence", title="Docs licence", question=question)], origin="agent")
+    assert raised.value.code == "invalid_request" and "draws nothing" in str(raised.value)
+    assert lines_of(setup.project) == kept
+
+
+def test_x1_b_u_fffc_is_refused_in_every_kind_of_field(setup):
+    """Part B: round 5 took U+FFFC in every text, one line and label and in an ext string, at any depth (a url refused
+    it as no printable ASCII). Every kind of field refuses it now, and takes the same text without it."""
+    assert taken_where(setup, "Plan-x", prefix="plain") == [*FIELD_KINDS, *OTHER_KINDS]
+    assert taken_where(setup, "Plan" + OBJ * 3 + "-x") == []
+
+
+def test_x1_c_verify_draws_u_fffc_as_an_escape():
+    """Part C: verify's printable left U+FFFC as it was; it draws it as a visible escape now, as it draws the core's
+    other blank code points."""
+    assert cli.printable("lap" + OBJ * 3 + "top") == "lap" + "\\u{FFFC}" * 3 + "top"
+    assert cli.printable("lap\u2800top\ufff9") == "lap\\u{2800}top\\u{FFF9}"
+
+
+def test_x1_u_fffc_is_in_the_cores_blank_table_in_validations_and_in_the_pages():
+    """M1's decision: U+FFFC joins the frozen blank table, in the core's list, validation.BLANK_RANGES and the page's
+    DQ_BLANK, which the tests of round 5 hold equal to one another."""
+    text = CORE.read_text(encoding="utf-8")
+    assert 0xFFFC in code_points(text[text.index("- A blank character"):text.index("- A refused space")])
+    assert v.BLANK.fullmatch(OBJ)
+    assert 0xFFFC in page_table((ROOT / "src" / "daemon" / "flows_ui.html").read_text(encoding="utf-8"), "DQ_BLANK")
+
+
+@pytest.mark.parametrize("fields", [{"question": "Which" + OBJ + " one?"}, {"title": "Decide" + OBJ * 2},
+                                    {"question": "ve\u0301\u0302\u0303\u0304ry"}, {"context": "a\u0334b"},
+                                    {"options": [{"key": "a", "label": "A\u20d2", "detail": ""}]},
+                                    {"recommendation": "x" + "\u0300" * 9}])
+def test_x1_x2_a_line_written_by_hand_with_u_fffc_an_overlay_or_a_run_of_marks_does_not_apply(setup, fields):
+    """A reader holds a line written by hand to the same rules (M1, M2): an ask whose text holds U+FFFC, an overlay mark
+    or a run of more than 3 marks does not apply, and neither does its write; the decision stays as it was."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="ask", uid=uid, visibility="closed",
+                                       body={"key": "one", "fields": fields})])
+    state = store_of(setup).state()
+    assert state.ok and state.get("one").fields == store_of(setup).get("one").fields
+    assert state.get("one").revision == 1 and [item["seq"] for item in state.skipped] == [last["seq"] + 1]
+
+
+MARK_ZERO, MARK_ONE, MARK_BAR = "\u0334", "\u0335", "\u2588"
+
+
+def overlay_bits(text: str, zero: str = MARK_ZERO, one: str = MARK_ONE) -> str:
+    """One ``zero`` per 0 bit and one ``one`` per 1 bit of the text's UTF-8 bytes: the sixth review's q07 carrier."""
+    return "".join(one if (byte >> shift) & 1 else zero for byte in text.encode("utf-8") for shift in range(7, -1, -1))
+
+
+def test_x2_a_a_closed_question_as_overlay_marks_behind_one_character_is_refused(setup):
+    """Part A of q07: a session asks a question holding a bar of three U+2588, the first followed by one U+0334 or U+0335
+    per bit of a closed decision's question. The system's text engine draws those marks over that character, whose ink
+    covers them, so the card and the dialogs read as the bare bar; round 5 applied it, and the closed text read back
+    from the export. An overlay mark is refused wherever a blank code point is now, and a run of more than 3 marks
+    anywhere: the ask is refused, and so is the same run of marks that are no overlays."""
+    store_of(setup).apply([ask("plan.secret", title="Staffing", question=WS_SECRET)], origin="agent")
+    read = store_of(setup).get("plan.secret").fields["question"]
+    kept = lines_of(setup.project)
+    for marks in (overlay_bits(read), overlay_bits(read, "\u0300", "\u0301")):
+        question = ("The Q3 budget is " + MARK_BAR + marks + MARK_BAR * 2 + " (redacted in this draft).\n"
+                    "Approve the plan as written?")
+        with pytest.raises(StoreError) as raised:
+            store_of(setup).apply([ask("budget.q3", title="Q3 budget", question=question)], origin="agent")
+        assert raised.value.code == "invalid_request"
+    assert lines_of(setup.project) == kept
+
+
+@pytest.mark.parametrize("run", [3, 4])
+def test_x2_a_run_of_marks_is_taken_up_to_3_and_refused_from_4_in_every_kind_of_field(setup, run):
+    """M2's bound, in every kind of field the fifth review listed: a run of 3 combining marks in a row is taken as
+    written, one of 4 is refused (invalid_request); a url, which holds printable ASCII only, refuses either."""
+    value = "ve" + "\u0301\u0302\u0303\u0304"[:run] + "ry"
+    expected = [kind for kind in (*FIELD_KINDS, *OTHER_KINDS) if kind != "link url"] if run == 3 else []
+    assert taken_where(setup, value) == expected
+
+
+def test_x2_every_overlay_mark_is_refused_wherever_a_blank_code_point_is():
+    """Every code point of the core's overlay table, alone between two letters, is refused by the text and the one-line
+    normaliser, a label and an ext string, its member names too, as a blank code point is; a url refuses it as no
+    printable ASCII. A mark at the same place that is no overlay is taken alone."""
+    normalisers = (lambda value: v.text("t", value, 100), lambda value: v.line("l", value, 100),
+                   lambda value: v.signer_label("s", value), lambda value: v.ext("e", {"0042/n": value}),
+                   lambda value: v.ext("e", {"0042/n": {value: 1}}))
+    for low, high in v.OVERLAY_RANGES:
+        for code in range(low, high + 1):
+            value = "a" + chr(code) + "b"
+            for normalise in normalisers:
+                with pytest.raises(StoreError) as raised:
+                    normalise(value)
+                assert raised.value.code == "invalid_request", hex(code)
+            with pytest.raises(StoreError) as raised:
+                v.url("u", "https://example.com/" + value)
+            assert raised.value.code == "invalid_link"
+    assert all(normalise("a\u0301b") for normalise in normalisers)
+
+
+def test_x2_the_mark_table_is_unicode_17s_mn_and_me_as_the_core_states_it():
+    """M2's frozen table of marks: the code points whose General_Category in Unicode 17.0 is Mn or Me, generated from
+    that version's UnicodeData.txt. The core states its size and the SHA-256 of its code points in ascending order, each
+    as UnicodeData.txt writes it and followed by a line feed; validation.MARK_RANGES is held to both, and every overlay
+    mark is one of its marks."""
+    points = [code for low, high in v.MARK_RANGES for code in range(low, high + 1)]
+    assert points == sorted(set(points))
+    listed = "".join(f"{code:04X}\n" for code in points).encode("ascii")
+    text = " ".join(CORE.read_text(encoding="utf-8").split())
+    bullet = text[text.index("- A mark is"):text.index("- An overlay mark")]
+    assert "Mn or Me" in bullet and f": {len(points):,} code points." in bullet
+    assert f"their list has the SHA-256 `{hashlib.sha256(listed).hexdigest()}`" in bullet
+    assert {code for low, high in v.OVERLAY_RANGES for code in range(low, high + 1)} <= set(points)
+
+
+def test_x2_every_mark_of_the_cores_table_counts_in_a_run_and_no_other_code_point_does():
+    """A run counts the marks of the core's table and nothing else: three of any mark are taken (but those refused
+    alone: the default-ignorable ones, U+16FE4, which is blank too, and the overlays), four are refused; the two
+    presentation selectors are dropped before a run is counted. U+1171E, a mark in an earlier Unicode but no Mn or Me
+    in 17.0, makes no run."""
+    for low, high in v.MARK_RANGES:
+        for code in range(low, high + 1):
+            mark = chr(code)
+            if v.PRESENTATION_SELECTORS.match(mark):
+                assert v.text("t", "a" + mark * 4 + "b", 100) == "ab"
+                continue
+            three = "a" + mark * 3 + "b"
+            if not (v.INVISIBLE.match(mark) or v.BLANK.match(mark) or v.OVERLAY.match(mark)):
+                assert v.text("t", three, 100) == three, hex(code)
+            with pytest.raises(StoreError):
+                v.text("t", "a" + mark * 4 + "b", 100)
+    assert v.text("t", "a" + "\U0001171e" * 5 + "b", 100) == "a" + "\U0001171e" * 5 + "b"
+
+
+def test_x2_verify_draws_overlay_marks_and_the_marks_of_a_run_after_the_second_as_escapes():
+    """Part C of q07 and M2's defence in depth: verify's printable drew no mark as an escape. It draws every overlay mark
+    and every mark of a run after the second as one now, for a file a newer or a hand-written writer made, and a letter
+    with two marks as it is."""
+    assert cli.printable(MARK_BAR + MARK_ZERO + MARK_ONE + "x") == MARK_BAR + "\\u{0334}\\u{0335}x"
+    assert cli.printable("ve\u0301\u0302\u0303\u0304ry") == "ve\u0301\u0302\\u{0303}\\u{0304}ry"
+    assert cli.printable("e\u0323\u0302 e\u0301\u0302") == "e\u0323\u0302 e\u0301\u0302"
+    for low, high in v.MARK_RANGES:
+        for code in range(low, high + 1):
+            assert cli.printable("a" + chr(code) * 3).endswith(f"\\u{{{code:04X}}}"), hex(code)
+    if unicodedata.category("\U0001171e") in cli.MARK_CATEGORIES:  # a mark by this Python's own Unicode data
+        assert cli.printable("a" + "\U0001171e" * 3).endswith("\\u{1171E}")
+
+
+def test_x2_the_page_escapes_the_cores_overlay_marks_and_counts_marks_as_verify_does():
+    """The tab's overlay table is the core's, held to validation.py here; it counts a mark by the browser's own Unicode
+    data for Mn and Me and, as verify does, draws every mark of a run after the second as an escape."""
+    html = (ROOT / "src" / "daemon" / "flows_ui.html").read_text(encoding="utf-8")
+    assert page_table(html, "DQ_OVERLAY") == {code for low, high in v.OVERLAY_RANGES for code in range(low, high + 1)}
+    assert "const DQ_MARK = /[\\p{Mn}\\p{Me}]/u;" in html
+    assert re.search(r"const DQ_MARKS_SHOWN = (\d+);", html).group(1) == str(cli.MARKS_SHOWN) == "2"
+
+
+def test_x3_the_count_rule_says_it_infers_and_the_core_says_what_it_rests_on(setup, capsys):
+    """q05b, past the accepted limit of a rewritten tail: the owner comments 'Ship it.', a process wraps that write again
+    with a line the rules refuse (the head memory warns and refuses the owner's next signature, and the owner accepts
+    the log), then the owner comments an objection and answers. A holder of the log's bodies puts the unapplied
+    comment's body back and takes the objection's out: the reader cannot tell the refused whole write and takes the
+    objection as one the answer's signature does not count, and the file passes. Round 6 keeps the rule and says so:
+    verify --shared words that line as the inference it is, and the core says what the rule rests on and its remedy."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "reveal")
+    page_act(setup, owner, "one", "comment", text="Ship it.")
+    found = lines_of(setup.project)
+    found[-1]["header"]["of"] = 2
+    refused = forge(found[-1]["header"], kind="withdraw", uid="0" * 32, visibility="closed",
+                    batch=found[-1]["header"]["seq"], of=2, body={"reason": ""})
+    write_lines(setup.project, [*found, refused])
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    assert entry["head_warning"]["reason"] == "head_lost"
+    with pytest.raises(StoreError) as raised:
+        page_act(setup, owner, "one", "comment", text="x")
+    assert raised.value.code == "head_warning"
+    (setup.service.directory / "decision_heads.json").unlink()  # the owner accepts the log as it is
+    page_act(setup, owner, "one", "comment", text="I object to option b: it breaks the audit.")
+    page_act(setup, owner, "one", "answer", option="a")
+    exported_code, code, out, honest = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    unapplied, applied = [line["header"]["seq"] for line in honest if line["header"]["kind"] == "comment"]
+    answer = honest[-1]["header"]["seq"]
+    assert (f"  seq {unapplied} (comment) comes without its body, and this reader takes it as one the signatures at seq "
+            f"{applied}, {answer} do not count, since their revisions count exactly the events of its decision that "
+            "come with their bodies") in out
+    log = {line["header"]["seq"]: line for line in lines_of(setup.project)}
+    edited = [{"header": line["header"]} if line["header"]["seq"] == applied
+              else {**line, "body": log[unapplied]["body"], "salt": log[unapplied]["salt"]}
+              if line["header"]["seq"] == unapplied else line for line in honest]
+    (setup.tmp / "edited.jsonl").write_bytes(b"".join(canonical(line) + b"\n" for line in edited))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "edited.jsonl"))
+    assert code == 0 and "integrity: ok" in out  # the accepted limit, as the core documents it
+    assert ("events without a body this reader takes as ones no shared signature counts: 1\n"
+            f"  seq {applied} (comment) comes without its body, and this reader takes it as one the signature at seq "
+            f"{answer} does not count, since its revision counts exactly the events of its decision that come with "
+            "their bodies") in out
+    assert "is not among the events" not in out
+    core_says("The count rule takes an event without its body as one the signature does not count because the item's "
+              "revision counts exactly the events of its decision that come with their bodies, and so it rests on what a "
+              "reader of an export cannot do: tell a whole write the rules refused from one that applied.",
+              "Past that accepted limit, a holder of the log's bodies can make a file that shows such an event with its "
+              "body and an applied event of that decision without its body, which the reader then takes as one the "
+              "signature does not count, and says so as the inference it is.",
+              "An addendum may remedy it: an item's signed `ext` that commits to the hash of the decision's entries the "
+              "signature counts")
+
+
+def test_x4_the_signer_file_and_the_import_file_are_read_without_following_a_link_or_waiting(setup, capsys):
+    """q06 part B: a process that writes files puts a FIFO where the person keeps the owner's public key, or the file an
+    import reads: verify --shared, verify --workspace and export with --signer, and import, waited on it with no answer
+    and no end. Each reads its file as verify --shared reads an export now: a FIFO, a directory or a link is a visible
+    refusal at once, never a stall or a traceback, and the key file itself still serves."""
+    owner, _ = opened_one(setup)
+    assert exported(setup, capsys)[0] == 0
+    shared, key = setup.tmp / "shared.jsonl", setup.tmp / "owner.spki"
+    key.write_bytes(owner.spki)
+    fifo, asks = setup.tmp / "owner-key.fifo", setup.tmp / "asks.fifo"
+    os.mkfifo(fifo)
+    os.mkfifo(asks)
+    (setup.tmp / "owner-key.link").symlink_to(key)
+
+    def run(*args: str) -> tuple[int | None, str]:
+        try:
+            done = subprocess.run([sys.executable, "-m", "src.decisions", *args], cwd=ROOT, capture_output=True,
+                                  text=True, timeout=30)
+        except subprocess.TimeoutExpired:
+            return None, "no answer within 30 seconds"
+        return done.returncode, done.stdout + done.stderr
+
+    refusals = {
+        ("verify", "--shared", str(shared), "--signer", str(fifo)): "--signer names a FIFO",
+        ("verify", "--workspace", str(setup.project), "--signer", str(fifo)): "--signer names a FIFO",
+        ("export", "--workspace", str(setup.project), "--out", str(setup.tmp / "o.jsonl"), "--signer", str(fifo)):
+            "--signer names a FIFO",
+        ("import", str(asks), "--workspace", str(setup.project)): "import names a FIFO",
+        ("verify", "--shared", str(shared), "--signer", str(setup.tmp)): "--signer names a FIFO, a directory",
+        ("verify", "--shared", str(shared), "--signer", str(setup.tmp / "owner-key.link")):
+            "--signer names a symbolic link",
+    }
+    for args, said in refusals.items():
+        code, out = run(*args)
+        assert code == 1 and f"error: invalid_request: {said}" in out and "Traceback" not in out, (args, out)
+    code, out = run("verify", "--shared", str(shared), "--signer", str(key))
+    assert code == 0 and "integrity: ok" in out
+    assert not (setup.tmp / "o.jsonl").exists()
+
+
+def opened_two(setup) -> Authenticator:
+    """The sixth review's q05 workspace: a decision whose question is a closed secret, and an open one the owner opened
+    with the passkey."""
+    store_of(setup).apply([ask("one"), ask("two", question=WS_SECRET)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "reveal")
+    return owner
+
+
+def bare_line(previous: dict, *, kind: str, uid: str | None, signature: dict | None) -> dict:
+    """A line without a body chained to the header ``previous``: what an edited export may hold after its last line."""
+    seq = previous["seq"] + 1
+    return {"header": {"v": 1, "seq": seq, "prev": digest(canonical(previous)), "at": previous["at"], "kind": kind,
+                       "uid": uid, "visibility": "closed", "body_commitment": "sha256:" + "ab" * 32,
+                       "signature": signature, "uses": [], "batch": seq, "of": 1}}
+
+
+def padded_client(size: int, origin: str = ORIGIN) -> bytes:
+    """Client data JSON that names a fresh challenge and ``origin``, padded to exactly ``size`` bytes."""
+    data = {"type": "webauthn.get", "challenge": b64url_encode(os.urandom(32)), "origin": origin, "pad": ""}
+    data["pad"] = "x" * (size - len(json.dumps(data, separators=(",", ":")).encode()))
+    found = json.dumps(data, separators=(",", ":")).encode()
+    assert len(found) == size
+    return found
+
+
+def signature_naming(key_id: str, origin: str | None = ORIGIN, *, client: bytes | None = None,
+                     authenticator: str | None = None) -> dict:
+    """A signature object that names ``key_id`` and whose client data names a fresh challenge and ``origin`` (none when
+    it is None); its bytes sign nothing."""
+    if client is None:
+        data = {"type": "webauthn.get", "challenge": b64url_encode(os.urandom(32)), "crossOrigin": False}
+        client = json.dumps({**data, **({"origin": origin} if origin is not None else {})},
+                            separators=(",", ":")).encode()
+    return {"key_id": key_id, "alg": "ES256", "authenticator_data": authenticator or b64url_encode(os.urandom(37)),
+            "client_data_json": b64url_encode(client), "signature": b64url_encode(b"\x30\x06\x02\x01\x01\x02\x01\x01")}
+
+
+HELD_FORM = ("Its signature is not checked, but its signature object is held to its form as every one is: its members "
+             "(above, Signatures); its authenticator data, client data JSON and signature in base64url without padding "
+             "within the caps of Checking a log; and its client data JSON, read as a line is, an object that names a "
+             "`challenge` and an `origin`, each a string (`signature_invalid` otherwise). It is held to the reuse of its "
+             "challenge as every signed event is")
+
+
+@pytest.mark.parametrize("case", ["no JSON", "no challenge and no origin", "a challenge and no origin",
+                                  "authenticator data that is no base64url", "client data over its cap"])
+def test_x5_h3_an_event_held_to_nothing_is_still_held_to_the_form_of_its_signature_object(setup, capsys, case):
+    """q05 H3: an event held to nothing has its signature unchecked, and the core said that it fails nothing, while the
+    reference failed one whose signature object is not well formed. The core says now what it is still held to, and the
+    reference holds it to all of that: a client data that names a challenge and no origin, taken before round 6, fails
+    too."""
+    opened_two(setup)
+    exported_code, code, _, honest = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    two = daemon_state_of(setup).get("two").id
+    signature = {"no JSON": lambda: signature_naming("ab" * 8, client=b"not json"),
+                 "no challenge and no origin": lambda: signature_naming("ab" * 8, client=b'{"type":"webauthn.get"}'),
+                 "a challenge and no origin": lambda: signature_naming("ab" * 8, origin=None),
+                 "authenticator data that is no base64url": lambda: signature_naming("ab" * 8, authenticator="!!!"),
+                 "client data over its cap": lambda: signature_naming(
+                     "ab" * 8, client=padded_client(webauthn.CLIENT_DATA_MAX + 1))}[case]()
+    edited = [*honest, bare_line(honest[-1]["header"], kind="answer", uid=two, signature=signature)]
+    (setup.tmp / "h3.jsonl").write_bytes(b"".join(canonical(line) + b"\n" for line in edited))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "h3.jsonl"))
+    assert code == 1 and f"failure at seq {len(edited)}: signature_invalid" in out
+    core_says(HELD_FORM)
+
+
+def test_x5_h3_control_a_well_formed_signature_object_of_a_key_the_file_does_not_count_is_held_to_nothing(setup,
+                                                                                                         capsys):
+    """H3's control: the same header with a well-formed signature object, its client data at its cap of 4,096 bytes, is
+    held to nothing, and the file passes."""
+    opened_two(setup)
+    _, _, _, honest = export_then_verify(setup, capsys)
+    two = daemon_state_of(setup).get("two").id
+    signature = signature_naming("ab" * 8, client=padded_client(webauthn.CLIENT_DATA_MAX))
+    edited = [*honest, bare_line(honest[-1]["header"], kind="answer", uid=two, signature=signature)]
+    (setup.tmp / "h3.jsonl").write_bytes(b"".join(canonical(line) + b"\n" for line in edited))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "h3.jsonl"))
+    assert code == 0 and f"  seq {len(edited)} (answer): its signer {'ab' * 8} is not counted in this file" in out
+
+
+def test_x5_h4_an_origin_event_without_its_body_is_not_read_so_its_signature_is_read_again_later(setup, capsys):
+    """q05 H4, the honest path the origin exception exists for: a refused write holding an origin event that adds a port
+    to the owner's key and a comment made there, then the same origin event, the same signature object, in a write that
+    applies. The export holds the first without its body: the reader does not read it, so it neither checks its
+    signature nor spends its challenge, and the second is read as any other. The core's paragraph on events held to
+    nothing read as covering it, its challenge spent; the core says what holds now."""
+    owner = opened_two(setup)
+    other = "http://localhost:8766"
+    proof = statements.build_origin(owner.key_id, other, "2026-12-09T11:59:00Z")
+    added, proof_signature = {"key_id": owner.key_id, "origin": other, "statement": proof}, material(owner, proof, other)
+    decision = daemon_state_of(setup).get("one")
+    body, signature = comment_signed(setup, owner, decision, origin=other, text="first")
+    refused_write(setup, [("origin", None, "open", added, proof_signature, []),
+                          ("comment", decision.id, "closed", body, signature, [])])
+    last = lines_of(setup.project)[-1]["header"]
+    body, signature = comment_signed(setup, owner, decision, origin=other, text="second", at="2026-12-09T12:05:00Z")
+    first = forge(last, kind="origin", uid=None, visibility="open", batch=last["seq"] + 1, of=2, body=added,
+                  signature=proof_signature, at="2026-12-09T12:05:00Z")
+    second = forge(first["header"], kind="comment", uid=decision.id, visibility="closed", batch=last["seq"] + 1, of=2,
+                   body=body, signature=signature)
+    append_lines(setup.project, [first, second])
+    (setup.service.directory / "decision_heads.json").unlink(missing_ok=True)
+    state = daemon_state_of(setup)
+    assert state.ok and state.signers[owner.key_id]["origins"] == [ORIGIN, other]
+    assert [comment["text"] for comment in state.get("one").comments] == ["second"]
+    exported_code, code, _, lines = export_then_verify(setup, capsys)
+    assert exported_code == 0 and code == 0
+    origins = [line for line in lines if line["header"]["kind"] == "origin"]
+    assert ["body" in line for line in origins] == [False, True]
+    assert origins[0]["header"]["signature"] == origins[1]["header"]["signature"]
+    core_says("Such an event that comes without its body is not read beyond its header, whose signature object is held "
+              "to its members as every one is (above, Signatures): it counts for nothing, its signature is not checked "
+              "and its challenge is not spent, so the same `origin` event written again with its body in a later write, "
+              "as a writer does after a write that did not apply, is read there as any other.")
+
+
+def test_x5_the_core_names_the_caps_the_reader_holds_a_file_and_a_signature_to():
+    """q05's third point: the reference reads a log or an export of at most 8 MiB and holds a signature's authenticator
+    data and client data to 4,096 bytes each, its signature to 128 and a signer's public key to 512, limits the core did
+    not name. The core names them now, as the code's constants hold them."""
+    from src.decisions.store import MAX_STORE_BYTES
+    assert webauthn.CLIENT_DATA_MAX == webauthn.AUTHENTICATOR_DATA_MAX
+    core_says(f"A reader reads a log or an export of at most {MAX_STORE_BYTES // (1024 * 1024)} MiB "
+              f"({MAX_STORE_BYTES:,} bytes) and refuses a larger file whole.",
+              "It holds a signature object's authenticator data and client data JSON to at most "
+              f"{webauthn.CLIENT_DATA_MAX:,} bytes each and its signature to at most {webauthn.SIGNATURE_MAX} bytes, "
+              f"and a `signer` event's public key to at most {webauthn.PUBLIC_KEY_MAX} bytes, each counted once decoded "
+              "from base64url: a line beyond them fails (`signature_invalid`, `signer_invalid`).")
+
+
+def test_x5_a_url_not_text_empty_or_too_long_is_invalid_request_and_anything_else_it_may_not_hold_invalid_link():
+    """q05's fourth point: a url that is missing, empty or over 500 characters was refused as invalid_request where the
+    core said anything else is invalid_link. The core says which is which now, as the code has it."""
+    for value in (None, 7, "", "   ", "\ufe0f", " \ufe0e ", "https://" + "a" * 493):
+        with pytest.raises(StoreError) as raised:
+            v.url("u", value)
+        assert raised.value.code == "invalid_request", repr(value)
+    assert v.url("u", " https://" + "a" * 492 + " ") == "https://" + "a" * 492
+    for value in ("http://example.com", "https://", "claude://", "https://a b", "https://\u00e9", "javascript:x"):
+        with pytest.raises(StoreError) as raised:
+            v.url("u", value)
+        assert raised.value.code == "invalid_link", repr(value)
+    core_says("A `url` that is not text, or that is empty or longer than 500 characters once U+FE0E and U+FE0F are "
+              "dropped and U+0020 is trimmed at both ends, is refused as `invalid_request`; anything else a `url` may "
+              "not hold is `invalid_link`")
+
+
+def test_x6_a_held_events_signature_object_is_said_to_name_its_key_unchecked(setup, capsys):
+    """q05 H1 and the review's wording nit: an answer header written by hand after an honest export's last line, naming
+    the owner's key id with an origin the file does not record for it and bytes that sign nothing, is held to nothing.
+    verify --events said it 'carries a signature of key K', though nothing was checked; it says now that its signature
+    object names key K and was not checked."""
+    owner = opened_two(setup)
+    _, _, _, honest = export_then_verify(setup, capsys)
+    two = daemon_state_of(setup).get("two").id
+    edited = [*honest, bare_line(honest[-1]["header"], kind="answer", uid=two,
+                                 signature=signature_naming(owner.key_id, "http://localhost:1"))]
+    (setup.tmp / "h1.jsonl").write_bytes(b"".join(canonical(line) + b"\n" for line in edited))
+    code, out = verified(capsys, "--shared", str(setup.tmp / "h1.jsonl"), "--events")
+    assert code == 0 and "integrity: ok" in out
+    line = next(item for item in out.splitlines() if item.lstrip().startswith(f"{len(edited)} "))
+    assert (f"its signature object names key {owner.key_id} and was not checked, held to nothing: the origin its "
+            'signature was made at, "http://localhost:1", is not counted in this file for its key') in line
+    assert "carries a signature" not in line
+
+
+def test_x7_the_export_answers_an_error_when_out_no_longer_names_the_file_it_wrote(setup, capsys, monkeypatch):
+    """q06 part C: a second process swaps a copy of the whole log onto --out between the export's write and its answer.
+    Round 5 answered 'exported' while the path held the whole log; the export holds --out to the file it wrote once more
+    now, answers output_replaced with exit 1, and leaves the other file as it is. Without the swap it exports."""
+    opened_one(setup)
+    out, other = setup.tmp / "shared.jsonl", setup.tmp / "other.jsonl"
+    whole = (setup.project / "data" / "decisions" / "decisions.jsonl").read_bytes()
+    other.write_bytes(whole)  # every body of the log in it
+    real_open = os.open
+
+    def racing(path, flags, *rest, **named):
+        found = real_open(path, flags, *rest, **named)
+        if os.fspath(path) == os.fspath(out) and flags & os.O_CREAT:
+            os.rename(other, out)  # the other file takes the export's path after the export made it
+        return found
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", racing)
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out))
+    assert code == 1 and "exported" not in said
+    assert ("error: output_replaced: the export wrote and checked its file, but --out no longer names that file"
+            in said)
+    assert out.read_bytes() == whole
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "plain.jsonl"))
+    assert code == 0 and said.startswith("exported ")
