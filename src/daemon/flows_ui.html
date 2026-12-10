@@ -10413,11 +10413,13 @@ function renderWaiting(data) {
 }
 
 // A card is built again only when its decision changed: a poll keeps what is typed in it. What decides it is
-// everything the card draws (the whole listing item), so nothing rewritten under the same revision, a question,
-// an outcome, a chat answer or a comment, is ever left on screen as it was.
+// everything the card draws (the whole listing item, and whether a passkey is enrolled, which decides Publish and
+// Publish open), so nothing rewritten under the same revision, a question, an outcome, a chat answer or a comment,
+// and no enrollment made since, is ever left on screen as it was.
 function decisionCard(workspace, item, place = "") {
   const id = place + workspace + "/" + item.id;
-  const signature = JSON.stringify(item);
+  const enrolled = Boolean(((dq.data && dq.data.signing) || {}).enrolled);
+  const signature = JSON.stringify(item) + (enrolled ? "\nenrolled" : "");
   const kept = dq.cards.get(id);
   if (kept && kept.signature === signature) return kept.element;
   const entry = { signature, workspace, item, note: null, element: null, review: place === "review/" };

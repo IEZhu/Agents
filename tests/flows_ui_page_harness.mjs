@@ -552,6 +552,7 @@ const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "d
   "decisions_answer_publish", "decisions_whitespace", "decisions_objchar", "decisions_objchar_nocanvas",
   "decisions_marks"].includes(scenario);
 const dqLocal = ["decisions_stale", "decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap",
+  "decisions_b1_enroll_refresh",
   "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open",
   "decisions_heads", "decisions_invisible", "decisions_answer_publish", "decisions_whitespace", "decisions_objchar",
   "decisions_objchar_nocanvas", "decisions_marks"].includes(scenario);
@@ -561,6 +562,7 @@ const credentialCalls = [];  // every navigator.credentials call: [create or get
 let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
 let dqConflict = scenario === "decisions_conflict";  // the next answer meets a newer revision (409)
 let dqBatchRefusals = 0;  // decisions_b1_batch_refused: how many batches the daemon refused
+let dqEnrolled = false;  // a passkey was enrolled through the page
 let dqOriginAdded = false;  // decisions_origin: the passkey added the page's new origin
 const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
 const bytesOf = (values) => new Uint8Array(values).buffer;
@@ -570,8 +572,8 @@ function decisionsAnswer(method, path, body, headers) {
   if (url.pathname === "/ui/api/decisions/list") {
     // decisions_origin: the daemon moved to another port, which the passkey has not signed at yet.
     const moved = scenario === "decisions_origin" && !dqOriginAdded;
-    const signing = { enrolled: dqSigned && scenario !== "decisions_enrolled_meanwhile", readable: true,
-                      signers: dqSigned && scenario !== "decisions_enrolled_meanwhile" ? DQ_SIGNERS : [], rp_id: "localhost",
+    const enrolled = (dqSigned || dqEnrolled) && scenario !== "decisions_enrolled_meanwhile";
+    const signing = { enrolled, readable: true, signers: enrolled ? DQ_SIGNERS : [], rp_id: "localhost",
                       origin: moved ? "http://localhost:8766" : "http://localhost:8765", origin_recorded: !moved };
     if (scenario === "decisions_empty") return [200, { status: "open", workspaces: [], waiting: [], signing }];
     if (scenario === "decisions_b1_unreadable") {  // R16: the only queue cannot be read, as the listing sends one
@@ -590,7 +592,7 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_whitespace" && status === "open") mine.push(DQ_WS);
     if (scenario.startsWith("decisions_objchar") && status === "open") mine.push(DQ_OBJ);
     if (scenario === "decisions_marks" && status === "open") mine.push(DQ_MARKS);
-    if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
+    if (["decisions_answer_publish", "decisions_b1_enroll_refresh"].includes(scenario) && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
     if (scenario === "decisions_b1_batch_many" && status === "open") mine.push(...DQ_MANY);
     if (scenario === "decisions_b1_labels" && status === "open") mine.push(DQ_RELABELLED);
@@ -638,7 +640,10 @@ function decisionsAnswer(method, path, body, headers) {
     return [200, { challenge_id: "e-1", challenge: "AAECAw", rp: { id: "localhost", name: "Agents-Core" }, user_id: "EBESEw",
                    algorithms: [-7], timeout: 120000, origin: "http://localhost:8765" }];
   }
-  if (url.pathname === "/ui/api/decisions/enroll") return [200, { status: "enrolled", signer: DQ_SIGNERS[0] }];
+  if (url.pathname === "/ui/api/decisions/enroll") {
+    dqEnrolled = true;  // R29: the next listing says the passkey is enrolled, as the daemon's does
+    return [200, { status: "enrolled", signer: DQ_SIGNERS[0] }];
+  }
   if (url.pathname === "/ui/api/decisions/origin") {
     dqOriginAdded = true;
     return [200, { status: "added", origin: "http://localhost:8766" }];
@@ -4276,6 +4281,18 @@ if (isDecisions) {
   await openTab("decisions");
   out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
   if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
+  if (scenario === "decisions_b1_enroll_refresh") {
+    // R40 and R29: a decision opened and published before, with an entry not yet published, drawn before a passkey is
+    // enrolled; the enrollment changes nothing of the decision, and its card must offer Publish once it is done.
+    const before = cardOf(DQ_AP.id);
+    out.before = { buttons: describe(before).buttons, publish: classed(before, "dq-publish").length, sign: signPanel() };
+    fire(byId("dq-enroll-button"), "click");
+    await sleep(80);
+    const after = cardOf(DQ_AP.id);
+    out.after = { buttons: describe(after).buttons, rebuilt: after !== before, sign: signPanel(),
+                  publish: classed(after, "dq-publish").map((label) => texts(label).join("")) };
+    await finish(out);
+  }
   if (scenario === "decisions_b1_labels") {
     fire(button(cardOf(DQ_RELABELLED.id), "Open this decision"), "click");
     out.entries = dialogEntries();

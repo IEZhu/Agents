@@ -3256,3 +3256,18 @@ def test_the_opening_dialog_draws_an_answer_with_the_label_its_option_had():
     assert len(answers) == 2
     assert "Option: Weekly" in answers[0] and "Monthly" not in answers[0]
     assert "Option: z" in answers[1]
+
+
+def test_enrolling_a_passkey_redraws_the_cards_whose_controls_it_decides():
+    """R40 and R29: an enrollment changes no decision, so a card drawn before it was kept as it was, without Publish
+    and without the answer's Publish open, which only an enrolled passkey offers; and the harness's enrollment left the
+    next listing saying no passkey was enrolled, so no test saw it. The listing says the passkey is enrolled after an
+    enrollment now, and a card is drawn again when the enrollment changes."""
+    refresh = run("decisions_b1_enroll_refresh")
+    assert refresh["before"]["publish"] == 0 and not any(label.startswith("Publish") for label in refresh["before"]["buttons"])
+    assert refresh["before"]["sign"]["enroll"] is True
+    assert refresh["after"]["sign"]["enroll"] is False
+    assert refresh["after"]["sign"]["text"].startswith("Your answers are signed with the passkey owner")
+    assert refresh["after"]["rebuilt"] is True and "Publish 1 new entry" in refresh["after"]["buttons"]
+    assert refresh["after"]["publish"] == ["Publish open: share this answer with the 1 entry not yet published. This "
+                                           "cannot be undone."]
