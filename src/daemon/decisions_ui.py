@@ -78,6 +78,7 @@ from src.decisions import signers as signer_book
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
+from src.decisions.canonical import LINE_DEPTH, nesting
 from src.decisions.heads import HeadBook
 from src.decisions.signers import SignerBook
 from src.decisions.store import DecisionStore, Signed, opening_entries, origin_conflict, publish_entries
@@ -273,11 +274,20 @@ class DecisionsUI:
 
     @staticmethod
     async def _body(request: Request) -> dict:
+        """The body as a JSON object of UTF-8, its arrays and objects counted outside its strings before it is parsed
+        and refused deeper than a line of the log may go, so a deep body is the same typed refusal as any other and
+        never a RecursionError of the parser."""
         raw = await request.body()
         if len(raw) > BODY_MAX:
             raise DecisionsUIError("invalid_request", f"the request is larger than {BODY_MAX} bytes", 413)
         try:
-            value = json.loads(raw or b"{}")
+            text = (raw or b"{}").decode("utf-8")
+        except UnicodeDecodeError:
+            raise DecisionsUIError("invalid_request", "the body is JSON in UTF-8") from None
+        if nesting(text) > LINE_DEPTH:
+            raise DecisionsUIError("invalid_request", f"the body nests deeper than {LINE_DEPTH} levels")
+        try:
+            value = json.loads(text)
         except ValueError:
             raise DecisionsUIError("invalid_request", "the body is JSON") from None
         if not isinstance(value, dict):

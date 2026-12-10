@@ -369,3 +369,21 @@ async def test_a_held_lock_never_holds_the_listing_back_and_a_write_gives_up_wit
         fcntl.flock(held.fileno(), fcntl.LOCK_UN)
     assert waited < 1.0 and {entry["workspace"] for entry in listed["workspaces"]} >= {ids["project"], ids["other"]}
     assert [(answer.status_code, answer.json()["code"]) for answer in answers] == [(503, "store_busy")] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_body_nested_too_deep_is_the_same_typed_refusal_as_any_other(daemon):
+    """The first bot review of PR 935 (R37): the body's size was bounded, its nesting was not, so 1,200 nested arrays
+    within 64 KiB made the parser raise RecursionError past the route's refusals. The nesting is counted before the
+    body is parsed now, and a body deeper than a line of the log may go is refused with invalid_request."""
+    http, ids, project, _ = daemon
+    await login(http)
+    body = '{"workspace": "%s", "action": "comment", "text": %s1%s}' % (ids["project"], "[" * 1200, "]" * 1200)
+    response = await http.post("/ui/api/decisions/act", content=body.encode("utf-8"),
+                               headers={**UI, "Content-Type": "application/json"})
+    assert response.status_code == 400 and response.json()["code"] == "invalid_request"
+    assert "nests deeper than 32 levels" in response.json()["error"]
+    shallow = '{"workspace": "%s", "action": "comment", "text": %s1%s}' % (ids["project"], "[" * 30, "]" * 30)
+    response = await http.post("/ui/api/decisions/act", content=shallow.encode("utf-8"),
+                               headers={**UI, "Content-Type": "application/json"})
+    assert response.status_code == 400 and response.json()["code"] == "invalid_request"  # read, then refused as a field
