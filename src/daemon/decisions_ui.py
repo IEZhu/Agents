@@ -723,7 +723,7 @@ class DecisionsUI:
         """The owner accepts a workspace's log as it is now, after the page showed the head the daemon remembers
         and the head the log holds: the daemon's memory takes the log's head. Signed with one touch once a
         passkey is enrolled; daemon state, never a log event."""
-        if set(body) - {"workspace", "seen", "head", "signed"}:
+        if set(body) - {"workspace", "seen", "head", "signed", "action"} or body.get("action", ACCEPT_ACTION) != ACCEPT_ACTION:
             raise StoreError("invalid_request", "accept-head takes workspace, seen, head and signed")
         workspace, seen, head, state = self._head_lost(body)
         if self.signers.enrolled():

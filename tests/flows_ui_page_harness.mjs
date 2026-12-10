@@ -365,10 +365,31 @@ const DQ_STALE_CLOSED = dqDecision({ key: "docs.licence", id: "cccccccccccccccc"
             signer_enrolled: false, followed_recommendation: null },
   outcomes: [{ verdict: "unclear", note: "Nothing to report.", links: [], by: "agent", agent: "watcher", at: workmapAgo(70),
                signer: null, signer_enrolled: false }] });
+// decisions_answer_open (the third review's scenario): a closed decision whose history holds an earlier wording of
+// its question (a context carrying a closed decision's text) and extension data; the card draws the latest wording.
+const DQ_AO = dqDecision({ key: "docs.licence", id: "dddddddddddddddd", title: "Docs licence", question: "Which licence?",
+  context: "MIT or Apache-2.0.", group: "Release", revision: 2,
+  options: [{ key: "a", label: "MIT", detail: "" }, { key: "b", label: "Apache", detail: "" }],
+  ext: { "0042/note": "CLOSED-SECRET-TEXT in ext" },
+  _history: [
+    { kind: "ask", at: workmapAgo(200), seq: 3, set: ["context", "options", "question", "title"], created: true,
+      fields: { title: "Docs licence", question: "Which licence?", context: "CLOSED-SECRET-TEXT of another decision" },
+      pending_keys: [], ext: { "0042/note": "CLOSED-SECRET-TEXT in ext" }, signer: null, signer_enrolled: false, whole: true,
+      shared: false },
+    { kind: "ask", at: workmapAgo(190), seq: 4, set: ["context"], created: false, fields: { context: "MIT or Apache-2.0." },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false },
+    { kind: "annotate", at: workmapAgo(180), seq: 5, signer: null, signer_enrolled: false, whole: false, shared: false }] });
+// decisions_heads: one log that no longer holds the head the daemon saw, whose decision was opened without the passkey,
+// with an export list and events of writes that did not apply; another whose head memory cannot be used.
+const DQ_FORCED = dqDecision({ key: "plan.forced", id: "eeeeeeeeeeeeeeee", title: "Opened by someone else", question: "Q?",
+  group: "Release", visibility: "open", opened_at: workmapAgo(30), unpublished: 2,
+  opening: { at: workmapAgo(30), seq: 6, signer: null, signer_enrolled: false } });
 const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys",
-  "decisions_origin", "decisions_enrolled_meanwhile"].includes(scenario);  // a passkey is enrolled
+  "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open", "decisions_heads"].includes(scenario);
 const dqLocal = ["decisions_stale", "decisions_signed", "decisions_sign_local", "decisions_review", "decisions_swap",
-  "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile"].includes(scenario);
+  "decisions_keys", "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open",
+  "decisions_heads"].includes(scenario);
+let dqAccepted = false;  // decisions_heads: the owner accepted the log as it is now
 const decisionCalls = [];  // every decisions request the page sent: [method, path, body, X-Agents-UI]
 const credentialCalls = [];  // every navigator.credentials call: [create or get, its options made plain]
 let rejectNextGet = false;  // decisions_signed: the next Touch ID prompt is cancelled
@@ -392,6 +413,9 @@ function decisionsAnswer(method, path, body, headers) {
     if (review && status === "open") mine.push(DQ_OPENED, DQ_NEWER);
     if (scenario === "decisions_keys" && status === "open") mine.push(DQ_KEYS_OPEN, DQ_KEYS_PENDING);
     if (scenario === "decisions_stale" && status === "open") mine.push(DQ_STALE_OPEN, DQ_STALE_CLOSED);
+    if (scenario === "decisions_answer_open" && status === "open") mine.push(DQ_AO);
+    if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
+    const heads = scenario === "decisions_heads" && !dqAccepted;
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
     const other = status === "open" || status === "all" ? [DQ_OTHER] : [];
@@ -403,12 +427,23 @@ function decisionsAnswer(method, path, body, headers) {
     return [200, { status, signing, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
       { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine, omitted: 0,
         review: review ? [DQ_REVIEWED] : [], stats, integrity: { ok: true },
-        chain_head: { seq: 42, hash: "sha256:" + "ab".repeat(32) } },
+        chain_head: { seq: 42, hash: "sha256:" + "ab".repeat(32) },
+        ...(heads ? { head_warning: { reason: "head_lost", seq: 40, hash: "sha256:" + "40".repeat(32),
+                                      at: "2026-12-09T10:00:00Z", now: "sha256:" + "41".repeat(32) },
+                      earlier_ids: ["0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f"], not_applied: 3,
+                      unvouched: [{ seq: 30, what: "not_applied", kind: "withdraw", reason: "unknown_decision",
+                                    text: "seq 30: an event of a write that did not apply (unknown_decision), kind \"withdraw\"" }] }
+                   : {}) },
       { workspace: "ws-2", name: "other", total: 1, counts: { ...counts, open: 1, answered: 0, now: 0, blocking: 0 },
         groups: groups(other), decisions: other, omitted: 0, review: [], stats: {},
         integrity: review ? { ok: false, seq: 7, reason: "commitment_mismatch", error: "the body does not match" } : { ok: true },
-        // decisions_review: the log no longer holds the newest head the daemon saw of it.
-        head_warning: review ? { seq: 12, hash: "sha256:" + "ef".repeat(32), at: "2026-12-09T10:00:00Z" } : null,
+        // decisions_review: the log no longer holds the newest head the daemon saw of it; decisions_heads: the daemon's
+        // memory of heads cannot be used.
+        head_warning: review ? { reason: "head_lost", seq: 12, hash: "sha256:" + "ef".repeat(32), at: "2026-12-09T10:00:00Z",
+                                 now: null }
+          : scenario === "decisions_heads" ? { reason: "memory_unavailable",
+                                               error: "the daemon's memory of the heads it saw cannot be used: another process holds its lock" }
+          : null,
         chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) } }] }];
   }
   if (url.pathname === "/ui/api/decisions/enroll-challenge" && scenario === "decisions_enrolled_meanwhile") {
@@ -445,6 +480,10 @@ function decisionsAnswer(method, path, body, headers) {
     return [200, { status: "applied", workspace: body.workspace, result: { id: body.id } }];
   }
   if (url.pathname === "/ui/api/decisions/batch") return [200, { status: "applied", workspace: body.workspace, results: [] }];
+  if (url.pathname === "/ui/api/decisions/accept-head") {
+    dqAccepted = true;
+    return [200, { status: "accepted", workspace: body.workspace, head: { ...body.head, at: "2026-12-10T08:00:00Z" } }];
+  }
   return [404, { error: "not_found" }];
 }
 
@@ -4151,6 +4190,11 @@ if (isDecisions) {
     fire(note, "input");
     expected.value = " Lower cost ";
     fire(button(tiers, "Answer"), "click");
+    // Publish open is checked: the opening's dialog first, and nothing is asked of the server or the passkey yet.
+    out.answer_dialog = { open: byId("dq-open").open, title: byId("dq-open-title").textContent,
+                          key: byId("dq-open-key").textContent, ok: byId("dq-open-ok").textContent,
+                          entries: dialogEntries(), posted: posted().length, credentials: credentialCalls.length };
+    fire(byId("dq-open-ok"), "click");
     await sleep(60);
     out.answer = { posted: posted(), credentials: credentialCalls.slice() };
     // Touch ID cancelled: nothing is posted after the challenge, and the card says so.
@@ -4183,7 +4227,8 @@ if (isDecisions) {
   if (scenario === "decisions_review") {
     out.review = { hidden: Boolean(byId("dq-review").hidden), cards: classed(byId("dq-review-list"), "dq-card").map(describe) };
     out.integrity = { hidden: byId("dq-integrity").classes.has("hidden"), text: byId("dq-integrity").textContent };
-    out.heads = { hidden: byId("dq-heads").classes.has("hidden"), text: byId("dq-heads").textContent };
+    out.heads = { hidden: byId("dq-heads").classes.has("hidden"), text: texts(byId("dq-heads")).join(""),
+                  buttons: tagged(byId("dq-heads"), "button").map((item) => item.textContent) };
     out.stats = { hidden: Boolean(byId("dq-stats").hidden), lines: tagged(byId("dq-stats-list"), "li").map((line) => line.textContent) };
     out.footer = byId("dq-footer").textContent;
     out.sign = signPanel();
@@ -4262,6 +4307,61 @@ if (isDecisions) {
     await sleep(60);
     out.opened_posted = posted().slice(-2);
     out.touches = credentialCalls.length;
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_answer_open") {
+    // Every element the page's script made or filled, whichever part of the page it belongs to.
+    const everything = () => [...elements.values()].flatMap((one) => texts(one)).join(" | ");
+    const mine = cardOf(DQ_AO.id);
+    out.card = { text: describe(mine).text, chips: describe(mine).chips, buttons: describe(mine).buttons,
+                 key: classed(mine, "dq-key").map((line) => line.textContent) };
+    out.secret_drawn_before = everything().includes("CLOSED-SECRET-TEXT");
+    const inputs = tagged(mine, "input");
+    fire(inputs.find((input) => input.value === "a"), "change");
+    inputs.find((input) => input.type === "checkbox").checked = true;
+    fire(button(mine, "Answer"), "click");
+    out.right_after_click = { open_dialog: Boolean(byId("dq-open").open), title: byId("dq-open-title").textContent,
+                              key: byId("dq-open-key").textContent, entries: dialogEntries(),
+                              left: tagged(byId("dq-open-left"), "li").map((line) => line.textContent),
+                              left_hidden: Boolean(byId("dq-open-left").hidden),
+                              secret_drawn: everything().includes("CLOSED-SECRET-TEXT of another decision"),
+                              posted: posted().length, touches: credentialCalls.length };
+    fire(byId("dq-open-cancel"), "click");
+    await sleep(30);
+    out.cancelled = { open_dialog: Boolean(byId("dq-open").open), posted: posted().length, touches: credentialCalls.length };
+    fire(button(cardOf(DQ_AO.id), "Answer"), "click");
+    fire(byId("dq-open-ok"), "click");
+    await sleep(60);
+    out.after = { posted: posted(), touches: credentialCalls.length, open_dialog: Boolean(byId("dq-open").open) };
+    // The Open button of the same card draws the same entries and the key.
+    fire(button(cardOf(DQ_AO.id), "Open this decision"), "click");
+    out.open_button = { open_dialog: Boolean(byId("dq-open").open), key: byId("dq-open-key").textContent,
+                        entries: dialogEntries(), left: tagged(byId("dq-open-left"), "li").map((line) => line.textContent) };
+    fire(byId("dq-open-cancel"), "click");
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_heads") {
+    out.heads = { hidden: byId("dq-heads").classes.has("hidden"),
+                  lines: tagged(byId("dq-heads"), "p").map((line) => texts(line).join("")),
+                  buttons: tagged(byId("dq-heads"), "button").map((item) => item.textContent) };
+    out.unvouched = { hidden: byId("dq-unvouched").classes.has("hidden"),
+                      lines: [...tagged(byId("dq-unvouched"), "p"), ...tagged(byId("dq-unvouched"), "li")]
+                        .map((line) => line.textContent) };
+    out.footer = byId("dq-footer").textContent;
+    const forced = cardOf(DQ_FORCED.id);
+    out.forced = { meta: describe(forced).meta, buttons: describe(forced).buttons, chips: describe(forced).chips };
+    fire(tagged(byId("dq-heads"), "button")[0], "click");
+    out.accept_dialog = { open: Boolean(byId("dq-accept").open), name: byId("dq-accept-name").textContent,
+                          text: byId("dq-accept-text").textContent, posted: posted().length };
+    fire(byId("dq-accept-cancel"), "click");
+    out.accept_cancelled = { open: Boolean(byId("dq-accept").open), posted: posted().length };
+    fire(tagged(byId("dq-heads"), "button")[0], "click");
+    fire(byId("dq-accept-ok"), "click");
+    await sleep(60);
+    out.accepted = { posted: posted(), touches: credentialCalls.length,
+                     heads: tagged(byId("dq-heads"), "p").map((line) => texts(line).join("")) };
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);
   }

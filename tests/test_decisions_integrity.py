@@ -2841,3 +2841,46 @@ def test_t6_an_honest_export_with_signer_lists_nothing_and_unvouched_items_are_a
                      f'{signer["body"]["key_id"]}, origin "{ORIGIN}", enrolled "2026-12-01T09:00:00Z", label "laptop"',
                      f'seq {second}: a spec event of an addendum this reader does not pin: addendum "0042", hash '
                      f'"sha256:{"4" * 64}"']
+
+
+@pytest.mark.parametrize("case", ["A", "C", "D"])
+def test_t3_an_answer_that_opens_shares_exactly_the_entries_its_dialog_draws_with_the_key(setup, capsys, case):
+    """Cases A, C and D of the review: with the tools and the unsigned routes alone, a session puts a closed
+    decision's text where the card never draws it (an earlier wording, a chat answer's quote then reopened, ext).
+    The card carries the decision's key and every entry with its own text and whether it is whole; the statement
+    of an answer with Publish open names exactly those entries, which the page's dialog draws before the touch;
+    the export shares them and nothing else of the decision."""
+    store_of(setup).apply([ask("secret.plan", question=SECRET)], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    stolen = store_of(setup).get("secret.plan").fields["question"]  # what decision_view gives any session
+    if case == "A":
+        store_of(setup).apply([ask("docs.licence", context=stolen)], origin="agent")
+        store_of(setup).apply([{"op": "ask", "key": "docs.licence", "context": "MIT or Apache-2.0."}], origin="agent")
+    elif case == "C":
+        store_of(setup).apply([ask("docs.licence")], origin="agent")
+        store_of(setup).apply([{"op": "answer_from_chat", "key": "docs.licence", "option": "a", "quote": stolen,
+                                "recorded_by": "session-7"}], origin="agent")
+        page_act(setup, None, "docs.licence", "reopen", session="another-session")
+    else:
+        store_of(setup).apply([ask("docs.licence", ext={"0042/note": stolen})], origin="agent")
+    card = card_of(setup.ui.listing("open"), "docs.licence")
+    assert card["key"] == "docs.licence"  # the page draws it on the card and at the top of the dialog
+    drawn = [entry for entry in card["history"] if entry["whole"]]
+    assert drawn == card["history"] and SECRET in json.dumps(drawn)  # each entry the dialog draws, with its text
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", "reveal": True,
+            **shown(card)}
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    decision = store_of(setup).get("docs.licence")
+    hashes = dict(decision.entries)
+    item_entries = [hashes[entry["seq"]] for entry in drawn]
+    setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+    reveal = lines_of(setup.project)[-1]
+    assert reveal["header"]["kind"] == "reveal" and reveal["body"]["entries"] == item_entries
+    assert reveal["body"]["item"]["reveal"]["entries"] == item_entries
+    code, text = exported(setup, capsys)
+    shared = [json.loads(line) for line in text.splitlines() if "body" in json.loads(line)
+              and json.loads(line)["header"]["uid"] == card["id"]]
+    assert code == 0 and {line["header"]["seq"] for line in shared} == {entry["seq"] for entry in drawn} | {
+        reveal["header"]["seq"], reveal["header"]["seq"] - 1}  # the drawn entries, the answer and its opening
+    assert SECRET in text

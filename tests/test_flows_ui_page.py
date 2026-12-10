@@ -2782,6 +2782,14 @@ def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch(
                                       "a1b2 c3d4 e5f6 0718 9a0b 1c2d 3e4f 5a6b): each one asks for Touch ID.")
     assert signed["sign"]["warn"] == ("Touch the sensor only when the prompt comes from this page: any page on localhost "
                                       "can ask your passkey to sign.")
+    # Publish open is checked: the answer opens the same dialog as Open, drawing the decision's key, every entry and
+    # the answer itself, before anything is asked of the server or the passkey (T3).
+    dialog = signed["answer_dialog"]
+    assert {name: dialog[name] for name in ("open", "title", "key", "ok", "posted", "credentials")} == {
+        "open": True, "title": "Answer and open this decision?", "key": "Key processes.tiers",
+        "ok": "Answer and open it for good", "posted": 0, "credentials": 0}
+    assert dialog["entries"][0].startswith("Asked · ") and dialog["entries"][-1].startswith(
+        "Your answer, signed with the openingOption: Three tiersText: With care")
     challenge, act = signed["answer"]["posted"]
     body = {"workspace": "ws-1", "id": "1111111111111111", "revision": 1, "action": "answer", "text": "With care",
             "content_hash": signed["hashes"]["1111111111111111"], "entries_hash": signed["entries"]["1111111111111111"],
@@ -2829,10 +2837,12 @@ def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and
         "were before that event, and it takes no change until it is recovered by hand.")}
     assert review["footer"] == ("Decision logs: agents: 42 events, head sha256:abababababababab… · "
                                 "other: 9 events, head sha256:cdcdcdcdcdcdcdcd…")
-    # A log that no longer holds the newest head the daemon saw of it is named in a banner of its own (N1).
+    # A log that no longer holds the newest head the daemon saw of it is named in a banner of its own (N1), which
+    # offers to accept the log as it is now (T7).
     assert review["heads"]["hidden"] is False and review["heads"]["text"].startswith(
         "The decision log of other no longer holds event 12, which the daemon saw there on ")
-    assert "remove its entry from decision_heads.json in the daemon's state directory." in review["heads"]["text"]
+    assert "nothing of it is signed here until you accept the log as it is now." in review["heads"]["text"]
+    assert review["heads"]["buttons"] == ["Accept the current log"]
     # Closed and open badges, and the button that opens one only on a closed card. An opening the passkey did not
     # sign shares nothing, and the badge says so (N3).
     assert "Open, not yet published with your passkey" in review["opened_card"]["chips"]
@@ -2944,3 +2954,68 @@ def test_the_tab_says_so_when_a_passkey_was_enrolled_meanwhile():
     assert meanwhile["sign"]["enroll"] is True and meanwhile["credentials"] == 0
     assert meanwhile["alert"].startswith("A passkey is enrolled already, and you did not just enroll this one")
     assert meanwhile["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+# --- the third security review's fixes in the Decisions tab -----------------------------------------------
+
+
+def test_an_answer_with_publish_open_draws_what_it_shares_in_the_dialog_before_any_touch():
+    """T3, the review's scenario decisions_answer_open: an answer with Publish open checked opened the decision with
+    no dialog; now it opens the same dialog as Open, with the decision's key at its top, every entry the opening
+    shares with its own text, the answer, and the entry this version cannot show whole listed as left out."""
+    opened = run("decisions_answer_open")
+    assert opened["card"]["key"] == ["Key docs.licence"] and "CLOSED-SECRET-TEXT" not in "".join(opened["card"]["text"])
+    assert opened["secret_drawn_before"] is False
+    dialog = opened["right_after_click"]
+    assert dialog["open_dialog"] is True and dialog["title"] == "Answer and open this decision?"
+    assert dialog["key"] == "Key docs.licence" and dialog["secret_drawn"] is True
+    assert dialog["posted"] == 0 and dialog["touches"] == 0
+    assert len(dialog["entries"]) == 3 and "Context: CLOSED-SECRET-TEXT of another decision" in dialog["entries"][0]
+    assert 'Extension data: {"0042/note":"CLOSED-SECRET-TEXT in ext"}' in dialog["entries"][0]
+    assert dialog["entries"][2] == "Your answer, signed with the openingOption: MIT"
+    assert dialog["left"] == ["Event 5 · annotate · not shared: this version cannot show it whole"]
+    assert dialog["left_hidden"] is False
+    # Cancel sends nothing and asks for no touch; the dialog's own button answers and opens with one touch.
+    assert opened["cancelled"] == {"open_dialog": False, "posted": 0, "touches": 0}
+    challenge, act = opened["after"]["posted"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and challenge[1]["reveal"] is True
+    assert act[0] == "/ui/api/decisions/act" and act[1]["reveal"] is True and "signed" in act[1]
+    assert opened["after"]["touches"] == 1 and opened["after"]["open_dialog"] is False
+    # The Open button draws the same entries and key.
+    assert opened["open_button"]["key"] == "Key docs.licence" and opened["open_button"]["entries"] == dialog["entries"][:2]
+    assert opened["open_button"]["left"] == dialog["left"]
+    assert opened["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export_would_share():
+    """T7: a log that no longer holds the head the daemon saw offers Accept the current log, whose dialog shows both
+    heads before one touch signs it; a head memory that cannot be used is a warning too (T12). The export's list
+    (T6), the events of writes that did not apply (T10), the earlier registry ids (T8) and, for a decision opened
+    without the passkey, that it was (case C) are shown."""
+    heads = run("decisions_heads")
+    lines = heads["heads"]["lines"]
+    assert heads["heads"]["hidden"] is False and heads["heads"]["buttons"] == ["Accept the current log"]
+    assert lines[0].startswith("The decision log of agents no longer holds event 40, which the daemon saw there on ")
+    assert lines[1] == ("The decision log of other: the daemon's memory of the heads it saw cannot be used: another "
+                        "process holds its lock, so the daemon cannot tell whether its end was rewritten, and nothing "
+                        "of it is signed here until that memory is mended by hand.")
+    assert heads["unvouched"] == {"hidden": False, "lines": [
+        "An export of agents would share 1 item you did not open; it lists them and shares one only when you name its seq:",
+        'seq 30: an event of a write that did not apply (unknown_decision), kind "withdraw"']}
+    assert heads["footer"].startswith("Decision logs: agents: 42 events, head sha256:abababababababab…, earlier ids "
+                                      "0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f, 3 events of writes that did not apply · ")
+    opening = next(line for line in heads["forced"]["meta"] if line.startswith("Opened "))
+    assert "Opened without your passkey." in opening and "Publish" in heads["forced"]["buttons"]
+    dialog = heads["accept_dialog"]
+    assert dialog["open"] is True and dialog["posted"] == 0 and dialog["name"] == "The decision log of agents"
+    assert dialog["text"] == ("The daemon remembers event 40 with the hash sha256:" + "40" * 32 + ", seen there on "
+                              + dialog["text"].split("seen there on ")[1].split(". ")[0] + ". The log now holds 42 events, "
+                              "its head sha256:" + "ab" * 32 + "; at event 40 it holds the hash sha256:" + "41" * 32 + ".")
+    assert heads["accept_cancelled"] == {"open": False, "posted": 0}
+    challenge, accepted = heads["accepted"]["posted"]
+    body = {"action": "accept_head", "workspace": "ws-1", "seen": {"seq": 40, "hash": "sha256:" + "40" * 32},
+            "head": {"seq": 42, "hash": "sha256:" + "ab" * 32}}
+    assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
+    assert accepted[0] == "/ui/api/decisions/accept-head" and accepted[1] == {**body, "signed": accepted[1]["signed"]}
+    assert heads["accepted"]["touches"] == 1 and len(heads["accepted"]["heads"]) == 1  # the accepted log warns no more
+    assert heads["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
