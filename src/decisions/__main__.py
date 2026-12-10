@@ -505,17 +505,22 @@ def held_lines(state: fold.Folded) -> list[str]:
 
 
 def uncounted_lines(state: fold.Folded) -> list[str]:
-    """Of an export: each event without its body that the shared signed item after it does not count, since the events
-    of its decision that come with their bodies are as many as the item's revision: of a write that did not apply."""
+    """Of an export: each event without its body that this reader takes as one the shared signed item after it does
+    not count, since the item's revision counts exactly the events of its decision that come with their bodies. It is
+    the inference it is, worded so: a reader of an export cannot tell a refused whole write from one that applied."""
     found: dict[int, dict] = {}
     for item in state.uncounted:
         found.setdefault(item["seq"], {**item, "signed": set()})["signed"].add(item["signed"])
     if not found:
         return []
-    lines = [f"events without a body that no shared signature counts: {len(found)}"]
-    lines.extend(f"  seq {seq} ({item['kind']}) is not among the events the signature at seq "
-                 f"{', '.join(str(one) for one in sorted(item['signed']))} counts, which all come with their bodies"
-                 for seq, item in sorted(found.items()))
+    lines = [f"events without a body this reader takes as ones no shared signature counts: {len(found)}"]
+    for seq, item in sorted(found.items()):
+        signed = ", ".join(str(one) for one in sorted(item["signed"]))
+        whose = (f"the signature at seq {signed} does not count, since its revision counts"
+                 if len(item["signed"]) == 1 else
+                 f"the signatures at seq {signed} do not count, since their revisions count")
+        lines.append(f"  seq {seq} ({item['kind']}) comes without its body, and this reader takes it as one {whose} "
+                     "exactly the events of its decision that come with their bodies")
     return lines
 
 

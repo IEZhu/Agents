@@ -4966,7 +4966,8 @@ def test_w2_a_refused_write_before_the_owners_shared_signature_is_not_counted_by
     assert lines_of(setup.project)[-1]["header"]["visibility"] == "open"
     exported_code, code, out, _ = export_then_verify(setup, capsys)
     assert exported_code == 0 and code == 0
-    assert f"  seq {batch} (ask) is not among the events the signature at seq " in out
+    assert (f"  seq {batch} (ask) comes without its body, and this reader takes it as one the signature at seq "
+            in out)
 
 
 def test_w2_an_applied_event_this_version_cannot_show_before_a_shared_signature_still_needs_accepting(setup, capsys):
