@@ -6282,3 +6282,35 @@ def test_b1_r13_r24_a_moved_checkout_is_held_to_the_head_its_log_was_seen_at_bef
     copy_id = setup.registry.register(copy_dir)
     assert next(item for item in setup.ui.listing("all")["workspaces"]
                 if item["workspace"] == copy_id)["head_warning"] is None
+
+
+def test_b1_r10_r26_registering_again_mends_a_lineage_its_first_registration_could_not_write(setup, monkeypatch):
+    """R10, R26: when a move's registration saved the new id but could not write the lineage, registering again found
+    that id and, the id not being new, looked for no earlier one: the log's signed statements, which name the id it had
+    before the move, then failed it however often it was registered again. An id with no lineage entry looks for its
+    directory's earlier ids when it is registered again now, with the same directory mark and the same check that the
+    earlier id no longer resolves."""
+    from src.daemon import workspaces
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a")  # a statement that names the workspace's first id
+    moved = setup.tmp / "project-moved"
+    setup.project.rename(moved)
+    real = workspaces.write_json
+
+    def failing(path, value):
+        if Path(path) == setup.registry.lineage_path:
+            raise OSError(28, "No space left on device")
+        return real(path, value)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(workspaces, "write_json", failing)
+        new_id = setup.registry.register(moved)  # saved, its lineage not written
+    assert setup.registry.earlier(new_id) == ()
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
+    assert entry["integrity"]["ok"] is False  # the statement names an id this one does not know yet
+    assert setup.registry.register(moved) == new_id
+    assert setup.registry.earlier(new_id) == (setup.workspace,)
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
+    assert entry["integrity"] == {"ok": True}

@@ -140,14 +140,17 @@ class WorkspaceRegistry:
     def _note_lineage(self, identity, root, records, created):
         """Called only under the registration lock. A new id for a directory that was registered before
         under another path, which the registry no longer resolves, keeps that earlier id and its own
-        earlier ones."""
+        earlier ones. So does an id that has no lineage entry yet, whose first registration saved it but
+        could not write the lineage: registering it again once the file can be written ties it as the first
+        registration would have, with the same directory mark and the same check that the earlier id no
+        longer resolves."""
         lineage = self._lineage()
         if not isinstance(lineage, dict):
             raise ValueError("lineage")
         mark = self._directory_mark(root)
         entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
         earlier = [item for item in entry.get("earlier", []) if is_registry_id(item)]
-        if created:
+        if created or not isinstance(lineage.get(identity), dict):
             for other, saved in lineage.items():
                 if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
                         or saved.get("dir") != mark or records.get(other) in (None, str(root))):
