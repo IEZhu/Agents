@@ -585,7 +585,8 @@ function decisionsAnswer(method, path, body, headers) {
                   no_recommendation: { better: 0, as_expected: 0, worse: 0, mixed: 0, unclear: 0 } },
       calibration: { measured: 3, mean_confidence: 76.7, good_share: 0.667 } } } : {};
     return [200, { status, signing, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
-      { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine, omitted: 0,
+      { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine,
+        omitted: scenario === "decisions_b1_omitted" ? 2 : 0,  // R15: two more the listing did not send
         review: review ? [DQ_REVIEWED] : scenario === "decisions_b1_review_newer"
           ? [{ ...DQ_REVIEWED, needs_newer_reader: true }] : [], stats, integrity: { ok: true },
         chain_head: { seq: 42, hash: "sha256:" + "ab".repeat(32) },
@@ -4256,6 +4257,14 @@ if (isDecisions) {
   await openTab("decisions");
   out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
   if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
+  if (scenario === "decisions_b1_omitted") {
+    out.omitted = classed(byId("dq-body"), "dq-omitted").map((line) => line.textContent);
+    byId("dq-search").value = "nothing listed is called this";
+    fire(byId("dq-search"), "input");
+    out.searched = { empty: classed(byId("dq-body"), "dq-empty").map((item) => item.textContent),
+                     omitted: classed(byId("dq-body"), "dq-omitted").length };
+    await finish(out);
+  }
   if (scenario === "decisions_b1_unreadable") {
     out.banner = { hidden: byId("dq-integrity").classes.has("hidden"), text: byId("dq-integrity").textContent };
     await finish(out);

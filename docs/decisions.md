@@ -704,7 +704,9 @@ block something, and holds a search box (every word in the title, key, question,
 context), a status filter (open, answered, deferred, withdrawn, review due, all), a group
 filter and a visibility filter (closed and open, closed, open). The decisions come in
 collapsible sections, one per group (and per repository when more than one has decisions),
-priority now first, then those that block something, then the oldest.
+priority now first, then those that block something, then the oldest. The tab lists the
+first 200 of a repository for the status chosen and says how many more it did not list; the
+search and the group filter cover the listed ones only, and the page says so.
 
 Under the header, the signing panel says how answers are signed: at `localhost` without a
 passkey it invites the user to enroll one, with the name it will carry; with one it names

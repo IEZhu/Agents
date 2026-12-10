@@ -3229,3 +3229,19 @@ def test_a_queue_that_cannot_be_read_is_named_never_shown_as_empty():
                                                              "decisions is shown; the other queues are."}
     assert unreadable["opened"]["empty"] == ["No decision of the queues that could be read is listed here; the queue "
                                              "that could not be read is named above."]
+
+
+def test_the_tab_says_how_many_decisions_it_did_not_list_and_that_the_search_misses_them():
+    """R15: the listing sends a repository's first 200 cards and counts the rest in omitted, which the page never
+    showed, so a search for a decision past them said no decision matches. The page says how many it did not list and
+    that the search and the group filter cover the listed ones only, with where to find the rest; the page's bound is
+    the route's."""
+    from src.daemon import decisions_ui
+    omitted = run("decisions_b1_omitted")
+    assert omitted["omitted"] == ["agents: 2 more decisions of this status are not listed here, as the tab lists 200 a "
+                                  "repository in the queue's order; the search and the group filter cover the listed "
+                                  "ones only. Choose another status, or read them with decision_view."]
+    assert omitted["searched"] == {"empty": ["No listed decision matches the search or the filters; 2 more are not "
+                                             "listed here, and the search does not reach them."], "omitted": 1}
+    assert re.search(r"const DQ_CARDS_MAX = (\d+);", PAGE.read_text(encoding="utf-8")).group(1) == str(
+        decisions_ui.CARDS_MAX)

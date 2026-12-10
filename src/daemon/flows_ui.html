@@ -9966,6 +9966,8 @@ const DQ_TOUCH_ONLY_HERE = "Touch the sensor only when the prompt comes from thi
 // Accept dialog is about.
 // The most decisions one Accept recommendations writes: the server's own bound of a write (validation.MAX_OPS).
 const DQ_BATCH_MAX = 50;
+// The cards of one repository the listing sends (decisions_ui.CARDS_MAX); it counts the rest in `omitted`.
+const DQ_CARDS_MAX = 200;
 const dq = { shown: false, gen: 0, data: null, signature: "", timer: null, cards: new Map(), collapsed: new Set(),
   confirm: null, opening: null, accepting: null, busy: false, written: new Map() };
 const DQ_KIND_WORD = { ask: "Asked", withdraw: "Withdrawn", answer: "Answered", defer: "Deferred", comment: "Comment",
@@ -10165,7 +10167,12 @@ function renderDecisionGroups(data) {
 }
 
 function dqEmptyText(data) {
-  if ((data.workspaces || []).some((entry) => (entry.decisions || []).length)) return "No decision matches the search or the filters.";
+  if ((data.workspaces || []).some((entry) => (entry.decisions || []).length)) {
+    const left = (data.workspaces || []).reduce((sum, entry) => sum + (entry.omitted || 0), 0);
+    return left ? `No listed decision matches the search or the filters; ${left} more ${left === 1 ? "is" : "are"} not `
+      + `listed here, and the search does not reach ${left === 1 ? "it" : "them"}.`
+      : "No decision matches the search or the filters.";
+  }
   if ((data.workspaces || []).some((entry) => entry.unreadable)) {
     return "No decision of the queues that could be read is listed here; the queue that could not be read is named above.";
   }
@@ -10215,6 +10222,14 @@ function renderDecisions() {
       seen.add(section.workspace + "/" + item.id);
       cards.appendChild(decisionCard(section.workspace, item));
     }
+  }
+  // The listing sends a repository's first DQ_CARDS_MAX cards, in the queue's order, and counts the rest: the search
+  // and the group filter see only those it sent, which the page says, with where to find the rest.
+  for (const entry of (data.workspaces || []).filter((item) => item.omitted)) {
+    dqNode("p", body, `${entry.name}: ${entry.omitted} more decision${entry.omitted === 1 ? "" : "s"} of this status `
+      + `${entry.omitted === 1 ? "is" : "are"} not listed here, as the tab lists ${DQ_CARDS_MAX} a repository in the queue's `
+      + "order; the search and the group filter cover the listed ones only. Choose another status, or read them with "
+      + "decision_view.", "dq-meta dq-omitted");
   }
   for (const id of [...dq.cards.keys()]) if (!seen.has(id)) dq.cards.delete(id);
   renderDecisionStats(data);
