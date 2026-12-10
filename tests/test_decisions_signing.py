@@ -351,6 +351,7 @@ async def test_a_decision_that_changed_after_the_challenge_is_refused(enrolled):
     before = log_of(project)
     stale = await http.post("/ui/api/decisions/act", json={**body, "signed": passkey.assertion(given)}, headers=UI)
     assert (stale.status_code, stale.json()["code"]) == (409, "stale_revision")
+    assert log_of(project) == before  # the signed request appended nothing
     # An agent revising the question changes what the user saw.
     body = answer_body(ids, project, NOW_KEY)
     given = await challenge(http, body)
