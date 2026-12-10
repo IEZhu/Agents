@@ -98,18 +98,24 @@ def _origin(value: str) -> str:
     return value
 
 
-# What verify draws as an escape: the control, format, separator, private use and unassigned categories, and every
-# code point of the core's table of those that draw nothing.
+# What verify draws as an escape: the control, format, separator, private use and unassigned categories, every code
+# point of the core's tables of those that draw nothing or no ink, every whitespace but U+0020, and every U+0020
+# before a line feed or at the end of the text.
 HIDDEN_CATEGORIES = ("Cc", "Cf", "Zl", "Zp", "Co", "Cn")
+_ENDING_SPACES = re.compile(r" +(?=\n|\Z)")
 
 
 def printable(text: object) -> str:
-    """Text as verify prints it: every control, format, separator, private use or unassigned character, and every
-    code point that draws nothing, written as a visible escape (``\\u{XXXX}``), so a value from the log can
-    neither move the terminal's cursor, rewrite a line nor hide text in what verify shows."""
+    """Text as verify prints it: every control, format, separator, private use or unassigned character, every code
+    point that draws nothing or no ink, every whitespace other than U+0020, and every U+0020 that ends a line or the
+    text, written as a visible escape (``\\u{XXXX}``), so a value from the log can neither move the terminal's cursor,
+    rewrite a line nor hide text in what verify shows."""
+    value = str(text)
+    ending = {index for found in _ENDING_SPACES.finditer(value) for index in range(found.start(), found.end())}
     out = []
-    for char in str(text):
-        if unicodedata.category(char) in HIDDEN_CATEGORIES or v.INVISIBLE.match(char):
+    for index, char in enumerate(value):
+        if (unicodedata.category(char) in HIDDEN_CATEGORIES or v.INVISIBLE.match(char) or v.BLANK.match(char)
+                or v.REFUSED_SPACE.match(char) or index in ending):
             out.append(f"\\u{{{ord(char):04X}}}")
         else:
             out.append(char)

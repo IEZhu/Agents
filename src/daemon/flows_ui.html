@@ -9824,8 +9824,9 @@ window.addEventListener("hashchange", () => {
 // assertion goes with the action. WebAuthn signs only at http://localhost:<port>, never at an IP address.
 // Every action names the card as the page drew it: its revision, the content hash of its question and the
 // entries hash of its applied entries, so a decision that changed meanwhile is refused, never signed.
-// Every text drawn from a queue draws each code point that draws nothing, and every control, format, separator,
-// private use or unassigned character, as a visible escape, and an ext object every character outside printable ASCII.
+// Every text drawn from a queue draws each code point that draws nothing or no ink, every whitespace but U+0020 and the
+// line feed, every U+0020 that ends a line or the text, and every control, format, separator, private use or
+// unassigned character, as a visible escape, and an ext object every character outside printable ASCII.
 
 // Code points that draw nothing: every one with the Unicode property Default_Ignorable_Code_Point as of Unicode 17.0,
 // the core specification's own table (The fold's rules), which no stored text holds; drawn escaped all the same.
@@ -9833,22 +9834,39 @@ const DQ_INVISIBLE = [[0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x1
   [0x180B, 0x180F], [0x200B, 0x200F], [0x202A, 0x202E], [0x2060, 0x206F], [0x3164, 0x3164], [0xFE00, 0xFE0F],
   [0xFEFF, 0xFEFF], [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A], [0xE0000, 0xE0FFF]];
 const DQ_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/u;
+// Code points that draw no ink, the core's other table (U+2800 BRAILLE PATTERN BLANK and the like), and the tab and the
+// spaces other than U+0020, which draw as U+0020 does: no stored text holds one; drawn escaped all the same.
+const DQ_BLANK = [[0x2800, 0x2800], [0x303F, 0x303F], [0x13441, 0x13442], [0x16FE4, 0x16FE4], [0x1D159, 0x1D159]];
+const DQ_SPACES = /[\t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/u;
 
 function dqEscape(char) {
   return `\\u{${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}}`;
 }
 
-// A text as the tab draws it: line feeds and tabs as they are, a plain text keeps them; every code point of the table
-// above and every control, format, separator, private use or unassigned character as \u{XXXX}. Pure: the tests call it.
-function dqShown(text) {
+// A text as the tab draws it: line feeds as they are, a plain text keeps them; every code point of the tables above,
+// every whitespace other than U+0020 and the line feed, every U+0020 before a line feed, and every control, format,
+// separator, private use or unassigned character as \u{XXXX}. A text drawn whole, a queue's text set in an element of
+// white-space: pre-wrap (whole), also has every U+0020 at its end escaped, which hangs unseen there; the page's own
+// words end with a space before the next part of their line, which stays a space. Pure: the tests call it.
+function dqShown(text, whole = false) {
   if (text === null || text === undefined) return text;
-  let out = "";
-  for (const char of String(text)) {
-    const code = char.codePointAt(0);
-    const hidden = code !== 0x0A && code !== 0x09
-      && (DQ_INVISIBLE.some(([low, high]) => code >= low && code <= high) || DQ_HIDDEN.test(char));
-    out += hidden ? dqEscape(char) : char;
+  const chars = [...String(text)];
+  // Read from the end: a U+0020 hangs when only U+0020 stands between it and the next line feed, or the end of a text
+  // drawn whole.
+  const hangs = new Array(chars.length).fill(false);
+  for (let index = chars.length - 1, ending = whole; index >= 0; index -= 1) {
+    if (chars[index] === "\n") ending = true;
+    else if (chars[index] === " ") hangs[index] = ending;
+    else ending = false;
   }
+  let out = "";
+  chars.forEach((char, index) => {
+    const code = char.codePointAt(0);
+    const ranged = (table) => table.some(([low, high]) => code >= low && code <= high);
+    const hidden = code !== 0x0A
+      && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || DQ_SPACES.test(char) || DQ_HIDDEN.test(char));
+    out += hidden ? dqEscape(char) : char;
+  });
   return out;
 }
 
@@ -9858,9 +9876,12 @@ function dqExtText(value) {
   return JSON.stringify(value).replace(/[^\x20-\x7e]/gu, dqEscape);
 }
 
-// node() for a text of a queue: drawn as dqShown draws it.
+// The classes of the elements a queue's text is drawn whole in, its line breaks kept (white-space: pre-wrap).
+const DQ_WHOLE = new Set(["dq-text", "dq-option-detail", "dq-quote"]);
+
+// node() for a text of a queue: drawn as dqShown draws it, whole in an element of one of those classes.
 function dqNode(tag, parent, text, className) {
-  return node(tag, parent, dqShown(text), className);
+  return node(tag, parent, dqShown(text, DQ_WHOLE.has(className)), className);
 }
 
 const DECISIONS_POLL_MS = 15000;
