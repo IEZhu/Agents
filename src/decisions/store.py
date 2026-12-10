@@ -110,7 +110,7 @@ def parse_lines(raw: bytes, *, tail_complete: bool) -> list:
         chunks.append(tail)
     records = []
     for chunk in chunks:
-        if not chunk.strip():
+        if not chunk.strip(b" \t\r"):
             continue
         try:
             text = chunk.decode("utf-8")
