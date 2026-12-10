@@ -31,8 +31,10 @@ a path from the request, behind the UI session and the page header.
   that no longer holds the head the daemon remembers, as the page showed both heads; signed, with
   ``action: accept_head`` at sign-challenge, once a passkey is enrolled. Daemon state, never a log event.
 
-Every write notes the head it produced in the daemon's memory of heads (``heads.py``) while its writer
-still holds the log's lock, and its answer carries ``head_warning`` when that memory could not be used.
+Every write holds the daemon's memory of heads (``heads.py``) from before its append, while its writer
+holds the log's lock, through the note of the head it produced, and is refused with memory_unavailable,
+nothing appended, when that memory cannot be held; its answer carries ``head_warning`` when the log no
+longer holds the remembered head or the memory could not be written after the append.
 Sign-challenge refuses (``head_warning``) while a workspace's log no longer holds the head the daemon
 remembers, or while that memory cannot be used: the owner's next signature would vouch for a tail the
 daemon cannot tell from a rewritten one.
@@ -455,15 +457,16 @@ class DecisionsUI:
     def _apply(self, store: DecisionStore, ops: list[dict], body: dict, session: str) -> dict:
         """The operations applied, signed when the body carries a signature, and refused unsigned once
         a passkey is enrolled; the store refuses them too once the log holds a signer event, whether
-        or not the signer file is there. The head the write produced is noted while the writer still
-        holds the log's lock, so a tail cut before the next read is seen too."""
+        or not the signer file is there. The daemon's memory of heads is held from before the append,
+        inside the log's lock, through the note of the head the write produced, so a tail cut before the
+        next read is seen too; when it cannot be held the write is refused with memory_unavailable."""
         signed = body.get("signed")
         workspace = body.get("workspace")
-        noted = (lambda written: self.heads.check(workspace, written))  # noqa: E731
+        memory = (lambda: self.heads.held(workspace))  # noqa: E731
         if signed is None:
-            return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), noted=noted)
+            return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), memory=memory)
         context = self._verified(signed, workspace, ops, session)
-        return store.apply(ops, origin="ui", signed=context, signature_required=True, noted=noted)
+        return store.apply(ops, origin="ui", signed=context, signature_required=True, memory=memory)
 
     def _asserted(self, signed: object, session: str, kind: str) -> tuple[Pending, dict, dict]:
         """The assertion checked against the challenge this session was given and the enrolled

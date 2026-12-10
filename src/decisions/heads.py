@@ -168,6 +168,41 @@ class HeadBook:
         except Unavailable as error:
             return unavailable(str(error))
 
+    @contextlib.contextmanager
+    def held(self, workspace: str | None):
+        """The memory held for one write: its lock taken before the append, inside the log's lock, and held through
+        the append and the note. StoreError memory_unavailable when it cannot be taken within ``LOCK_SECONDS`` or
+        the file cannot be read, so the write is refused and nothing stands that the memory did not see; otherwise
+        it yields what notes the head the write produced (``Written``) and answers its warning, if any."""
+        if not workspace:
+            yield lambda written: None
+            return
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(self._locked())
+                heads = self._read()
+                self._seen(heads, workspace)
+            except Unavailable as error:
+                raise StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; "
+                                              "nothing was written, since the head of this write could not be noted; "
+                                              "mend decision_heads.json in its state directory by hand") from None
+            yield lambda written: self._note(heads, workspace, written)
+
+    def _note(self, heads: dict, workspace: str, written) -> dict | None:
+        """The head a write produced, noted under the lock ``held`` keeps; a warning when the log no longer holds the
+        remembered head, or when the file cannot be written now."""
+        seen = heads.get(workspace)
+        if seen is not None and not written.holds(seen):
+            return lost(seen, written)
+        if seen is not None and seen["seq"] >= written.head["seq"]:
+            return None
+        heads[workspace] = {"seq": written.head["seq"], "hash": written.head["hash"], "at": v.iso(self.clock())}
+        try:
+            self._write(heads)
+        except Unavailable as error:
+            return unavailable(str(error))
+        return None
+
     def accept(self, workspace: str, seen: dict, state) -> dict:
         """The owner accepts the log as it is now: the head remembered for the workspace, which must still be
         ``seen``, is replaced by the log's head. Refused while the memory cannot be used."""

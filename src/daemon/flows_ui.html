@@ -9880,7 +9880,7 @@ const DQ_TOUCH_ONLY_HERE = "Touch the sensor only when the prompt comes from thi
 // `opening` is the card the Open or Publish dialog is about, with the action it takes; `accepting` the log the
 // Accept dialog is about.
 const dq = { shown: false, gen: 0, data: null, signature: "", timer: null, cards: new Map(), collapsed: new Set(),
-  confirm: null, opening: null, accepting: null, busy: false };
+  confirm: null, opening: null, accepting: null, busy: false, written: new Map() };
 const DQ_KIND_WORD = { ask: "Asked", withdraw: "Withdrawn", answer: "Answered", defer: "Deferred", comment: "Comment",
   reopen: "Reopened, the answer taken back", outcome: "Outcome", reveal: "Opened", publish: "Published" };
 const DQ_FIELD_WORD = { title: "Title", question: "Question", context: "Context", options: "Options",
@@ -10011,6 +10011,7 @@ function stopDecisions() {
   dq.data = null;
   dq.signature = "";
   dq.cards = new Map();
+  dq.written = new Map();
   for (const id of ["dq-body", "dq-waiting-list", "dq-confirm-list", "dq-review-list", "dq-stats-list", "dq-open-entries",
     "dq-open-left", "dq-heads", "dq-unvouched"]) {
     $(id).replaceChildren();
@@ -10196,7 +10197,19 @@ function renderDecisionIntegrity(data) {
     accept.type = "button";
     accept.addEventListener("click", () => openAcceptConfirm(entry));
   }
-  heads.classList.toggle("hidden", !lost.length);
+  // What a write answered of the head it produced, which the listing alone may no longer say.
+  let written = 0;
+  for (const [workspace, warning] of dq.written) {
+    const entry = (data.workspaces || []).find((candidate) => candidate.workspace === workspace);
+    if (!entry) continue;
+    written += 1;
+    dqNode("p", heads, warning.reason === "memory_unavailable"
+      ? `The last action on the decision log of ${entry.name} was written, but the daemon could not note the head it `
+        + `produced (${warning.error}): until that memory is mended by hand, a cut of that write would not be seen.`
+      : `The last action on the decision log of ${entry.name} was written, but the log no longer holds event `
+        + `${warning.seq}, which the daemon saw there: its end was rewritten, cut or replaced.`);
+  }
+  heads.classList.toggle("hidden", !lost.length && !written);
   // What an export of each log would share that you did not open, as the export lists it: shared only when you name
   // each item's seq.
   const listed = (data.workspaces || []).filter((entry) => (entry.unvouched || []).length);
@@ -10703,8 +10716,8 @@ async function sendDecision(entry, body) {
   try {
     // The question's content hash and the entries hash as this card shows them: the server refuses the action,
     // and asks for no touch, when the decision is no longer what the card shows.
-    await dqSend("/ui/api/decisions/act", { workspace, id: item.id, revision: item.revision,
-      content_hash: item.content_hash, entries_hash: item.entries_hash, ...body }, dqSigns(item, body.action));
+    dqNoteWritten(workspace, await dqSend("/ui/api/decisions/act", { workspace, id: item.id, revision: item.revision,
+      content_hash: item.content_hash, entries_hash: item.entries_hash, ...body }, dqSigns(item, body.action)));
   } catch (error) {
     dq.busy = false;
     if (error.signedOut) return;
@@ -10715,6 +10728,13 @@ async function sendDecision(entry, body) {
   }
   dq.busy = false;
   await loadDecisions(true);
+}
+
+// The head warning a write answered (the daemon's memory could not note the head the write produced, or the log no
+// longer holds the head it remembers): shown beside the listing's own, until a later write of that log answers none.
+function dqNoteWritten(workspace, answer) {
+  if (answer && answer.head_warning) dq.written.set(workspace, answer.head_warning);
+  else dq.written.delete(workspace);
 }
 
 // After a conflict the card is read again and drawn as the decision is now, with the message on it.
@@ -10767,7 +10787,8 @@ async function acceptDecisions() {
   if (!pending || dq.busy) return;
   dq.busy = true;
   try {
-    await dqSend("/ui/api/decisions/batch", { workspace: pending.workspace, action: "accept_recommended", items: pending.items }, true);
+    dqNoteWritten(pending.workspace, await dqSend("/ui/api/decisions/batch",
+      { workspace: pending.workspace, action: "accept_recommended", items: pending.items }, true));
   } catch (error) {
     dq.busy = false;
     closeDecisionConfirm();

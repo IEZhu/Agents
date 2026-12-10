@@ -31,7 +31,7 @@ from pathlib import Path
 import secrets
 import threading
 import time
-from typing import Callable
+from typing import Any, Callable
 
 from src import safe_store
 from src.decisions import chain
@@ -271,7 +271,7 @@ class DecisionStore:
             yield handle, state, verifier
 
     def apply(self, ops: object, *, origin: str, max_ops: int = v.MAX_OPS, signed: Signed | None = None,
-              signature_required: bool = False, noted: Callable[[Written], dict | None] | None = None) -> dict:
+              signature_required: bool = False, memory: Callable[[], Any] | None = None) -> dict:
         """Apply the operations of one call together, or none of them.
 
         ``origin`` is ``agent`` for decision_update and the import command, ``ui`` for the web UI;
@@ -280,9 +280,11 @@ class DecisionStore:
         and answers ``unchanged``. The user's answers, outcomes, openings, publishes, comments and
         reopenings of a signed answer carry ``signed`` when a passkey signed them; one without it is
         refused with signature_required when ``signature_required`` says a passkey is enrolled, or when
-        the log holds a signer event already. ``noted`` is called with the head the write produced while
-        the writer still holds the log's lock (the daemon's memory of heads keeps it); what it answers, a
-        warning, comes back as ``head_warning``, beside ``chain_head``.
+        the log holds a signer event already. ``memory`` gives the daemon's memory of heads held for this
+        write (``heads.HeadBook.held``): it is entered before the append, while the writer holds the log's
+        lock, and refuses the write (memory_unavailable) when it cannot be held, so the write is never
+        appended unseen; held, it notes the head the write produced, and what it answers, a warning, comes
+        back as ``head_warning``, beside ``chain_head``.
         """
         if origin not in ORIGINS:
             raise ValueError(origin)
@@ -317,9 +319,10 @@ class DecisionStore:
                     code = "content_changed" if failure.reason == "statement_mismatch" else "invalid_request"
                     raise v.refuse(code, f"the log would not verify this write ({failure.reason})") from None
             data = b"".join(canonical(line) + b"\n" for line in lines)
-            safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
-            written = Written(dict(verifier.head), list(verifier.hashes))
-            warning = noted(written) if noted is not None else None
+            with memory() if memory is not None else contextlib.nullcontext(None) as note:
+                safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
+                written = Written(dict(verifier.head), list(verifier.hashes))
+                warning = note(written) if note is not None else None
         result = {"status": "applied", "results": results, "chain_head": written.head}
         if warning is not None:
             result["head_warning"] = warning
