@@ -553,7 +553,8 @@ process holds, a lock file that is a link, or a file that is a link, a FIFO, too
 too deep or that cannot be read or written makes every check answer `head_warning` with
 `reason: memory_unavailable` instead of a wait, an exception or silence, and every write is
 refused meanwhile; only mending that file by hand lifts it. `verify` and `export` of a registered workspace read the same memory without changing
-it: verify prints a warning that stands, and export refuses while one does unless
+it, under the id the registry holds for the directory even when `--workspace-id` names
+another: verify prints a warning that stands, and export refuses while one does unless
 `--despite-head-warning` is given. A process that rewrites both the log and that file is
 beyond what it catches, as one that writes both the log and the signer file is.
 

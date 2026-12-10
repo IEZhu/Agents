@@ -47,8 +47,9 @@ Everything verify prints from the log is escaped, and a signer's label comes las
 value in the log cannot rewrite what the terminal shows nor pass for what verify says. All of them
 work on ``<workspace>/data/decisions/`` directly; no daemon is needed. When this installation's
 registry knows the workspace, verify and export also read the daemon's memory of the newest head it
-saw of the log (``heads.py``) without changing it: verify prints a warning that stands, and export
-refuses while one does unless ``--despite-head-warning`` is given.
+saw of the log (``heads.py``) without changing it, under the id that registry holds for the directory
+even when ``--workspace-id`` names another: verify prints a warning that stands, and export refuses
+while one does unless ``--despite-head-warning`` is given.
 """
 from __future__ import annotations
 
@@ -367,14 +368,25 @@ def unvouched_lines(items: list[dict]) -> list[str]:
     return [f"  {fold.unvouched_text(item)}" for item in items]
 
 
-def head_memory(trust: Trust):
-    """What reads the daemon's memory of the newest head it saw of the workspace's log, without changing it,
-    when the reader knows the workspace's registry id; None otherwise."""
-    if trust.workspace is None:
+def registered_id(workspace: Path | None) -> str | None:
+    """The registry id this installation's registry holds for the --workspace directory, which keys the daemon's
+    memory of its log's head; None for a directory it does not know. --workspace-id never takes its place: it names
+    which workspace the statements are held to, not whose remembered head the log is held to."""
+    if workspace is None:
+        return None
+    from src.daemon.state import state_dir
+    from src.daemon.workspaces import WorkspaceRegistry
+    return WorkspaceRegistry(state_dir()).identity_of(workspace)
+
+
+def head_memory(workspace_id: str | None):
+    """What reads the daemon's memory of the newest head it saw of the workspace's log, without changing it, under the
+    registry id this installation's registry holds for the workspace's directory; None when it holds none."""
+    if workspace_id is None:
         return None
     from src.daemon.state import state_dir
     book = heads.HeadBook(state_dir())
-    return lambda state: book.check(trust.workspace, state, note=False)
+    return lambda state: book.check(workspace_id, state, note=False)
 
 
 def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
@@ -578,7 +590,7 @@ def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | No
     """Verify's status (0 or 1) and lines for a workspace's log."""
     trust = trust or Trust()
     state = fold.fold(DecisionStore(workspace, cache=None).read(), keep_events=True, trust=trust)
-    memory = head_memory(trust)
+    memory = head_memory(registered_id(workspace))
     return (0 if state.ok else 1), report(state, shared=False, events=events, source=source,
                                           head_warning=memory(state) if memory is not None else None, lineage=lineage)
 
@@ -653,7 +665,7 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     more: when that path no longer names it (another process moved or replaced it), it refuses (output_replaced)
     rather than answer that the path holds the export."""
     trust = trust or Trust.of({})
-    memory = head_memory(trust)
+    memory = head_memory(registered_id(workspace))
 
     def guard(state: fold.Folded) -> None:
         warning = memory(state) if memory is not None else None

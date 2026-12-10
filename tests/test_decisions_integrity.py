@@ -5883,3 +5883,26 @@ def test_b1_r50_list_says_a_broken_log_fails_never_that_nothing_is_open(setup, c
     code, said = cli_run(capsys, "list", "--workspace", str(setup.project))
     assert code == 1 and "no open decisions" not in said
     assert "error: chain_broken: the decision log fails its check at event 2 (prev_mismatch)" in said
+
+
+def test_b1_r22_the_command_line_holds_a_log_to_its_directorys_remembered_head_whatever_id_is_given(setup, capsys):
+    """R22: --workspace-id took the registry's place for the head memory too, so a registered workspace whose log was
+    cut back to an earlier prefix verified with no warning and exported without --despite-head-warning when another id
+    was named. The memory is read under the id the registry holds for the directory now; --workspace-id still names
+    the workspace the statements are held to."""
+    import uuid
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the daemon saw the longer log
+    path.write_bytes(prefix)  # cut back to an earlier prefix that verifies on its own
+    other = str(uuid.uuid4())
+    code, said = cli_run(capsys, "verify", "--workspace", str(setup.project), "--workspace-id", other)
+    assert code == 0 and "head warning: the daemon saw event 3 of this log" in said
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "out.jsonl"),
+                         "--workspace-id", other)
+    assert code == 1 and "error: head_warning:" in said and not (setup.tmp / "out.jsonl").exists()
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "out.jsonl"),
+                         "--workspace-id", other, "--despite-head-warning")
+    assert code == 0 and said.startswith("exported 2 events")
