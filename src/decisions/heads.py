@@ -150,8 +150,14 @@ class HeadBook:
         return heads
 
     def _write(self, heads: dict) -> None:
+        """Replace the file with ``heads``, never with one its next read would refuse: a file that would be larger than
+        the bound reads take is not written, and the file stays as it was."""
+        text = json.dumps({"v": VERSION, "heads": heads}, indent=2) + "\n"
+        if len(text.encode("utf-8")) > FILE_MAX_BYTES:
+            raise Unavailable(f"its file would be larger than {FILE_MAX_BYTES} bytes, which its reads refuse, so it "
+                              "was kept as it was")
         try:
-            atomic_private(self.path, json.dumps({"v": VERSION, "heads": heads}, indent=2) + "\n")
+            atomic_private(self.path, text)
             self.path.chmod(0o600)
         except (OSError, ValueError):  # ValueError: atomic_private refuses to replace a link
             raise Unavailable("its file cannot be written") from None

@@ -6165,3 +6165,26 @@ def test_b1_r12_a_signed_write_is_refused_before_its_append_while_the_remembered
     store_of(setup).apply([ask("four")], origin="agent", memory=held)  # an unrelated write the log keeps
     assert setup.ui.act(signed, SESSION)["status"] == "applied"
     assert store_of(setup).get("one").answer["signer"] == owner.key_id
+
+
+def test_b1_r7_a_head_memory_that_would_outgrow_its_bound_is_kept_as_it_was(setup, monkeypatch):
+    """R7: a note could replace the memory's file with one larger than the bound its reads take, so the next read of
+    every workspace said the memory could not be used and every registered write was refused. A file that would
+    outgrow the bound is not written now: the workspace whose entry does not fit is told so, and the others read and
+    write as before."""
+    from src.decisions import heads as heads_module
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None
+    memory = setup.service.directory / "decision_heads.json"
+    monkeypatch.setattr(heads_module, "FILE_MAX_BYTES", memory.stat().st_size + 20)  # room for no second entry
+    second = setup.tmp / "second"
+    second.mkdir()
+    other = setup.registry.register(second)
+    DecisionStore(second, cache=None).apply([ask("elsewhere")], origin="agent")
+    before = memory.read_bytes()
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == other)
+    assert entry["head_warning"]["reason"] == "memory_unavailable"
+    assert "would be larger than" in entry["head_warning"]["error"] and memory.read_bytes() == before
+    assert listed(setup)["head_warning"] is None  # the first workspace's memory still reads
+    held = lambda: setup.ui.heads.held(setup.workspace)  # noqa: E731
+    assert store_of(setup).apply([ask("two")], origin="agent", memory=held)["status"] == "applied"
