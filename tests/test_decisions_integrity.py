@@ -4780,7 +4780,7 @@ def test_w2_a_a_torn_first_signed_write_leaves_a_log_whose_export_verifies(setup
             "one's") in out
     assert "answers: 1 signed (1 by the enrolled passkey)" in out and "events held to nothing" in out
     code, out = verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--events")
-    assert f"carries a signature of key {owner.key_id}, held to nothing: its signer" in out
+    assert f"its signature object names key {owner.key_id} and was not checked, held to nothing: its signer" in out
 
 
 def refused_write(setup, events: list) -> int:

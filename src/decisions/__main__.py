@@ -318,11 +318,13 @@ def _signed_by(state: fold.Folded, event) -> str:
     """Who signed an event, as verify prints it: the enrolled passkey's key at an origin it does not
     sign at is named so, never "another key". A signed event of an export that comes without its body is
     held to no statement: it carries a signature that verifies with that key, and what it signs is not shown,
-    so it is never named as signed by anyone."""
+    so it is never named as signed by anyone. One held to nothing has a signature object that names a key and
+    was not checked, and is said so."""
     if event.signer is None:
         return "unsigned"
     if event.held is not None:
-        return f"carries a signature of key {event.signer}, held to nothing: {held_words(event.held)}"
+        return (f"its signature object names key {event.signer} and was not checked, held to nothing: "
+                f"{held_words(event.held)}")
     if event.body is None:
         if event.public_key is None:  # a log event of an export that comes without its body: it counts for nothing
             return "carries a signature of a log event that comes without its body, which counts for nothing here"
