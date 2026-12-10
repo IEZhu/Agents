@@ -2591,9 +2591,14 @@ def test_t7_a_held_lock_of_the_head_memory_is_a_visible_warning_and_no_read_wait
     enroll(setup.ui, owner)
     card = card_of(setup.ui.listing("all"), "one")
     with file_lock(setup.service.directory / "decision_heads.json.lock"):
-        started = time.monotonic()
-        warning = listed(setup)["head_warning"]
-        assert time.monotonic() - started < 5
+        # The listing runs beside the test, so a read that waits on the lock fails here instead of hanging the run.
+        import threading
+        answered = []
+        reader = threading.Thread(target=lambda: answered.append(listed(setup)["head_warning"]), daemon=True)
+        reader.start()
+        reader.join(5)
+        assert answered, "a listing waited on the head memory's lock"
+        warning = answered[0]
         assert warning["reason"] == "memory_unavailable" and "another process holds its lock" in warning["error"]
         view = server._decision_read(server._decision_store(setup.project), None, "all", None, None, 10)
         assert view["head_warning"]["reason"] == "memory_unavailable"
