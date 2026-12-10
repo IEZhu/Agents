@@ -5810,3 +5810,24 @@ def test_b1_r51_a_link_is_refused_where_no_flag_of_the_open_refuses_it(setup, ca
     assert code == 0 and "integrity: ok" in out
     code, out = cli_run(capsys, "import", str(asks), "--workspace", str(setup.project))
     assert code == 0 and out.startswith("created 1")
+
+
+def test_b1_r25_two_enrolled_passkeys_are_read_in_order_never_raised_on(setup):
+    """R25: a signer file holding two valid records (written by hand, or by another process) gave Trust.of two Enrolled,
+    which have no order, so sorting them raised TypeError in the listing, decision_view and the command line. They are
+    ordered by key id and digest now, the same way whatever order the file holds them in."""
+    from src.decisions.trust import Trust
+    first, second = Authenticator(counter=False), Authenticator(counter=False)
+    entries = {passkey.key_id: {"digest": hashlib.sha256(passkey.spki).hexdigest(), "origins": [ORIGIN],
+                                "label": "owner", "created_at": "2026-12-10T09:00:00Z"} for passkey in (first, second)}
+    trust = Trust.of(entries, setup.workspace)
+    assert [entry.key_id for entry in trust.enrolled] == sorted(entries)
+    assert Trust.of(dict(reversed(list(entries.items()))), setup.workspace) == trust
+    signers = setup.service.directory / "decision_signers.json"
+    enroll(setup.ui, first)
+    record = json.loads(signers.read_text(encoding="utf-8"))["signers"][0]
+    other = {**record, "key_id": second.key_id, "public_key_spki": b64url_encode(second.spki),
+             "credential_id": second.credential_id}
+    signers.write_text(json.dumps({"v": 1, "signers": [record, other]}), encoding="utf-8")
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert card_of(setup.ui.listing("all"), "one")["status"] == "open"

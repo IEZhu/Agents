@@ -69,9 +69,10 @@ class Trust:
         ids = tuple(dict.fromkeys(item for item in (workspace, *earlier) if _encodable(item))) if workspace else ()
         if enrolled is None:
             return cls(None, ids)
-        found = tuple(sorted(Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"),
-                                      entry.get("created_at"))
-                             for key, entry in enrolled.items()))
+        # Ordered by key id and digest: Enrolled itself has no order, and two enrolled passkeys must not raise.
+        found = tuple(sorted((Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"),
+                                       entry.get("created_at"))
+                              for key, entry in enrolled.items()), key=lambda item: (item.key_id, item.digest)))
         return cls(found, ids)
 
     @property
