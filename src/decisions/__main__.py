@@ -8,7 +8,7 @@
                                    [--workspace-id <registry id>] [--accept-unshown <seq,...>]
     python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--label <label>]
                                    [--origin <origin>] [--workspace-id <registry id>]
-                                   [--include-unvouched <seq,...>] [--accept-unshown <seq,...>]
+                                   [--include-unvouched <seq:hash,...>] [--accept-unshown <seq,...>]
                                    [--despite-head-warning] [--no-workspace-id]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
@@ -21,9 +21,9 @@ writes that did not apply and why, what an export would share that the owner did
 failure with its seq, and it exits 1 on a failure. ``export`` writes the shareable projection: every
 header, with the bodies of the log's own events of writes that applied and of what the owner opened or
 published with the enrolled passkey only, and refuses while it would share what the owner did not open
-unless ``--include-unvouched`` names the seq of every item of that list; before it answers it checks the
-file it wrote as ``verify --shared`` does and removes it when that check
-fails. ``verify --shared`` checks such a file alone: it names an event it marks
+unless ``--include-unvouched`` names every item of that list by its seq and the start of its header's hash,
+as the list prints it; before it answers it checks the file it wrote as ``verify --shared`` does and
+removes it when that check fails. ``verify --shared`` checks such a file alone: it names an event it marks
 shareable that comes without its body, holds a signed event that comes without its body to no statement,
 fails on a body it does not vouch for, holds every shared signed item to the wording the file shows
 (``--accept-unshown`` accepts the events without a body it names), and exits 3 for a file that holds what
@@ -51,6 +51,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 import unicodedata
@@ -392,7 +393,9 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
         earlier = state.trust.workspaces[1:]
         lines.append(f"workspace: {state.trust.workspace}"
                      + (f", earlier {', '.join(earlier)}" if earlier else "") + " (every statement must name one)")
-    elif not shared:
+    elif shared:
+        lines.append("workspace: none known, so no statement of the file was held to a workspace; pass --workspace-id")
+    else:
         lines.append("workspace: none known, so no statement was held to a workspace: this installation's registry "
                      "does not know this directory; pass --workspace-id")
     if lineage is not None:
@@ -506,8 +509,8 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
            despite_head_warning: bool = False, accepted_unshown=()) -> int:
     """Write the shareable projection to a new file; returns how many events it holds. It refuses
     (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched`` names
-    the seq of every item of that list, and while the daemon's memory warns of the log's head, unless
-    ``despite_head_warning``. Before it answers it checks the file it wrote as verify --shared does, with
+    the seq and header hash of every item of that list, and while the daemon's memory warns of the log's head,
+    unless ``despite_head_warning``. Before it answers it checks the file it wrote as verify --shared does, with
     the same trust and the events ``accepted_unshown`` names, and removes the file when that check fails
     (``SharedCheckFailed``): a log that verifies never gives an export that does not, unnoticed."""
     trust = trust or Trust.of({})
@@ -536,6 +539,21 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
                                 [line for line in said if line.startswith(("  seq ", "failure", "integrity",
                                                                           "signatures given", "needs a newer"))])
     return len(lines)
+
+
+def _accepted(value: str) -> list[tuple[int, str]]:
+    """What --include-unvouched names: each item of the export's list as the list prints it, its seq and the first
+    12 hexadecimal characters of its header's hash (``7:ab12cd34ef56``), comma-separated; checked when it is used, so
+    a malformed one is refused as invalid_request."""
+    found = []
+    for item in value.split(","):
+        seq, _, header = item.strip().partition(":")
+        if not (seq.isdigit() and int(seq) >= 1 and re.fullmatch(r"[0-9a-f]{12}", header)):
+            raise StoreError("invalid_request", "--include-unvouched takes each item as the list prints it, its seq and "
+                                                "the first 12 hexadecimal characters of its header hash, such as "
+                                                "7:ab12cd34ef56, separated by commas")
+        found.append((int(seq), header))
+    return found
 
 
 def _seqs(value: str) -> list[int]:
@@ -583,9 +601,10 @@ def main(argv: list[str] | None = None) -> int:
     exported = commands.add_parser("export", help="write the shareable projection of the log to a new file")
     exported.add_argument("--workspace", type=_workspace, required=True)
     exported.add_argument("--out", type=Path, required=True)
-    exported.add_argument("--include-unvouched", type=_seqs, action="append", default=[], metavar="SEQ,...",
-                          help="share these items of what the owner did not open too, by their seqs, after checking "
-                               "them with verify (repeatable)")
+    exported.add_argument("--include-unvouched", action="append", default=[], metavar="SEQ:HASH,...",
+                          help="share these items of what the owner did not open too, each as the list prints it, its "
+                               "seq and the first 12 hexadecimal characters of its header hash, after checking them "
+                               "with verify (repeatable)")
     _unshown_option(exported)
     exported.add_argument("--despite-head-warning", action="store_true",
                           help="export although the daemon warns that the log no longer holds a head it saw")
@@ -620,7 +639,7 @@ def main(argv: list[str] | None = None) -> int:
                                                       "or --no-workspace-id to export it anyway")
             try:
                 count = export(args.workspace, args.out, trust,
-                               include_unvouched={seq for group in args.include_unvouched for seq in group},
+                               include_unvouched=[pair for group in args.include_unvouched for pair in _accepted(group)],
                                despite_head_warning=args.despite_head_warning, accepted_unshown=accepted_unshown)
             except Unvouched as refused:
                 print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)

@@ -10211,14 +10211,14 @@ function renderDecisionIntegrity(data) {
   }
   heads.classList.toggle("hidden", !lost.length && !written);
   // What an export of each log would share that you did not open, as the export lists it: shared only when you name
-  // each item's seq.
+  // each item by its seq and the start of its header's hash.
   const listed = (data.workspaces || []).filter((entry) => (entry.unvouched || []).length);
   const unvouched = $("dq-unvouched");
   unvouched.replaceChildren();
   for (const entry of listed) {
     const total = entry.unvouched_total || entry.unvouched.length;
     dqNode("p", unvouched, `An export of ${entry.name} would share ${total} item${total === 1 ? "" : "s"} you did not open; `
-      + "it lists them and shares one only when you name its seq:");
+      + "it lists them and shares one only when you name it as listed, by its seq and the start of its header's hash:");
     const list = dqNode("ul", unvouched);
     for (const item of entry.unvouched) dqNode("li", list, item.text);
     if (total > entry.unvouched.length) dqNode("li", list, `and ${total - entry.unvouched.length} more, which verify lists`, "dq-meta");

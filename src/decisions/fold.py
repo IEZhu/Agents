@@ -137,6 +137,7 @@ class Folded:
     passed: dict = field(default_factory=dict)  # events of writes that applied that changed nothing here, and why
     dropped: list = field(default_factory=list)  # the events of writes that did not apply: seq, kind, reason
     vouching: list = field(default_factory=list)  # what an export shares that no owner's opening covers, so far
+    signed_by: dict = field(default_factory=dict)  # how many verified events each key id signed
     newer_events: list = field(default_factory=list)  # the critical events of an addendum it lacks
     withheld: list = field(default_factory=list)  # in an export: the events it may share, without their body
     newer_bodies: list = field(default_factory=list)  # in an export: bodies a newer reader vouches for, not this one
@@ -946,6 +947,8 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
             state.events.append(event)
         if shared:
             seen.append(event)
+        if event.signer is not None:
+            state.signed_by[event.signer] = state.signed_by.get(event.signer, 0) + 1
         _note_vouching(state, event)
         header = event.header
         if header["seq"] == header["batch"]:
@@ -1126,6 +1129,13 @@ def _note_vouching(state: Folded, event: chain.Event) -> None:
         found.append({"seq": seq, "what": "spec", "addendum": body.get("addendum"), "hash": body.get("hash")})
 
 
+def accept_token(state: Folded, seq: int) -> str:
+    """How a person names an item of the export's list to --include-unvouched: its seq and the first 12 hexadecimal
+    characters of its header's hash, so an export refuses an item that is not what stood there when the list was
+    read."""
+    return f"{seq}:{state.hashes[seq].split(':', 1)[1][:12]}"
+
+
 def unvouched(state: Folded) -> list[dict]:
     """Everything an export of this log shares that no reveal or publish of the enrolled passkey covers
     and that the core cannot vouch for, in seq order: the headers of events of a kind this reader does not
@@ -1133,10 +1143,15 @@ def unvouched(state: Folded) -> list[dict]:
     events of a key that is not the enrolled passkey (or at an origin it does not sign at, or with another
     label or enrollment time) and of spec events of an addendum it does not pin, and the headers of the
     events of writes that did not apply, which the product's own writers never write. Each item names its
-    seq and what it is; ``label`` is the signer event's own text."""
-    found = list(state.vouching)
+    seq, the token that accepts it (``accept``: its seq and the start of its header's hash) and what it is;
+    a signer item names how many events that key signed, whose signature material an export then carries;
+    ``label`` is the signer event's own text."""
+    found = [{**item, "signed": state.signed_by.get(item["key_id"], 0)} if item["what"] == "signer" else dict(item)
+             for item in state.vouching]
     found.extend({"seq": item["seq"], "what": "not_applied", "kind": item["kind"], "reason": item["reason"]}
                  for item in state.dropped)
+    for item in found:
+        item["accept"] = accept_token(state, item["seq"])
     return sorted(found, key=lambda item: item["seq"])
 
 
@@ -1146,24 +1161,31 @@ def _quoted(text: object) -> str:
 
 
 def unvouched_text(item: dict) -> str:
-    """One item of the export's list as a sentence, its free text last and quoted."""
-    what, seq = item["what"], item["seq"]
+    """One item of the export's list as a sentence, its token for --include-unvouched first, its free text last and
+    quoted."""
+    return f"seq {item['seq']} ({item['accept']}): {_unvouched_what(item)}"
+
+
+def _unvouched_what(item: dict) -> str:
+    what = item["what"]
     if what == "kind":
-        return f"seq {seq}: an event of a kind this reader does not know, kind {_quoted(item['kind'])}"
+        return f"an event of a kind this reader does not know, kind {_quoted(item['kind'])}"
     if what == "uses":
-        return f"seq {seq}: an event that uses an addendum this reader lacks: {' '.join(item['uses'])}"
+        return f"an event that uses an addendum this reader lacks: {' '.join(item['uses'])}"
     if what == "header":
-        return f"seq {seq}: header members this reader does not know: {', '.join(_quoted(name) for name in item['members'])}"
+        return f"header members this reader does not know: {', '.join(_quoted(name) for name in item['members'])}"
     if what == "signer":
-        return (f"seq {seq}: a signer event that is not the enrolled passkey's as it was enrolled: key {item['key_id']}, "
-                f"origin {_quoted(item['origin'])}, enrolled {_quoted(item.get('created_at'))}, "
-                f"label {_quoted(item['label'])}")
+        signed = item.get("signed", 0)
+        return (f"a signer event that is not the enrolled passkey's as it was enrolled: key {item['key_id']}, "
+                f"origin {_quoted(item['origin'])}, enrolled {_quoted(item.get('created_at'))}, which signed {signed} "
+                f"event{'s' if signed != 1 else ''} of this log whose signature material (client data and "
+                f"authenticator data) the export then carries, label {_quoted(item['label'])}")
     if what == "origin":
-        return (f"seq {seq}: an origin event of a key or an origin the enrolled passkey does not sign with: key "
+        return (f"an origin event of a key or an origin the enrolled passkey does not sign with: key "
                 f"{item['key_id']}, origin {_quoted(item['origin'])}")
     if what == "not_applied":
-        return f"seq {seq}: an event of a write that did not apply ({item['reason']}), kind {_quoted(item['kind'])}"
-    return (f"seq {seq}: a spec event of an addendum this reader does not pin: addendum {_quoted(item['addendum'])}, "
+        return f"an event of a write that did not apply ({item['reason']}), kind {_quoted(item['kind'])}"
+    return (f"a spec event of an addendum this reader does not pin: addendum {_quoted(item['addendum'])}, "
             f"hash {_quoted(item['hash'])}")
 
 

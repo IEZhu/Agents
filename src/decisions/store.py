@@ -55,13 +55,13 @@ LOCK_SECONDS = 10.0
 
 class Unvouched(v.DecisionError):
     """An export that would share what no reveal or publish of the enrolled passkey vouches for
-    (``fold.unvouched``) and that the person did not accept by its seq; ``items`` lists it."""
+    (``fold.unvouched``) and that the person did not accept by its seq and header hash; ``items`` lists it."""
 
     def __init__(self, items: list[dict]):
-        seqs = ",".join(str(seq) for seq in dict.fromkeys(item["seq"] for item in items))
+        tokens = ",".join(dict.fromkeys(item["accept"] for item in items))
         super().__init__("unvouched", f"the export would share {len(items)} item{'s' if len(items) != 1 else ''} "
                                       "the owner did not open; check them with verify, then pass --include-unvouched "
-                                      f"{seqs} to share them anyway")
+                                      f"{tokens} to share them anyway")
         self.items = items
 
 
@@ -220,9 +220,11 @@ class DecisionStore:
         applied events of the open decisions that a reveal or a publish signed by the enrolled passkey shares.
         A log whose chain does not verify, or that holds a critical event of the log this version cannot
         read, is not exported; nor is one that would share what the owner did not open
-        (``fold.unvouched``), unless ``include_unvouched`` names the seq of every item of that list: the
-        person accepts each by its seq, never all at once. ``guard`` may refuse the folded log before
-        anything is written (the command line's check of the daemon's remembered head)."""
+        (``fold.unvouched``), unless ``include_unvouched`` names every item of that list as ``(seq, the first 12
+        hexadecimal characters of its header hash)``, the token the list prints: the person accepts each item as
+        it stood when the list was read, never all at once, and one that changed since is refused. ``guard``
+        may refuse the folded log before anything is written (the command line's check of the daemon's
+        remembered head)."""
         state = decisions_fold.fold(self.read(), keep_events=True, trust=self.trust)
         if not state.ok:
             raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}: "
@@ -233,11 +235,17 @@ class DecisionStore:
             raise v.refuse("needs_newer_reader", "the decision log holds a critical event of a specification addendum "
                                                  "this version does not know; export it with a newer version")
         found = decisions_fold.unvouched(state)
-        accepted = set(include_unvouched)
-        stray = sorted(accepted - {item["seq"] for item in found})
+        accepted = {seq: header for seq, header in include_unvouched}
+        stray = sorted(set(accepted) - {item["seq"] for item in found})
         if stray:
             raise v.refuse("invalid_request", f"--include-unvouched names seq {', '.join(map(str, stray))}, which "
                                               "the list of what the owner did not open does not hold")
+        changed = sorted({item["seq"] for item in found
+                          if item["seq"] in accepted and item["accept"] != f"{item['seq']}:{accepted[item['seq']]}"})
+        if changed:
+            raise v.refuse("content_changed", f"--include-unvouched names seq {', '.join(map(str, changed))} with "
+                                              "another header hash than the event there has now: it is not what the "
+                                              "list showed, so nothing was written; read the list again")
         missing = [item for item in found if item["seq"] not in accepted]
         if missing:
             raise Unvouched(missing)
