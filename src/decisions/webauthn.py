@@ -165,6 +165,56 @@ def credential_of(raw: bytes) -> bytes:
     return raw[55:55 + length]
 
 
+def _cbor_head(raw: bytes, at: int) -> tuple[int, int, int]:
+    """The major type and the argument of the CBOR item at ``at``, and where what follows its head starts. Only
+    definite lengths: an indefinite or reserved one is refused, as is an item cut short."""
+    if at >= len(raw):
+        raise WebAuthnError("public_key", "the attested credential's public key is cut short")
+    major, info = raw[at] >> 5, raw[at] & 0x1F
+    if info < 24:
+        return major, info, at + 1
+    if info > 27:
+        raise WebAuthnError("public_key", "the attested credential's public key is not COSE in definite-length CBOR")
+    size = 1 << (info - 24)
+    if at + 1 + size > len(raw):
+        raise WebAuthnError("public_key", "the attested credential's public key is cut short")
+    return major, int.from_bytes(raw[at + 1:at + 1 + size], "big"), at + 1 + size
+
+
+def _cbor_value(raw: bytes, at: int) -> tuple[int | bytes, int]:
+    """An integer or a byte string, what a COSE_Key of an EC2 key holds, and where the next item starts."""
+    major, argument, at = _cbor_head(raw, at)
+    if major == 0:
+        return argument, at
+    if major == 1:
+        return -1 - argument, at
+    if major == 2 and at + argument <= len(raw):
+        return raw[at:at + argument], at + argument
+    raise WebAuthnError("public_key", "the attested credential's public key holds what an ES256 COSE key does not")
+
+
+def attested_point(raw: bytes) -> bytes:
+    """The public key a registration's attested credential data carries after its credential id, a COSE_Key, as the
+    uncompressed P-256 point 0x04 || x || y: an ES256 key of key type EC2 on the curve P-256, holding kty, alg, crv,
+    x and y, each once, and nothing else, as WebAuthn asks of it (§6.5.1.1)."""
+    at = 55 + len(credential_of(raw))
+    major, count, at = _cbor_head(raw, at)
+    if major != 5:
+        raise WebAuthnError("public_key", "the attested credential carries no COSE key")
+    found: dict = {}
+    for _ in range(count):
+        name, at = _cbor_value(raw, at)
+        value, at = _cbor_value(raw, at)
+        if not isinstance(name, int) or name in found:
+            raise WebAuthnError("public_key", "the attested credential's COSE key names a member twice or by bytes")
+        found[name] = value
+    coordinates = (found.get(-2), found.get(-3))
+    if (set(found) != {1, 3, -1, -2, -3} or found[1] != 2 or found[3] != ALG_ES256 or found[-1] != 1
+            or not all(isinstance(part, bytes) and len(part) == 32 for part in coordinates)):
+        raise WebAuthnError("public_key", "the attested credential's key is not an ES256 key on P-256")
+    return b"\x04" + coordinates[0] + coordinates[1]
+
+
 def verify_signature(spki: bytes, auth_data: bytes, client_data_json: bytes, signature: bytes) -> None:
     """ECDSA P-256 with SHA-256 over the authenticator data and the hash of the client data."""
     signed = auth_data + hashlib.sha256(client_data_json).digest()
@@ -190,12 +240,16 @@ def check_assertion(spki: bytes, auth_data: bytes, client_data_json: bytes, sign
 
 def check_registration(spki: bytes, algorithm: object, auth_data: bytes, client_data_json: bytes,
                        credential_id: bytes, *, challenge: bytes, origin: str) -> int:
-    """A registration's checks; returns its signature counter."""
+    """A registration's checks; returns its signature counter. The public key posted beside the authenticator data
+    (``getPublicKey()``) must be the one its attested credential data carries: a key put in its place is refused."""
     if isinstance(algorithm, bool) or algorithm != ALG_ES256:
         raise WebAuthnError("algorithm", "the passkey's algorithm is not ES256 (-7)")
-    load_public_key(spki)
+    key = load_public_key(spki)
     client_data(client_data_json, kind="webauthn.create", challenge=challenge, origin=origin)
     _, count = authenticator_data(auth_data)
     if credential_of(auth_data) != credential_id:
         raise WebAuthnError("credential", "the authenticator data names another credential")
+    if attested_point(auth_data) != key.public_bytes(serialization.Encoding.X962,
+                                                     serialization.PublicFormat.UncompressedPoint):
+        raise WebAuthnError("public_key", "the public key is not the one the authenticator data attests")
     return count

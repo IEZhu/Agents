@@ -154,6 +154,34 @@ async def test_an_enrollment_challenge_is_single_use_and_bound_to_its_session(da
     await other.aclose()
 
 
+@pytest.mark.asyncio
+async def test_an_enrollment_takes_only_the_key_its_authenticator_data_attests(daemon):  # noqa: F811
+    """The first bot review of PR 935 (C1): the page posts the public key beside the authenticator data, so a process
+    on the way could put a key of its own in its place while keeping the passkey's registration. The key posted must
+    be the one the attested credential data carries, as an ES256 COSE key on P-256 holding kty, alg, crv, x and y."""
+    http, _, _, _ = daemon
+    await login(http)
+    passkey, other = Authenticator(), Authenticator()
+    pairs = passkey.cose_key[1:]  # the five members after the map's head
+    bent = ({"public_key": other.spki},  # another key posted beside the passkey's attested one
+            {"cose": other.cose_key},  # the passkey's key posted, another one attested
+            {"cose": passkey.cose_key.replace(b"\x03\x26", b"\x03\x27", 1)},  # alg -8, not ES256
+            {"cose": passkey.cose_key.replace(b"\x20\x01", b"\x20\x02", 1)},  # crv P-384
+            {"cose": passkey.cose_key[:-1]},  # y cut short
+            {"cose": b"\xa4" + pairs[:41]},  # no y: kty, alg, crv and x
+            {"cose": b"\xa6" + pairs + b"\x05\x00"},  # a member no ES256 key holds
+            {"cose": b"\xa6" + pairs + b"\x01\x02"},  # kty twice
+            {"cose": b"\xbf" + pairs + b"\xff"},  # a map of indefinite length
+            {"cose": b"\x80"})  # an array, not a map
+    for change in bent:
+        response = await enroll(http, passkey, **change)
+        assert (response.status_code, response.json()["code"]) == (400, "signature_invalid"), change
+        assert response.json()["error"].startswith("signature_invalid: public_key:"), change
+    assert not (service_of(http).directory / SIGNERS_FILE).exists()
+    response = await enroll(http, passkey)
+    assert response.status_code == 200 and response.json()["signer"]["key_id"] == passkey.key_id
+
+
 # --- signed answers -------------------------------------------------------------------------------------
 
 

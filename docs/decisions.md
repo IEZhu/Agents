@@ -222,9 +222,12 @@ either, and asks the decision again under a new key instead.
 - **Enrollment.** At `http://localhost:<daemon port>/ui`, the Decisions tab asks for a name
   for the passkey (`owner` by default) and creates an ES256 passkey for the relying party
   `localhost` with user verification required. The daemon checks the registration (its
-  type, challenge, origin, relying party, user presence and verification, the algorithm and
-  the P-256 key, only in the uncompressed form) and keeps the signer, `{key_id,
-  credential_id, public_key_spki, label, created_at, sign_count, origins}`, in
+  type, challenge, origin, relying party, user presence and verification, the algorithm, the
+  P-256 key, only in the uncompressed form, and that this key is the one the authenticator
+  data's attested credential carries as an ES256 COSE key; with `attestation: "none"` that
+  data is not signed, so the check refuses a key put in place of the passkey's beside it,
+  and one that writes the whole registration is the limit below) and keeps the signer,
+  `{key_id, credential_id, public_key_spki, label, created_at, sign_count, origins}`, in
   `decision_signers.json` of its private state directory (0600, replaced atomically), never
   in a workspace. `origins` starts with the daemon's origin. The key id is the first 16
   hexadecimal characters of the SHA-256 of the public key; the tab shows a fingerprint of

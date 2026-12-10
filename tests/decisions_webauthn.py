@@ -41,24 +41,36 @@ class Authenticator:
         return json.dumps({"type": kind, "challenge": challenge, "origin": origin, "crossOrigin": False, **extra},
                           separators=(",", ":")).encode("utf-8")
 
+    @property
+    def cose_key(self) -> bytes:
+        """The key as an authenticator's attested credential data carries it: a COSE_Key in CBOR, {1: 2 (kty EC2),
+        3: -7 (alg ES256), -1: 1 (crv P-256), -2: x, -3: y}, in the order CTAP2 writes it."""
+        numbers = self.key.public_key().public_numbers()
+        return (b"\xa5\x01\x02\x03\x26\x20\x01\x21\x58\x20" + numbers.x.to_bytes(32, "big")
+                + b"\x22\x58\x20" + numbers.y.to_bytes(32, "big"))
+
     def authenticator_data(self, *, flags: int = UP | UV, count: int | None = None, rp_id: str = "localhost",
-                           attested: bool = False) -> bytes:
+                           attested: bool = False, cose: bytes | None = None) -> bytes:
         data = hashlib.sha256(rp_id.encode("ascii")).digest() + bytes([flags | (AT if attested else 0)])
         data += (self.count if count is None else count).to_bytes(4, "big")
-        if attested:  # an AAGUID of zeros (attestation none), the credential id and a stand-in COSE key
-            data += bytes(16) + len(self.credential).to_bytes(2, "big") + self.credential + b"\xa5\x01\x02\x03\x26"
+        if attested:  # an AAGUID of zeros (attestation none), the credential id and the credential's COSE key
+            data += (bytes(16) + len(self.credential).to_bytes(2, "big") + self.credential
+                     + (self.cose_key if cose is None else cose))
         return data
 
     def sign(self, data: bytes) -> bytes:
         return self.key.sign(data, ec.ECDSA(hashes.SHA256()))
 
     def register(self, options: dict, *, label: str = "owner", origin: str = ORIGIN, flags: int = UP | UV,
-                 algorithm: int = -7, rp_id: str = "localhost") -> dict:
-        """The body the page posts to /enroll after navigator.credentials.create."""
+                 algorithm: int = -7, rp_id: str = "localhost", public_key: bytes | None = None,
+                 cose: bytes | None = None) -> dict:
+        """The body the page posts to /enroll after navigator.credentials.create. ``public_key`` posts another SPKI
+        than the attested one, and ``cose`` puts another COSE key in the attested credential data."""
         client = self.client_data("webauthn.create", options["challenge"], origin)
-        auth = self.authenticator_data(flags=flags, rp_id=rp_id, attested=True)
+        auth = self.authenticator_data(flags=flags, rp_id=rp_id, attested=True, cose=cose)
         return {"challenge_id": options["challenge_id"], "label": label, "credential_id": self.credential_id,
-                "public_key": b64url_encode(self.spki), "public_key_algorithm": algorithm,
+                "public_key": b64url_encode(self.spki if public_key is None else public_key),
+                "public_key_algorithm": algorithm,
                 "client_data_json": b64url_encode(client), "authenticator_data": b64url_encode(auth)}
 
     def assertion(self, challenge: dict, *, origin: str = ORIGIN, flags: int = UP | UV, rp_id: str = "localhost",
