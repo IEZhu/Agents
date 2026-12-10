@@ -10427,7 +10427,12 @@ function dqOpening(card, entry) {
       + (((dq.data && dq.data.signing) || {}).enrolled ? " with one touch." : ", after enrolling a passkey."));
   } else if (item.unpublished) {
     node("span", line, ` · ${item.unpublished} entr${item.unpublished === 1 ? "y" : "ies"} not yet published: `
-      + "what was added after the opening stays private until you sign it here or publish it.");
+      + "what was added after the opening stays private until you publish it.");
+  }
+  // A signed answer is shared only once every entry before it is: said before the answer form offers Publish open.
+  if (item.unpublished && (item.status === "open" || item.status === "deferred")) {
+    node("span", line, " An answer given now is not shared until those entries are published: check Publish open "
+      + "with it to publish them together, or publish them later.");
   }
 }
 
@@ -10533,6 +10538,14 @@ function dqActions(card, entry, chosen) {
     const keys = item.pending_keys || [];
     node("span", label, "Publish open: share this decision with its answer. This cannot be undone."
       + (keys.length ? ` It also shares the keys it named before they were asked: ${keys.join(", ")}.` : ""));
+  } else if (item.unpublished && ((dq.data && dq.data.signing) || {}).enrolled) {
+    // An open decision with entries not yet published: the answer and those entries are published together, after
+    // the Publish dialog drew each of them; unchecked, the answer waits for a later Publish with them.
+    const label = node("label", card, null, "dq-publish");
+    publish = node("input", label);
+    publish.type = "checkbox";
+    node("span", label, `Publish open: share this answer with the ${item.unpublished} entr`
+      + `${item.unpublished === 1 ? "y" : "ies"} not yet published. This cannot be undone.`);
   }
   const row = node("div", card, null, "dq-actions");
   const answer = node("button", row, "Answer", "primary");
@@ -10548,9 +10561,11 @@ function dqActions(card, entry, chosen) {
     if (expected.value.trim()) body.expected = expected.value.trim();
     if (review.value) body.review_at = review.value;
     if (publish && publish.checked) {
-      // The answer opens the decision: the same dialog as Open draws every entry it shares before any touch.
-      body.reveal = true;
-      openOpenConfirm(entry, "answer", body);
+      // The answer opens the decision, or publishes what it added since: the same dialog as Open or Publish draws
+      // every entry it shares, and the answer, before any touch.
+      const opens = item.visibility !== "open";
+      body[opens ? "reveal" : "publish"] = true;
+      openOpenConfirm(entry, opens ? "answer" : "answer_publish", body);
       return;
     }
     sendDecision(entry, body);
@@ -10736,6 +10751,9 @@ const DQ_OPEN_NOTE = "Opening shares every entry listed below, each with its own
   + "against the log. This cannot be undone: an open decision never becomes closed again.";
 const DQ_PUBLISH_NOTE = "Publishing shares every entry listed below, each with its own text, beside what is shared of this "
   + "decision already. Anyone given the export can read what is shared and check it against the log. This cannot be undone.";
+const DQ_ANSWER_PUBLISH_NOTE = "Your answer is published with every entry listed below, each with its own text, beside what is "
+  + "shared of this decision already: an answer is shared only together with what came before it. Anyone given the "
+  + "export can read what is shared and check it against the log. This cannot be undone.";
 const DQ_ANSWER_OPEN_NOTE = "Your answer opens this decision: with it, opening shares every entry listed below, each with its "
   + "own text: the question as it was worded at each step, a withdrawal's reason, an answer that was taken back, outcomes, "
   + "comments and extension data. Anyone given the export can read what is shared and check it against the log. This "
@@ -10811,19 +10829,22 @@ function dqLeftOut(item, entries) {
 // for good, and only then signs it. `body` is the answer an answer with Publish open checked sends.
 function openOpenConfirm(entry, mode = "reveal", body = null) {
   dq.opening = { entry, mode, body };
-  const { item } = entry, publish = mode === "publish", answer = mode === "answer";
+  const { item } = entry, answered = mode === "answer_publish";
+  const publish = mode === "publish" || answered, answer = mode === "answer" || answered;
   const unshared = (item.history || []).filter((one) => !publish || !one.shared);
   const entries = unshared.filter((one) => one.whole !== false);
-  $("dq-open-title").textContent = publish ? "Publish these entries?" : answer ? "Answer and open this decision?"
-    : "Open this decision?";
+  $("dq-open-title").textContent = answered ? "Answer and publish these entries?" : publish ? "Publish these entries?"
+    : answer ? "Answer and open this decision?" : "Open this decision?";
   $("dq-open-key").textContent = `Key ${item.key}`;
   $("dq-open-name").textContent = item.title;
-  $("dq-open-note").textContent = publish ? DQ_PUBLISH_NOTE : answer ? DQ_ANSWER_OPEN_NOTE : DQ_OPEN_NOTE;
-  $("dq-open-ok").textContent = publish ? "Publish them" : answer ? "Answer and open it for good" : "Open it for good";
+  $("dq-open-note").textContent = answered ? DQ_ANSWER_PUBLISH_NOTE : publish ? DQ_PUBLISH_NOTE
+    : answer ? DQ_ANSWER_OPEN_NOTE : DQ_OPEN_NOTE;
+  $("dq-open-ok").textContent = answered ? "Answer and publish them" : publish ? "Publish them"
+    : answer ? "Answer and open it for good" : "Open it for good";
   dqEntryList($("dq-open-entries"), item, entries);
-  if (answer) {  // the answer itself goes with what the opening shares, drawn as the others are
+  if (answer) {  // the answer itself goes with what the opening or the publish shares, drawn as the others are
     const line = node("li", $("dq-open-entries"));
-    node("p", line, "Your answer, signed with the opening", "dq-meta");
+    node("p", line, `Your answer, signed with the ${answered ? "publish" : "opening"}`, "dq-meta");
     for (const part of dqEntryParts(item, { kind: "answer", ...body })) node("p", line, part, "dq-text");
   }
   dqLeftOut(item, unshared.filter((one) => one.whole === false));
