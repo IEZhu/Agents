@@ -3161,3 +3161,26 @@ def test_t11_a_signed_answer_a_rule_refuses_fails_the_log_first_when_its_stateme
         assert [entry["reason"] for entry in state.skipped] == ["visibility_without_reveal"]
     else:
         assert state.integrity["ok"] is False and state.integrity["reason"] == "statement_mismatch"
+
+
+def test_t7_decision_update_notes_the_head_its_write_produced(setup, monkeypatch):
+    """The tool keeps the head its write produced, as the routes do, so a tail cut before the next read is seen."""
+    import asyncio
+    from src import server
+    from src.engine import config as engine_config
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(setup.project))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    try:
+        store_of(setup).apply([ask("one")], origin="agent")
+        setup.ui.listing("all")
+        kept = lines_of(setup.project)
+        applied = json.loads(asyncio.run(server.decision_update(ops=[ask("two")])))
+        assert applied["status"] == "applied"
+        heads = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+        assert heads[setup.workspace]["seq"] == len(kept) + 1
+        write_lines(setup.project, kept)  # the tool's write cut off before the next read
+        warning = listed(setup)["head_warning"]
+        assert warning["reason"] == "head_lost" and warning["seq"] == len(kept) + 1
+    finally:
+        engine_config._reset_client_repo_root_cache()
