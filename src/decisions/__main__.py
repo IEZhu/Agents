@@ -22,12 +22,13 @@ failure with its seq, and it exits 1 on a failure. ``export`` writes the shareab
 header, with the bodies of the log's own events of writes that applied and of what the owner opened or
 published with the enrolled passkey only, and refuses while it would share what the owner did not open
 unless ``--include-unvouched`` names every item of that list by its seq and the start of its header's hash,
-as the list prints it; before it answers it checks the file it wrote as ``verify --shared`` does and
-removes it when that check fails. ``verify --shared`` checks such a file alone: it names an event it marks
-shareable that comes without its body, holds a signed event that comes without its body to no statement,
-fails on a body it does not vouch for, holds every shared signed item to the wording the file shows
-(``--accept-unshown`` accepts the events without a body it names), and exits 3 for a file that holds what
-only a newer reader can check.
+as the list prints it; before it answers it checks the file it wrote as ``verify --shared`` does, removes
+it when that check fails, and exits 3, keeping it, when the check finds what only a newer reader can check.
+``verify --shared`` checks such a file alone: it names an event it marks shareable that comes without its
+body, holds a signed event that comes without its body to no statement, holds to nothing an event without
+its body whose signer, signing origin or addendum the file does not count, fails on a body it does not
+vouch for, holds every shared signed item to the wording the file shows (``--accept-unshown`` accepts the
+events without a body it names), and exits 3 for a file that holds what only a newer reader can check.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
 file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
@@ -288,6 +289,8 @@ def _signed_by(state: fold.Folded, event) -> str:
     so it is never named as signed by anyone."""
     if event.signer is None:
         return "unsigned"
+    if event.held is not None:
+        return f"carries a signature of key {event.signer}, held to nothing: {held_words(event.held)}"
     if event.body is None:
         if event.public_key is None:  # a log event of an export that comes without its body: it counts for nothing
             return "carries a signature of a log event that comes without its body, which counts for nothing here"
@@ -430,6 +433,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
     lines.append(f"what an export shares that the owner did not open (unvouched): {len(found)}")
     lines.extend(unvouched_lines(found))
     if shared:
+        lines.extend(held_lines(state))
+        lines.extend(uncounted_lines(state))
         lines.extend(unshown_lines(state))
         lines.extend(newer_lines(state))
     lines.extend(listing)
@@ -444,6 +449,42 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
     else:
         lines.append("integrity: ok")
     return [printable(line) for line in lines]
+
+
+def held_words(item: dict) -> str:
+    """Why an event of an export that comes without its body is held to nothing."""
+    if item["why"] == "signer":
+        return f"its signer {item['key_id']} is not counted in this file"
+    if item["why"] == "origin":
+        return (f"the origin its signature was made at, {_quoted(item['origin'])}, is not counted in this file for its "
+                "key")
+    return f"the addendum it uses, {' '.join(item['uses'])}, is not counted in this file"
+
+
+def held_lines(state: fold.Folded) -> list[str]:
+    """Of an export: each event without its body held to nothing, since its signer, the origin its signature was made
+    at or an addendum it uses is not counted in the file (its write did not apply, so its log events came without their
+    bodies); it fails nothing and is no one's."""
+    lines = [f"events held to nothing, whose signer, signing origin or addendum this file does not count: "
+             f"{len(state.held)}"]
+    lines.extend(f"  seq {item['seq']} ({item['kind']}): {held_words(item)}, so it is counted as no one's"
+                 for item in state.held)
+    return lines
+
+
+def uncounted_lines(state: fold.Folded) -> list[str]:
+    """Of an export: each event without its body that the shared signed item after it does not count, since the events
+    of its decision that come with their bodies are as many as the item's revision: of a write that did not apply."""
+    found: dict[int, dict] = {}
+    for item in state.uncounted:
+        found.setdefault(item["seq"], {**item, "signed": set()})["signed"].add(item["signed"])
+    if not found:
+        return []
+    lines = [f"events without a body that no shared signature counts: {len(found)}"]
+    lines.extend(f"  seq {seq} ({item['kind']}) is not among the events the signature at seq "
+                 f"{', '.join(str(one) for one in sorted(item['signed']))} counts, which all come with their bodies"
+                 for seq, item in sorted(found.items()))
+    return lines
 
 
 def unshown_lines(state: fold.Folded) -> list[str]:
@@ -512,13 +553,14 @@ class SharedCheckFailed(StoreError):
 
 
 def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
-           despite_head_warning: bool = False, accepted_unshown=()) -> int:
-    """Write the shareable projection to a new file; returns how many events it holds. It refuses
-    (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched`` names
-    the seq and header hash of every item of that list, and while the daemon's memory warns of the log's head,
-    unless ``despite_head_warning``. Before it answers it checks the file it wrote as verify --shared does, with
-    the same trust and the events ``accepted_unshown`` names, and removes the file when that check fails
-    (``SharedCheckFailed``): a log that verifies never gives an export that does not, unnoticed."""
+           despite_head_warning: bool = False, accepted_unshown=()) -> tuple[int, int, list[str]]:
+    """Write the shareable projection to a new file; returns how many events it holds, the status of its own shared
+    check and that check's lines. It refuses (``Unvouched``) while it would share what the owner did not open, unless
+    ``include_unvouched`` names the seq and header hash of every item of that list, and while the daemon's memory warns
+    of the log's head, unless ``despite_head_warning``. Before it answers it checks the file it wrote as verify --shared
+    does, with the same trust and the events ``accepted_unshown`` names: a failure removes the file
+    (``SharedCheckFailed``), and NEEDS_NEWER_STATUS keeps it, since only a newer reader can check what it names. So a
+    log that verifies never gives an export that does not, unnoticed."""
     trust = trust or Trust.of({})
     memory = head_memory(trust)
 
@@ -538,13 +580,13 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     except BaseException:
         out.unlink(missing_ok=True)
         raise
-    if status != 0:
+    if status == 1:
         out.unlink(missing_ok=True)
         last = said[-1]
         raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}",
                                 [line for line in said if line.startswith(("  seq ", "failure", "integrity",
                                                                           "signatures given", "needs a newer"))])
-    return len(lines)
+    return len(lines), status, said
 
 
 def _accepted(value: str) -> list[tuple[int, str]]:
@@ -644,9 +686,10 @@ def main(argv: list[str] | None = None) -> int:
                                                       "no statement would be held to a workspace: pass --workspace-id, "
                                                       "or --no-workspace-id to export it anyway")
             try:
-                count = export(args.workspace, args.out, trust,
-                               include_unvouched=[pair for group in args.include_unvouched for pair in _accepted(group)],
-                               despite_head_warning=args.despite_head_warning, accepted_unshown=accepted_unshown)
+                count, status, said = export(
+                    args.workspace, args.out, trust,
+                    include_unvouched=[pair for group in args.include_unvouched for pair in _accepted(group)],
+                    despite_head_warning=args.despite_head_warning, accepted_unshown=accepted_unshown)
             except Unvouched as refused:
                 print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)
                 raise
@@ -654,7 +697,11 @@ def main(argv: list[str] | None = None) -> int:
                 print("\n".join(printable(line) for line in failed.lines), file=sys.stderr)
                 raise
             print(f"exported {count} events")
-            return 0
+            if status == NEEDS_NEWER_STATUS:
+                # The file stays: only a newer reader can check what it names, and this version vouches for none of it.
+                print("\n".join(line for line in said if line.startswith(("needs a newer", "integrity"))
+                                or line.endswith(": needs_newer_reader")), file=sys.stderr)
+            return status
         lines = list_lines(args.workspace, time.time())
         print("\n".join(printable(line) for line in lines) if lines else "no open decisions")
         return 0

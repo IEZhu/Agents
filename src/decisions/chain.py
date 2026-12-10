@@ -13,10 +13,12 @@ write only, one event per item of a statement in each write, no other event of a
 its write, and addenda used only after a ``spec`` event introduced them. A write is told by its
 events, never by its batch number alone, and the signer, origin and spec events of a write that
 breaks off or that the fold does not apply count for nothing; in an export such an event comes without
-its body and is not read. A signer event's and a signature object's ``alg`` are read first: one this
-reader does not know needs a newer reader (unknown_algorithm), whatever the other members are. The
-first failure ends the check; what comes after a break is not trusted. The fold (``fold.py``) then
-applies the events, which decides what opened and what is shared.
+its body and is not read, and an event that comes without its body and whose signer, signing origin or
+addendum is not counted in the file is held to nothing, its signature unchecked and no one's (``held``).
+A signer event's and a signature object's ``alg`` are read first: one this reader does not know needs a
+newer reader (unknown_algorithm), whatever the other members are. The first failure ends the check;
+what comes after a break is not trusted. The fold (``fold.py``) then applies the events, which decides
+what opened and what is shared.
 """
 from __future__ import annotations
 
@@ -77,6 +79,9 @@ class Event:
     origin: str | None = None  # the origin its assertion was made at, when it is signed
     public_key: bytes | None = None  # the SPKI DER of the signer whose key verified it, when it is signed
     challenge: str | None = None  # the challenge its client data names, when it is signed
+    # In an export: why an event that comes without its body is held to nothing (its signer, the origin its signature
+    # was made at or an addendum it uses is not counted in the file), else None.
+    held: dict | None = None
 
     @property
     def seq(self) -> int:
@@ -180,6 +185,9 @@ class Verifier:
         self.counts: dict[str, int] = {}  # the last signature counter of each signer
         self.challenges: dict[str, tuple[int, dict]] = {}  # each signed challenge: its write and signature
         self.uids: list[str | None] = []  # the uid of every header, by seq - 1
+        # In an export: the events that come without their body and are held to nothing, since their signer, the origin
+        # their signature was made at or an addendum they use is not counted in the file.
+        self.held: list[dict] = []
         self._write: list[Event] = []  # the events of the write being read, while it is not whole
         self._open = False  # a write is being read and is not whole yet
         self._write_id = 0  # the write the line being read belongs to, told by its events, never by its number
@@ -231,7 +239,7 @@ class Verifier:
         # The write the line belongs to comes first: a write it shows broke off takes back what it registered,
         # before this line is held to the signers and addenda that count.
         member = self._join(header)
-        self._uses(header)
+        uncounted_uses = self._uses(header, body)
         self._signature_object(header["signature"])
         signer_seen = bool(self.signers)
         # In an export, a spec, signer or origin event counts only when its body is there: an exporter shares the
@@ -242,18 +250,21 @@ class Verifier:
         if not uncounted:
             self._log_event(header, body)
         self._visibility(header)
+        held = {"why": "addendum", "uses": uncounted_uses} if uncounted_uses else None
         try:
-            origin, spki, written = (None, None, None) if uncounted else self._signature(header, body)
+            origin, spki, written, held = (None, None, None, held) if uncounted else self._signature(header, body, held)
         except UnknownAlgorithm as error:
             raise self.fail("unknown_algorithm", f"the algorithm {error} needs a newer reader") from None
         except ValueError as error:
             raise self.fail("not_canonical", f"the statement holds what canonical JSON cannot carry: {error}") from None
-        event = Event(header, body, salt, digest(own), signer_seen, origin, spki, written)
+        event = Event(header, body, salt, digest(own), signer_seen, origin, spki, written, held)
         self._track(event, member)
         self.seq = header["seq"]
         self.headers.append(own)
         self.hashes.append(event.hash)
         self.uids.append(header["uid"])
+        if held is not None:
+            self.held.append({"seq": header["seq"], "kind": header["kind"], "uid": header["uid"], **held})
         return event
 
     # --- writes ------------------------------------------------------------------------------------
@@ -305,11 +316,15 @@ class Verifier:
         elif not matches(header["prev"], self.headers[-1]):
             raise self.fail("prev_mismatch", f"prev is not the hash of event {self.seq}'s header")
 
-    def _uses(self, header: dict) -> None:
-        for addendum in header["uses"]:
-            if addendum not in self.addenda:
-                raise self.fail("addendum_not_introduced", f"addendum {addendum} is used before a spec event "
-                                                           "introduced it")
+    def _uses(self, header: dict, body: dict | None) -> list[str]:
+        """Every addendum an event uses was introduced by a spec event that counts. In an export, an event that comes
+        without its body and uses one that no counted spec event introduced is held to nothing (its write did not
+        apply, so its spec event came without its body): returns those addenda. With its body it fails."""
+        missing = [addendum for addendum in header["uses"] if addendum not in self.addenda]
+        if missing and not (self.shared and body is None):
+            raise self.fail("addendum_not_introduced", f"addendum {missing[0]} is used before a spec event "
+                                                       "introduced it")
+        return missing
 
     # --- log events -------------------------------------------------------------------------------
 
@@ -412,14 +427,24 @@ class Verifier:
         if not KEY_ID.fullmatch(signature["key_id"]):
             raise self.fail("signature_invalid", "signature.key_id is 16 lowercase hexadecimal characters")
 
-    def _signature(self, header: dict, body: dict | None) -> tuple[str | None, bytes | None, str | None]:
-        """The assertion of a signed event, the reuse of its challenge and the statement it signs;
-        returns the origin it was made at, the signer's public key and the challenge as written."""
+    def _signature(self, header: dict, body: dict | None,
+                   held: dict | None) -> tuple[str | None, bytes | None, str | None, dict | None]:
+        """The assertion of a signed event, the reuse of its challenge and the statement it signs; returns the origin
+        it was made at, the signer's public key, the challenge as written and why the event is held to nothing.
+
+        In an export, an event that comes without its body may be of a write that did not apply, whose signer and
+        origin events came without their bodies too and count for nothing: one whose signature names a key no counted
+        signer event holds, or was made at an origin no counted event recorded for that key (or that ``held`` already
+        holds to nothing for an addendum it uses), is held to nothing. Its signature is not checked, its challenge is
+        spent as every signed challenge is, and it is no one's. A signed event that comes without its body neither
+        moves the signature counter of its key nor is held to it, since its write may not have applied; the events
+        that come with their bodies are held to it among themselves."""
         signature = header["signature"]
         if signature is None:
-            return None, None, None
+            return None, None, None, held
         signer = self.signers.get(signature["key_id"])
-        if signer is None:
+        bodiless = self.shared and body is None
+        if signer is None and not bodiless:
             raise self.fail("unknown_signer", "the signature names a key no earlier signer event holds")
         try:
             auth_data = webauthn.b64url_decode(signature["authenticator_data"], webauthn.AUTHENTICATOR_DATA_MAX)
@@ -435,9 +460,12 @@ class Verifier:
         if written is None:
             raise self.fail("signature_invalid", "client_data: the client data has no type, challenge and origin")
         origin_event = header["kind"] == statements.ORIGIN
-        # An origin event is made at the origin it adds; every other assertion at an origin recorded for
-        # its signer before it.
-        allowed = (body["origin"],) if origin_event else tuple(signer["origins"])
+        made_at = webauthn.origin_of(client_data)
+        if held is None and bodiless:
+            if signer is None:
+                held = {"why": "signer", "key_id": signature["key_id"]}
+            elif not origin_event and made_at not in signer["origins"]:
+                held = {"why": "origin", "key_id": signature["key_id"], "origin": made_at}
         known = self.challenges.get(written)
         if known is not None:
             # A write is told by its events: once it is whole or has broken off, its challenges are spent.
@@ -445,14 +473,24 @@ class Verifier:
                 raise self.fail("signature_reused", "a challenge signed for another write is repeated here")
             if known[1] != signature:
                 raise self.fail("signature_reused", "the events of one write signed with one touch carry one signature")
+        if held is not None:
+            if known is None:
+                self.challenges[written] = (self._write_id, dict(signature))
+            return made_at, None, written, held
+        # An origin event is made at the origin it adds; every other assertion at an origin recorded for
+        # its signer before it.
+        allowed = (body["origin"],) if origin_event else tuple(signer["origins"])
         key = signature["key_id"]
         try:
             if known is None:
                 # An origin event is written into a log when its signer first signs there at that origin,
-                # long after it was signed: its counter is not compared with the log's.
+                # long after it was signed: its counter is not compared with the log's. Nor is that of an event of an
+                # export that comes without its body.
+                held_to_count = not origin_event and not bodiless
+                last = self.counts.get(key) if held_to_count else None
                 count = webauthn.check_assertion(signer["spki"], auth_data, client_data, signed, challenge=challenge,
-                                                 origin=allowed, last_count=None if origin_event else self.counts.get(key))
-                if not origin_event:
+                                                 origin=allowed, last_count=last)
+                if held_to_count:
                     self._count(key, count)
             else:
                 webauthn.client_data(client_data, kind="webauthn.get", challenge=challenge, origin=allowed)
@@ -467,7 +505,7 @@ class Verifier:
         if origin_event:
             signer["origins"].append(body["origin"])
             self._keep(lambda: signer["origins"].remove(body["origin"]))
-        return webauthn.origin_of(client_data), signer["spki"], written
+        return made_at, signer["spki"], written, None
 
     def _count(self, key: str, count: int) -> None:
         missing = object()

@@ -34,10 +34,15 @@ mark nothing, and the verifier takes back the signer, origin and spec events it 
 
 A reader of an export (``shared``) applies nothing. It computes what the export may share from the
 headers and the signed statements alone (``vouched``), holds a signed event that comes without its body
-to no statement, names a body of a decision only a newer reader can vouch for (``newer_bodies``) instead
-of reading it as an edit, and holds every shared signed item to the wording the file shows: an event of
-its decision before it without a body is named (``unshown``) and fails the file unless accepted, and
-otherwise the shared asks are folded and held to the item (``_held_to_the_file``).
+to no statement, holds to nothing an event without its body whose signer, signing origin or addendum the
+file does not count (``held``: of a write that did not apply, whose log events came without their bodies),
+names a body of a decision only a newer reader can vouch for (``newer_bodies``) instead of reading it as an
+edit, and holds every shared signed item to the wording the file shows: when the events of its decision
+before it that come with their bodies are as many as its revision and fold to its key and wording, an event
+without a body there is one it does not count (``uncounted``); otherwise such an event is named
+(``unshown``) and fails the file unless accepted, and with none the shared asks are folded and held to the
+item (``_held_to_the_file``). So the writes of a log that did not apply, torn or refused, never make its
+export fail its reader.
 """
 from __future__ import annotations
 
@@ -142,6 +147,11 @@ class Folded:
     withheld: list = field(default_factory=list)  # in an export: the events it may share, without their body
     newer_bodies: list = field(default_factory=list)  # in an export: bodies a newer reader vouches for, not this one
     unshown: list = field(default_factory=list)  # in an export: events without a body before a shared signed item
+    # In an export: events without a body that the shared signed item after them does not count (its revision counts
+    # exactly the events of its decision before it that come with their bodies): of writes that did not apply.
+    uncounted: list = field(default_factory=list)
+    held: list = field(default_factory=list)  # in an export: events without a body whose signer, origin or addendum
+    # is not counted in the file, held to nothing
     header_bytes: list = field(default_factory=list)  # the canonical bytes of every verified header, by seq - 1
     events: list = field(default_factory=list)  # every verified event, when the fold keeps them
     hashes: list = field(default_factory=lambda: [GENESIS])  # the hash of every verified header, by seq
@@ -861,29 +871,51 @@ def _asked_fields(asks: list[chain.Event]) -> tuple[str | None, dict] | None:
     return key, fields
 
 
-def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
-    """In an export: every shared signed item held to the file. A signed event of a decision that comes with its body
-    names, in its item, the decision's key, revision and wording just before the first event of its write signed with
-    the same statement. Where an event of that decision before then comes without its body (closed or withheld), the
-    file does not show the wording the signature was given for: each such event is named (``Folded.unshown``), and
-    the file fails (wording_not_shown) unless the person accepts every one of them by its seq after reading them.
-    Where every one comes with its body, the shared asks are folded by this core's rules and the item is held to
-    them (statement_mismatch). A decision that needs a newer reader is that reader's to hold."""
+def _signed_items(state: Folded, seen: list[chain.Event]) -> list[tuple]:
+    """In an export: each shared signed item (a signed event of a decision that comes with its body and its item), with
+    the events of its decision before the first event of its write signed with the same statement that come with their
+    bodies and those that come without, and whether the first fold, by this core's rules, to the key, revision and
+    wording the item names. Events of a write that broke off and events held to nothing are none of them."""
     events: dict[str, list[chain.Event]] = {}
     firsts: dict[tuple, int] = {}  # the first event of each decision signed with each challenge
     for event in seen:
-        if event.uid is not None and event.seq not in state.not_applied:
+        if event.uid is not None and event.seq not in state.not_applied and event.held is None:
             events.setdefault(event.uid, []).append(event)
             firsts.setdefault((event.uid, event.challenge), event.seq)
-    failure = None
+    found = []
     for event in seen:
         if (event.uid is None or event.body is None or event.header["signature"] is None or event.uid in state.newer
                 or event.seq in state.not_applied or not isinstance(event.body.get("item"), dict)):
             continue
-        first = firsts[(event.uid, event.challenge)]
         ordered = events[event.uid]
-        before = ordered[:bisect.bisect_left([one.seq for one in ordered], first)]
-        hidden = [one for one in before if one.body is None]
+        before = ordered[:bisect.bisect_left([one.seq for one in ordered], firsts[(event.uid, event.challenge)])]
+        shown = [one for one in before if one.body is not None]
+        item = event.body["item"]
+        folded = _asked_fields([one for one in shown if one.kind == "ask"])
+        whole = (folded is not None and item.get("key") == folded[0] and item.get("revision") == len(shown)
+                 and _matches_wording(item.get("content_hash"), folded[1]))
+        found.append((event, shown, [one for one in before if one.body is None], whole))
+    return found
+
+
+def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
+    """In an export: every shared signed item held to the file. A signed event of a decision that comes with its body
+    names, in its item, the decision's key, revision and wording just before the first event of its write signed with
+    the same statement. The events of that decision before then that come with their bodies are counted: when they are
+    as many as the item's revision and their asks fold, by this core's rules, to its key and wording, the file shows
+    what was signed, and each event of it before then without a body is one the signature does not count, of a write
+    that did not apply (``Folded.uncounted``); an event held to nothing is not one of them either. Otherwise an event
+    of it before then without its body (closed or withheld) means the file does not show the wording the signature was
+    given for: each such event is named (``Folded.unshown``), and the file fails (wording_not_shown) unless the person
+    accepts every one of them by its seq after reading them. Where every one comes with its body, the item is held to
+    the folded asks (statement_mismatch). A decision that needs a newer reader is that reader's to hold."""
+    failure = None
+    for event, shown, hidden, whole in _signed_items(state, seen):
+        if whole:
+            # Every event the signature counts comes with its body: one without its body is not among them.
+            state.uncounted.extend({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": event.seq}
+                                   for one in hidden)
+            continue
         for one in hidden:
             state.unshown.append({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": event.seq,
                                   "accepted": one.seq in accepted})
@@ -900,13 +932,9 @@ def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
             continue
         if hidden:
             continue  # accepted: the person read that the file does not show what was signed
-        item = event.body["item"]
-        folded = _asked_fields([one for one in before if one.kind == "ask"])
-        if (folded is None or item.get("key") != folded[0] or item.get("revision") != len(before)
-                or not _matches_wording(item.get("content_hash"), folded[1])):
-            failure = {"ok": False, "seq": event.seq, "reason": "statement_mismatch",
-                       "error": "the signed item names another key, revision or wording of its decision than the "
-                                "file's shared events of it fold to"}
+        failure = {"ok": False, "seq": event.seq, "reason": "statement_mismatch",
+                   "error": "the signed item names another key, revision or wording of its decision than the "
+                            "file's shared events of it fold to"}
     if failure is not None and state.ok:
         state.integrity = failure
 
@@ -967,7 +995,7 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
                 # every whole write as one that applies, and marks what its critical events mark.
                 for one in run:
                     lacking = [addendum for addendum in one.header["uses"] if not verifier.knows(addendum)]
-                    if one.header.get("critical") and lacking:
+                    if one.header.get("critical") and lacking and one.held is None:  # one held to nothing marks nothing
                         _mark_newer(state, one, lacking)
                 verifier.settle(True)
             else:
@@ -991,6 +1019,7 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
     if shared:
         _withheld(state, seen)
         _held_to_the_file(state, seen, frozenset(accepted_unshown))
+    state.held = [dict(item) for item in verifier.held]
     state.head = verifier.head
     state.hashes = list(verifier.hashes)
     state.signers = {key: {**{name: signer[name] for name in ("key_id", "public_key", "label", "created_at", "seq")},
