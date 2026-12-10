@@ -14,6 +14,11 @@ from .store import CooperationError, canonical
 
 
 MAX_PENDING_MESSAGES = 1000
+# One wording for a recipient that does not exist and for one registered in another
+# repository, so the refusal discloses nothing about participants elsewhere (#633).
+UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository: take recipient_id from the "
+                     "participant_id of an active participant that cooperation_read lists for this "
+                     "repository_id. A session that has not registered is not in that roster.")
 TERMINAL_REQUEST_STATES = frozenset({"completed", "declined", "failed", "cancelled", "expired"})
 PROCESSING_TRANSITIONS = {
     "pending": {"accepted", "input_required", "completed", "declined", "failed", "cancelled"},
@@ -172,7 +177,10 @@ class Mailbox:
                 now = self.service.clock()
                 if data.get("expires_at") is not None and data["expires_at"] <= now:
                     raise CooperationError("invalid_request", "Request deadline must be in the future")
-                recipient = self.service._participant(db, repo, data["recipient_id"])
+                try:
+                    recipient = self.service._participant(db, repo, data["recipient_id"])
+                except CooperationError as error:
+                    raise CooperationError(error.code, UNKNOWN_RECIPIENT) from error
                 if recipient["status"] == "cancelled":
                     raise CooperationError("scope_denied", "Recipient task is cancelled; use its newly registered attempt")
                 if data["reply_to"] is not None:

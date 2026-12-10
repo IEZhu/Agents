@@ -134,6 +134,21 @@ def test_foreign_repository_cannot_read_send_or_ack(h):
     assert receive(h, external)["messages"] == []
 
 
+def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
+    a, b = h.register("a"), h.register("b")
+    elsewhere = h.register("other", identity=replace(h.identity, repository_id="different_repository"))
+    unknown = {**b, "participant_id": "participant_never_registered"}
+    refusals = [send(h, a, unknown), send(h, a, elsewhere)]
+    for refusal in refusals:
+        assert refusal["error"] == "unauthorized_actor"
+        assert "cooperation_read" in refusal["message"] and "recipient_id" in refusal["message"]
+    # A participant of another repository and an identifier nobody holds read alike.
+    assert refusals[0]["message"] == refusals[1]["message"] == mailbox.UNKNOWN_RECIPIENT
+    assert receive(h, b)["messages"] == [] and receive(h, elsewhere)["messages"] == []
+    # The roster the refusal points to is where a sender finds the recipient it meant.
+    assert send(h, a, b)["status"] == "ok"
+
+
 def test_parent_relay_requires_direct_child_and_explicit_mode(h):
     parent, peer, other = [h.register(name) for name in ("parent", "peer", "other")]
     child = h.register("child", parent=parent, communication_mode="parent_relay")
