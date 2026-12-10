@@ -6627,3 +6627,82 @@ def test_b1_r53_decision_view_reads_the_head_memory_without_changing_it(setup):
     path.write_bytes(prefix[:prefix.index(b"\n") + 1])  # the log is cut below the head the tab noted
     warning = server._decision_read(store, None, None, None, None, 30)["head_warning"]
     assert warning["reason"] == "head_lost" and memory.read_bytes() == before
+
+
+def test_b1_r51_a_file_put_in_place_of_the_one_looked_at_is_refused(setup, capsys, monkeypatch):
+    """R51: the path is looked at without following it, then opened; another regular file renamed into its place between
+    the two, which the look never saw, is refused, never read as the file named. Here another passkey's key file takes
+    the place of the owner's key file that --signer names."""
+    owner, _ = opened_one(setup)
+    assert exported(setup, capsys)[0] == 0
+    shared, key, other = setup.tmp / "shared.jsonl", setup.tmp / "owner.spki", setup.tmp / "other.spki"
+    key.write_bytes(owner.spki)
+    other.write_bytes(Authenticator().spki)
+    real_open = os.open
+
+    def racing(path, flags, *rest, **named):
+        if os.fspath(path) == os.fspath(key):
+            os.replace(other, key)  # between the look at the path and its open
+        return real_open(path, flags, *rest, **named)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "open", racing)
+        code, said = cli_run(capsys, "verify", "--shared", str(shared), "--signer", str(key))
+    assert code == 1 and "error: invalid_request: --signer names a file that was replaced while it was opened" in said
+
+
+def test_b1_r6_a_signer_file_nested_too_deep_is_unreadable_never_a_recursion_error(setup):
+    """R6: the signer file is parsed only within its bound of nesting, six levels, the deepest a record holds; a file
+    nested thousands of levels deep answers signers_unreadable at once, never a RecursionError of the parser in the
+    tab's listing."""
+    opened_one(setup)
+    (setup.service.directory / "decision_signers.json").write_text("[" * 5000 + "]" * 5000, encoding="utf-8")
+    signing = setup.ui.listing("all")["signing"]
+    assert (signing["enrolled"], signing["readable"], signing["signers"]) == (True, False, [])
+
+
+def test_b1_r13_of_two_earlier_entries_the_most_recently_noted_holds_a_checkout_moved_twice(setup):
+    """R13: a checkout moved twice has two earlier ids; while its newest id has no entry, it is held to the entry its
+    lineage noted last, here the head the owner accepted at the second path after a cut, not the longer head the
+    first path saw before it, which the cut, accepted, no longer stands for."""
+    import time as clock_module
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    start = clock_module.time()
+    setup.ui.clock = lambda: start
+    assert listed(setup)["head_warning"] is None  # the first path's id remembers the longer head
+    second = setup.tmp / "second"
+    setup.project.rename(second)
+    second_id = setup.registry.register(second)
+    (second / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix)  # the owner cuts the log at the second path
+    setup.ui.clock = lambda: start + 600
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == second_id)
+    warning = entry["head_warning"]
+    assert warning["reason"] == "head_lost"
+    setup.ui.accept_head({"workspace": second_id, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
+                          "head": entry["chain_head"]}, SESSION)  # and accepts it as it is there, ten minutes later
+    third = setup.tmp / "third"
+    second.rename(third)
+    third_id = setup.registry.register(third)
+    assert set(setup.registry.earlier(third_id)) == {setup.workspace, second_id}
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == third_id)
+    assert entry["head_warning"] is None
+
+
+def test_b1_r2_a_reveal_this_reader_cannot_show_whole_is_not_shared_itself(setup, one_asked):
+    """R2: the owner's reveal that uses an addendum this reader lacks stays private for it too, as the core says of such
+    an event, named or not: it is not shared with what it names. What it names stays shared, as the core states."""
+    owner, uid = one_asked
+    decision = daemon_state_of(setup).get("one")
+    named = [hashed for _, hashed in decision.entries]
+    item = statements.item(decision, payload={"reveal": {"entries": named}})
+    written = newer_write(setup, owner, [("reveal", uid, {"by": "ui", "entries": named}, item,
+                                          {"visibility": "open", "uses": ["0001"]})],
+                          kind="reveal", items=[item], prefix=[ADDENDUM_0001])
+    seq = written[-1]["header"]["seq"]
+    state = daemon_state_of(setup)
+    decision = state.get("one")
+    assert state.ok and seq in decision.private and seq not in decision.shared
+    assert {place for place, _ in decision.entries if place not in decision.private} <= decision.shared
