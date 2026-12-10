@@ -16,6 +16,7 @@ import src.server as server
 from src.cooperation.models import PROTOCOL
 from src.daemon.app import create_app
 from tests.test_cooperation_identity import checkouts
+from tests.test_cooperation_mailbox import RECENCY
 
 
 TOKEN = "x" * 48
@@ -175,7 +176,7 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
                    "suspect can also mean an ended session",
                    "a task's newer attempt can have ended while an older one works",
                    "any registered session chooses its own task_id, so task_id, status and registration order only locate candidates",
-                   "confirm the intended participant_id from a record that execution wrote under its own capability",
+                   "confirm the intended participant_id from a coordinator record that names that execution",
                    "a claim it holds or a quota observation it published",
                    "without such evidence ask the parent or owner rather than guess",
                    "send kind request with expires_at"):
@@ -183,7 +184,7 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
     # A task_ids filter still pages, so it is never offered as a way around paging.
     assert "or filter by task_ids" not in request["cooperation_send"]
     # Neither status nor registration order identifies a peer, so recency is never offered as the choice.
-    for recency in ("newest", "newly registered", "latest", "most recent", "registered last", "last registered"):
+    for recency in RECENCY:
         for name in ("cooperation_register", "cooperation_send"):
             assert recency not in request[name], (name, recency)
 

@@ -148,7 +148,7 @@ def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
                        "nothing was stored and the operation_id may be reused", "next_snapshot_offset",
                        "task_ids", "another installation", "refreshes your liveness",
                        "task_id, status and registration order only locate candidates",
-                       "confirm the one you mean from a record it wrote itself"):
+                       "confirm the one you mean as cooperation_send describes"):
             assert phrase in refusal["message"], phrase
         for recency in RECENCY:
             assert recency not in refusal["message"], recency
@@ -370,6 +370,9 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     # Any session can register a new attempt under the cancelled task_id, so the refusal
     # names no attempt to use and points at confirming the recipient instead.
     assert refusal["message"] == mailbox.CANCELLED_RECIPIENT
+    # Cancelling ends one participant, not its task.
+    assert refusal["message"].startswith("Recipient participant is cancelled")
+    assert "Recipient task" not in refusal["message"]
     assert "older or newer, is a different participant: confirm its participant_id" in refusal["message"]
     for recency in RECENCY:
         assert recency not in refusal["message"], recency
