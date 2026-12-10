@@ -16,10 +16,14 @@ from .store import CooperationError, canonical
 MAX_PENDING_MESSAGES = 1000
 # One wording for a recipient that does not exist and for one registered in another
 # repository, so the refusal discloses nothing about participants elsewhere (#633).
-UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository: take recipient_id from the "
-                     "participant_id of a participant that cooperation_read lists for this repository_id, "
-                     "active or suspect but not cancelled. A session that has not registered is not in "
-                     "that roster.")
+UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository; nothing was stored and the "
+                     "operation_id may be reused. Take recipient_id from the participant_id of a participant "
+                     "that cooperation_read lists for this repository_id, active or suspect but not cancelled. "
+                     "The roster is whole only after following next_snapshot_offset until it is null, and a "
+                     "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
+                     "not registered here is not in it, and one registered from another clone or through "
+                     "another installation has its own repository_id. Neither this refusal nor "
+                     "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
 TERMINAL_REQUEST_STATES = frozenset({"completed", "declined", "failed", "cancelled", "expired"})
 PROCESSING_TRANSITIONS = {
     "pending": {"accepted", "input_required", "completed", "declined", "failed", "cancelled"},

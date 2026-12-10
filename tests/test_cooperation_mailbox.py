@@ -141,7 +141,10 @@ def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
     refusals = [send(h, a, unknown), send(h, a, elsewhere)]
     for refusal in refusals:
         assert refusal["error"] == "unauthorized_actor"
-        assert "cooperation_read" in refusal["message"] and "recipient_id" in refusal["message"]
+        for phrase in ("cooperation_read", "recipient_id", "active or suspect but not cancelled",
+                       "nothing was stored and the operation_id may be reused", "next_snapshot_offset",
+                       "task_ids", "another installation", "refreshes your liveness"):
+            assert phrase in refusal["message"], phrase
     # A participant of another repository and an identifier nobody holds read alike.
     assert refusals[0]["message"] == refusals[1]["message"] == mailbox.UNKNOWN_RECIPIENT
     assert receive(h, b)["messages"] == [] and receive(h, elsewhere)["messages"] == []
@@ -153,6 +156,35 @@ def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
     listed = {**b, "participant_id": roster["b"]["participant_id"]}
     assert send(h, a, listed)["status"] == "ok"
     assert len(receive(h, b)["messages"]) == 1
+
+
+def test_a_refused_send_is_retried_under_its_operation_id_with_a_roster_recipient(h):
+    a, b = h.register("a"), h.register("b")
+    peers = [h.register(f"peer-{n}") for n in range(3)]
+    operation_id = str(uuid.uuid4())
+
+    def attempt(recipient_id):
+        request = parse_send(auth(a, operation_id=operation_id, recipient_id=recipient_id,
+                                  body="Please inspect artifact A before integration."))
+        return h.service.send(request, a["identity"])
+
+    assert attempt("participant_never_registered")["message"] == mailbox.UNKNOWN_RECIPIENT
+    # Neither a page of the roster nor a reading of one page settles absence: the refusal
+    # names both ways to the whole answer, following the snapshot offset and task_ids.
+    first = h.read(limit=2)
+    assert first["next_snapshot_offset"] is not None
+    pages, offset = [first], first["next_snapshot_offset"]
+    while offset is not None:
+        pages.append(h.read(limit=2, offset=offset, snapshot_time=first["snapshot_time"]))
+        offset = pages[-1]["next_snapshot_offset"]
+    listed = {p["task_id"]: p["participant_id"] for page in pages for p in page["participants"]}
+    assert set(listed) == {"a", "b"} | {peer["task"] for peer in peers}
+    narrowed = h.read(task_ids=["peer-2"])["participants"]
+    assert [p["participant_id"] for p in narrowed] == [listed["peer-2"]]
+    # The refusal stored nothing, so the same operation_id carries the corrected recipient.
+    sent = attempt(listed["peer-2"])
+    assert sent["status"] == "ok" and attempt(listed["peer-2"]) == sent
+    assert len(receive(h, peers[2])["messages"]) == 1
 
 
 def test_parent_relay_requires_direct_child_and_explicit_mode(h):

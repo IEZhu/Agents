@@ -163,11 +163,15 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
     request = {name: tools[name].inputSchema["properties"]["request"]["description"]
                for name in ("cooperation_register", "cooperation_read", "cooperation_send")}
     assert "repository_ and a hash, never owner/name" in request["cooperation_register"]
-    assert "is the recipient_id cooperation_send takes" in request["cooperation_register"]
+    assert ("the participant_id of one that is not cancelled (a suspect one still receives mail) "
+            "is the recipient_id cooperation_send takes") in request["cooperation_register"]
     for name in ("cooperation_read", "cooperation_send"):
         assert "repository_id (the one cooperation_register returned, never owner/name)" in request[name]
     for phrase in ("that cooperation_read lists and that is not cancelled, a suspect one included",
-                   "a session that has not registered is not listed, which says nothing about the channel"):
+                   "follow next_snapshot_offset to the last page", "or filter by task_ids",
+                   "a session that has not registered is not listed, which says nothing about the channel",
+                   "suspect can also mean an ended session, so among attempts of one task address the newest",
+                   "send kind request with expires_at"):
         assert phrase in request["cooperation_send"], request["cooperation_send"]
 
 
