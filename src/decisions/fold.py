@@ -404,10 +404,21 @@ def _entry_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) and is_digest(item) for item in value)
 
 
+def _places(entries: tuple, named: list[str]) -> list[int | None]:
+    """The seq of each entry ``named`` names among the decision's ``entries``, None for one it does not."""
+    places = {digest: seq for seq, digest in entries}
+    return [places.get(digest) for digest in named]
+
+
+def _in_order(seqs: list[int | None]) -> bool:
+    """Entries of the decision, in seq order, each once."""
+    return None not in seqs and seqs == sorted(set(seqs))
+
+
 def _reveal(state: Folded, event: chain.Event, decision: Decision, start) -> dict:
-    """An opening, whoever signed it: it names, by their header hashes in seq order, every applied
-    entry of the decision before its write, which is what it shares when the enrolled passkey signed
-    it."""
+    """An opening, whoever signed it: it names, by their header hashes in seq order, entries of the
+    decision before its write, which is what it shares when the enrolled passkey signed it; naming fewer
+    shares less. A writer names those it showed the signer whole."""
     body = event.body
     _require(body.get("by") == "ui", "only the user opens a decision")
     _require(event.header["visibility"] == "open", "a reveal's own header is open")
@@ -415,8 +426,8 @@ def _reveal(state: Folded, event: chain.Event, decision: Decision, start) -> dic
     if decision.id in state.opened:
         raise v.refuse("already_open", "reveal: the decision is open already, and opening is once")
     signer = _signature(event, decision, start, allowed=True)
-    _named(event, body["entries"] == [digest for _, digest in start[2]],
-           "a reveal names every applied entry of its decision before its write, in seq order")
+    _named(event, _in_order(_places(start[2], body["entries"])),
+           "a reveal names entries of its decision before its write, in seq order, each once")
     at = event.header["at"]
     state.opened[decision.id] = event.seq
     decision.opened_at = at
@@ -437,10 +448,9 @@ def _publish(state: Folded, event: chain.Event, decision: Decision, start) -> di
     through = body.get("through")
     _require(isinstance(through, int) and not isinstance(through, bool), "a publish's through is a seq")
     signer = _signature(event, decision, start, allowed=True)
-    places = {digest: seq for seq, digest in start[2]}
-    seqs = [places.get(digest) for digest in body["entries"]]
-    _named(event, None not in seqs and seqs == sorted(set(seqs)) and seqs[-1] == through,
-           "a publish names applied entries of its decision before its write, in seq order, the last at through")
+    seqs = _places(start[2], body["entries"])
+    _named(event, _in_order(seqs) and seqs[-1] == through,
+           "a publish names entries of its decision before its write, in seq order, each once, the last at through")
     return {"through": through, "entries": len(seqs)}
 
 

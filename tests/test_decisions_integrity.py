@@ -25,7 +25,7 @@ from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
 from src.decisions.canonical import canonical, commitment, digest, new_salt
-from src.decisions.store import DecisionStore, FoldCache, Signed
+from src.decisions.store import DecisionStore, FoldCache, Signed, opening_entries
 from src.decisions.webauthn import b64url_decode, b64url_encode
 from src.safe_store import StoreError
 from tests.decisions_webauthn import ORIGIN, Authenticator
@@ -117,7 +117,7 @@ def owner_signs(setup, passkey: Authenticator, key: str, *, option: str = "a", r
     decision = store.get(key)
     payload = {"answer": {"option": option, "text": ""}}
     if reveal:
-        payload["reveal"] = {"entries": [hashed for _, hashed in decision.entries]}
+        payload["reveal"] = {"entries": opening_entries(decision)}
     item = statements.item(decision, payload=payload)
     statement = statements.build("answer", setup.workspace, [item], store.state().head, v.iso(store.clock()),
                                  {"reveal": True} if reveal else None)
@@ -1404,11 +1404,18 @@ def test_n5_an_opening_that_names_other_entries_than_its_decisions_is_refused_or
     store_of(setup).apply([ask("one"), ask("two")], origin="agent")
     one = store_of(setup).get("one")
     last = lines_of(setup.project)[-1]["header"]
-    # Unsigned, naming fewer entries: refused, its write not applied.
-    append_lines(setup.project, [forge(last, kind="reveal", uid=one.id, visibility="open", body={"by": "ui", "entries": []})])
+    # Unsigned, naming another decision's entry: refused, its write not applied.
+    other = [hashed for _, hashed in store_of(setup).get("two").entries]
+    append_lines(setup.project, [forge(last, kind="reveal", uid=one.id, visibility="open",
+                                       body={"by": "ui", "entries": other})])
     state = store_of(setup).state()
     assert state.ok and [item["reason"] for item in state.skipped] == ["refused"]
     assert state.visibility(state.get("one")) == "closed"
+    # Naming fewer entries shares less (T6): an opening that names none applies and shares nothing.
+    write_lines(setup.project, lines_of(setup.project)[:-1])
+    append_lines(setup.project, [forge(last, kind="reveal", uid=one.id, visibility="open", body={"by": "ui", "entries": []})])
+    state = store_of(setup).state()
+    assert state.ok and state.skipped == [] and state.visibility(state.get("one")) == "open"
     # Signed, naming another decision's entry: a failure of the log, as a wrong revision is.
     write_lines(setup.project, lines_of(setup.project)[:-1])
     rogue = Authenticator(counter=False)
@@ -2304,4 +2311,68 @@ def test_t2_the_writer_refuses_a_signed_write_an_event_since_its_head_would_brea
         setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
     assert raised.value.code in ("content_changed", "stale_revision")
     assert not any(line["header"]["signature"] for line in lines_of(setup.project))
+    assert store_of(setup).state().ok
+
+
+def test_t6_an_entry_this_version_cannot_show_whole_is_neither_named_nor_shared(setup, capsys):
+    """Scenario A: an ask of the decision the owner is about to open, which uses an addendum this reader lacks
+    and holds a member of its own carrying another, closed decision's question."""
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("docs.licence")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    uid = store_of(setup).get("docs.licence").id
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2,
+                       body={"addendum": "0042", "hash": "sha256:" + "1" * 64})
+    hidden = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"],
+                   of=2, uses=["0042"], body={"key": "docs.licence", "fields": {"context": "MIT or Apache-2.0."},
+                                               "memo": SECRET})
+    append_lines(setup.project, [introduced, hidden])
+    card = card_of(setup.ui.listing("all"), "docs.licence")
+    assert [entry["whole"] for entry in card["history"]] == [True, False]
+    assert card["history"][1]["seq"] == hidden["header"]["seq"] and SECRET not in json.dumps(card["history"])
+    page_act(setup, owner, "docs.licence", "reveal")
+    reveal = lines_of(setup.project)[-1]
+    decision = store_of(setup).get("docs.licence")
+    assert reveal["body"]["entries"] == [decision.entries[0][1]]  # the hidden ask is left out
+    assert reveal["body"]["item"]["reveal"]["entries"] == reveal["body"]["entries"]
+    assert decision.private == {hidden["header"]["seq"]} and hidden["header"]["seq"] not in decision.shared
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "all.jsonl"),
+                        "--include-unvouched")
+    assert code == 0 and SECRET not in (setup.tmp / "all.jsonl").read_text(encoding="utf-8")
+
+
+def test_t6_a_statement_and_an_item_hold_only_what_the_core_names_and_ext(setup):
+    """Scenario B: an answer signed by a key the process made, whose statement and item each hold a member of
+    their own carrying a closed decision's question."""
+    store_of(setup).apply([ask("secret.plan", question=SECRET), ask("docs.licence")], origin="agent")
+    rogue = Authenticator(counter=False)
+    state = store_of(setup).state()
+    decision = state.get("docs.licence")
+    for where in ("statement", "item"):
+        item = statements.item(decision, payload={"answer": {"option": "a", "text": ""}})
+        statement = statements.build("answer", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z")
+        if where == "item":
+            item = {**item, "memo": SECRET}
+            statement["items"] = [statements.item_digest(item)]
+        else:
+            statement = {**statement, "memo": SECRET}
+        genuine = lines_of(setup.project)
+        signer = rogue_signer(genuine[-1]["header"], rogue, label="laptop", of=2)
+        answer = forge(signer["header"], kind="answer", uid=decision.id, visibility="closed",
+                       batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                       body={"option": "a", "text": "", "by": "ui", "statement": statement, "item": item})
+        append_lines(setup.project, [signer, answer])
+        integrity = store_of(setup).state().integrity
+        assert integrity["ok"] is False and integrity["reason"] == "statement_invalid", where
+        write_lines(setup.project, genuine)
+    # ext is what an addendum signs more with: a statement and an item that hold one of the right form verify.
+    item = {**statements.item(decision, payload={"answer": {"option": "a", "text": ""}}), "ext": {"0001/device": "laptop"}}
+    statement = {**statements.build("answer", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z"),
+                 "ext": {"0001/client": "page 2.0"}}
+    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, label="laptop", of=2)
+    append_lines(setup.project, [signer, forge(signer["header"], kind="answer", uid=decision.id, visibility="closed",
+                                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
+                                               body={"option": "a", "text": "", "by": "ui", "statement": statement,
+                                                     "item": item})])
     assert store_of(setup).state().ok

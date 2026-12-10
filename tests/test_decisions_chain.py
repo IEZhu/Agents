@@ -21,7 +21,7 @@ from src.decisions import validation as v
 from src.daemon.state import state_dir
 from src.decisions.canonical import GENESIS, canonical, commitment, digest, new_salt
 from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, Signed
+from src.decisions.store import DecisionStore, Signed, opening_entries
 from src.decisions.webauthn import b64url_encode
 from tests.decisions_webauthn import ORIGIN, Authenticator
 
@@ -321,10 +321,11 @@ def enrolled_owner() -> Authenticator:
 
 
 def owner_opens(store, passkey, key) -> None:
-    """The owner's signed opening of a decision, as the route writes it: its item names every applied entry."""
+    """The owner's signed opening of a decision, as the route writes it: its item names every entry this version
+    shows whole."""
     state = store.state()
     decision = state.get(key)
-    item = statements.item(decision, payload={"reveal": {"entries": [hashed for _, hashed in decision.entries]}})
+    item = statements.item(decision, payload={"reveal": {"entries": opening_entries(decision)}})
     statement = statements.build("reveal", "ws-1", [item], state.head, v.iso(store.clock()))
     assertion = passkey.assertion({"challenge_id": "c", "challenge": b64url_encode(statements.challenge(statement))})
     signature = {name: assertion[name] for name in ("authenticator_data", "client_data_json", "signature")}

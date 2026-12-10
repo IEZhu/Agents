@@ -549,18 +549,22 @@ def _written(decision: Decision, where: str) -> list[tuple[int, str]]:
 
 
 def opening_entries(decision: Decision, where: str = "reveal") -> list[str]:
-    """What an opening names: the header hash of every applied entry of the decision, in seq order."""
-    return [digest for _, digest in _written(decision, where)]
+    """What an opening names: the header hash of every entry of the decision this version shows whole, in seq
+    order. One it cannot show whole (of a kind it does not know, or using an addendum it lacks) is left out,
+    and the page's dialog lists it so."""
+    return [digest for seq, digest in _written(decision, where) if seq not in decision.private]
 
 
 def publish_entries(state: Folded, decision: Decision, where: str = "publish") -> tuple[int, list[str]]:
-    """What a publish of an open decision names: the seq of its latest applied entry, and the header
-    hashes of the applied entries this reader does not share yet, in seq order."""
+    """What a publish of an open decision names: the seq of the last entry it names, and the header hashes
+    of the entries this reader shows whole and does not share yet, in seq order."""
     if decision.id not in state.opened:
         raise v.refuse("invalid_transition", f"{where}: the decision is closed; open it first")
-    unshared = [(seq, digest) for seq, digest in _written(decision, where) if seq not in decision.shared]
+    unshared = [(seq, digest) for seq, digest in _written(decision, where)
+                if seq not in decision.shared and seq not in decision.private]
     if not unshared:
-        raise v.refuse("invalid_transition", f"{where}: every entry of the decision is shared already")
+        raise v.refuse("invalid_transition", f"{where}: every entry of the decision this version shows whole is "
+                                             "shared already")
     return unshared[-1][0], [digest for _, digest in unshared]
 
 

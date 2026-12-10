@@ -43,6 +43,16 @@ PAYLOADS = {"answer": ("answer", ("option", "text")), "outcome": ("outcome", ("v
             "publish": ("publish", ("through", "entries"))}
 NONCE = re.compile(r"[0-9a-f]{64}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
+# A statement and an item of a kind this core defines hold the members it names and ext, and nothing else: an
+# addendum that signs more puts it in ext. Beside the members every decision statement has, an answer statement
+# may give confidence, expected and review_at, and reveal: true when the answer also opens its decision.
+DECISION_MEMBERS = ("v", "kind", "workspace", "items", "chain_head", "at", "nonce")
+ORIGIN_MEMBERS = ("v", "kind", "key_id", "origin", "at", "nonce")
+STATEMENT_OPTIONAL = {"answer": ("confidence", "expected", "review_at", "reveal")}
+ITEM_MEMBERS = ("decision_id", "key", "revision", "content_hash", "nonce")
+# What an item of each statement kind signs about its decision, beside ext.
+ITEM_PAYLOADS = {"answer": ("answer",), "accept_recommended": ("answer",), "outcome": ("outcome",),
+                 "reveal": ("reveal",), "publish": ("publish",), "comment": ("comment",), "reopen": ()}
 
 
 def nonce() -> str:
@@ -95,14 +105,54 @@ def build_origin(key: str, origin: str, at: str) -> dict:
     return {"v": VERSION, "kind": ORIGIN, "key_id": key, "origin": origin, "at": at, "nonce": nonce()}
 
 
+def _ext_or_absent(value: dict) -> bool:
+    if "ext" not in value:
+        return True
+    try:
+        v.ext("ext", value["ext"])
+    except v.DecisionError:
+        return False
+    return True
+
+
+def closed(statement: dict) -> bool:
+    """A statement of a kind this core defines holds the members this core names for it and ext, and nothing
+    else; one of a kind this reader does not know may hold others."""
+    kind = statement.get("kind")
+    if kind == ORIGIN:
+        allowed = set(ORIGIN_MEMBERS)
+    elif kind in DECISION_KINDS:
+        allowed = {*DECISION_MEMBERS, *STATEMENT_OPTIONAL.get(kind, ())}
+    else:
+        return True
+    if set(statement) - allowed - {"ext"} or not _ext_or_absent(statement):
+        return False
+    return "reveal" not in statement or statement["reveal"] is True
+
+
+def item_closed(entry: dict, statement: dict) -> bool:
+    """An item of a statement of a kind this core defines holds the members every item has, what that kind
+    signs about its decision (an answer that opens its decision signs its opening too) and ext, and nothing
+    else."""
+    kind = statement.get("kind")
+    if kind not in ITEM_PAYLOADS:
+        return True
+    payloads = set(ITEM_PAYLOADS[kind])
+    if kind == "answer" and statement.get("reveal") is True:
+        payloads.add("reveal")
+    return not set(entry) - {*ITEM_MEMBERS, *payloads, "ext"} and _ext_or_absent(entry)
+
+
 def well_formed(statement: object) -> bool:
     """The fields a statement has: an origin statement its own, every other kind those of a decision
-    statement. A decision kind this reader does not know still verifies as a signature, since the
-    challenge is the hash of the statement's bytes."""
+    statement, and a kind this core defines nothing else (``closed``). A decision kind this reader does
+    not know still verifies as a signature, since the challenge is the hash of the statement's bytes."""
     if not isinstance(statement, dict) or statement.get("v") != VERSION or not isinstance(statement.get("kind"), str):
         return False
     if not (v.is_stamp(statement.get("at")) and isinstance(statement.get("nonce"), str)
             and NONCE.fullmatch(statement["nonce"]) is not None):
+        return False
+    if not closed(statement):
         return False
     if statement["kind"] == ORIGIN:
         return (isinstance(statement.get("key_id"), str) and KEY_ID.fullmatch(statement["key_id"]) is not None

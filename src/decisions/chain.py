@@ -493,6 +493,8 @@ class Verifier:
         item = body.get("item")
         if not statements.item_well_formed(item):
             raise self.fail("statement_mismatch", "a signed event's body holds its item of the statement")
+        if not statements.item_closed(item, statement):
+            raise self.fail("statement_invalid", "an item holds a member its statement's kind does not sign")
         encoded = canonical(item)
         if not any(matches(entry, encoded) for entry in statement["items"]):
             raise self.fail("statement_mismatch", "the event's item is not among the statement's items")
