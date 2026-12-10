@@ -9,6 +9,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 from types import SimpleNamespace
@@ -2884,3 +2885,118 @@ def test_t3_an_answer_that_opens_shares_exactly_the_entries_its_dialog_draws_wit
     assert code == 0 and {line["header"]["seq"] for line in shared} == {entry["seq"] for entry in drawn} | {
         reveal["header"]["seq"], reveal["header"]["seq"] - 1}  # the drawn entries, the answer and its opening
     assert SECRET in text
+
+
+# The core's table of the fold's limits, against validation.py: each row's limit and the constant that keeps it.
+CORE_LIMITS = {
+    "`title`": "TITLE_MAX", "`question`": "QUESTION_MAX", "`context`": "CONTEXT_MAX", "`options`": "OPTIONS_MAX",
+    "`options[].key`": "OPTION_KEY", "`options[].label`": "OPTION_LABEL_MAX", "`options[].detail`": "OPTION_DETAIL_MAX",
+    "`recommended`": "OPTION_KEY", "`recommendation`": "RECOMMENDATION_MAX", "`recommended_by`": "RECOMMENDED_BY_MAX",
+    "`group`": "GROUP_MAX", "`priority`": None, "`blocks`": "BLOCKS_MAX", "`blocks[]`": "BLOCK_MAX",
+    "`depends_on`": "DEPENDS_MAX", "`follows_from`": "FOLLOWS_MAX", "`links`": "LINKS_MAX",
+    "`links[].label`": "LINK_LABEL_MAX", "`links[].url`": "URL_MAX",
+    "`source.thread`, `source.agent`, `source.flow`": "SOURCE_MAX", "`key`": "KEY", "`ext` members": "EXT_KEYS_MAX",
+    "`ext` bytes": "EXT_MAX_BYTES", "`ext` levels": "EXT_DEPTH_MAX", "signer `label`": "SIGNER_LABEL_MAX",
+    "`withdraw.reason`": "REASON_MAX", "`answer.option`": "OPTION_KEY", "`answer.text`": "ANSWER_TEXT_MAX",
+    "`answer.quote`": "QUOTE_MAX", "`answer.recorded_by`": "RECORDED_BY_MAX", "`answer.confidence`": "CONFIDENCE_RANGE",
+    "`answer.expected`": "EXPECTED_MAX", "`answer.review_at`": "REVIEW_MAX_DAYS", "`defer.until`": "DEFER_MAX_SECONDS",
+    "`comment.text`": "COMMENT_MAX", "`outcome.verdict`": None, "`outcome.note`": "NOTE_MAX",
+    "`outcome.links`": "OUTCOME_LINKS_MAX", "`outcome.agent`": "AGENT_MAX"}
+
+
+def core_rows() -> dict[str, tuple[str, str]]:
+    """Every row of the core's tables of the fold's rules: field, normaliser and the most it takes."""
+    text = (ROOT / "docs" / "decisions-spec" / "0000-core.md").read_text(encoding="utf-8")
+    section = text[text.index("## The fold's rules"):text.index("## Checking a log")]
+    rows = {}
+    for line in section.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.startswith("| ") else []
+        if len(cells) == 3 and cells[0] not in ("Field",) and not set(cells[0]) <= {"-"}:
+            rows[cells[0]] = (cells[1], cells[2])
+    return rows
+
+
+def limit_of(name: str) -> int:
+    value = getattr(v, name)
+    if isinstance(value, re.Pattern):
+        return int(re.search(r"\{1,(\d+)\}", value.pattern).group(1))
+    if name == "CONFIDENCE_RANGE":
+        return value[1]
+    if name == "DEFER_MAX_SECONDS":
+        return value // 86400
+    return value
+
+
+def code_points(listed: str) -> set[int]:
+    found = set()
+    for low, high in re.findall(r"U\+([0-9A-F]{4,6})(?:\s+to\s+U\+([0-9A-F]{4,6}))?", listed):
+        found.update(range(int(low, 16), int(high or low, 16) + 1))
+    return found
+
+
+def test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them():
+    """A limit, a normaliser or a character list of validation.py that differs from the core's table fails here, so
+    a later change of one needs an addendum whose events are critical, never an edit of this module alone."""
+    rows = core_rows()
+    assert set(rows) == set(CORE_LIMITS)
+    for field, constant in CORE_LIMITS.items():
+        if constant is not None:
+            assert int(rows[field][1]) == limit_of(constant), field
+    # Every limit validation.py holds is one the core names.
+    limits = {name for name in dir(v) if name.isupper() and ("MAX" in name or name == "CONFIDENCE_RANGE")}
+    assert limits - {"MAX_OPS", "IMPORT_MAX_OPS"} == {name for name in CORE_LIMITS.values() if name} - {"OPTION_KEY",
+                                                                                                            "KEY"}
+    # The question fields' normalisers behave as the core names them: one line or text, required or not, and their
+    # limit in characters.
+    for field in v.FIELDS:
+        if field == "source":  # an object of one-line members
+            word, most = rows["`source.thread`, `source.agent`, `source.flow`"]
+            assert word.startswith("one line") and v.source("f", {"thread": "a\n  b"}) == {"thread": "a b"}
+            with pytest.raises(StoreError):
+                v.source("f", {"flow": "x" * (int(most) + 1)})
+            continue
+        word, most = rows[f"`{field}`"]
+        if not word.startswith(("one line", "text")):
+            continue
+        normalise = v.NORMALISERS[field]
+        assert normalise("f", "a\n  b") == ("a b" if word.startswith("one line") else "a\n  b"), field
+        assert normalise("f", "x" * int(most)) == "x" * int(most), field
+        with pytest.raises(StoreError):
+            normalise("f", "x" * (int(most) + 1))
+        if "required" in word:
+            with pytest.raises(StoreError):
+                normalise("f", "  ")
+    # The characters: whitespace, control and format, as the core lists them.
+    text = (ROOT / "docs" / "decisions-spec" / "0000-core.md").read_text(encoding="utf-8")
+    whitespace = text[text.index("- Whitespace is "):text.index("- A control character")]
+    assert code_points(whitespace) == {ord(char) for char in v.WHITESPACE}
+    formats = text[text.index("- A format character"):text.index("These lists are the format's own")]
+    assert code_points(formats) == {code for low, high in v.FORMAT_RANGES for code in range(low, high + 1)}
+    control = text[text.index("- A control character"):text.index("- A format character")]
+    assert code_points(control) == {code for code in range(0x110000) if 0xD800 > code and v.CONTROL.match(chr(code))
+                                    } | {0x09, 0x0A}
+
+
+def test_t5_a_wider_limit_comes_only_through_an_addendum_whose_events_are_critical(setup, capsys, one_asked,
+                                                                                   monkeypatch):
+    """The review's t11: a later version that only raised a limit (titles of 200 characters) broke this version's
+    reading of its log at the owner's next signature. Raising it here is caught by the core's table; written as the
+    core asks, by an addendum whose event is critical, the decision needs a newer reader and the log stays whole."""
+    owner, uid = one_asked
+    monkeypatch.setattr(v, "TITLE_MAX", 200)
+    with pytest.raises(AssertionError):
+        test_t5_the_fold_rules_live_in_the_pinned_core_and_validation_keeps_them()
+    monkeypatch.undo()
+    last = lines_of(setup.project)[-1]["header"]
+    introduced = forge(last, kind="spec", uid=None, visibility="open", of=2, body=ADDENDUM_0001["body"])
+    wider = forge(introduced["header"], kind="ask", uid=uid, visibility="closed", batch=introduced["header"]["seq"], of=2,
+                  uses=["0001"], extra={"critical": True}, body={"key": "one", "fields": {"title": "T" * 180}})
+    append_lines(setup.project, [introduced, wider])
+    decision = daemon_state_of(setup).get("one")
+    item = {"decision_id": uid, "key": "one", "revision": decision.revision,
+            "content_hash": statements.content_hash({**decision.fields, "title": "T" * 180}), "nonce": statements.nonce(),
+            "answer": {"option": "a", "text": ""}}
+    newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {})], kind="answer",
+                items=[item])
+    state = daemon_state_of(setup)
+    assert state.ok and uid in state.newer and verified(capsys, "--workspace", str(setup.project))[0] == 0
