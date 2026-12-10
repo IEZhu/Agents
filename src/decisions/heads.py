@@ -81,6 +81,27 @@ def words(warning: dict) -> str:
             "Decisions tab")
 
 
+class Held:
+    """The memory held for one write (``HeadBook.held``): called with the head the write produced (``Written``), it
+    notes that head and answers its warning; ``refuse_lost`` refuses a signed write before its append when the log,
+    with the write, would no longer hold the head remembered for it."""
+
+    def __init__(self, book: "HeadBook | None" = None, heads: dict | None = None, workspace: str | None = None):
+        self.book, self.heads, self.workspace = book, heads or {}, workspace
+
+    def __call__(self, written) -> dict | None:
+        return None if self.book is None else self.book._note(self.heads, self.workspace, written)
+
+    def refuse_lost(self, written) -> None:
+        """A signature vouches for the log up to its statement's head, so none is written onto a log that no longer
+        holds the remembered head: a challenge given before an unrelated write and a cut back to its head would
+        otherwise be taken, and the loss said only after the append."""
+        seen = self.heads.get(self.workspace) if self.book is not None else None
+        if seen is not None and not written.holds(seen):
+            raise StoreError("head_warning", f"{words(lost(seen, written))}; nothing was written, since your "
+                                             "signature would vouch for that log")
+
+
 class HeadBook:
     """The heads the daemon saw, per workspace registry id."""
 
@@ -177,9 +198,10 @@ class HeadBook:
         """The memory held for one write: its lock taken before the append, inside the log's lock, and held through
         the append and the note. StoreError memory_unavailable when it cannot be taken within ``LOCK_SECONDS`` or
         the file cannot be read, so the write is refused and nothing stands that the memory did not see; otherwise
-        it yields what notes the head the write produced (``Written``) and answers its warning, if any."""
+        it yields what notes the head the write produced (``Written``) and answers its warning, if any, and refuses
+        a signed write that the log no longer holding the remembered head would take (``Held``)."""
         if not workspace:
-            yield lambda written: None
+            yield Held()
             return
         with contextlib.ExitStack() as stack:
             try:
@@ -190,7 +212,7 @@ class HeadBook:
                 raise StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; "
                                               "nothing was written, since the head of this write could not be noted; "
                                               "mend decision_heads.json in its state directory by hand") from None
-            yield lambda written: self._note(heads, workspace, written)
+            yield Held(self, heads, workspace)
 
     def _note(self, heads: dict, workspace: str, written) -> dict | None:
         """The head a write produced, noted under the lock ``held`` keeps; a warning when the log no longer holds the

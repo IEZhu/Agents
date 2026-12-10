@@ -6132,3 +6132,36 @@ def test_b1_r1_a_retry_that_changes_nothing_finishes_a_record_that_lost_its_newl
     before = path.read_bytes()
     assert store_of(setup).apply([ask("one")], origin="agent")["status"] == "unchanged"
     assert path.read_bytes() == before
+
+
+def test_b1_r12_a_signed_write_is_refused_before_its_append_while_the_remembered_head_is_lost(setup):
+    """R12: a challenge given at head A stayed good when an unrelated write moved the remembered head to B and the log was
+    cut back to A before the owner's touch was sent: the statement and the decision still matched, so the signed answer
+    was appended, and the loss of B was said only after it. Under the log's lock, before the append, a signed write is
+    held to the remembered head now and refused while the log no longer holds it; an unrelated write the log still
+    holds stands in no signature's way."""
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    held = lambda: setup.ui.heads.held(setup.workspace)  # noqa: E731
+
+    def challenged(key: str) -> dict:
+        card = card_of(setup.ui.listing("all"), key)  # the tab's read: the daemon remembers the log's head
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+        return {**body, "signed": owner.assertion(setup.ui.sign_challenge(dict(body), SESSION))}
+
+    signed = challenged("one")
+    cut = path.read_bytes()
+    store_of(setup).apply([ask("three")], origin="agent", memory=held)  # remembered: the log's head moves on
+    path.write_bytes(cut)  # and is cut back to the head the challenge named
+    with pytest.raises(StoreError) as raised:
+        setup.ui.act(signed, SESSION)
+    assert raised.value.code == "head_warning" and "nothing was written" in str(raised.value)
+    assert path.read_bytes() == cut
+    warning = listed(setup)["head_warning"]
+    setup.ui.heads.accept(setup.workspace, {"seq": warning["seq"], "hash": warning["hash"]}, store_of(setup).state())
+    signed = challenged("one")
+    store_of(setup).apply([ask("four")], origin="agent", memory=held)  # an unrelated write the log keeps
+    assert setup.ui.act(signed, SESSION)["status"] == "applied"
+    assert store_of(setup).get("one").answer["signer"] == owner.key_id

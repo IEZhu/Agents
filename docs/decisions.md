@@ -548,7 +548,9 @@ seq, or fewer events), the listing carries `head_warning` and the tab a banner,
 `decision_view` carries `head_warning` too, and the noted head stays as it is: the end of the
 log was rewritten, cut or replaced, and what follows it is not to be trusted until the user
 has looked. While it stands nothing is signed in the tab (`head_warning` at sign-challenge),
-since the owner's next signature would vouch for that tail. Moving the log aside or cutting
+since the owner's next signature would vouch for that tail; a signed action whose challenge
+came before the loss is refused at its write too, under the log's lock and before its append
+(`head_warning`, nothing written). Moving the log aside or cutting
 it by hand raises the same warning; once you have checked the log, **Accept the current
 log** in the banner shows the head the daemon remembers and what the log holds now, and,
 signed with one touch once a passkey is enrolled, makes the daemon remember the log as it is

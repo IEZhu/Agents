@@ -38,7 +38,8 @@ nothing appended, when that memory cannot be held; its answer carries ``head_war
 longer holds the remembered head or the memory could not be written after the append.
 Sign-challenge refuses (``head_warning``) while a workspace's log no longer holds the head the daemon
 remembers, or while that memory cannot be used: the owner's next signature would vouch for a tail the
-daemon cannot tell from a rewritten one.
+daemon cannot tell from a rewritten one. A signed write is held to the remembered head again under the
+log's lock, before its append, so a loss after its challenge refuses it too.
 
 Once a passkey is enrolled, or once the workspace's log holds a signer event, the user's answers,
 outcomes, openings, publishes and comments, and a reopening of a signed answer, need its signature:

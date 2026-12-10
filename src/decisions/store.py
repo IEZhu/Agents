@@ -307,8 +307,9 @@ class DecisionStore:
         the log holds a signer event already. ``memory`` gives the daemon's memory of heads held for this
         write (``heads.HeadBook.held``): it is entered before the append, while the writer holds the log's
         lock, and refuses the write (memory_unavailable) when it cannot be held, so the write is never
-        appended unseen; held, it notes the head the write produced, and what it answers, a warning, comes
-        back as ``head_warning``, beside ``chain_head``.
+        appended unseen; a signed write it also refuses there (head_warning) when the log no longer holds
+        the remembered head; held, it notes the head the write produced, and what it answers, a warning,
+        comes back as ``head_warning``, beside ``chain_head``.
         """
         if origin not in ORIGINS:
             raise ValueError(origin)
@@ -356,6 +357,10 @@ class DecisionStore:
                     raise v.refuse(code, f"the log would not verify this write ({failure.reason})") from None
             data = b"".join(canonical(line) + b"\n" for line in lines)
             with memory() if memory is not None else contextlib.nullcontext(None) as note:
+                if signed is not None and note is not None:
+                    # Checked under the log's lock, before the append: a signed write is never taken onto a log that
+                    # no longer holds the head the daemon remembers, which would then be said only after the fact.
+                    note.refuse_lost(Written(dict(verifier.head), list(verifier.hashes)))
                 safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
                 written = Written(dict(verifier.head), list(verifier.hashes))
                 warning = note(written) if note is not None else None
