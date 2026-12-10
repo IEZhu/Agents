@@ -168,11 +168,14 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
     for name in ("cooperation_read", "cooperation_send"):
         assert "repository_id (the one cooperation_register returned, never owner/name)" in request[name]
     for phrase in ("that cooperation_read lists and that is not cancelled, a suspect one included",
-                   "follow next_snapshot_offset to the last page", "or filter by task_ids",
+                   "follow next_snapshot_offset until it is null",
+                   "task_ids narrows the roster to the peer's task but does not replace that paging",
                    "a session that has not registered is not listed, which says nothing about the channel",
                    "suspect can also mean an ended session, so among attempts of one task address the newest",
                    "send kind request with expires_at"):
         assert phrase in request["cooperation_send"], request["cooperation_send"]
+    # A task_ids filter still pages, so it is never offered as a way around paging.
+    assert "or filter by task_ids" not in request["cooperation_send"]
 
 
 @pytest.mark.asyncio

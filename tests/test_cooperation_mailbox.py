@@ -169,8 +169,8 @@ def test_a_refused_send_is_retried_under_its_operation_id_with_a_roster_recipien
         return h.service.send(request, a["identity"])
 
     assert attempt("participant_never_registered")["message"] == mailbox.UNKNOWN_RECIPIENT
-    # Neither a page of the roster nor a reading of one page settles absence: the refusal
-    # names both ways to the whole answer, following the snapshot offset and task_ids.
+    # One page of the roster does not settle absence: the refusal names the way to the
+    # whole answer, following the snapshot offset, and task_ids, which only narrows it.
     first = h.read(limit=2)
     assert first["next_snapshot_offset"] is not None
     pages, offset = [first], first["next_snapshot_offset"]
@@ -185,6 +185,18 @@ def test_a_refused_send_is_retried_under_its_operation_id_with_a_roster_recipien
     sent = attempt(listed["peer-2"])
     assert sent["status"] == "ok" and attempt(listed["peer-2"]) == sent
     assert len(receive(h, peers[2])["messages"]) == 1
+
+
+def test_a_task_ids_read_still_pages_through_the_attempts_of_one_task(h):
+    """#934 review: task_ids narrows the roster but does not replace next_snapshot_offset."""
+    h.register("other")
+    attempts = [h.register("peer", attempt_id=str(n)) for n in range(1, 4)]
+    first = h.read(task_ids=["peer"], limit=2)
+    assert len(first["participants"]) == 2 and first["next_snapshot_offset"] is not None
+    rest = h.read(task_ids=["peer"], limit=2, offset=first["next_snapshot_offset"],
+                  snapshot_time=first["snapshot_time"])
+    listed = [p["participant_id"] for page in (first, rest) for p in page["participants"]]
+    assert sorted(listed) == sorted(a["participant_id"] for a in attempts)
 
 
 def test_parent_relay_requires_direct_child_and_explicit_mode(h):
