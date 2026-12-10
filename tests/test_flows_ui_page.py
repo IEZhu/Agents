@@ -3218,3 +3218,14 @@ def test_accept_recommendations_offers_no_more_than_one_write_takes():
                                             "accept.")
     assert many["posted"] == [["/ui/api/decisions/batch", many["ids"][:50]]]
     assert re.search(r"const DQ_BATCH_MAX = (\d+);", PAGE.read_text(encoding="utf-8")).group(1) == str(v.MAX_OPS)
+
+
+def test_a_queue_that_cannot_be_read_is_named_never_shown_as_empty():
+    """R16: a queue the daemon could not read came with no integrity and no cards, so the banner skipped it and the
+    page said nothing waits for a decision. It is named in the banner now, and the empty text says that the queues that
+    could be read hold nothing listed."""
+    unreadable = run("decisions_b1_unreadable")
+    assert unreadable["banner"] == {"hidden": False, "text": "The decision queue of broken cannot be read, so none of its "
+                                                             "decisions is shown; the other queues are."}
+    assert unreadable["opened"]["empty"] == ["No decision of the queues that could be read is listed here; the queue "
+                                             "that could not be read is named above."]

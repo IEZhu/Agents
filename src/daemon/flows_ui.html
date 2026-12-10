@@ -10166,6 +10166,9 @@ function renderDecisionGroups(data) {
 
 function dqEmptyText(data) {
   if ((data.workspaces || []).some((entry) => (entry.decisions || []).length)) return "No decision matches the search or the filters.";
+  if ((data.workspaces || []).some((entry) => entry.unreadable)) {
+    return "No decision of the queues that could be read is listed here; the queue that could not be read is named above.";
+  }
   const status = data.status || "open";
   if (status === "open") return "Nothing waits for your decision. A decision appears here when a session asks one with decision_update.";
   if (status === "review_due") return "No answered decision is due for a review.";
@@ -10266,10 +10269,16 @@ function renderDecisionSigning(data) {
 
 function renderDecisionIntegrity(data) {
   const broken = (data.workspaces || []).filter((entry) => entry.integrity && entry.integrity.ok === false);
+  // A queue the daemon could not read at all comes with no integrity and no cards: named here, never taken for empty.
+  const unreadable = (data.workspaces || []).filter((entry) => entry.unreadable);
   const banner = $("dq-integrity");
-  banner.textContent = dqShown(broken.map((entry) => `The decision log of ${entry.name} fails its check at event ${entry.integrity.seq} `
-    + `(${entry.integrity.reason}): its decisions are shown as they were before that event, and it takes no change until it is recovered by hand.`).join(" "));
-  banner.classList.toggle("hidden", !broken.length);
+  banner.textContent = dqShown([
+    ...broken.map((entry) => `The decision log of ${entry.name} fails its check at event ${entry.integrity.seq} `
+      + `(${entry.integrity.reason}): its decisions are shown as they were before that event, and it takes no change until it is recovered by hand.`),
+    ...unreadable.map((entry) => `The decision queue of ${entry.name} cannot be read, so none of its decisions is shown; `
+      + "the other queues are."),
+  ].join(" "));
+  banner.classList.toggle("hidden", !broken.length && !unreadable.length);
   // A log that no longer holds the newest head the daemon saw of it: its end was rewritten, cut or replaced. Or the
   // daemon's memory of heads cannot be used, so it cannot tell. Either way nothing here is signed until it can.
   const lost = (data.workspaces || []).filter((entry) => entry.head_warning);

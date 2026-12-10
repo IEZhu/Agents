@@ -556,6 +556,11 @@ function decisionsAnswer(method, path, body, headers) {
                       signers: dqSigned && scenario !== "decisions_enrolled_meanwhile" ? DQ_SIGNERS : [], rp_id: "localhost",
                       origin: moved ? "http://localhost:8766" : "http://localhost:8765", origin_recorded: !moved };
     if (scenario === "decisions_empty") return [200, { status: "open", workspaces: [], waiting: [], signing }];
+    if (scenario === "decisions_b1_unreadable") {  // R16: the only queue cannot be read, as the listing sends one
+      return [200, { status: "open", waiting: [], signing, workspaces: [{ workspace: "ws-9", name: "broken", unreadable: true,
+        total: 0, counts: {}, groups: {}, decisions: [], omitted: 0, review: [], stats: {}, signers: [], chain_head: null,
+        integrity: null }] }];
+    }
     const status = url.searchParams.get("status") || "open";
     const review = scenario === "decisions_review";
     const mine = status === "all" ? [DQ_TIERS, DQ_FREE, DQ_PORT, DQ_DONE] : status === "open" ? [DQ_TIERS, DQ_FREE, DQ_PORT] : [];
@@ -4251,6 +4256,10 @@ if (isDecisions) {
   await openTab("decisions");
   out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
   if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
+  if (scenario === "decisions_b1_unreadable") {
+    out.banner = { hidden: byId("dq-integrity").classes.has("hidden"), text: byId("dq-integrity").textContent };
+    await finish(out);
+  }
   if (scenario === "decisions") {
     out.tiers = describe(cardOf(DQ_TIERS.id));
     out.free = describe(cardOf(DQ_FREE.id));
