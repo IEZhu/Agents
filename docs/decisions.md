@@ -542,8 +542,8 @@ atomically, never in a workspace), the newest head `{seq, hash, at}` it has seen
 registered workspace's log, keyed by the workspace's registry id (a checkout registered again
 under another path, while its new id has no entry, is held to the most recently noted entry
 of the earlier ids the registry's lineage ties to the same directory, so the first read at
-its new path is never a new start; a copy has no such ids): the Decisions tab and the
-tools note it on every read, and every write of the routes, of `decision_update` and of `import` takes the
+its new path is never a new start; a copy has no such ids): the Decisions tab notes it on
+every read (`decision_view`, a read-only tool, reads it without changing it), and every write of the routes, of `decision_update` and of `import` takes the
 memory's lock before its append, while its writer holds the log's lock, and holds it through
 the append and the note of the head it produced, so a tail cut between a write and the next
 read is caught too. When the memory's lock cannot be taken within a quarter of a second, or

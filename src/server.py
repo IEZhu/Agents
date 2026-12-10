@@ -3052,9 +3052,11 @@ def _decision_lineage_note(store: DecisionStore) -> str | None:
 
 def _decision_head_warning(store: DecisionStore, state) -> dict | None:
     """The newest head this installation saw of the workspace's log, when the log no longer holds it, or why
-    its memory of heads cannot be used; a fold a write overtook is read again before it warns."""
+    its memory of heads cannot be used; a fold a write overtook is read again before it warns. Read without
+    noting, as decision_view is a read-only tool: the writes note the heads they produce, and so do the tab's
+    reads."""
     from src.daemon.state import state_dir
-    return HeadBook(state_dir()).check(store.trust.workspace, state, reread=store.state,
+    return HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=store.state,
                                        earlier=store.trust.workspaces[1:])
 
 

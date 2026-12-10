@@ -6606,3 +6606,24 @@ def test_b1_r5_the_shared_signed_items_are_found_in_one_walk_as_before(setup):
         tracemalloc.stop()
     assert len(found) == 3000 and all(entry[-1] for entry in found)
     assert peak < 8 * 1024 * 1024, peak  # copies of the history before each item took about 40 MiB here
+
+
+def test_b1_r53_decision_view_reads_the_head_memory_without_changing_it(setup):
+    """R53: decision_view is annotated read-only, which lets a client skip asking for it, yet its read noted the log's
+    head in the daemon's memory, writing that file and taking its lock to do so. It reads the memory without noting
+    now, and still warns of a head the log no longer holds; the writes and the tab's reads note the heads."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the tab's read notes the head
+    memory = setup.service.directory / "decision_heads.json"
+    before = memory.read_bytes()
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")  # a write the memory did not see
+    store = server._decision_store(setup.project)
+    assert "head_warning" not in server._decision_read(store, None, None, None, None, 30)
+    assert memory.read_bytes() == before  # the read noted nothing
+    assert server.TOOL_HINTS["decision_view"]["annotations"].readOnlyHint is True
+    path.write_bytes(prefix[:prefix.index(b"\n") + 1])  # the log is cut below the head the tab noted
+    warning = server._decision_read(store, None, None, None, None, 30)["head_warning"]
+    assert warning["reason"] == "head_lost" and memory.read_bytes() == before

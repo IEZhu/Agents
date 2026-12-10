@@ -3,8 +3,9 @@
 A rewritten and re-linked tail verifies on its own: its hashes agree again. What the log no longer
 holds is a head a reader noted earlier. ``decision_heads.json`` in the service directory
 (``src/daemon/state.py``), never in a workspace, keeps for each workspace's registry id the newest
-``{seq, hash, at}`` the daemon has seen or written: the Decisions tab's reads and the tools note the
-head they read, and every write notes the head it produced while its writer still holds the log's
+``{seq, hash, at}`` the daemon has seen or written: the Decisions tab's reads note the head they read
+(decision_view, a read-only tool, and the command line's verify and export read the memory without
+changing it), and every write notes the head it produced while its writer still holds the log's
 lock, so a tail cut between a write and the next read is seen too. A read of a log that still holds
 the remembered head moves it forward to the log's head now; a read of a log that no longer holds it
 (another hash at that seq, or fewer events) keeps it and answers a warning instead (``head_lost``),
