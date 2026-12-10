@@ -294,6 +294,24 @@ class DecisionStore:
             state = decisions_fold.fold(parse_lines(raw, tail_complete=True), verifier=verifier)
             yield handle, state, verifier, unterminated(raw)
 
+    @contextlib.contextmanager
+    def holding(self):
+        """The log's state, folded as a reader folds it, while the writer's lock is held, so no write lands until the
+        block ends: what a change of the daemon's own state decided on the log as it is (an acceptance of its head)
+        runs under. A log that is not there gives its empty state, with nothing locked or created."""
+        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+            if directory is None:
+                yield Folded(trust=self.trust)
+                return
+            with safe_store.store_file(directory, STORE_FILE, os.O_RDONLY, "rb", private=False) as handle:
+                if handle is None:
+                    yield Folded(trust=self.trust)
+                    return
+                with self._locked(handle):
+                    handle.seek(0)
+                    yield decisions_fold.fold(parse_lines(handle.read(MAX_STORE_BYTES + 1), tail_complete=False),
+                                              trust=self.trust)
+
     def apply(self, ops: object, *, origin: str, max_ops: int = v.MAX_OPS, signed: Signed | None = None,
               signature_required: bool = False, memory: Callable[[], Any] | None = None) -> dict:
         """Apply the operations of one call together, or none of them.

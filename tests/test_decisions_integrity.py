@@ -6340,3 +6340,38 @@ def test_b1_r9_a_log_moved_aside_is_listed_with_its_warning_and_a_never_used_wor
                                  "head": entry["chain_head"]}, SESSION)
     assert done["status"] == "accepted" and done["head"]["seq"] == 0
     assert setup.workspace not in {item["workspace"] for item in setup.ui.listing("all")["workspaces"]}
+
+
+def test_b1_r8_an_acceptance_is_decided_under_the_logs_lock_on_the_log_as_it_is(setup, monkeypatch):
+    """R8: Accept the current log took the log's head before the passkey's assertion was checked and wrote that head
+    into the memory afterwards; a managed write that landed meanwhile left the memory as it was, since its head was
+    lost, so the acceptance remembered the older head and a later cut of that write was never seen. The log is read
+    again under its own lock now, the memory changed in the order every write takes the two, and a log that changed
+    since the page drew it is refused with content_changed."""
+    held = lambda: setup.ui.heads.held(setup.workspace)  # noqa: E731
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent", memory=held)
+    path.write_bytes(prefix)  # the log loses the write the daemon saw
+    entry = listed(setup)
+    lost = entry["head_warning"]
+    body = {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
+            "head": entry["chain_head"]}
+    real = setup.ui._head_lost
+
+    def raced(given):
+        found = real(given)
+        store_of(setup).apply([ask("three")], origin="agent", memory=held)  # lands between the read and the change
+        return found
+
+    with monkeypatch.context() as patched:
+        patched.setattr(setup.ui, "_head_lost", raced)
+        with pytest.raises(StoreError) as raised:
+            setup.ui.accept_head(dict(body), SESSION)
+    assert raised.value.code == "content_changed"
+    memory = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    assert {name: memory[setup.workspace][name] for name in ("seq", "hash")} == body["seen"]  # nothing was accepted
+    entry = listed(setup)
+    done = setup.ui.accept_head({**body, "head": entry["chain_head"]}, SESSION)  # the log as it is now: accepted
+    assert done["head"]["seq"] == entry["chain_head"]["seq"] == 3

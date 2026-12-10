@@ -768,8 +768,13 @@ class DecisionsUI:
                 raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
         elif "signed" in body:
             raise StoreError("no_signer", "no passkey is enrolled to sign this")
-        return {"status": "accepted", "workspace": workspace,
-                "head": self.heads.accept(workspace, seen, state, state.trust.workspaces[1:])}
+        # The log is read again under its own lock, which a write takes before the memory's, and the memory changed in
+        # that order: a write that landed since the page drew the heads is refused, never left out of what is accepted.
+        with self._store(workspace).holding() as locked:
+            if dict(locked.head) != head:
+                raise StoreError("content_changed", "the log changed after the page showed it; nothing was changed")
+            accepted = self.heads.accept(workspace, seen, locked, locked.trust.workspaces[1:])
+        return {"status": "accepted", "workspace": workspace, "head": accepted}
 
     # --- origins ------------------------------------------------------------------------------------
 
