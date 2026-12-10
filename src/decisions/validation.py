@@ -57,11 +57,13 @@ INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115
 INVISIBLE = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
                                      for low, high in INVISIBLE_RANGES) + "]")
 PRESENTATION_SELECTORS = re.compile("[\ufe0e\ufe0f]")
-# Code points that draw no ink although they are neither whitespace nor default-ignorable, as Unicode 17.0 describes
-# them: U+2800 BRAILLE PATTERN BLANK, U+303F IDEOGRAPHIC HALF FILL SPACE, U+13441 and U+13442 EGYPTIAN HIEROGLYPH FULL
-# and HALF BLANK, U+16FE4 KHITAN SMALL SCRIPT FILLER and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD. The core's own frozen
-# table, refused wherever the default-ignorable one is.
-BLANK_RANGES = ((0x2800, 0x2800), (0x303F, 0x303F), (0x13441, 0x13442), (0x16FE4, 0x16FE4), (0x1D159, 0x1D159))
+# Code points that draw no ink although they are neither whitespace nor default-ignorable: U+2800 BRAILLE PATTERN
+# BLANK, U+303F IDEOGRAPHIC HALF FILL SPACE, U+13441 and U+13442 EGYPTIAN HIEROGLYPH FULL and HALF BLANK, U+16FE4
+# KHITAN SMALL SCRIPT FILLER and U+1D159 MUSICAL SYMBOL NULL NOTEHEAD, as Unicode 17.0 describes them, and U+FFFC
+# OBJECT REPLACEMENT CHARACTER, a placeholder a font may draw with no advance and no ink (the system font of a Mac
+# does). The core's own frozen table, refused wherever the default-ignorable one is.
+BLANK_RANGES = ((0x2800, 0x2800), (0x303F, 0x303F), (0xFFFC, 0xFFFC), (0x13441, 0x13442), (0x16FE4, 0x16FE4),
+                (0x1D159, 0x1D159))
 BLANK = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
                                  for low, high in BLANK_RANGES) + "]")
 # The tab and every space of category Zs other than U+0020: they draw as U+0020 does, so no text, one line, label or

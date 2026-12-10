@@ -9834,9 +9834,11 @@ const DQ_INVISIBLE = [[0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x1
   [0x180B, 0x180F], [0x200B, 0x200F], [0x202A, 0x202E], [0x2060, 0x206F], [0x3164, 0x3164], [0xFE00, 0xFE0F],
   [0xFEFF, 0xFEFF], [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A], [0xE0000, 0xE0FFF]];
 const DQ_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/u;
-// Code points that draw no ink, the core's other table (U+2800 BRAILLE PATTERN BLANK and the like), and the tab and the
-// spaces other than U+0020, which draw as U+0020 does: no stored text holds one; drawn escaped all the same.
-const DQ_BLANK = [[0x2800, 0x2800], [0x303F, 0x303F], [0x13441, 0x13442], [0x16FE4, 0x16FE4], [0x1D159, 0x1D159]];
+// Code points that draw no ink, the core's other table (U+2800 BRAILLE PATTERN BLANK, U+FFFC OBJECT REPLACEMENT
+// CHARACTER and the like), and the tab and the spaces other than U+0020, which draw as U+0020 does: no stored text holds
+// one; drawn escaped all the same.
+const DQ_BLANK = [[0x2800, 0x2800], [0x303F, 0x303F], [0xFFFC, 0xFFFC], [0x13441, 0x13442], [0x16FE4, 0x16FE4],
+  [0x1D159, 0x1D159]];
 const DQ_SPACES = /[\t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/u;
 
 function dqEscape(char) {
