@@ -9964,6 +9964,8 @@ const DQ_TOUCH_ONLY_HERE = "Touch the sensor only when the prompt comes from thi
 // so a poll never takes away what the user is typing in it; `collapsed` the sections folded away.
 // `opening` is the card the Open or Publish dialog is about, with the action it takes; `accepting` the log the
 // Accept dialog is about.
+// The most decisions one Accept recommendations writes: the server's own bound of a write (validation.MAX_OPS).
+const DQ_BATCH_MAX = 50;
 const dq = { shown: false, gen: 0, data: null, signature: "", timer: null, cards: new Map(), collapsed: new Set(),
   confirm: null, opening: null, accepting: null, busy: false, written: new Map() };
 const DQ_KIND_WORD = { ask: "Asked", withdraw: "Withdrawn", answer: "Answered", defer: "Deferred", comment: "Comment",
@@ -10194,11 +10196,15 @@ function renderDecisions() {
     dqNode("span", summary, `${section.items.length} decision${section.items.length === 1 ? "" : "s"}`, "dq-meta");
     const acceptable = section.items.filter(dqAcceptable);
     if (acceptable.length) {
-      const accept = dqNode("button", summary, `Accept recommendations (${acceptable.length})`);
+      // One batch takes at most DQ_BATCH_MAX decisions, as the server does: the first of them, in the queue's order,
+      // are offered and confirmed as one write, and the rest wait for the next accept.
+      const offered = acceptable.slice(0, DQ_BATCH_MAX), left = acceptable.length - offered.length;
+      const accept = dqNode("button", summary, left ? `Accept recommendations (first ${offered.length} of ${acceptable.length})`
+        : `Accept recommendations (${acceptable.length})`);
       accept.type = "button";
       accept.addEventListener("click", (event) => {
         if (event && event.preventDefault) event.preventDefault();  // a button in a summary does not fold it
-        openDecisionConfirm(section.workspace, acceptable);
+        openDecisionConfirm(section.workspace, offered, left);
       });
     }
     const cards = dqNode("div", details, null, "dq-cards");
@@ -10851,7 +10857,7 @@ async function reloadDecision(workspace, id, message, review = false) {
   setDecisionNote(dq.cards.get((review ? "review/" : "") + workspace + "/" + id) || dq.cards.get(workspace + "/" + id), message);
 }
 
-function openDecisionConfirm(workspace, items) {
+function openDecisionConfirm(workspace, items, left = 0) {
   dq.confirm = { workspace, items: items.map((item) => ({ id: item.id, revision: item.revision,
     content_hash: item.content_hash, entries_hash: item.entries_hash })) };
   const list = $("dq-confirm-list");
@@ -10865,7 +10871,8 @@ function openDecisionConfirm(workspace, items) {
   const signing = (dq.data && dq.data.signing) || {};
   $("dq-confirm-note").textContent = `${items.length} decision${items.length === 1 ? "" : "s"} will be answered with `
     + "the recommended option, all of them or, if one changed meanwhile, none."
-    + (signing.enrolled ? " One touch of your passkey signs them all." : "");
+    + (signing.enrolled ? " One touch of your passkey signs them all." : "")
+    + (left ? ` One write takes at most ${DQ_BATCH_MAX}: the other ${left} of this group wait for the next accept.` : "");
   const dialog = $("dq-confirm");
   if (!dialog.open) dialog.showModal();
   $("dq-confirm-cancel").focus();

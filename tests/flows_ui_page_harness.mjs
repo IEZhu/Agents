@@ -525,6 +525,10 @@ const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Datab
       whole: true, shared: true },
     { kind: "ask", at: workmapAgo(30), seq: 5, set: ["question"], created: false, fields: { question: "Use port 8080?" },
       pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// decisions_b1_batch_many (R17): 51 open decisions of one group, each with a recommended option.
+const DQ_MANY = Array.from({ length: 51 }, (_, index) => dqDecision({ key: `many.k${String(index).padStart(2, "0")}`,
+  id: (index + 0x1000).toString(16).padStart(16, "a"), title: `Many ${index}`, question: "Q?", group: "Many",
+  created_at: workmapAgo(5 * 1440 - index), options: [{ key: "a", label: "Yes", detail: "" }], recommended: "a" }));
 const dqSigned = ["decisions_stale", "decisions_signed", "decisions_sign_ip", "decisions_swap", "decisions_keys",
   "decisions_origin", "decisions_enrolled_meanwhile", "decisions_answer_open", "decisions_heads", "decisions_invisible",
   "decisions_answer_publish", "decisions_whitespace", "decisions_objchar", "decisions_objchar_nocanvas",
@@ -565,6 +569,7 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_marks" && status === "open") mine.push(DQ_MARKS);
     if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
+    if (scenario === "decisions_b1_batch_many" && status === "open") mine.push(...DQ_MANY);
     const heads = ["decisions_heads", "decisions_b1_signout"].includes(scenario) && !dqAccepted;
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
@@ -4739,6 +4744,19 @@ if (isDecisions) {
       await sleep(60);
       out.alerts.push(byId("dq-alert").textContent);
     }
+    await finish(out);
+  }
+  if (scenario === "decisions_b1_batch_many") {
+    const section = classed(byId("dq-body"), "dq-section").find((item) => tagged(item, "h3")[0].textContent === "Many");
+    const accept = tagged(section, "button").find((item) => item.textContent.startsWith("Accept recommendations"));
+    out.label = accept.textContent;
+    fire(accept, "click");
+    out.confirm = { note: byId("dq-confirm-note").textContent,
+                    items: tagged(byId("dq-confirm-list"), "li").map((line) => texts(line).join("")) };
+    fire(byId("dq-confirm-ok"), "click");
+    await sleep(60);
+    out.posted = posted().map(([path, body]) => [path, body.items.map((item) => item.id)]);
+    out.ids = DQ_MANY.map((item) => item.id);
     await finish(out);
   }
   if (scenario === "decisions_keys") {

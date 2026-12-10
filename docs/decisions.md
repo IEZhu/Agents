@@ -780,7 +780,9 @@ no font, draws them as they are.
   with one touch after the confirmation.
 - **Accept recommendations** in a group's heading opens a confirmation in the page listing
   exactly the decisions it will answer (the open or due ones with a recommended option) and
-  answers them all or none, with one touch of the passkey when one is enrolled.
+  answers them all or none, with one touch of the passkey when one is enrolled. One write
+  takes at most 50: a group with more offers its first 50, in the queue's order, and the
+  confirmation says how many wait for the next accept.
 
 The page never uses the browser's alert, confirm or prompt. With a passkey enrolled, an
 action that signs asks for Touch ID; a cancelled prompt saves nothing and the card says so,

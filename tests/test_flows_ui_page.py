@@ -3204,3 +3204,17 @@ def test_a_refused_batch_says_why_unless_its_decisions_changed():
     assert alerts[0] == ("origin_unrecorded: your passkey has not signed at http://localhost:8766 before; add this "
                          "address in the Decisions tab first")
     assert alerts[1].startswith("Some of these decisions changed meanwhile, so none was answered.")
+
+
+def test_accept_recommendations_offers_no_more_than_one_write_takes():
+    """R17: a group of 51 decisions with recommendations offered all 51 in one batch, which the server refuses above 50,
+    at the signing challenge too. The first 50 in the queue's order are offered, confirmed and sent as one write now,
+    the confirmation says how many wait for the next accept, and the page's bound is the server's."""
+    from src.decisions import validation as v
+    many = run("decisions_b1_batch_many")
+    assert many["label"] == "Accept recommendations (first 50 of 51)"
+    assert len(many["confirm"]["items"]) == 50 and many["confirm"]["items"][0] == "Many 0: Yes"
+    assert many["confirm"]["note"].endswith("One write takes at most 50: the other 1 of this group wait for the next "
+                                            "accept.")
+    assert many["posted"] == [["/ui/api/decisions/batch", many["ids"][:50]]]
+    assert re.search(r"const DQ_BATCH_MAX = (\d+);", PAGE.read_text(encoding="utf-8")).group(1) == str(v.MAX_OPS)
