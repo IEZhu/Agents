@@ -5077,8 +5077,11 @@ W4_AT = "2026-12-10T09:00:00Z"
 W4_SALTS = ("0000000000000000000000000000000000000000000000000000000000000000",
             "6861726d6c6573732d6c696e652d73616c742d77342d303a0000000000a9eb49",
             "6361727279696e672d6c696e652d73616c742d77342d303a0000000000694f69")
-W4_KEY = ("MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEGoJjuqf6hhdI999rfnIkgQYQ"
-          "o0hICRu-ixcPJ7mAJjaWXxu5EoNxltv8tks31HUpeU1bziGr1SeCJ51ToTuZXw")
+# The key of the carrying signer event, its SubjectPublicKeyInfo DER in hexadecimal (the test encodes it in base64url, as
+# a signer event holds it).
+W4_SPKI = ("3059301306072a8648ce3d020106082a8648ce3d030107034200041a8263"
+           "baa7fa861748f7df6b7e7224810610a34848091bbe8b170f27b980263696"
+           "5f1bb912837196dbfcb64b37d47529794d5bce21abd52782279d53a13b995f")
 
 
 def w4_lines() -> tuple[dict, dict, dict]:
@@ -5093,9 +5096,9 @@ def w4_lines() -> tuple[dict, dict, dict]:
                            "signature": None, "uses": [], "batch": 2, "of": 1}, "body": body, "salt": salt}
 
     first["header"]["body_commitment"] = commitment(W4_SALTS[0], first["body"])
-    spki = b64url_decode(W4_KEY, 512)
+    spki = bytes.fromhex(W4_SPKI)
     harmless = second("spec", {"addendum": "0042", "hash": "sha256:" + "1" * 64}, W4_SALTS[1])
-    carrying = second("signer", {"key_id": hashlib.sha256(spki).hexdigest()[:16], "public_key": W4_KEY,
+    carrying = second("signer", {"key_id": hashlib.sha256(spki).hexdigest()[:16], "public_key": b64url_encode(spki),
                                  "label": WS_SECRET, "created_at": "2026-12-01T09:00:00Z", "alg": "ES256",
                                  "origin": ORIGIN}, W4_SALTS[2])
     return first, harmless, carrying
