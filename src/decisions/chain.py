@@ -435,10 +435,12 @@ class Verifier:
         In an export, an event that comes without its body may be of a write that did not apply, whose signer and
         origin events came without their bodies too and count for nothing: one whose signature names a key no counted
         signer event holds, or was made at an origin no counted event recorded for that key (or that ``held`` already
-        holds to nothing for an addendum it uses), is held to nothing. Its signature is not checked, its challenge is
-        spent as every signed challenge is, and it is no one's. A signed event that comes without its body neither
-        moves the signature counter of its key nor is held to it, since its write may not have applied; the events
-        that come with their bodies are held to it among themselves."""
+        holds to nothing for an addendum it uses), is held to nothing. Its signature is not checked, but its signature
+        object is held to its form all the same (its three byte members base64url within their caps, its client data
+        JSON naming a challenge and an origin) and its challenge to its reuse, which spends it as every signed
+        challenge is, and it is no one's. A signed event that comes without its body neither moves the signature
+        counter of its key nor is held to it, since its write may not have applied; the events that come with their
+        bodies are held to it among themselves."""
         signature = header["signature"]
         if signature is None:
             return None, None, None, held
@@ -456,11 +458,10 @@ class Verifier:
         if body is not None and not statements.well_formed(statement):
             raise self.fail("statement_invalid", "a signed event's body holds the statement it signs")
         challenge = None if statement is None else statements.challenge(statement)
-        written = webauthn.challenge_of(client_data)
-        if written is None:
+        written, made_at = webauthn.challenge_of(client_data), webauthn.origin_of(client_data)
+        if written is None or made_at is None:  # held to nothing or not, a signature object names both
             raise self.fail("signature_invalid", "client_data: the client data has no type, challenge and origin")
         origin_event = header["kind"] == statements.ORIGIN
-        made_at = webauthn.origin_of(client_data)
         if held is None and bodiless:
             if signer is None:
                 held = {"why": "signer", "key_id": signature["key_id"]}
