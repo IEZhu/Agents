@@ -6010,3 +6010,41 @@ def test_b1_r20_an_export_whose_file_was_changed_in_place_is_not_answered_as_exp
     assert "error: shared_check_failed:" in said and "no longer holds the bytes the export wrote" in said
     assert not out.exists()
     assert exported(setup, capsys)[0] == 0  # without the change the export stands
+
+
+def failing_own_check(setup) -> str:
+    """A log whose export fails its own shared check: a shared signature over a decision with an event this version
+    cannot show, its tokens accepted (as in the w3 tests); returns those tokens."""
+    owner, decision = opened_one(setup)
+    last = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [forge(last, kind="note", uid=decision.id, visibility="closed", body={"text": "x"})])
+    page_act(setup, owner, "one", "comment", text="seen")
+    return listed_tokens(setup)
+
+
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="a directory's write permission, which POSIX keeps and root passes by")
+def test_b1_r49_a_failed_export_says_when_its_file_could_not_be_removed(setup, capsys, monkeypatch):
+    """R49: when the export's own check failed and its file could not be removed (its directory no longer writable),
+    the error still said the file was removed, and the empty file left at --out made the next export answer that the
+    output file exists. The check's failure stays the error, and the error now says the file still stands there."""
+    tokens = failing_own_check(setup)
+    directory = setup.tmp / "out"
+    directory.mkdir()
+    out = directory / "shared.jsonl"
+    real = cli.shared_status
+
+    def checked(*args, **named):
+        directory.chmod(0o500)  # the directory takes no change from here on: the file can be emptied, not removed
+        return real(*args, **named)
+
+    monkeypatch.setattr(cli, "shared_status", checked)
+    try:
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                             "--include-unvouched", tokens)
+    finally:
+        directory.chmod(0o700)
+    assert code == 1 and "error: shared_check_failed: the file it wrote does not pass its own shared check:" in said
+    assert "wording_not_shown" in said and "so it was removed" not in said
+    assert "could not be removed (Permission denied) and still stands at --out, emptied" in said
+    assert out.read_bytes() == b""

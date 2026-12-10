@@ -649,18 +649,25 @@ def _names_written(out: Path, handle) -> bool:
         return False
 
 
-def _remove_written(out: Path, handle) -> None:
+def _remove_written(out: Path, handle) -> str | None:
     """Take back a file the export wrote: empty it through the descriptor it was written with, wherever it is now, and
-    remove it from ``out`` only while that path still names it, so a file another process put there is left as it is."""
+    remove it from ``out`` only while that path still names it, so a file another process put there is left as it is.
+    Returns None when nothing this export wrote stands at ``out`` any more, else what still stands there and why, for
+    the person to remove before exporting again."""
     try:
         os.ftruncate(handle.fileno(), 0)
+        emptied = True
     except OSError:
-        pass
-    if _names_written(out, handle):
-        try:
-            out.unlink()
-        except OSError:
-            pass
+        emptied = False
+    if not _names_written(out, handle):
+        return None
+    try:
+        out.unlink()
+    except OSError as error:
+        what = "emptied" if emptied else "with the bytes it wrote, since it could not be emptied"
+        return (f"the file it wrote could not be removed ({error.strerror or error}) and still stands at --out, {what}; "
+                "remove it before exporting again")
+    return None
 
 
 def _write_all(handle, data: bytes) -> None:
@@ -723,12 +730,16 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
                             (1, ["failure: the file no longer holds the bytes the export wrote: another process "
                                  "changed it in place"]))
         except BaseException:
-            _remove_written(out, handle)
+            left = _remove_written(out, handle)
+            if left is not None:  # the error stays the answer; what it left at --out is said beside it
+                print(printable(f"note: {left}"), file=sys.stderr)
             raise
         if status == 1:
-            _remove_written(out, handle)
+            left = _remove_written(out, handle)
             last = said[-1]
-            raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}",
+            raise SharedCheckFailed(f"the file it wrote does not pass its own shared check, so it was removed: {last}"
+                                    if left is None else
+                                    f"the file it wrote does not pass its own shared check: {last}; {left}",
                                     [line for line in said if line.startswith(("  seq ", "failure", "integrity",
                                                                               "signatures given", "needs a newer"))])
         if not _names_written(out, handle):
