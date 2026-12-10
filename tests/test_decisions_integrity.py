@@ -1185,7 +1185,8 @@ def test_n1_the_daemon_warns_when_a_log_no_longer_holds_the_head_it_saw(setup, c
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
     assert entry["head_warning"]["seq"] == seen["seq"]
     heads = setup.service.directory / "decision_heads.json"
-    assert oct(heads.stat().st_mode & 0o777) == "0o600"
+    if os.name != "nt":  # POSIX mode bits; Windows keeps the state directory private by its own means
+        assert oct(heads.stat().st_mode & 0o777) == "0o600"
     heads.unlink()
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
     assert entry["head_warning"] is None
@@ -1689,6 +1690,7 @@ def test_n11_the_readers_trust_compares_the_whole_public_key(setup, capsys, monk
     assert "a key id names too little of a key" in capsys.readouterr().err
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the other holder locks the log with flock, which is POSIX")
 def test_n13_a_writer_waits_for_a_held_lock_at_most_its_limit(setup, monkeypatch):
     import fcntl
     from src.decisions import store as store_module
@@ -1703,6 +1705,7 @@ def test_n13_a_writer_waits_for_a_held_lock_at_most_its_limit(setup, monkeypatch
     assert store_of(setup).apply([ask("two")], origin="agent")["status"] == "applied"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the other holder locks the log with flock, which is POSIX")
 def test_n13_reads_never_wait_behind_writes_that_wait_for_a_lock(setup, monkeypatch):
     import concurrent.futures
     import fcntl
@@ -2690,7 +2693,9 @@ def test_t7_the_owner_accepts_the_current_log_with_one_touch_after_seeing_both_h
     page_act(setup, owner, "other", "answer", option="a")  # the next signature is asked for again
 
 
-@pytest.mark.parametrize("case", ["lock_is_a_link", "file_unreadable", "entry_malformed"])
+@pytest.mark.parametrize("case", [pytest.param("lock_is_a_link", marks=pytest.mark.skipif(
+    os.name == "nt", reason="a lock file is opened without following a link only where O_NOFOLLOW is")),
+    "file_unreadable", "entry_malformed"])
 def test_t12_a_head_memory_that_cannot_be_used_is_a_visible_warning(setup, case):
     store_of(setup).apply([ask("one")], origin="agent")
     setup.ui.listing("all")
@@ -4998,6 +5003,7 @@ def test_w2_an_applied_event_this_version_cannot_show_before_a_shared_signature_
     assert verified(capsys, "--shared", str(setup.tmp / "shared.jsonl"), "--accept-unshown", seq)[0] == 0
 
 
+@pytest.mark.skipif(os.name == "nt", reason="FIFOs of POSIX")
 def test_w3_a_the_exports_own_check_reads_what_it_wrote_and_never_waits_on_a_fifo_put_in_its_place(setup, capsys,
                                                                                                   monkeypatch):
     """p05 part A: a process that writes files renames a FIFO onto the export's --out between its write and its own
@@ -5030,6 +5036,7 @@ def test_w3_a_the_exports_own_check_reads_what_it_wrote_and_never_waits_on_a_fif
     assert stat.S_ISFIFO(os.lstat(out).st_mode)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows renames nothing onto a path that holds a file open")
 def test_w3_a_an_export_that_fails_its_own_check_takes_back_only_the_file_it_wrote(setup, capsys, monkeypatch):
     """When its own check fails, the export takes back what it wrote through its own descriptor, and removes --out only
     while that path still names its file: a file another process renamed there is left as it is. Round 4 checked
@@ -5061,19 +5068,21 @@ def test_w3_a_an_export_that_fails_its_own_check_takes_back_only_the_file_it_wro
 def test_w3_b_verify_shared_answers_at_once_for_a_fifo_a_link_a_directory_or_a_file_too_large(setup, capsys):
     """p05 part B: verify --shared of a FIFO waited with no answer in round 4. It opens its input without following a
     link and without waiting now, and takes only a regular file within the log's cap: anything else is a visible
-    refusal, never a stall or a traceback."""
-    fifo = setup.tmp / "given.jsonl"
-    os.mkfifo(fifo)
-    done = subprocess.run([sys.executable, "-m", "src.decisions", "verify", "--shared", str(fifo)], cwd=ROOT,
-                          capture_output=True, text=True, timeout=30)
-    assert done.returncode == 1 and "Traceback" not in done.stderr
-    assert ("error: invalid_request: --shared names a FIFO, a directory or another file that is not a regular"
-            in done.stderr)
+    refusal, never a stall or a traceback. A FIFO is POSIX's, and a link needs a privilege on Windows: the directory
+    and the size are played everywhere."""
+    if os.name != "nt":
+        fifo = setup.tmp / "given.jsonl"
+        os.mkfifo(fifo)
+        done = subprocess.run([sys.executable, "-m", "src.decisions", "verify", "--shared", str(fifo)], cwd=ROOT,
+                              capture_output=True, text=True, timeout=30)
+        assert done.returncode == 1 and "Traceback" not in done.stderr
+        assert ("error: invalid_request: --shared names a FIFO, a directory or another file that is not a regular"
+                in done.stderr)
     real = setup.tmp / "real.jsonl"
     real.write_bytes(b"")
-    (setup.tmp / "link.jsonl").symlink_to(real)
-    code, said = cli_run(capsys, "verify", "--shared", str(setup.tmp / "link.jsonl"))
-    assert code == 1 and "--shared names a symbolic link" in said
+    if made_link(setup.tmp / "link.jsonl", real):
+        code, said = cli_run(capsys, "verify", "--shared", str(setup.tmp / "link.jsonl"))
+        assert code == 1 and "--shared names a symbolic link" in said
     code, said = cli_run(capsys, "verify", "--shared", str(setup.tmp))
     assert code == 1 and "that is not a regular file" in said
     large = setup.tmp / "large.jsonl"
@@ -5512,15 +5521,13 @@ def test_x4_the_signer_file_and_the_import_file_are_read_without_following_a_lin
     """q06 part B: a process that writes files puts a FIFO where the person keeps the owner's public key, or the file an
     import reads: verify --shared, verify --workspace and export with --signer, and import, waited on it with no answer
     and no end. Each reads its file as verify --shared reads an export now: a FIFO, a directory or a link is a visible
-    refusal at once, never a stall or a traceback, and the key file itself still serves."""
+    refusal at once, never a stall or a traceback, and the key file itself still serves. A FIFO is POSIX's, and a link
+    needs a privilege on Windows: the directory and the key file are played everywhere."""
     owner, _ = opened_one(setup)
     assert exported(setup, capsys)[0] == 0
     shared, key = setup.tmp / "shared.jsonl", setup.tmp / "owner.spki"
     key.write_bytes(owner.spki)
     fifo, asks = setup.tmp / "owner-key.fifo", setup.tmp / "asks.fifo"
-    os.mkfifo(fifo)
-    os.mkfifo(asks)
-    (setup.tmp / "owner-key.link").symlink_to(key)
 
     def run(*args: str) -> tuple[int | None, str]:
         try:
@@ -5530,16 +5537,19 @@ def test_x4_the_signer_file_and_the_import_file_are_read_without_following_a_lin
             return None, "no answer within 30 seconds"
         return done.returncode, done.stdout + done.stderr
 
-    refusals = {
-        ("verify", "--shared", str(shared), "--signer", str(fifo)): "--signer names a FIFO",
-        ("verify", "--workspace", str(setup.project), "--signer", str(fifo)): "--signer names a FIFO",
-        ("export", "--workspace", str(setup.project), "--out", str(setup.tmp / "o.jsonl"), "--signer", str(fifo)):
-            "--signer names a FIFO",
-        ("import", str(asks), "--workspace", str(setup.project)): "import names a FIFO",
-        ("verify", "--shared", str(shared), "--signer", str(setup.tmp)): "--signer names a FIFO, a directory",
-        ("verify", "--shared", str(shared), "--signer", str(setup.tmp / "owner-key.link")):
-            "--signer names a symbolic link",
-    }
+    refusals = {("verify", "--shared", str(shared), "--signer", str(setup.tmp)): "--signer names a FIFO, a directory"}
+    if os.name != "nt":
+        os.mkfifo(fifo)
+        os.mkfifo(asks)
+        refusals.update({
+            ("verify", "--shared", str(shared), "--signer", str(fifo)): "--signer names a FIFO",
+            ("verify", "--workspace", str(setup.project), "--signer", str(fifo)): "--signer names a FIFO",
+            ("export", "--workspace", str(setup.project), "--out", str(setup.tmp / "o.jsonl"), "--signer", str(fifo)):
+                "--signer names a FIFO",
+            ("import", str(asks), "--workspace", str(setup.project)): "import names a FIFO"})
+    if made_link(setup.tmp / "owner-key.link", key):
+        refusals[("verify", "--shared", str(shared), "--signer", str(setup.tmp / "owner-key.link"))] = (
+            "--signer names a symbolic link")
     for args, said in refusals.items():
         code, out = run(*args)
         assert code == 1 and f"error: invalid_request: {said}" in out and "Traceback" not in out, (args, out)
@@ -5718,6 +5728,7 @@ def test_x6_a_held_events_signature_object_is_said_to_name_its_key_unchecked(set
     assert "carries a signature" not in line
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Windows renames nothing onto a path that holds a file open")
 def test_x7_the_export_answers_an_error_when_out_no_longer_names_the_file_it_wrote(setup, capsys, monkeypatch):
     """q06 part C: a second process swaps a copy of the whole log onto --out between the export's write and its answer.
     Round 5 answered 'exported' while the path held the whole log; the export holds --out to the file it wrote once more
@@ -5750,14 +5761,22 @@ def test_x7_the_export_answers_an_error_when_out_no_longer_names_the_file_it_wro
 # command line do now. The labels are the round's: C for Copilot's, R for CodeRabbit's, in the order the round holds them.
 
 
-def link_or_skip(path: Path, target: Path) -> None:
-    """A symbolic link at ``path``; a Windows account without the privilege to make one skips the test."""
+def made_link(path: Path, target: Path) -> bool:
+    """Whether a symbolic link to ``target`` now stands at ``path``: False for a Windows account without the privilege
+    to make one (WinError 1314)."""
     try:
         path.symlink_to(target)
     except OSError as error:
         if os.name == "nt" and getattr(error, "winerror", None) == 1314:
-            pytest.skip("Windows symlink privilege is unavailable")
+            return False
         raise
+    return True
+
+
+def link_or_skip(path: Path, target: Path) -> None:
+    """A symbolic link at ``path``; a Windows account without the privilege to make one skips the test."""
+    if not made_link(path, target):
+        pytest.skip("Windows symlink privilege is unavailable")
 
 
 def test_b1_r51_a_link_is_refused_where_no_flag_of_the_open_refuses_it(setup, capsys, monkeypatch):
