@@ -10955,6 +10955,18 @@ function dqFieldText(name, value) {
   return value === null || value === undefined ? "none" : String(value);
 }
 
+// The options a decision had when the event at `seq` was written: those the last ask before it set, as the history holds
+// them, none before any; an entry without a seq (the answer the dialog is about to send) takes the options shown now.
+function dqOptionsAt(item, seq) {
+  if (seq === undefined || seq === null) return item.options || [];
+  let options = [];
+  for (const entry of item.history || []) {
+    if (entry.seq >= seq) break;
+    if (entry.kind === "ask" && entry.fields && Array.isArray(entry.fields.options)) options = entry.fields.options;
+  }
+  return options;
+}
+
 // What one entry of a decision's history says, each part its own line: what an opening or a publish shares of it.
 function dqEntryParts(item, entry) {
   const parts = [];
@@ -10964,7 +10976,8 @@ function dqEntryParts(item, entry) {
   } else if (entry.kind === "withdraw") {
     parts.push(`Reason: ${entry.reason || "none"}`);
   } else if (entry.kind === "answer") {
-    const option = (item.options || []).find((candidate) => candidate.key === entry.option);
+    // The label the option had when the answer was given; its key when that label is not known, never a later label.
+    const option = dqOptionsAt(item, entry.seq).find((candidate) => candidate.key === entry.option);
     if (entry.option) parts.push(`Option: ${option ? option.label : entry.option}`);
     if (entry.text) parts.push(`Text: ${entry.text}`);
     if (entry.quote) parts.push(`Quoted from the chat by ${entry.recorded_by}: ${entry.quote}`);

@@ -525,6 +525,24 @@ const DQ_AP = dqDecision({ key: "db.plan", id: "acacacacacacacac", title: "Datab
       whole: true, shared: true },
     { kind: "ask", at: workmapAgo(30), seq: 5, set: ["question"], created: false, fields: { question: "Use port 8080?" },
       pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
+// decisions_b1_labels (R14): a decision answered with option a when a meant Weekly, reopened, then asked again with a
+// meaning Monthly, and an answer given with an option its ask did not hold.
+const DQ_RELABELLED = dqDecision({ key: "release.rhythm", id: "abababababababab", title: "Release rhythm", question: "How often?",
+  group: "Release", revision: 6, options: [{ key: "a", label: "Monthly", detail: "" }, { key: "b", label: "Weekly", detail: "" }],
+  _history: [
+    { kind: "ask", at: workmapAgo(300), seq: 3, set: ["options", "question", "title"], created: true,
+      fields: { title: "Release rhythm", question: "How often?",
+                options: [{ key: "a", label: "Weekly", detail: "" }, { key: "b", label: "Monthly", detail: "" }] },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false },
+    { kind: "answer", at: workmapAgo(290), seq: 4, option: "a", text: "", by: "ui", signer: null, signer_enrolled: false,
+      whole: true, shared: false },
+    { kind: "reopen", at: workmapAgo(280), seq: 5, signer: null, signer_enrolled: false, whole: true, shared: false },
+    { kind: "answer", at: workmapAgo(270), seq: 6, option: "z", text: "", by: "chat", quote: "Z.", recorded_by: "s",
+      signer: null, signer_enrolled: false, whole: true, shared: false },
+    { kind: "reopen", at: workmapAgo(260), seq: 7, signer: null, signer_enrolled: false, whole: true, shared: false },
+    { kind: "ask", at: workmapAgo(250), seq: 8, set: ["options"], created: false,
+      fields: { options: [{ key: "a", label: "Monthly", detail: "" }, { key: "b", label: "Weekly", detail: "" }] },
+      pending_keys: [], signer: null, signer_enrolled: false, whole: true, shared: false }] });
 // decisions_b1_batch_many (R17): 51 open decisions of one group, each with a recommended option.
 const DQ_MANY = Array.from({ length: 51 }, (_, index) => dqDecision({ key: `many.k${String(index).padStart(2, "0")}`,
   id: (index + 0x1000).toString(16).padStart(16, "a"), title: `Many ${index}`, question: "Q?", group: "Many",
@@ -575,6 +593,7 @@ function decisionsAnswer(method, path, body, headers) {
     if (scenario === "decisions_answer_publish" && status === "open") mine.push(DQ_AP);
     if (scenario === "decisions_heads" && status === "open") mine.push(DQ_FORCED);
     if (scenario === "decisions_b1_batch_many" && status === "open") mine.push(...DQ_MANY);
+    if (scenario === "decisions_b1_labels" && status === "open") mine.push(DQ_RELABELLED);
     const heads = ["decisions_heads", "decisions_b1_signout"].includes(scenario) && !dqAccepted;
     const counts = { open: 3, answered: 1, deferred: 0, withdrawn: 0, due: 0, now: 1, blocking: 1 };
     const groups = (items) => items.reduce((found, item) => ({ ...found, [item.group]: (found[item.group] || 0) + 1 }), {});
@@ -4257,6 +4276,11 @@ if (isDecisions) {
   await openTab("decisions");
   out.opened = { ...page(), lists: lists(), polls: pendingTimers(15000).length };
   if (scenario === "decisions_empty") await finish({ ...out, dialogs: { alerts, confirms, prompts } });
+  if (scenario === "decisions_b1_labels") {
+    fire(button(cardOf(DQ_RELABELLED.id), "Open this decision"), "click");
+    out.entries = dialogEntries();
+    await finish(out);
+  }
   if (scenario === "decisions_b1_omitted") {
     out.omitted = classed(byId("dq-body"), "dq-omitted").map((line) => line.textContent);
     byId("dq-search").value = "nothing listed is called this";

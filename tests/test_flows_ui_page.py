@@ -3245,3 +3245,14 @@ def test_the_tab_says_how_many_decisions_it_did_not_list_and_that_the_search_mis
                                              "listed here, and the search does not reach them."], "omitted": 1}
     assert re.search(r"const DQ_CARDS_MAX = (\d+);", PAGE.read_text(encoding="utf-8")).group(1) == str(
         decisions_ui.CARDS_MAX)
+
+
+def test_the_opening_dialog_draws_an_answer_with_the_label_its_option_had():
+    """R14: the dialog that draws what an opening shares labelled an earlier answer with the decision's latest options,
+    so an answer given with a when a meant Weekly read as Monthly once a later ask relabelled a. The label comes from
+    the options the asks before that answer set now, and an option no such ask held is shown by its key."""
+    entries = run("decisions_b1_labels")["entries"]
+    answers = [line for line in entries if line.startswith("Answered")]
+    assert len(answers) == 2
+    assert "Option: Weekly" in answers[0] and "Monthly" not in answers[0]
+    assert "Option: z" in answers[1]
