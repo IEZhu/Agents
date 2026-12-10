@@ -6,7 +6,10 @@ scrolling away in a chat. Agents ask, read the answers and record what happened 
 through two MCP tools, `decision_update` and `decision_view`; the user answers in the
 Decisions tab of the daemon's local web UI; and `python -m src.decisions` imports a prepared
 list of questions, checks the log and exports what can be shared. The queue is per workspace,
-append-only and local: nothing in it leaves the machine unless the user exports it.
+append-only and stored locally: the store sends nothing anywhere, and an export shares only
+what the user opened. What `decision_view` answers goes to the MCP client that called it,
+which handles it as it handles any tool result: a client that runs a hosted model sends it
+there, closed decisions included.
 
 When a question needs the user's decision and has options or context, an agent puts it in
 the queue (with its options, a recommendation and links) and names it in its chat answer.
