@@ -597,6 +597,9 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
         decision.ext = {**decision.ext, **ext}
         entry["ext"] = ext
     enrolled = _enrolled(state, event)
+    statement = body.get("statement") if header["signature"] is not None else None
+    if isinstance(statement, dict) and "ext" in statement:
+        entry["statement_ext"] = statement["ext"]  # signed with it, so drawn with it
     decision.revision += 1
     decision.updated_at = at
     decision.history = [*decision.history, {"kind": kind, "at": at, "seq": event.seq, **entry,

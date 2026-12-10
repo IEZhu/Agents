@@ -1199,7 +1199,9 @@ def test_n2_a_signed_body_holds_only_what_its_statement_signs(setup, capsys, cas
     assert json.dumps(lines_of(setup.project)[index + (case != "ext_on_answer")]["header"]["signature"],
                       sort_keys=True) == signature
     state = store_of(setup).state()
-    assert state.integrity["reason"] == "statement_mismatch" and "does not sign" in state.integrity["error"]
+    assert state.integrity["reason"] == "statement_mismatch" and ("does not sign" in state.integrity["error"]
+                                                                   or "another ext than its item signs"
+                                                                   in state.integrity["error"])
     code, text = exported(setup, capsys, "after.jsonl")
     assert code == 1 and SECRET not in text
     # An export that carries such a body fails verify --shared too.
@@ -2388,16 +2390,24 @@ def test_t6_a_statement_and_an_item_hold_only_what_the_core_names_and_ext(setup)
         integrity = store_of(setup).state().integrity
         assert integrity["ok"] is False and integrity["reason"] == "statement_invalid", where
         write_lines(setup.project, genuine)
-    # ext is what an addendum signs more with: a statement and an item that hold one of the right form verify.
-    item = {**statements.item(decision, payload={"answer": {"option": "a", "text": ""}}), "ext": {"0001/device": "laptop"}}
+    # ext is what an addendum signs more with: a statement and an item that hold one of the right form verify, the
+    # item's being the body's own, and the history carries both for the dialogs to draw.
+    ext = {"0001/device": "laptop"}
+    item = {**statements.item(decision, payload={"answer": {"option": "a", "text": ""}}), "ext": ext}
     statement = {**statements.build("answer", setup.workspace, [item], state.head, "2026-12-09T00:00:00Z"),
                  "ext": {"0001/client": "page 2.0"}}
-    signer = rogue_signer(lines_of(setup.project)[-1]["header"], rogue, label="laptop", of=2)
-    append_lines(setup.project, [signer, forge(signer["header"], kind="answer", uid=decision.id, visibility="closed",
-                                               batch=signer["header"]["seq"], of=2, signature=material(rogue, statement),
-                                               body={"option": "a", "text": "", "by": "ui", "statement": statement,
-                                                     "item": item})])
-    assert store_of(setup).state().ok
+    genuine = lines_of(setup.project)
+    for body_ext in (None, ext):
+        signer = rogue_signer(genuine[-1]["header"], rogue, label="laptop", of=2)
+        body = {"option": "a", "text": "", "by": "ui", "statement": statement, "item": item,
+                **({"ext": body_ext} if body_ext else {})}
+        write_lines(setup.project, genuine + [signer, forge(signer["header"], kind="answer", uid=decision.id,
+                                                            visibility="closed", batch=signer["header"]["seq"], of=2,
+                                                            signature=material(rogue, statement), body=body)])
+        state_now = store_of(setup).state()
+        assert state_now.ok is (body_ext is not None)  # an item's ext the body does not show is a mismatch
+    entry = state_now.get("docs.licence").history[-1]
+    assert entry["ext"] == ext and entry["statement_ext"] == {"0001/client": "page 2.0"}
 
 
 def sha3(data: bytes) -> str:

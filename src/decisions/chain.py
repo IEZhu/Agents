@@ -523,8 +523,9 @@ class Verifier:
         if members is None:
             return  # a kind this reader does not know: never shared, and its members are not the core's
         extra = set(body) - {"statement", "item", *members}
-        if "ext" in extra and "ext" in item and item["ext"] == body["ext"]:
-            extra.discard("ext")
+        if item.get("ext") != body.get("ext"):  # absent from both, or the same in both: the body shows what is signed
+            raise self.fail("statement_mismatch", f"a signed {kind} records another ext than its item signs")
+        extra.discard("ext")
         if extra:
             raise self.fail("statement_mismatch", f"a signed {kind} holds a member its statement does not sign")
         if "by" in members and body.get("by") != "ui":
