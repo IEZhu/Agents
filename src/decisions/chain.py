@@ -484,6 +484,9 @@ class Verifier:
             raise self.fail("statement_mismatch", "the statement names a head this log does not hold")
         if kind == "reveal" and statement["kind"] == "answer" and statement.get("reveal") is not True:
             raise self.fail("statement_mismatch", "an answer statement opens a decision only with reveal: true")
+        if kind == "publish" and statement["kind"] == "answer" and statement.get("publish") is not True:
+            raise self.fail("statement_mismatch", "an answer statement publishes a decision's entries only with "
+                                                  "publish: true")
         # Like every digest, under the algorithm it names.
         if self.trust.workspaces and not any(matches(statement["workspace"], identity.encode("utf-8"))
                                              for identity in self.trust.workspaces):

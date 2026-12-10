@@ -554,7 +554,7 @@ _AGENT_SHAPES = {
 # decision's applied entries, as the page showed them.
 _SHOWN = ("revision", "content_hash", "entries_hash")
 _UI_SHAPES = {
-    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", *_SHOWN),
+    "answer": ("op", "id", "option", "text", "confidence", "expected", "review_at", "reveal", "publish", *_SHOWN),
     "defer": ("op", "id", "until", *_SHOWN),
     "comment": ("op", "id", "text", *_SHOWN),
     "reopen": ("op", "id", *_SHOWN),
@@ -603,9 +603,15 @@ def parse_op(op: object, where: str, origin: str) -> dict:
         found.update(answer_parts(where, op, chat=name == "answer_from_chat"))
         if name == "answer":
             found.update(quality(where, op))
-            if not isinstance(op.get("reveal", False), bool):
-                raise refuse("invalid_request", f"{where}.reveal is true or false")
-            found["reveal"] = op.get("reveal", False)
+            # reveal: the answer also opens a closed decision; publish: it also shares what an open decision added
+            # since its opening or its last publish. One write, one touch, after the page's dialog.
+            for flag in ("reveal", "publish"):
+                if not isinstance(op.get(flag, False), bool):
+                    raise refuse("invalid_request", f"{where}.{flag} is true or false")
+                found[flag] = op.get(flag, False)
+            if found["reveal"] and found["publish"]:
+                raise refuse("invalid_request", f"{where}: an answer opens a closed decision or publishes an open "
+                                                "one's new entries, not both")
     elif name == "outcome":
         found.update(outcome_parts(where, op))
         if origin == "agent":

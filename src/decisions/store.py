@@ -561,6 +561,9 @@ class _Writer:
         events = [("answer", uid, {"option": op["option"], "text": op["text"], "by": "ui", **quality})]
         if op.get("reveal"):
             events.append(("reveal", uid, {"by": "ui", "entries": opening_entries(decision, where)}))
+        elif op.get("publish"):  # the entries not shared yet, named before the answer joins them
+            through, entries = publish_entries(state, decision, where)
+            events.append(("publish", uid, {"by": "ui", "through": through, "entries": entries}))
         return events, "answered"
 
     # --- the lines -----------------------------------------------------------------------------

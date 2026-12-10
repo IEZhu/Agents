@@ -91,7 +91,8 @@ PREFIX = "/ui/api/decisions"
 CARDS_MAX = 200
 UNVOUCHED_MAX = 50
 BODY_MAX = 64 * 1024
-ACTIONS = {"answer": ("option", "text", "confidence", "expected", "review_at", "reveal"), "defer": ("until",),
+ACTIONS = {"answer": ("option", "text", "confidence", "expected", "review_at", "reveal", "publish"),
+           "defer": ("until",),
            "comment": ("text",), "reopen": (), "outcome": ("verdict", "note", "links"), "reveal": (), "publish": ()}
 SIGN_ACTIONS = ("answer", "accept_recommended", "outcome", "reveal", "publish", "comment", "reopen")
 ORIGIN_ACTION = "origin"
@@ -620,8 +621,9 @@ class DecisionsUI:
         first = parsed[0]
         if action == "answer":
             extra = {name: first[name] for name in fold.QUALITY if name in first}
-            if first.get("reveal"):
-                extra["reveal"] = True
+            for flag in statements.ANSWER_FLAGS:  # the answer also opens its decision, or publishes its new entries
+                if first.get(flag):
+                    extra[flag] = True
         statement = statements.build(action, body["workspace"], items, state.head, v.iso(self.clock()), extra)
         challenge = statements.challenge(statement)
         identity = self.challenges.issue(Pending("sign", session, challenge, self.clock() + CHALLENGE_SECONDS,
@@ -657,12 +659,15 @@ class DecisionsUI:
 
     @staticmethod
     def _payload(op: dict, decision: fold.Decision, state: fold.Folded) -> dict | None:
-        """What the item signs about its decision: the answer (and, opened with it, the entries the
-        opening shares), the outcome, the comment, or the entries an opening or a publish shares."""
+        """What the item signs about its decision: the answer (and, opened or published with it, the entries the
+        opening or the publish shares), the outcome, the comment, or the entries an opening or a publish shares."""
         if op["op"] == "answer":
             found = {"answer": {"option": op["option"], "text": op["text"]}}
             if op.get("reveal"):
                 found["reveal"] = {"entries": opening_entries(decision)}
+            elif op.get("publish"):
+                through, entries = publish_entries(state, decision)
+                found["publish"] = {"through": through, "entries": entries}
             return found
         if op["op"] == "accept_recommended":
             if decision.fields["recommended"] is None:

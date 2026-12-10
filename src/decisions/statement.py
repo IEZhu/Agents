@@ -32,11 +32,16 @@ DECISION_KINDS = ("answer", "accept_recommended", "outcome", "reveal", "publish"
 KINDS = (*DECISION_KINDS, ORIGIN)
 # Which statement kinds an event of each kind may carry.
 EVENT_STATEMENTS = {"answer": ("answer", "accept_recommended"), "outcome": ("outcome",), "reveal": ("reveal", "answer"),
-                    "publish": ("publish",), "comment": ("comment",), "reopen": ("reopen",), "origin": (ORIGIN,)}
-# The events one write holds per item of a statement of each kind: one, or an answer and its opening.
+                    "publish": ("publish", "answer"), "comment": ("comment",), "reopen": ("reopen",), "origin": (ORIGIN,)}
+# The events one write holds per item of a statement of each kind: one, or an answer and its opening, or an answer and
+# the publish of what its open decision added since its opening.
 WRITE_EVENTS = {"answer": ("answer",), "accept_recommended": ("answer",), "outcome": ("outcome",),
                 "reveal": ("reveal",), "publish": ("publish",), "comment": ("comment",), "reopen": ("reopen",)}
 OPENED_ANSWER_EVENTS = ("answer", "reveal")
+PUBLISHED_ANSWER_EVENTS = ("answer", "publish")
+# What an answer statement may also sign in its write: the opening of a closed decision or the publish of an open one's
+# new entries, each ``true`` when present, never both.
+ANSWER_FLAGS = ("reveal", "publish")
 # What an item signs about its decision, by the kind of the event that carries it: the item's member
 # and the body's members it holds, which the event's body must repeat. An opening and a publish name
 # the entries they share by their header hashes, in seq order.
@@ -47,10 +52,11 @@ NONCE = re.compile(r"[0-9a-f]{64}")
 KEY_ID = re.compile(r"[0-9a-f]{16}")
 # A statement and an item of a kind this core defines hold the members it names and ext, and nothing else: an
 # addendum that signs more puts it in ext. Beside the members every decision statement has, an answer statement
-# may give confidence, expected and review_at, and reveal: true when the answer also opens its decision.
+# may give confidence, expected and review_at, and reveal: true when the answer also opens its decision or publish: true
+# when it also publishes what its open decision added since its opening.
 DECISION_MEMBERS = ("v", "kind", "workspace", "items", "chain_head", "at", "nonce")
 ORIGIN_MEMBERS = ("v", "kind", "key_id", "origin", "at", "nonce")
-STATEMENT_OPTIONAL = {"answer": ("confidence", "expected", "review_at", "reveal")}
+STATEMENT_OPTIONAL = {"answer": ("confidence", "expected", "review_at", *ANSWER_FLAGS)}
 ITEM_MEMBERS = ("decision_id", "key", "revision", "content_hash", "nonce")
 # What an item of each statement kind signs about its decision, beside ext.
 ITEM_PAYLOADS = {"answer": ("answer",), "accept_recommended": ("answer",), "outcome": ("outcome",),
@@ -136,19 +142,20 @@ def closed(statement: dict) -> bool:
         return True
     if set(statement) - allowed - {"ext"} or not _ext_or_absent(statement):
         return False
-    return "reveal" not in statement or statement["reveal"] is True
+    flags = [flag for flag in ANSWER_FLAGS if flag in statement]
+    return len(flags) <= 1 and all(statement[flag] is True for flag in flags)
 
 
 def item_closed(entry: dict, statement: dict) -> bool:
     """An item of a statement of a kind this core defines holds the members every item has, what that kind
-    signs about its decision (an answer that opens its decision signs its opening too) and ext, and nothing
-    else."""
+    signs about its decision (an answer that opens its decision signs its opening too, and one that publishes its
+    open decision's new entries that publish) and ext, and nothing else."""
     kind = statement.get("kind")
     if kind not in ITEM_PAYLOADS:
         return True
     payloads = set(ITEM_PAYLOADS[kind])
-    if kind == "answer" and statement.get("reveal") is True:
-        payloads.add("reveal")
+    if kind == "answer":
+        payloads.update(flag for flag in ANSWER_FLAGS if statement.get(flag) is True)
     return not set(entry) - {*ITEM_MEMBERS, *payloads, "ext"} and _ext_or_absent(entry)
 
 
@@ -187,4 +194,6 @@ def write_events(statement: dict) -> tuple[str, ...] | None:
     not know."""
     if statement.get("kind") == "answer" and statement.get("reveal") is True:
         return OPENED_ANSWER_EVENTS
+    if statement.get("kind") == "answer" and statement.get("publish") is True:
+        return PUBLISHED_ANSWER_EVENTS
     return WRITE_EVENTS.get(statement.get("kind"))
