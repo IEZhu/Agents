@@ -12,6 +12,9 @@ from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckR
 from src.cooperation.models import parse_send, parse_receive, parse_ack
 from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance
 
+# Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
+RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
+
 
 @pytest.fixture
 def h(tmp_path):
@@ -144,12 +147,15 @@ def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
         for phrase in ("cooperation_read", "recipient_id", "active or suspect but not cancelled",
                        "nothing was stored and the operation_id may be reused", "next_snapshot_offset",
                        "task_ids", "another installation", "refreshes your liveness",
-                       "the roster only locates candidates"):
+                       "task_id, status and registration order only locate candidates",
+                       "confirm the one you mean from a record it wrote itself"):
             assert phrase in refusal["message"], phrase
+        for recency in RECENCY:
+            assert recency not in refusal["message"], recency
     # A participant of another repository and an identifier nobody holds read alike.
     assert refusals[0]["message"] == refusals[1]["message"] == mailbox.UNKNOWN_RECIPIENT
     assert receive(h, b)["messages"] == [] and receive(h, elsewhere)["messages"] == []
-    # The roster the refusal points to is where a sender finds the recipient it meant,
+    # The roster the refusal points to lists the candidate this test registered,
     # and a peer that only listens turns suspect there yet still receives mail.
     h.now += 121
     roster = {p["task_id"]: p for p in h.read()["participants"]}
@@ -364,8 +370,8 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     # Any session can register a new attempt under the cancelled task_id, so the refusal
     # names no attempt to use and points at confirming the recipient instead.
     assert refusal["message"] == mailbox.CANCELLED_RECIPIENT
-    assert "confirm its participant_id from evidence outside the roster" in refusal["message"]
-    for recency in ("newest", "newly registered", "latest", "most recent"):
+    assert "older or newer, is a different participant: confirm its participant_id" in refusal["message"]
+    for recency in RECENCY:
         assert recency not in refusal["message"], recency
     states = {p["task_id"]: p for p in h.read()["participants"]}
     # The refresh runs inside the transaction that the refusal rolls back.

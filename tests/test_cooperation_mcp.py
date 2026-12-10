@@ -164,7 +164,8 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
                for name in ("cooperation_register", "cooperation_read", "cooperation_send")}
     assert "repository_ and a hash, never owner/name" in request["cooperation_register"]
     assert ("the participant_id of one that is not cancelled (a suspect one still receives mail) "
-            "is the recipient_id cooperation_send takes") in request["cooperation_register"]
+            "is the recipient_id cooperation_send takes; the roster locates candidates, "
+            "and cooperation_send says how to confirm the one meant") in request["cooperation_register"]
     for name in ("cooperation_read", "cooperation_send"):
         assert "repository_id (the one cooperation_register returned, never owner/name)" in request[name]
     for phrase in ("that cooperation_read lists and that is not cancelled, a suspect one included",
@@ -173,16 +174,18 @@ async def test_request_descriptions_say_where_repository_and_recipient_ids_come_
                    "a session that has not registered is not listed, which says nothing about the channel",
                    "suspect can also mean an ended session",
                    "a task's newer attempt can have ended while an older one works",
-                   "any registered session chooses its own task_id, so the roster only locates candidates",
-                   "confirm the intended participant_id from evidence outside it",
+                   "any registered session chooses its own task_id, so task_id, status and registration order only locate candidates",
+                   "confirm the intended participant_id from a record that execution wrote under its own capability",
+                   "a claim it holds or a quota observation it published",
                    "without such evidence ask the parent or owner rather than guess",
                    "send kind request with expires_at"):
         assert phrase in request["cooperation_send"], request["cooperation_send"]
     # A task_ids filter still pages, so it is never offered as a way around paging.
     assert "or filter by task_ids" not in request["cooperation_send"]
     # Neither status nor registration order identifies a peer, so recency is never offered as the choice.
-    for recency in ("newest", "latest", "most recent"):
-        assert recency not in request["cooperation_send"], recency
+    for recency in ("newest", "newly registered", "latest", "most recent", "registered last", "last registered"):
+        for name in ("cooperation_register", "cooperation_send"):
+            assert recency not in request[name], (name, recency)
 
 
 @pytest.mark.asyncio

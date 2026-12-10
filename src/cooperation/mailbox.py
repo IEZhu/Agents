@@ -19,18 +19,20 @@ MAX_PENDING_MESSAGES = 1000
 UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository; nothing was stored and the "
                      "operation_id may be reused. Take recipient_id from the participant_id of a participant "
                      "that cooperation_read lists for this repository_id, active or suspect but not cancelled; "
-                     "the roster only locates candidates, so confirm the one you mean from evidence "
-                     "outside it, such as the sender_id of a message it sent you. "
+                     "its task_id, status and registration order only locate candidates, so confirm the one "
+                     "you mean from a record it wrote itself, such as the sender_id of a message it sent you "
+                     "or a claim it holds. "
                      "The roster is whole only after following next_snapshot_offset until it is null, and a "
                      "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
                      "not registered here is not in it, and one registered from another clone or through "
                      "another installation has its own repository_id. Neither this refusal nor "
                      "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
-# A replacement attempt of a cancelled task is a new participant that any session of the
-# repository could have registered under that task_id, so the refusal names no attempt.
-CANCELLED_RECIPIENT = ("Recipient task is cancelled; nothing was stored. A replacement attempt of that task "
-                       "is a new participant: confirm its participant_id from evidence outside the roster, "
-                       "as cooperation_send describes, before sending to it.")
+# Cancelling ends one participant, not its task: any other attempt under that task_id, older
+# or newer and registered by any session of the repository, is a different participant, so
+# the refusal names no attempt.
+CANCELLED_RECIPIENT = ("Recipient participant is cancelled; nothing was stored. Any other attempt of that "
+                       "task, older or newer, is a different participant: confirm its participant_id as "
+                       "cooperation_send describes before sending to it.")
 TERMINAL_REQUEST_STATES = frozenset({"completed", "declined", "failed", "cancelled", "expired"})
 PROCESSING_TRANSITIONS = {
     "pending": {"accepted", "input_required", "completed", "declined", "failed", "cancelled"},
