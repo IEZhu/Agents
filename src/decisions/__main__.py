@@ -2,12 +2,12 @@
 
     python -m src.decisions import <file.json> --workspace <absolute path>
     python -m src.decisions list --workspace <absolute path>
-    python -m src.decisions verify --workspace <absolute path> [--events] [--signer <key>] [--origin <origin>]
-                                   [--workspace-id <registry id>]
-    python -m src.decisions verify --shared <file> [--events] [--signer <key>] [--origin <origin>]
-    python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--origin <origin>]
-                                   [--workspace-id <registry id>] [--include-unvouched]
-                                   [--despite-head-warning] [--no-workspace-id]
+    python -m src.decisions verify --workspace <absolute path> [--events] [--signer <key>] [--label <label>]
+                                   [--origin <origin>] [--workspace-id <registry id>]
+    python -m src.decisions verify --shared <file> [--events] [--signer <key>] [--label <label>] [--origin <origin>]
+    python -m src.decisions export --workspace <absolute path> --out <file> [--signer <key>] [--label <label>]
+                                   [--origin <origin>] [--workspace-id <registry id>]
+                                   [--include-unvouched <seq,...>] [--despite-head-warning] [--no-workspace-id]
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged. ``list`` prints the open
@@ -19,13 +19,15 @@ writes that did not apply and why, what an export would share that the owner did
 failure with its seq, and it exits 1 on a failure. ``export`` writes the shareable projection: every
 header, with the bodies of the log's own events and of what the owner opened or published with the
 enrolled passkey only, and refuses while it would share what the owner did not open unless
-``--include-unvouched`` is given; ``verify --shared`` checks such a file alone and names an event it
-marks shareable that comes without its body.
+``--include-unvouched`` names the seq of every item of that list; ``verify --shared`` checks such a
+file alone, names an event it marks shareable that comes without its body, and fails on a body it
+does not vouch for.
 
 The enrolled passkey is the one in this installation's signer file, or the one ``--signer`` names (a
 file holding its SubjectPublicKeyInfo DER or that DER in base64url, or the 64 hexadecimal characters
 of the SHA-256 of that DER: the whole key, never a key id alone), with the origins ``--origin`` names
-or else those the log recorded for it. ``--workspace-id`` names the workspace's registry id, which
+or else those the log recorded for it, and the label and enrollment time the signer file keeps for
+that key, or the label ``--label`` names. ``--workspace-id`` names the workspace's registry id, which
 every statement names; without it, verify and export of ``--workspace`` take the id this
 installation's registry holds for that directory, with the ids it kept from earlier registrations.
 When they know no workspace id (a directory the registry does not know), verify says that the
@@ -208,17 +210,38 @@ def registered_ids(args: argparse.Namespace) -> tuple[str | None, tuple[str, ...
     return identity, registry.earlier(identity), "from this installation's registry"
 
 
+def _recorded(digest: str) -> dict:
+    """The label and enrollment time this installation's signer file keeps for the key with this whole digest,
+    when it keeps that key."""
+    book = installation_signers()
+    try:
+        trusted = book.trusted() if book.enrolled() else {}
+    except StoreError:
+        trusted = {}
+    found = next((entry for entry in trusted.values() if entry["digest"] == digest), None)
+    return {} if found is None else {"label": found["label"], "created_at": found["created_at"]}
+
+
 def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
     """What the reader trusts beyond the log, and a sentence that says where it comes from. Without
     --signer, the installation's signer file; without one, verify checks the log alone while export
-    takes no signature as the owner's, and so shares no decision's body."""
+    takes no signature as the owner's, and so shares no decision's body. With --signer, the label and
+    enrollment time come from the signer file's record of that key, or the label from --label."""
     origins = tuple(args.origin or ())
     workspace, earlier, _ = registered_ids(args)
+    label = getattr(args, "label", None)
+    if label is not None and not args.signer:
+        raise StoreError("invalid_request", "--label names the label of the key --signer names")
     if args.signer:
         key, digest = signer_key(args.signer)
         given = origins or (ANY_ORIGIN,)
-        source = "from --signer" + (", origins from --origin" if origins else ", at any origin the log recorded")
-        return Trust.of({key: {"digest": digest, "origins": given}}, workspace, earlier), source
+        record = _recorded(digest)
+        if label is not None:
+            record["label"] = v.signer_label("--label", label)
+        source = ("from --signer" + (", origins from --origin" if origins else ", at any origin the log recorded")
+                  + (", label and enrollment time from this installation's signer file" if "created_at" in record
+                     else ", label from --label" if label is not None else ""))
+        return Trust.of({key: {"digest": digest, "origins": given, **record}}, workspace, earlier), source
     book = installation_signers()
     if book.enrolled():
         try:
@@ -257,27 +280,7 @@ def _quoted(text: object) -> str:
 def unvouched_lines(items: list[dict]) -> list[str]:
     """What an export would share that the owner did not open, one line each, its free text last and
     quoted."""
-    lines = []
-    for item in items:
-        what = item["what"]
-        if what == "kind":
-            line = f"  seq {item['seq']}: an event of a kind this reader does not know, kind {_quoted(item['kind'])}"
-        elif what == "uses":
-            line = f"  seq {item['seq']}: an event that uses an addendum this reader lacks: {' '.join(item['uses'])}"
-        elif what == "header":
-            line = (f"  seq {item['seq']}: header members this reader does not know: "
-                    f"{', '.join(_quoted(name) for name in item['members'])}")
-        elif what == "signer":
-            line = (f"  seq {item['seq']}: a signer event that is not the enrolled passkey's as it was enrolled: key "
-                    f"{item['key_id']}, origin {_quoted(item['origin'])}, label {_quoted(item['label'])}")
-        elif what == "origin":
-            line = (f"  seq {item['seq']}: an origin event of a key or an origin the enrolled passkey does not sign "
-                    f"with: key {item['key_id']}, origin {_quoted(item['origin'])}")
-        else:
-            line = (f"  seq {item['seq']}: a spec event of an addendum this reader does not pin: addendum "
-                    f"{_quoted(item['addendum'])}, hash {_quoted(item['hash'])}")
-        lines.append(line)
-    return lines
+    return [f"  {fold.unvouched_text(item)}" for item in items]
 
 
 def head_memory(trust: Trust):
@@ -300,7 +303,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
     any_origin = any(ANY_ORIGIN in entry.origins for entry in state.trust.enrolled or ())
     for event in state.events:
         header, body = event.header, event.body
-        applied = event.seq not in state.not_applied and (shared or event.seq in state.applied)
+        applied = event.seq not in state.not_applied and event.seq not in state.passed and (
+            shared or event.seq in state.applied)
         signed = event.signer is not None
         enrolled = state.trust.signed_by_enrolled(event.signer, event.origin, event.public_key) is True
         if enrolled and any_origin and header["uid"] is not None:
@@ -332,6 +336,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
                 line += f" {_signed_by(state, event)}"
             if event.seq in state.not_applied:
                 line += f" not applied: {state.not_applied[event.seq]}"
+            elif event.seq in state.passed:
+                line += f" changed nothing here: {state.passed[event.seq]}"
             elif event.seq in withheld:
                 line += " withheld"
             listing.append(line.rstrip())
@@ -347,6 +353,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
         named = ", ".join(f"{entry.key_id} (sha256 {entry.digest}) at {', '.join(entry.origins)}"
                           for entry in state.trust.enrolled) or "none"
         lines.append(f"enrolled passkey: {named} ({source})" if source else f"enrolled passkey: {named}")
+        if any(entry.created_at is None for entry in state.trust.enrolled):
+            lines.append("its enrollment time is not known here, so a signer event's created_at is not compared")
     else:
         lines.append(f"enrolled passkey: {source or 'not given'}")
     if anywhere:
@@ -413,11 +421,12 @@ def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = Non
     return state.ok, report(state, shared=True, events=events, source=source)
 
 
-def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched: bool = False,
+def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
            despite_head_warning: bool = False) -> int:
     """Write the shareable projection to a new file; returns how many events it holds. It refuses
-    (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched``, and
-    while the daemon's memory warns of the log's head, unless ``despite_head_warning``."""
+    (``Unvouched``) while it would share what the owner did not open, unless ``include_unvouched`` names
+    the seq of every item of that list, and while the daemon's memory warns of the log's head, unless
+    ``despite_head_warning``."""
     trust = trust or Trust.of({})
     memory = head_memory(trust)
 
@@ -435,8 +444,20 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     return len(lines)
 
 
+def _seqs(value: str) -> list[int]:
+    try:
+        found = [int(item) for item in value.split(",")]
+    except ValueError:
+        raise argparse.ArgumentTypeError("seqs are whole numbers separated by commas, such as 4,5") from None
+    if not found or any(item < 1 for item in found):
+        raise argparse.ArgumentTypeError("seqs are whole numbers from 1, separated by commas")
+    return found
+
+
 def _trust_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--signer", help="the owner's passkey: a file with its public key, or the SHA-256 of it")
+    parser.add_argument("--label", help="the label the owner's passkey was enrolled with, beside --signer (by default "
+                                        "the one this installation's signer file keeps for that key)")
     parser.add_argument("--origin", type=_origin, action="append",
                         help="an origin the owner's passkey signs at (repeat for more)")
     parser.add_argument("--workspace-id", type=_registry_id,
@@ -461,8 +482,9 @@ def main(argv: list[str] | None = None) -> int:
     exported = commands.add_parser("export", help="write the shareable projection of the log to a new file")
     exported.add_argument("--workspace", type=_workspace, required=True)
     exported.add_argument("--out", type=Path, required=True)
-    exported.add_argument("--include-unvouched", action="store_true",
-                          help="share what the owner did not open too, after checking it with verify")
+    exported.add_argument("--include-unvouched", type=_seqs, action="append", default=[], metavar="SEQ,...",
+                          help="share these items of what the owner did not open too, by their seqs, after checking "
+                               "them with verify (repeatable)")
     exported.add_argument("--despite-head-warning", action="store_true",
                           help="export although the daemon warns that the log no longer holds a head it saw")
     exported.add_argument("--no-workspace-id", action="store_true",
@@ -489,7 +511,8 @@ def main(argv: list[str] | None = None) -> int:
                                                       "no statement would be held to a workspace: pass --workspace-id, "
                                                       "or --no-workspace-id to export it anyway")
             try:
-                count = export(args.workspace, args.out, trust, include_unvouched=args.include_unvouched,
+                count = export(args.workspace, args.out, trust,
+                               include_unvouched={seq for group in args.include_unvouched for seq in group},
                                despite_head_warning=args.despite_head_warning)
             except Unvouched as refused:
                 print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)

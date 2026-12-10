@@ -40,12 +40,13 @@ def key_digest(spki: bytes) -> str:
 @dataclass(frozen=True)
 class Enrolled:
     """One enrolled passkey: its key id, the SHA-256 of its whole public key, the origins it signs at
-    and, when the reader knows it, the label it was enrolled with."""
+    and, when the reader knows them, the label it was enrolled with and when."""
 
     key_id: str
     digest: str
     origins: tuple[str, ...]
     label: str | None = None
+    created_at: str | None = None
 
     def signs_at(self, origin: str | None) -> bool:
         return origin in self.origins or ANY_ORIGIN in self.origins
@@ -68,7 +69,8 @@ class Trust:
         ids = tuple(dict.fromkeys(item for item in (workspace, *earlier) if _encodable(item))) if workspace else ()
         if enrolled is None:
             return cls(None, ids)
-        found = tuple(sorted(Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"))
+        found = tuple(sorted(Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"),
+                                      entry.get("created_at"))
                              for key, entry in enrolled.items()))
         return cls(found, ids)
 

@@ -55,12 +55,13 @@ LOCK_SECONDS = 10.0
 
 class Unvouched(v.DecisionError):
     """An export that would share what no reveal or publish of the enrolled passkey vouches for
-    (``fold.unvouched``); ``items`` lists it."""
+    (``fold.unvouched``) and that the person did not accept by its seq; ``items`` lists it."""
 
     def __init__(self, items: list[dict]):
+        seqs = ",".join(str(seq) for seq in dict.fromkeys(item["seq"] for item in items))
         super().__init__("unvouched", f"the export would share {len(items)} item{'s' if len(items) != 1 else ''} "
                                       "the owner did not open; check them with verify, then pass --include-unvouched "
-                                      "to share them anyway")
+                                      f"{seqs} to share them anyway")
         self.items = items
 
 
@@ -213,14 +214,15 @@ class DecisionStore:
     def get(self, key: object) -> Decision | None:
         return self.state().get(v.key("key", key))
 
-    def export(self, *, include_unvouched: bool = False, guard: Callable[[Folded], None] | None = None) -> list[dict]:
+    def export(self, *, include_unvouched=(), guard: Callable[[Folded], None] | None = None) -> list[dict]:
         """The shareable projection: every header, and the body and salt of the events the fold shares
         (``Folded.shared``): the log's own spec, signer and origin events, and the applied events of
         the open decisions that a reveal or a publish signed by the enrolled passkey shares. A log
         whose chain does not verify, or that holds a critical event of the log this version cannot
         read, is not exported; nor is one that would share what the owner did not open
-        (``fold.unvouched``), unless ``include_unvouched`` says to share it anyway. ``guard`` may refuse the
-        folded log before anything is written (the command line's check of the daemon's remembered head)."""
+        (``fold.unvouched``), unless ``include_unvouched`` names the seq of every item of that list: the
+        person accepts each by its seq, never all at once. ``guard`` may refuse the folded log before
+        anything is written (the command line's check of the daemon's remembered head)."""
         state = decisions_fold.fold(self.read(), keep_events=True, trust=self.trust)
         if not state.ok:
             raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}: "
@@ -231,8 +233,14 @@ class DecisionStore:
             raise v.refuse("needs_newer_reader", "the decision log holds a critical event of a specification addendum "
                                                  "this version does not know; export it with a newer version")
         found = decisions_fold.unvouched(state)
-        if found and not include_unvouched:
-            raise Unvouched(found)
+        accepted = set(include_unvouched)
+        stray = sorted(accepted - {item["seq"] for item in found})
+        if stray:
+            raise v.refuse("invalid_request", f"--include-unvouched names seq {', '.join(map(str, stray))}, which "
+                                              "the list of what the owner did not open does not hold")
+        missing = [item for item in found if item["seq"] not in accepted]
+        if missing:
+            raise Unvouched(missing)
         lines = []
         for event in state.events:
             line = {"header": event.header}

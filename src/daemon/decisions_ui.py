@@ -395,7 +395,11 @@ class DecisionsUI:
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
                 "chain_head": dict(state.head), "integrity": dict(state.integrity),
-                "head_warning": self.heads.check(identity, state, reread=store.state)}
+                "head_warning": self.heads.check(identity, state, reread=store.state),
+                # What an export would share that the owner did not open, as the export lists it, and how many
+                # events of writes that did not apply the log holds (the product's own writers write none).
+                "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in fold.unvouched(state)],
+                "not_applied": len(state.not_applied)}
 
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)

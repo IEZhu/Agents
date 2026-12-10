@@ -171,6 +171,13 @@ def exported(setup, capsys, name: str = "shared.jsonl", *options: str) -> tuple[
     return code, out.read_text(encoding="utf-8") if out.exists() else ""
 
 
+def listed_seqs(setup) -> str:
+    """The seqs of what an export would share that the owner did not open, as the daemon's listing names them:
+    what --include-unvouched takes once the person has read the list."""
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == setup.workspace)
+    return ",".join(str(seq) for seq in dict.fromkeys(item["seq"] for item in entry["unvouched"]))
+
+
 def card_of(listing: dict, key: str) -> dict:
     return next(card for entry in listing["workspaces"] for card in entry["decisions"] if card["key"] == key)
 
@@ -439,7 +446,10 @@ def test_f3_verify_and_the_export_tell_events_of_writes_that_did_not_apply(setup
     assert state.get("open.later").answer is None
     code, out = verified(capsys, "--workspace", str(setup.project), "--events")
     assert code == 0 and "0 unsigned from the web UI" in out and "not applied: torn" in out
-    code, text = exported(setup, capsys)
+    # An event of a write that did not apply is on the export's list (T10): shared, by its seq, only when asked.
+    assert "an event of a write that did not apply (torn)" in out
+    assert exported(setup, capsys)[0] == 1
+    code, text = exported(setup, capsys, "accepted.jsonl", "--include-unvouched", listed_seqs(setup))
     assert code == 0 and "FORGED-ANSWER-TEXT" not in text and "open.later" in text
 
 
@@ -654,7 +664,7 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
     assert code == 1 and text == ""
     capsys.readouterr()
     assert cli.main(["export", "--workspace", str(setup.project), "--out", str(setup.tmp / "fifth.jsonl"),
-                     "--include-unvouched"]) == 0
+                     "--include-unvouched", listed_seqs(setup)]) == 0
     assert "ROGUE-COMMENT" not in (setup.tmp / "fifth.jsonl").read_text(encoding="utf-8")
 
 
@@ -674,7 +684,7 @@ def test_f6_a_publish_never_covers_what_comes_after_it(setup, capsys):
                             "note": "LATER-AGENT-NOTE"}], origin="agent")
     state = store_of(setup).state()
     assert state.ok and "refused" in [item["reason"] for item in state.skipped]
-    code, text = exported(setup, capsys)
+    code, text = exported(setup, capsys, "shared.jsonl", "--include-unvouched", listed_seqs(setup))
     assert code == 0 and "LATER-AGENT-NOTE" not in text and "AGENT-NOTE" not in text
 
 
@@ -1358,7 +1368,8 @@ def test_n4_the_export_lists_what_the_owner_did_not_open_and_refuses_without_the
     assert 'kind "note42"' in err and '"memo42"' in err and "uses an addendum this reader lacks: 0042" in err
     code, report = verified(capsys, "--workspace", str(setup.project))
     assert code == 0 and "(unvouched): 5" in report and f'label "{SECRET}"' in report
-    assert cli.main(["export", "--workspace", str(setup.project), "--out", str(out), "--include-unvouched"]) == 0
+    assert cli.main(["export", "--workspace", str(setup.project), "--out", str(out), "--include-unvouched",
+                     listed_seqs(setup)]) == 0
     assert SECRET in out.read_text(encoding="utf-8")  # shared because the person asked for it after checking
 
 
@@ -2349,7 +2360,7 @@ def test_t6_an_entry_this_version_cannot_show_whole_is_neither_named_nor_shared(
     assert reveal["body"]["item"]["reveal"]["entries"] == reveal["body"]["entries"]
     assert decision.private == {hidden["header"]["seq"]} and hidden["header"]["seq"] not in decision.shared
     code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "all.jsonl"),
-                        "--include-unvouched")
+                        "--include-unvouched", listed_seqs(setup))
     assert code == 0 and SECRET not in (setup.tmp / "all.jsonl").read_text(encoding="utf-8")
 
 
@@ -2730,3 +2741,93 @@ def test_t12_a_lineage_id_no_encoder_takes_is_dropped_and_nothing_raises(setup, 
     assert done.returncode == 0 and "Traceback" not in done.stderr and "integrity: ok" in done.stdout
     code, out = cli_run(capsys, "verify", "--workspace", str(setup.project), "--workspace-id", "\udcff")
     assert code == 2 and "registry" in out  # refused by the command's own check, never a traceback
+
+
+def test_t10_events_of_writes_that_did_not_apply_are_on_the_exports_list_and_counted_in_the_listing(setup, capsys):
+    """Part a: a closed decision's question carried 16 bytes at a time in the uids of withdrawals of decisions
+    that do not exist, whose writes never apply."""
+    store_of(setup).apply([ask("secret.plan", question=f"Lay off the team in Q3? {SECRET}"), ask("public.note")],
+                          origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "public.note", "answer", option="a")
+    stolen = store_of(setup).get("secret.plan").fields["question"].encode("utf-8")
+    stolen += b"\x00" * (-len(stolen) % 16)
+    previous, added = lines_of(setup.project)[-1]["header"], []
+    for index in range(0, len(stolen), 16):
+        line = forge(previous, kind="withdraw", uid=stolen[index:index + 16].hex(), visibility="closed",
+                     body={"reason": ""})
+        added.append(line)
+        previous = line["header"]
+    append_lines(setup.project, added)
+    entry = listed(setup)
+    assert entry["integrity"] == {"ok": True} and entry["not_applied"] == len(added)
+    texts = [item["text"] for item in entry["unvouched"]]
+    assert len(texts) == len(added) and all("an event of a write that did not apply (unknown_decision)" in text
+                                            for text in texts)
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 0 and f"(unvouched): {len(added)}" in out
+    code, text = exported(setup, capsys)
+    assert code == 1 and text == ""
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"))
+    assert f"--include-unvouched {listed_seqs(setup)}" in out
+
+
+def test_t10_the_owners_signer_event_is_held_to_the_enrolled_time_and_label(setup, capsys):
+    """Part e: the created_at of the owner's own signer event rewritten."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    assert exported(setup, capsys, "honest.jsonl")[0] == 0
+    found = lines_of(setup.project)
+    index = next(i for i, line in enumerate(found) if line["header"]["kind"] == "signer")
+    found[index]["body"]["created_at"] = "1999-12-31T23:59:59Z"
+    write_lines(setup.project, rechain(found, index))
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 0 and "(unvouched): 1" in out and 'enrolled "1999-12-31T23:59:59Z"' in out
+    code, text = exported(setup, capsys, "rewritten.jsonl", "--despite-head-warning")
+    assert code == 1 and "1999-12-31T23:59:59Z" not in text
+
+
+def test_t6_an_honest_export_with_signer_lists_nothing_and_unvouched_items_are_accepted_by_seq(setup, capsys):
+    """Scenario C: the owner's own log exported with --signer and --origin takes the label and the enrollment time
+    from the signer file's record of that key; --label names them where the file does not keep that key; and
+    --include-unvouched takes the seqs it accepts, never all at once."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "answer", option="a", reveal=True)
+    args = ("--signer", whole_key(owner), "--origin", ORIGIN)
+    assert exported(setup, capsys, "signer.jsonl", *args)[0] == 0
+    (setup.service.directory / "decision_signers.json").rename(setup.service.directory / "aside.json")
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "x.jsonl"), *args)
+    assert code == 1 and "a signer event that is not the enrolled passkey's" in out
+    assert exported(setup, capsys, "labelled.jsonl", *args, "--label", "owner")[0] == 0
+    code, out = cli_run(capsys, "verify", "--workspace", str(setup.project), *args, "--label", "owner")
+    assert code == 0 and "created_at is not compared" in out
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "y.jsonl"),
+                        "--label", "owner")
+    assert code == 1 and "--label names the label of the key --signer names" in out
+    # A rogue signer event and a spec event of an addendum this reader does not pin: two items, accepted by seq.
+    last = lines_of(setup.project)[-1]["header"]
+    signer = rogue_signer(last, Authenticator(counter=False), label="laptop")
+    introduced = forge(signer["header"], kind="spec", uid=None, visibility="open",
+                       body={"addendum": "0042", "hash": "sha256:" + "4" * 64})
+    append_lines(setup.project, [signer, introduced])
+    first, second = str(signer["header"]["seq"]), str(introduced["header"]["seq"])
+    (setup.service.directory / "aside.json").rename(setup.service.directory / "decision_signers.json")
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
+                        "--despite-head-warning", "--include-unvouched", first)
+    assert code == 1 and "the export would share 1 item" in out and f"--include-unvouched {second}" in out
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
+                        "--despite-head-warning", "--include-unvouched", f"{first},{second},99")
+    assert code == 1 and "names seq 99" in out
+    code, out = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "z.jsonl"),
+                        "--despite-head-warning", "--include-unvouched", first, "--include-unvouched", second)
+    assert code == 0
+    texts = [item["text"] for item in listed(setup)["unvouched"]]
+    assert texts == [f'seq {first}: a signer event that is not the enrolled passkey\'s as it was enrolled: key '
+                     f'{signer["body"]["key_id"]}, origin "{ORIGIN}", enrolled "2026-12-01T09:00:00Z", label "laptop"',
+                     f'seq {second}: a spec event of an addendum this reader does not pin: addendum "0042", hash '
+                     f'"sha256:{"4" * 64}"']

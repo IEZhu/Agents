@@ -22,6 +22,7 @@ from src.daemon.state import state_dir
 from src.decisions.canonical import GENESIS, canonical, commitment, digest, new_salt
 from src.decisions.signers import SignerBook
 from src.decisions.store import DecisionStore, Signed, opening_entries
+from src.decisions.trust import Trust
 from src.decisions.webauthn import b64url_encode
 from tests.decisions_webauthn import ORIGIN, Authenticator
 
@@ -494,7 +495,10 @@ def test_a_log_of_a_newer_specification_folds_and_verifies_with_this_reader(stor
     assert "error: unvouched:" in refused and "seq 4: an event of a kind this reader does not know" in refused
     assert '"x9999_tag"' in refused and "a spec event of an addendum this reader does not pin" in refused
     assert not out_file.exists()
-    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file), "--include-unvouched"]) == 0
+    installation = Trust.of(SignerBook(state_dir()).trusted())  # what the export reads with
+    seqs = ",".join(str(item["seq"]) for item in fold.unvouched(fold.fold(read(store), trust=installation)))
+    assert cli.main(["export", "--no-workspace-id", "--workspace", str(store.root), "--out", str(out_file),
+                     "--include-unvouched", seqs]) == 0
     assert '"9999/tag":"blue"' not in out_file.read_text(encoding="utf-8")
     assert verified(out_file, capsys, shared=True)[0] == 0
 

@@ -108,13 +108,14 @@ class SignerBook:
         return records
 
     def trusted(self) -> dict[str, dict]:
-        """Each enrolled key id with the SHA-256 of its whole public key, the origins it signs at and
-        its label, for a reader of the logs (``Trust.of``); none when the file cannot be read, so
-        nothing counts as the enrolled passkey's then."""
+        """Each enrolled key id with the SHA-256 of its whole public key, the origins it signs at, its
+        label and when it was enrolled, for a reader of the logs (``Trust.of``); none when the file cannot
+        be read, so nothing counts as the enrolled passkey's then."""
         try:
             return {record["key_id"]: {"digest": key_digest(webauthn.b64url_decode(record["public_key_spki"],
                                                                                    webauthn.PUBLIC_KEY_MAX)),
-                                       "origins": origins(record), "label": record["label"]}
+                                       "origins": origins(record), "label": record["label"],
+                                       "created_at": record["created_at"]}
                     for record in self.signers()}
         except StoreError:
             return {}
