@@ -478,6 +478,11 @@ Register those keys in the scope passed to `cooperation_register`, then:
    it, and the participants that published one of its pauses still ahead or
    its newest pause or newest `consumed` record, each with all its
    observations of the key; follow `next_snapshot_offset` until it is null,
+   sending the first page's `snapshot_time` with every later page and
+   starting again from the first page when the `revision` or the
+   `service_epoch` changes, in this read and in each allowance read below,
+   because a page read at a later time can drop a publisher whose pause
+   expired in between and shift the next entry onto a page already read;
    compare the observations' `observed_at` yourself, and hold the request
    while the applicable `next_free_at` is still ahead. An answer that shows
    nobody but you says only that nobody else used that exact key: confirm

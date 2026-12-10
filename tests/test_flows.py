@@ -235,6 +235,10 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
     for phrase in ("read the published observations for that key from a `cooperation_read` with "
                    "`quota_keys` naming it",
                    "follow `next_snapshot_offset` until it is null",
+                   # A later page read at a fresh time can drop an expired publisher and shift a
+                   # live pause onto a page already read (CodeRabbit on #924).
+                   "sending the first page's `snapshot_time` with every later page",
+                   "starting again from the first page when the `revision` or the `service_epoch` changes",
                    "An answer that shows nobody but you says only that nobody else used that exact key",
                    "read any published observation from the participants with a `cooperation_read` "
                    "whose `quota_keys` name the key",
