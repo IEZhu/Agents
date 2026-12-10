@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 import unicodedata
 
@@ -4038,8 +4039,16 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
         given = setup.ui.sign_challenge(dict(body), SESSION)
         ready, done = setup.tmp / f"ready{index}", setup.tmp / f"done{index}"
         racer = subprocess.Popen([sys.executable, "-c", HEAD_NOTE_RACER, str(log), str(heads_lock), str(ready), str(done)])
-        while not ready.exists():
-            pass
+        started = time.monotonic()
+        while not ready.exists():  # the racer writes ready once it holds both locks
+            exited = racer.poll() is not None
+            if exited or time.monotonic() - started > 30:
+                if not exited:
+                    racer.kill()
+                racer.wait(timeout=10)
+                pytest.fail("the racer exited before it held the locks" if exited
+                            else "the racer did not hold the locks within 30 seconds")
+            time.sleep(0.001)
         before = log.read_bytes()
         try:
             answered = setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
