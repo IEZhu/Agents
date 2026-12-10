@@ -529,7 +529,7 @@ event when nothing after it is to be kept.
 The daemon keeps, in `decision_heads.json` of its private state directory (0600, replaced
 atomically, never in a workspace), the newest head `{seq, hash, at}` it has seen of each
 registered workspace's log, keyed by the workspace's registry id: the Decisions tab and the
-tools note it on every read, and every write of the routes and of `decision_update` takes the
+tools note it on every read, and every write of the routes, of `decision_update` and of `import` takes the
 memory's lock before its append, while its writer holds the log's lock, and holds it through
 the append and the note of the head it produced, so a tail cut between a write and the next
 read is caught too. When the memory's lock cannot be taken within a quarter of a second, or
@@ -602,8 +602,11 @@ python -m src.decisions verify --shared shared.jsonl [--events] [--signer <key>]
 `import` reads a JSON array of ask operations (each an object whose `op` is `ask` or left
 out), from a regular file it opens without following a link or waiting, applies them all or
 none, up to 1,000 in one write, and prints how many decisions it
-created, revised and left unchanged. Any other operation is refused, the web UI's with
-`ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
+created, revised and left unchanged. In a workspace this installation's registry knows, its
+write holds the daemon's memory of heads as `decision_update`'s does (below, The store): it
+is refused with `memory_unavailable`, nothing appended, when that memory cannot be held,
+notes the head it produced, and prints a head warning its write answered; no daemon needs to
+run. Any other operation is refused, the web UI's with `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
 order `decision_view` lists them; for a log that fails its check it prints those the events
 before the failure made and exits 1 with the failing event, never "no open decisions".
 `verify` checks the chain, every body against its

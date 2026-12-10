@@ -5906,3 +5906,27 @@ def test_b1_r22_the_command_line_holds_a_log_to_its_directorys_remembered_head_w
     code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "out.jsonl"),
                          "--workspace-id", other, "--despite-head-warning")
     assert code == 0 and said.startswith("exported 2 events")
+
+
+def test_b1_r18_an_import_notes_the_head_it_produced_so_its_cut_is_seen(setup, capsys):
+    """R18: the import appended without the daemon's memory of heads, so when its append disappeared before the next
+    read, the head the daemon remembered from before still matched and nothing was said. In a registered workspace it
+    holds that memory through its write now, as decision_update does: a cut of its append is seen, and a memory that
+    cannot be held refuses the import with nothing appended. An import that changes nothing writes nothing."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the daemon remembers the log's head before the import
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    before = path.read_bytes()
+    asks = setup.tmp / "asks.json"
+    asks.write_text(json.dumps([ask("two")]), encoding="utf-8")
+    assert cli_run(capsys, "import", str(asks), "--workspace", str(setup.project)) == (
+        0, "created 1, revised 0, unchanged 0\n")
+    assert cli_run(capsys, "import", str(asks), "--workspace", str(setup.project)) == (
+        0, "created 0, revised 0, unchanged 1\n")
+    path.write_bytes(before)  # the import's append is gone before the daemon reads the log again
+    warning = listed(setup)["head_warning"]
+    assert warning["reason"] == "head_lost" and warning["seq"] == 3
+    setup.ui.heads.accept(setup.workspace, {"seq": 3, "hash": warning["hash"]}, store_of(setup).state())
+    (setup.service.directory / "decision_heads.json").write_text("{not json", encoding="utf-8")
+    code, said = cli_run(capsys, "import", str(asks), "--workspace", str(setup.project))
+    assert code == 1 and "error: memory_unavailable:" in said and path.read_bytes() == before

@@ -13,7 +13,9 @@
 
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged; it reads its file as ``verify
---shared`` does, never through a link and never waiting. ``list`` prints the open
+--shared`` does, never through a link and never waiting, and in a workspace this installation's registry
+knows its write holds the daemon's memory of heads as decision_update's does and notes the head it
+produced. ``list`` prints the open
 decisions, the deferred ones that are due included, one line each, in the order decision_view lists
 them, and exits 1 naming the failing event when the log fails its check. ``verify`` checks the hash chain, every body against its commitment, every signature with the
 origin it was made at and the statement it signs, and what each signed body records against it; it
@@ -191,18 +193,27 @@ def read_regular(path: Path, limit: int, *, given: str, what: str, larger: str) 
     return raw
 
 
-def import_file(path: Path, workspace: Path) -> dict:
+def import_file(path: Path, workspace: Path) -> tuple[dict, dict | None]:
+    """How many decisions the import created, revised and left unchanged, and the head warning its write answered.
+    In a workspace this installation's registry knows, the write holds the daemon's memory of heads as decision_update's
+    does: from before its append, inside the log's lock, through the note of the head it produced, and it is refused
+    with memory_unavailable, nothing appended, when that memory cannot be held. No daemon needs to run."""
     raw = read_regular(path, IMPORT_MAX_BYTES, given="import", what="the JSON file of asks",
                        larger=f"the file is larger than {IMPORT_MAX_BYTES} bytes")
     try:
         items = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise StoreError("invalid_request", "the file is not JSON in UTF-8") from None
-    result = DecisionStore(workspace).apply(_ask_ops(items), origin="agent", max_ops=v.IMPORT_MAX_OPS)
+    registered, memory = registered_id(workspace), None
+    if registered is not None:
+        from src.daemon.state import state_dir
+        book = heads.HeadBook(state_dir())
+        memory = lambda: book.held(registered)  # noqa: E731
+    result = DecisionStore(workspace).apply(_ask_ops(items), origin="agent", max_ops=v.IMPORT_MAX_OPS, memory=memory)
     tally = {"created": 0, "revised": 0, "unchanged": 0}
     for item in result["results"]:
         tally[item["change"]] += 1
-    return tally
+    return tally, result.get("head_warning")
 
 
 def list_lines(workspace: Path, now: float) -> tuple[list[str], dict | None]:
@@ -773,8 +784,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "import":
-            tally = import_file(args.file, args.workspace)
+            tally, warning = import_file(args.file, args.workspace)
             print(f"created {tally['created']}, revised {tally['revised']}, unchanged {tally['unchanged']}")
+            if warning is not None:  # the import stands; the warning says what the memory could not see
+                print(printable(f"head warning: {heads.words(warning)}"), file=sys.stderr)
             return 0
         accepted_unshown = {seq for group in getattr(args, "accept_unshown", []) for seq in group}
         if args.command == "verify":
