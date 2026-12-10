@@ -387,3 +387,15 @@ async def test_a_body_nested_too_deep_is_the_same_typed_refusal_as_any_other(dae
     response = await http.post("/ui/api/decisions/act", content=shallow.encode("utf-8"),
                                headers={**UI, "Content-Type": "application/json"})
     assert response.status_code == 400 and response.json()["code"] == "invalid_request"  # read, then refused as a field
+
+
+@pytest.mark.asyncio
+async def test_an_action_that_is_not_a_string_is_refused_as_an_unknown_one_is(daemon):
+    """The first bot review of PR 935 (R38): an action sent as an array reached a lookup in the table of actions,
+    which raised TypeError past the route's refusals. It is refused with invalid_request now, as an unknown name is."""
+    http, ids, project, _ = daemon
+    await login(http)
+    for action in (["answer"], {"answer": 1}, 7, None, "nonsense"):
+        response = await act(http, workspace=ids["project"], id=uid(project, SOON_KEY), action=action, revision=1)
+        assert response.status_code == 400 and response.json()["code"] == "invalid_request", action
+        assert response.json()["error"].startswith("invalid_request: action is one of answer"), action

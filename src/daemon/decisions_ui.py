@@ -439,7 +439,7 @@ class DecisionsUI:
     @staticmethod
     def _act_ops(body: dict, *, extra=()) -> list[dict]:
         action = body.get("action")
-        if action not in ACTIONS:
+        if not isinstance(action, str) or action not in ACTIONS:  # an array is no key: refused, never a TypeError
             raise StoreError("invalid_request", f"action is one of {', '.join(ACTIONS)}")
         fields = ACTIONS[action]
         if set(body) - {"workspace", "id", "action", "revision", "content_hash", "entries_hash", *fields, *extra}:
