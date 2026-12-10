@@ -3093,16 +3093,18 @@ def test_a_code_point_the_pages_font_draws_as_nothing_is_drawn_escaped_where_a_c
     """M1's defence in depth: dqShown measures each code point outside ASCII once, in the page's own font, with the
     canvas's TextMetrics, and draws one to which the font gives no advance and an empty ink box as an escape.
     decisions_objchar plays a font that blanks U+16A0, which no table holds: the card, the dialogs and dqShown draw it
-    escaped, measured once in the font of the page's body however often it is drawn, an accented letter the font draws
-    stays as it is, and ASCII is never measured. Without a canvas context (decisions_objchar_nocanvas) the tables alone
-    apply, and U+16A0 is drawn as it is."""
+    escaped, measured once in the font of the page's body however often it is drawn, while an accented letter the font
+    draws, a code point with an advance and no ink (U+16A1) and one with ink and no advance (U+16A2) stay as they are,
+    and ASCII is never measured. Without a canvas context (decisions_objchar_nocanvas) the tables alone apply, and
+    U+16A0 is drawn as it is."""
     body = re.search(r"\nbody \{[^}]*?font: 14px/1\.45 ([^;]+);", PAGE.read_text(encoding="utf-8")).group(1)
     measured = run("decisions_objchar")["measured"]
     assert measured == {"blanked": "a\\u{16A0}b", "kept": "a\u00e9b", "again": "\\u{16A0}\\u{16A0}",
-                        "ascii": "plain text", "calls": 1, "ascii_calls": 0, "fonts": [f"32px {body}"]}
+                        "wide": "a\u16a1b", "inked": "a\u16a2b", "ascii": "plain text", "calls": 1, "ascii_calls": 0,
+                        "fonts": [f"32px {body}"]}
     plain = run("decisions_objchar_nocanvas")["measured"]
-    assert plain == {"blanked": "a\u16a0b", "kept": "a\u00e9b", "again": "\u16a0\u16a0", "ascii": "plain text",
-                     "calls": 0, "ascii_calls": 0, "fonts": []}
+    assert plain == {"blanked": "a\u16a0b", "kept": "a\u00e9b", "again": "\u16a0\u16a0", "wide": "a\u16a1b",
+                     "inked": "a\u16a2b", "ascii": "plain text", "calls": 0, "ascii_calls": 0, "fonts": []}
 
 
 def test_overlay_marks_and_the_marks_of_a_run_after_the_second_are_drawn_escaped():

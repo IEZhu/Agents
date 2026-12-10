@@ -1293,19 +1293,21 @@ const navigatorStub = { credentials: {
     return fakeCredential();
   } } };
 // The page measures what its font draws with a canvas's TextMetrics. decisions_objchar plays a font that gives U+16A0,
-// which no table of the page holds, no advance and no ink, and every other code point both, and records each
-// measurement with the font it was asked in; every other scenario has no canvas context, as a page without one.
+// which no table of the page holds, no advance and no ink, U+16A1 an advance and no ink, U+16A2 ink and no advance,
+// and every other code point both, and records each measurement with the font it was asked in; every other scenario
+// has no canvas context, as a page without one.
 const canvasCalls = [];
-const blankedByFont = scenario === "decisions_objchar" ? new Set([String.fromCodePoint(0x16A0)]) : null;
+const playedFont = scenario === "decisions_objchar" ? new Map([[String.fromCodePoint(0x16A0), [0, false]],
+  [String.fromCodePoint(0x16A1), [9, false]], [String.fromCodePoint(0x16A2), [0, true]]]) : null;
 function canvasStub() {
   const canvas = element("", "canvas");
-  canvas.getContext = (kind) => (kind === "2d" && blankedByFont ? {
+  canvas.getContext = (kind) => (kind === "2d" && playedFont ? {
     font: "10px sans-serif",
     measureText(text) {
       canvasCalls.push([text, this.font]);
-      const blank = blankedByFont.has(text);
-      return { width: blank ? 0 : 9, actualBoundingBoxLeft: 0, actualBoundingBoxRight: blank ? 0 : 8,
-               actualBoundingBoxAscent: blank ? 0 : 10, actualBoundingBoxDescent: blank ? 0 : 2 };
+      const [width, ink] = playedFont.get(text) || [9, true];
+      return { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: ink ? 8 : 0,
+               actualBoundingBoxAscent: ink ? 10 : 0, actualBoundingBoxDescent: ink ? 2 : 0 };
     },
   } : null);
   return canvas;
@@ -4554,10 +4556,11 @@ if (isDecisions) {
     out.answer_dialog = dialogEntries().map(measure);
     fire(byId("dq-open-cancel"), "click");
     // dqShown as the page calls it: a code point no table holds, which the played font blanks, an accented letter it
-    // draws, the first twice more, and ASCII, which is never measured; and the font the page measured in.
+    // draws, the first twice more, one with an advance and no ink, one with ink and no advance, and ASCII, which is
+    // never measured; and the font the page measured in.
     const drawn = (value) => vm.runInContext(`dqShown(${JSON.stringify(value)})`, context);
     out.measured = { blanked: drawn("a" + OBJ_BLANKED + "b"), kept: drawn("a\u00E9b"), again: drawn(OBJ_BLANKED + OBJ_BLANKED),
-                     ascii: drawn("plain text"),
+                     wide: drawn("a\u16A1b"), inked: drawn("a\u16A2b"), ascii: drawn("plain text"),
                      calls: canvasCalls.filter(([text]) => text === OBJ_BLANKED).length,
                      ascii_calls: canvasCalls.filter(([text]) => text.codePointAt(0) < 0x80).length,
                      fonts: [...new Set(canvasCalls.map(([, font]) => font))] };

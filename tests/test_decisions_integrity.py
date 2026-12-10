@@ -5441,6 +5441,8 @@ def test_x2_verify_draws_overlay_marks_and_the_marks_of_a_run_after_the_second_a
             assert cli.printable("a" + chr(code) * 3).endswith(f"\\u{{{code:04X}}}"), hex(code)
     if unicodedata.category("\U0001171e") in cli.MARK_CATEGORIES:  # a mark by this Python's own Unicode data
         assert cli.printable("a" + "\U0001171e" * 3).endswith("\\u{1171E}")
+    # A mark of Unicode 17.0 that this Python may not know (U+0897, of Unicode 16.0) counts in a run all the same.
+    assert cli.printable("a\u0897\u0301\u0302").endswith("\u0301\\u{0302}")
 
 
 def test_x2_the_page_escapes_the_cores_overlay_marks_and_counts_marks_as_verify_does():
