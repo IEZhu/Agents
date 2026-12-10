@@ -2376,3 +2376,138 @@ def test_t6_a_statement_and_an_item_hold_only_what_the_core_names_and_ext(setup)
                                                body={"option": "a", "text": "", "by": "ui", "statement": statement,
                                                      "item": item})])
     assert store_of(setup).state().ok
+
+
+def sha3(data: bytes) -> str:
+    return "sha3-256:" + hashlib.sha3_256(data).hexdigest()
+
+
+def test_t11_an_openings_entries_and_a_statements_workspace_are_digests_under_the_algorithm_they_name(setup, capsys,
+                                                                                                         one_asked):
+    owner, uid = one_asked
+    # An unsigned opening (no signer event in this log yet) whose entries name the same headers under sha3-256.
+    decision = daemon_state_of(setup).get("one")
+    headers = {line["header"]["seq"]: line["header"] for line in lines_of(setup.project)}
+    named = [sha3(canonical(headers[seq])) for seq, _ in decision.entries]
+    append_lines(setup.project, [forge(lines_of(setup.project)[-1]["header"], kind="reveal", uid=uid, visibility="open",
+                                       body={"by": "ui", "entries": named})])
+    state = daemon_state_of(setup)
+    assert state.ok and state.skipped == [] and state.visibility(state.get("one")) == "open"
+    # The statement's workspace as the sha3-256 digest of the same registry id.
+    decision = state.get("one")
+    item = statements.item(decision, payload={"comment": {"text": "c"}})
+    statement = statements.build("comment", setup.workspace, [item], state.head, "2026-12-09T12:00:01Z")
+    statement["workspace"] = sha3(setup.workspace.encode("utf-8"))
+    last = lines_of(setup.project)[-1]["header"]
+    signer = forge(last, kind="signer", uid=None, visibility="open", of=2,
+                   body={"key_id": owner.key_id, "public_key": b64url_encode(owner.spki), "label": "owner",
+                         "created_at": "2026-12-01T09:00:00Z", "alg": "ES256", "origin": ORIGIN})
+    append_lines(setup.project, [signer, forge(signer["header"], kind="comment", uid=uid, visibility="closed",
+                                               batch=signer["header"]["seq"], of=2, signature=material(owner, statement),
+                                               body={"text": "c", "statement": statement, "item": item})])
+    state = daemon_state_of(setup)
+    assert state.ok and [comment["text"] for comment in state.get("one").comments] == ["c"]
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 0
+    # An algorithm this reader cannot compute stops the check, as everywhere.
+    found = lines_of(setup.project)
+    found[-1]["body"]["statement"]["workspace"] = "blake9:" + "0" * 64
+    write_lines(setup.project, rechain(found, len(found) - 1))
+    assert daemon_state_of(setup).integrity["reason"] in ("unknown_algorithm", "signature_invalid")
+
+
+@pytest.mark.parametrize("line,reason", [
+    ('{"header":{"x":NaN}}', None),  # does not parse by RFC 8259: skipped, as a torn write
+    ('{"header":{"x":Infinity}}', None),
+    ("[" * 40 + "]" * 40, "not_canonical"),
+    ("[" * 100_000 + "]" * 100_000, "not_canonical"),
+    ('{"header":{"x":' + "[" * 40 + "]" * 40 + "}}", "not_canonical"),
+    ("12", "line_shape"),
+])
+def test_t11_what_a_line_that_does_not_parse_means_is_the_same_for_every_parser(setup, line, reason):
+    store_of(setup).apply([ask("one")], origin="agent")
+    with (setup.project / "data" / "decisions" / "decisions.jsonl").open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+    integrity = store_of(setup).state().integrity
+    assert (integrity.get("reason") if not integrity["ok"] else None) == reason
+
+
+@pytest.mark.parametrize("stamp,ok", [("2026-02-30T00:00:00Z", False), ("2026-12-31T23:59:60Z", False),
+                                      ("0000-01-01T00:00:00Z", False), ("2026-12-09T24:00:00Z", False),
+                                      ("0001-01-01T00:00:00Z", True), ("9999-12-31T23:59:59Z", True)])
+def test_t11_a_headers_at_is_a_real_utc_time_of_years_0001_to_9999(setup, stamp, ok):
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    append_lines(setup.project, [forge(lines_of(setup.project)[-1]["header"], kind="ask", uid=uid, visibility="closed",
+                                       at=stamp, body={"key": "one", "fields": {"context": "x"}})])
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is ok and (ok or integrity["reason"] == "header_shape")
+
+
+@pytest.mark.parametrize("label,ok", [("a b", False), ("a​b", False), ("a　b", False),
+                                      ("a b", False), ("a\u0085b", False), ("a‮b", False),
+                                      ("\U0001F600" * 80, True), ("x" * 81, False), ("a  b", False), ("a\tb", False),
+                                      ("work laptop", True)])
+def test_t11_a_label_is_one_line_of_80_code_points_with_no_control_format_or_separator(setup, label, ok):
+    store_of(setup).apply([ask("one")], origin="agent")
+    append_lines(setup.project, [rogue_signer(lines_of(setup.project)[-1]["header"], Authenticator(counter=False),
+                                              label=label)])
+    integrity = store_of(setup).state().integrity
+    assert integrity["ok"] is ok and (ok or integrity["reason"] == "signer_invalid")
+    # Every normaliser takes the same definitions: a question refuses a format character too.
+    if label == "a‮b":
+        with pytest.raises(StoreError) as raised:
+            store_of(setup).apply([ask("two", question="Approve ‮tnemyap‬?")], origin="agent")
+        assert raised.value.code == "invalid_request" and "format character" in str(raised.value)
+
+
+def test_t11_a_signed_statement_is_checked_before_any_refusal_of_its_write(setup, capsys, one_asked):
+    """A wording put in after the head the owner's statement names, and the owner's signed answer's header
+    rewritten to say open on a closed decision: the statement no longer matches, whatever else the write does."""
+    owner, uid = one_asked
+    page_act(setup, owner, "one", "answer", option="a")
+    found = lines_of(setup.project)
+    index = max(i for i, line in enumerate(found) if line["header"]["kind"] == "answer")
+    head = found[index]["body"]["statement"]["chain_head"]["seq"]
+    inserted = forge(found[head - 1]["header"], kind="ask", uid=uid, visibility="closed",
+                     body={"key": "one", "fields": {"question": "Another question?"}})
+    stale = renumbered(found[:head] + [inserted] + found[head:], head + 1)
+    for line in stale:
+        if line["header"]["kind"] == "answer":
+            line["header"]["visibility"] = "open"
+    write_lines(setup.project, renumbered(stale, head + 1))
+    state = store_of(setup).state()
+    assert state.integrity["ok"] is False and state.integrity["reason"] == "statement_mismatch"
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 1
+
+
+@pytest.mark.parametrize("shape", ["v1_shape", "member_v1_lacks", "member_v1_has_missing", "v_missing", "v_true"])
+def test_t11_any_v_other_than_1_is_unknown_version_whatever_the_headers_shape(setup, shape):
+    store_of(setup).apply([ask("one")], origin="agent")
+    uid = store_of(setup).get("one").id
+    line = forge(lines_of(setup.project)[-1]["header"], kind="ask", uid=uid, visibility="closed",
+                 body={"key": "one", "fields": {"context": "x"}}, extra={"shard": 3} if shape == "member_v1_lacks" else None)
+    line["header"]["v"] = 2
+    if shape == "member_v1_has_missing":
+        del line["header"]["of"]
+    elif shape == "v_missing":
+        del line["header"]["v"]
+    elif shape == "v_true":
+        line["header"]["v"] = True
+    append_lines(setup.project, [line])
+    assert store_of(setup).state().integrity["reason"] == "unknown_version"
+
+
+def test_t11_a_signed_event_of_an_unknown_kind_is_held_to_its_statements_time(setup, one_asked):
+    owner, uid = one_asked
+    page_act(setup, owner, "one", "answer", option="a")
+    state = daemon_state_of(setup)
+    item = statements.item(state.get("one"))
+    statement = statements.build("attest", setup.workspace, [item], state.head, "2026-12-09T12:00:00Z")
+    kept = lines_of(setup.project)
+    for stamp, ok in ((None, True), ("2031-01-01T00:00:00Z", False)):
+        introduced = forge(kept[-1]["header"], kind="spec", uid=None, visibility="open", body=ADDENDUM_0001["body"])
+        event = forge(introduced["header"], kind="attest", uid=uid, visibility="closed", uses=["0001"], at=stamp,
+                      signature=material(owner, statement), body={"claim": "seen", "statement": statement, "item": item})
+        write_lines(setup.project, kept + [introduced, event])
+        integrity = store_of(setup).state().integrity
+        assert integrity["ok"] is ok and (ok or integrity["reason"] == "statement_mismatch")

@@ -39,7 +39,7 @@ from src.decisions import spec
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
-from src.decisions.canonical import GENESIS, canonical, is_digest, matches
+from src.decisions.canonical import GENESIS, UnknownAlgorithm, algorithm_of, canonical, is_digest, matches
 from src.decisions.trust import UNKNOWN, Trust
 
 ANSWER_BY = ("ui", "chat")
@@ -124,6 +124,7 @@ class Folded:
     not_applied: dict = field(default_factory=dict)  # the seq of every event that did not, and why
     newer_events: list = field(default_factory=list)  # the critical events of an addendum it lacks
     withheld: list = field(default_factory=list)  # in an export: the events it may share, without their body
+    header_bytes: list = field(default_factory=list)  # the canonical bytes of every verified header, by seq - 1
     events: list = field(default_factory=list)  # every verified event, when the fold keeps them
     hashes: list = field(default_factory=lambda: [GENESIS])  # the hash of every verified header, by seq
     trust: Trust = UNKNOWN
@@ -254,6 +255,29 @@ def _signed_item(event: chain.Event, decision: Decision, start: tuple[int, dict,
         raise chain.Failure(event.seq, "statement_mismatch", "the statement was signed for another revision or "
                                                              "content of this decision")
     return event.header["signature"]["key_id"]
+
+
+def _statement_first(state: Folded, event: chain.Event, start) -> None:
+    """A signed event's statement is held to its decision before any rule may refuse the event: one that does
+    not match the decision it was signed for (its key, revision and question, and an opening's or a publish's
+    entries, as the decision was just before the first event of the write signed with it) fails the log,
+    whatever else its write does."""
+    decision = state.decisions.get(event.uid)
+    if decision is None:
+        raise chain.Failure(event.seq, "statement_mismatch", "the statement names a decision this log does not hold")
+    start = start or (decision.revision, decision.fields, decision.entries)
+    _signed_item(event, decision, start)
+    entries = event.body.get("entries")
+    if event.kind not in spec.SHARING_KINDS or not _entry_list(entries):
+        return
+    seqs = _places(state, event, start[2], entries)
+    if event.kind == "reveal":
+        _named(event, _in_order(seqs), "a reveal names entries of its decision before its write, in seq order, "
+                                       "each once")
+    else:
+        _named(event, bool(seqs) and _in_order(seqs) and seqs[-1] == event.body.get("through"),
+               "a publish names entries of its decision before its write, in seq order, each once, the last at "
+               "through")
 
 
 def _named(event: chain.Event, condition: bool, message: str) -> None:
@@ -404,10 +428,28 @@ def _entry_list(value: object) -> bool:
     return isinstance(value, list) and all(isinstance(item, str) and is_digest(item) for item in value)
 
 
-def _places(entries: tuple, named: list[str]) -> list[int | None]:
-    """The seq of each entry ``named`` names among the decision's ``entries``, None for one it does not."""
+def names(state: Folded, named: str, seq: int, sha256: str) -> bool:
+    """Whether the digest ``named`` names the header at ``seq`` (whose sha256 digest is ``sha256``), under the
+    algorithm it names: UnknownAlgorithm for one this reader cannot compute."""
+    if named == sha256:
+        return True
+    return algorithm_of(named) != "sha256" and matches(named, state.header_bytes[seq - 1])
+
+
+def _places(state: Folded, event: chain.Event, entries: tuple, named: list[str]) -> list[int | None]:
+    """The seq of each entry ``named`` names among the decision's ``entries``, None for one it does not; a
+    digest under an algorithm this reader cannot compute stops the check, as everywhere."""
     places = {digest: seq for seq, digest in entries}
-    return [places.get(digest) for digest in named]
+    found = []
+    try:
+        for item in named:
+            seq = places.get(item)
+            if seq is None:
+                seq = next((one for one, sha256 in entries if names(state, item, one, sha256)), None)
+            found.append(seq)
+    except UnknownAlgorithm as error:
+        raise chain.Failure(event.seq, "unknown_algorithm", f"the algorithm {error} needs a newer reader") from None
+    return found
 
 
 def _in_order(seqs: list[int | None]) -> bool:
@@ -426,7 +468,7 @@ def _reveal(state: Folded, event: chain.Event, decision: Decision, start) -> dic
     if decision.id in state.opened:
         raise v.refuse("already_open", "reveal: the decision is open already, and opening is once")
     signer = _signature(event, decision, start, allowed=True)
-    _named(event, _in_order(_places(start[2], body["entries"])),
+    _named(event, _in_order(_places(state, event, start[2], body["entries"])),
            "a reveal names entries of its decision before its write, in seq order, each once")
     at = event.header["at"]
     state.opened[decision.id] = event.seq
@@ -448,7 +490,7 @@ def _publish(state: Folded, event: chain.Event, decision: Decision, start) -> di
     through = body.get("through")
     _require(isinstance(through, int) and not isinstance(through, bool), "a publish's through is a seq")
     signer = _signature(event, decision, start, allowed=True)
-    seqs = _places(start[2], body["entries"])
+    seqs = _places(state, event, start[2], body["entries"])
     _named(event, _in_order(seqs) and seqs[-1] == through,
            "a publish names entries of its decision before its write, in seq order, each once, the last at through")
     return {"through": through, "entries": len(seqs)}
@@ -493,6 +535,8 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
             state.newer.add(event.uid)  # an opening this reader cannot check
         return PASSED_UNKNOWN
     lenient = bool(lacking)
+    if header["signature"] is not None:
+        _statement_first(state, event, start)
     if not lenient:
         _require(set(body) <= BODY_FIELDS[kind], f"a {kind} event holds a field no writer writes")
     ext = _ext(body)
@@ -554,7 +598,7 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
         # It uses an addendum this reader lacks, so its body may hold what this reader cannot show: it stays
         # private for this reader, as an event of a kind it does not know does.
         decision.private = decision.private | {event.seq}
-    _share(decision, event, enrolled is True)
+    _share(state, decision, event, enrolled is True)
     return None
 
 
@@ -583,7 +627,7 @@ def _mark_newer(state: Folded, event: chain.Event, lacking: list[str]) -> None:
         state.newer.add(event.uid)
 
 
-def _share(decision: Decision, event: chain.Event, enrolled: bool) -> None:
+def _share(state: Folded, decision: Decision, event: chain.Event, enrolled: bool) -> None:
     """What this reader shares of a decision after one of its events applied: the entries a reveal or a
     publish signed by the enrolled passkey names, and that event itself; the enrolled passkey's own
     events that say open once such a reveal or publish applied. The events signed with the same
@@ -591,9 +635,9 @@ def _share(decision: Decision, event: chain.Event, enrolled: bool) -> None:
     if not enrolled:
         return
     if event.kind in spec.SHARING_KINDS:
-        named = set(event.body["entries"])
-        decision.shared = decision.shared | {seq for seq, digest in decision.entries
-                                             if digest in named and seq not in decision.private} | {event.seq}
+        named = set(_places(state, event, decision.entries, event.body["entries"]))
+        decision.shared = decision.shared | {seq for seq, _ in decision.entries
+                                             if seq in named and seq not in decision.private} | {event.seq}
         decision.published = True
     elif event.header["visibility"] == "open" and decision.published:
         decision.shared = decision.shared | {event.seq}
@@ -705,9 +749,21 @@ def vouched(state: Folded, seen: list[chain.Event]) -> set[int]:
             continue
         owner_open = (event.uid in first and event.seq > first[event.uid] and event.header["visibility"] == "open"
                       and _enrolled(state, event) is True)
-        if event.hash in named.get(event.uid, ()) or (event.uid, event.challenge) in signed or owner_open:
+        if _named_in(state, event, named.get(event.uid, ())) or (event.uid, event.challenge) in signed or owner_open:
             found.add(event.seq)
     return found
+
+
+def _named_in(state: Folded, event: chain.Event, named) -> bool:
+    """Whether a digest of ``named`` names the event's header; one under an algorithm this reader cannot
+    compute vouches for nothing here."""
+    for item in named:
+        try:
+            if names(state, item, event.seq, event.hash):
+                return True
+        except (UnknownAlgorithm, ValueError):
+            continue
+    return False
 
 
 def _withheld(state: Folded, seen: list[chain.Event]) -> None:
@@ -743,6 +799,7 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
     verifier = verifier or chain.Verifier(shared=shared, trust=trust)
     state = Folded(trust=verifier.trust)
     state.addenda = verifier.addenda
+    state.header_bytes = verifier.headers  # grows as lines are checked: what a digest under another algorithm needs
     run: list[chain.Event] = []
     seen: list[chain.Event] = []
     for record in records:

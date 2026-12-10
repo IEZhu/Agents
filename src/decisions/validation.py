@@ -4,13 +4,20 @@ Every caller field has one normaliser here. The writer stores only what a normal
 the fold (``fold.py``) holds a stored value to the same rule by normalising it again: a value that
 does not come back unchanged is a line no writer wrote, and it is skipped. A refusal names the field
 and the code and never repeats the caller's own text.
+
+These limits and normalisers decide which events apply, so they are part of the log's format: the
+core specification (docs/decisions-spec/0000-core.md, The fold's rules) holds them in a table, a test
+fails when this module differs from it, and a later version changes one only through an addendum whose
+events are critical. A character is a code point; what whitespace, a control character and a format
+character are is defined here once, by explicit lists rather than by the Unicode tables of the running
+Python, so every reader of every version agrees.
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 import re
 
-from src.decisions.canonical import DIGEST, canonical
+from src.decisions.canonical import DIGEST, LINE_DEPTH, canonical, value_nesting
 from src.safe_store import StoreError
 
 # One tool call; the import command takes a larger array in one write.
@@ -25,11 +32,25 @@ DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 EXT_KEY = re.compile(r"(?!0000/)[0-9]{4}/[a-z0-9][a-z0-9._-]{0,63}")
 # The time every event is stamped with, and the only form a stored time takes.
 STAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-# Plain text keeps tabs and line breaks; every other control character is refused.
+# Whitespace: the code points a one-line text turns into one space and a text trims at both ends.
+WHITESPACE = ("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007"
+              "\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000")
+# Control characters (Unicode category Cc): plain text keeps tabs and line breaks and refuses the others.
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+# Format characters (category Cf, as Unicode 16.0 assigns it): invisible, or reordering what is drawn around
+# them, so no text the owner reads or signs holds one.
+FORMAT_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 0x06DD), (0x070F, 0x070F),
+                 (0x0890, 0x0891), (0x08E2, 0x08E2), (0x180E, 0x180E), (0x200B, 0x200F), (0x202A, 0x202E),
+                 (0x2060, 0x2064), (0x2066, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x110BD, 0x110BD),
+                 (0x110CD, 0x110CD), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A),
+                 (0xE0001, 0xE0001), (0xE0020, 0xE007F))
+FORMAT = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
+                                  for low, high in FORMAT_RANGES) + "]")
+_WHITESPACE_RUN = re.compile(f"[{re.escape(WHITESPACE)}]+")
+_WHITESPACE_EDGES = re.compile(f"^[{re.escape(WHITESPACE)}]+|[{re.escape(WHITESPACE)}]+$")
 # A link is never followed by the store, but the page makes an anchor of it: whitespace, quotes,
 # angle brackets and backslashes are refused, so a stored URL needs no escaping anywhere.
-URL_REFUSED = re.compile(r'[\s"<>\\\x00-\x1f\x7f-\x9f]')
+URL_REFUSED = re.compile("[" + re.escape(WHITESPACE) + r'"<>\\\x00-\x1f\x7f-\x9f]')
 LINK_SCHEMES = ("https://", "claude://")
 
 TITLE_MAX = 160
@@ -64,6 +85,8 @@ CONFIDENCE_RANGE = (50, 100)
 REVIEW_MAX_DAYS = 730
 EXT_KEYS_MAX = 16
 EXT_MAX_BYTES = 4_096
+# ext sits in a body, which sits in a line: the line's levels of arrays and objects stay within LINE_DEPTH.
+EXT_DEPTH_MAX = LINE_DEPTH - 2
 
 PRIORITIES = ("now", "soon", "later")
 STATUSES = ("open", "answered", "deferred", "withdrawn")
@@ -110,11 +133,14 @@ def seconds(stamp: str) -> int:
 
 
 def is_stamp(value: object) -> bool:
+    """A real date and time in UTC, YYYY-MM-DDTHH:MM:SSZ: years 0001 to 9999 of the Gregorian calendar, hours
+    00 to 23, minutes and seconds 00 to 59 (no leap second), checked field by field."""
     if not isinstance(value, str) or not STAMP.fullmatch(value):
         return False
     try:
-        seconds(value)
-    except (ValueError, OverflowError, OSError):
+        datetime(int(value[0:4]), int(value[5:7]), int(value[8:10]), int(value[11:13]), int(value[14:16]),
+                 int(value[17:19]))
+    except ValueError:
         return False
     return True
 
@@ -129,6 +155,8 @@ def _not_text(where: str, limit: int, required: bool) -> DecisionError:
 
 
 def _checked(where: str, value: str, limit: int, required: bool) -> str:
+    """Text as a normaliser leaves it: a character is a code point, one UTF-8 encodes; no control character
+    but the tabs and line breaks plain text keeps, and no format character."""
     if required and not value:
         raise _not_text(where, limit, required)
     try:
@@ -137,39 +165,48 @@ def _checked(where: str, value: str, limit: int, required: bool) -> str:
         raise refuse("invalid_request", f"{where} holds a character UTF-8 cannot encode") from None
     if CONTROL.search(value):
         raise refuse("invalid_request", f"{where} holds a control character")
+    if FORMAT.search(value):
+        raise refuse("invalid_request", f"{where} holds a format character, such as a zero-width space or a "
+                                        "direction override, which no text here may hold")
     if len(value) > limit:
         raise refuse("invalid_request", f"{where} is {len(value)} characters; at most {limit}")
     return value
 
 
+def _trimmed(value: str) -> str:
+    return _WHITESPACE_EDGES.sub("", value)
+
+
 def line(where: str, value: object, limit: int, *, required: bool = False) -> str:
-    """One line: every run of whitespace, line breaks included, becomes one space."""
+    """One line: every run of whitespace, line breaks included, becomes one space, and none is left at
+    either end."""
     if value is None and not required:
         return ""
     if not isinstance(value, str):
         raise _not_text(where, limit, required)
-    return _checked(where, " ".join(value.split()), limit, required)
+    return _checked(where, " ".join(part for part in _WHITESPACE_RUN.split(value) if part), limit, required)
 
 
 def text(where: str, value: object, limit: int, *, required: bool = False) -> str:
-    """Plain text whose line breaks are kept; only the whole text is trimmed."""
+    """Plain text whose line breaks are kept: a carriage return, with a line feed after it or not, becomes
+    a line feed, and only the whole text is trimmed of whitespace."""
     if value is None and not required:
         return ""
     if not isinstance(value, str):
         raise _not_text(where, limit, required)
-    return _checked(where, value.replace("\r\n", "\n").replace("\r", "\n").strip(), limit, required)
+    return _checked(where, _trimmed(value.replace("\r\n", "\n").replace("\r", "\n")), limit, required)
 
 
 def key(where: str, value: object) -> str:
     """A decision key, trimmed and lower-cased."""
-    found = value.strip().lower() if isinstance(value, str) else None
+    found = _trimmed(value).lower() if isinstance(value, str) else None
     if found is None or not KEY.fullmatch(found):
         raise refuse("invalid_request", f"{where} is 1 to 120 characters of a-z, 0-9 and . _ : / -")
     return found
 
 
 def option_key(where: str, value: object) -> str:
-    found = value.strip().lower() if isinstance(value, str) else None
+    found = _trimmed(value).lower() if isinstance(value, str) else None
     if found is None or not OPTION_KEY.fullmatch(found):
         raise refuse("invalid_request", f"{where} is 1 to 16 characters of a-z, 0-9 and -")
     return found
@@ -247,13 +284,13 @@ def follows_from(where: str, value: object) -> list[str]:
 
 
 def url(where: str, value: object) -> str:
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str) or not _trimmed(value):
         raise refuse("invalid_request", f"{where} is required text of 1 to {URL_MAX} characters")
-    value = value.strip()
+    value = _trimmed(value)
     if len(value) > URL_MAX:
         raise refuse("invalid_request", f"{where} is {len(value)} characters; at most {URL_MAX}")
     scheme = next((scheme for scheme in LINK_SCHEMES if value.startswith(scheme)), None)
-    if scheme is None or len(value) == len(scheme) or URL_REFUSED.search(value):
+    if scheme is None or len(value) == len(scheme) or URL_REFUSED.search(value) or FORMAT.search(value):
         raise refuse("invalid_link", f"{where} starts with https:// or claude:// and holds no whitespace, "
                                      "control character, quote, angle bracket or backslash")
     try:
@@ -347,8 +384,9 @@ def check_decision(where: str, decision_key: str, fields: dict, uid: str | None 
 
 
 def signer_label(where: str, value: object) -> str:
-    """A signer's label, one line: what the enrollment keeps and what a reader of the log holds a
-    signer event's label to."""
+    """A signer's label, one line of 1 to 80 characters: what the enrollment keeps and what a reader of the
+    log holds a signer event's label to. As the one-line normaliser leaves it, it holds no control, format
+    or line separator character, and no whitespace but single spaces between words."""
     return line(where, value, SIGNER_LABEL_MAX, required=True)
 
 
@@ -377,6 +415,8 @@ def ext(where: str, value: object) -> dict:
                                         "integer or a lone surrogate)") from None
     if size > EXT_MAX_BYTES:
         raise refuse("invalid_request", message)
+    if value_nesting(value) > EXT_DEPTH_MAX:
+        raise refuse("invalid_request", f"{where} nests arrays and objects more than {EXT_DEPTH_MAX} levels deep")
     return value
 
 

@@ -25,8 +25,8 @@ from src.decisions import spec
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
-from src.decisions.canonical import (GENESIS, SALT, UnknownAlgorithm, algorithm_of, canonical, commits, digest,
-                                     is_digest, matches)
+from src.decisions.canonical import (GENESIS, LINE_DEPTH, SALT, TooDeep, UnknownAlgorithm, algorithm_of, canonical,
+                                     commits, digest, is_digest, matches, value_nesting)
 from src.decisions.trust import UNKNOWN, Trust
 
 HEADER_VERSION = 1
@@ -170,8 +170,6 @@ class Verifier:
     def __init__(self, *, shared: bool = False, trust: Trust = UNKNOWN):
         self.shared = shared
         self.trust = trust
-        # The digests of the workspace's registry id and of the earlier ids the registry kept for it.
-        self.workspaces = frozenset(statements.workspace_digest(identity) for identity in trust.workspaces)
         self.seq = 0
         self.headers: list[bytes] = []  # the canonical bytes of every header, by seq - 1
         self.hashes: list[str] = [GENESIS]  # the sha256 digest of every header, by seq; 0 is the genesis
@@ -199,6 +197,8 @@ class Verifier:
         return Failure(self.seq + 1 if seq is None else seq, reason, message)
 
     def check(self, record: object) -> Event:
+        if isinstance(record, TooDeep) or value_nesting(record) > LINE_DEPTH:
+            raise self.fail("not_canonical", f"the line's arrays and objects go deeper than {LINE_DEPTH} levels")
         if not isinstance(record, dict) or not isinstance(record.get("header"), dict):
             raise self.fail("line_shape", "the line is not an event: {header, body, salt}")
         if set(record) - {"header", "body", "salt"} or ("body" in record) != ("salt" in record):
@@ -208,11 +208,12 @@ class Verifier:
             raise self.fail("body_missing", "the log holds every event's body and salt")
         if body is not None and (not isinstance(body, dict) or not isinstance(salt, str) or not SALT.fullmatch(salt)):
             raise self.fail("line_shape", "a body is an object and its salt 64 lowercase hexadecimal characters")
+        # The header's version comes before its shape: a later version may shape its header otherwise.
+        if not (_int(header.get("v")) and header["v"] == HEADER_VERSION):
+            raise self.fail("unknown_version", "the header's v is not 1: a newer reader may know it")
         problem = header_problem(header)
         if problem is not None:
             raise self.fail("header_shape", problem)
-        if header["v"] != HEADER_VERSION:
-            raise self.fail("unknown_version", f"header version {header['v']} needs a newer reader")
         if header["seq"] != self.seq + 1:
             raise self.fail("seq_gap", f"seq {header['seq']} follows {self.seq}")
         try:
@@ -483,7 +484,9 @@ class Verifier:
             raise self.fail("statement_mismatch", "the statement names a head this log does not hold")
         if kind == "reveal" and statement["kind"] == "answer" and statement.get("reveal") is not True:
             raise self.fail("statement_mismatch", "an answer statement opens a decision only with reveal: true")
-        if self.workspaces and statement["workspace"] not in self.workspaces:
+        # Like every digest, under the algorithm it names.
+        if self.trust.workspaces and not any(matches(statement["workspace"], identity.encode("utf-8"))
+                                             for identity in self.trust.workspaces):
             raise self.fail("statement_mismatch", "the statement was signed for another workspace")
         # A signed event's time is its statement's: the header's at is not signed, the statement's is.
         if header["at"] != statement["at"]:

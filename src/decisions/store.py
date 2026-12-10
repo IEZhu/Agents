@@ -26,7 +26,6 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextlib
 from dataclasses import dataclass
-import json
 import os
 from pathlib import Path
 import secrets
@@ -41,7 +40,7 @@ from src.decisions import spec
 from src.decisions import statement as statements
 from src.decisions import validation as v
 from src.decisions import webauthn
-from src.decisions.canonical import canonical, commitment, digest, new_salt
+from src.decisions.canonical import LINE_DEPTH, TooDeep, canonical, commitment, digest, loads, nesting, new_salt
 from src.decisions.fold import Decision, Folded
 from src.decisions.trust import UNKNOWN, Trust
 
@@ -81,9 +80,12 @@ class Signed:
 
 
 def parse_lines(raw: bytes, *, tail_complete: bool) -> list:
-    """Every line of ``raw`` that parses as JSON, in order. A line that does not parse is a write that
-    was torn and is skipped. What follows the last newline is a line still being written, unless
-    ``tail_complete`` says no writer is at work (the writer's own lock)."""
+    """Every line of ``raw`` that parses as JSON, in order, read alike by every reader: a line is UTF-8,
+    then its nesting is counted outside its strings (one deeper than 32 levels is kept as
+    ``canonical.TooDeep``, which the chain fails as not canonical), then it is parsed by RFC 8259 (no NaN
+    or Infinity). An empty line, or one that is not UTF-8 or does not parse, is a write that was torn and
+    is skipped. What follows the last newline is a line still being written, unless ``tail_complete``
+    says no writer is at work (the writer's own lock)."""
     if len(raw) > MAX_STORE_BYTES:
         raise safe_store.UnsafeStore(f"the decision log is larger than {MAX_STORE_BYTES} bytes; archive it by hand")
     chunks = raw.split(b"\n")
@@ -95,8 +97,16 @@ def parse_lines(raw: bytes, *, tail_complete: bool) -> list:
         if not chunk.strip():
             continue
         try:
-            records.append(json.loads(chunk.decode("utf-8")))
-        except (ValueError, RecursionError):  # UnicodeDecodeError is a ValueError
+            text = chunk.decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        depth = nesting(text)
+        if depth > LINE_DEPTH:
+            records.append(TooDeep(depth))
+            continue
+        try:
+            records.append(loads(text))
+        except ValueError:
             continue
     return records
 

@@ -428,11 +428,23 @@ def test_the_cap_is_eight_megabytes():
 def test_a_line_that_does_not_parse_is_a_torn_write_and_is_skipped(store):
     store.apply([ask()], origin="agent")
     with store.path.open("a", encoding="utf-8") as handle:
-        handle.write("not json\n" + "[" * 100_000 + "\n" + '{"header": {"seq": 3\n')
+        # Text, a value RFC 8259 does not take, and a prefix of a line: none parses, whatever a parser allows.
+        handle.write("not json\n" + '{"header": NaN}\n' + '{"header": {"seq": 3\n')
     state = store.state()
     assert state.ok and list(state.decisions) == [only(store).id] and only(store).revision == 1
     store.apply([ask(key="other")], origin="agent")  # and the store still takes events
     assert {decision.key for decision in store.decisions().values()} == {"processes.tiers", "other"}
+    assert store.state().ok
+
+
+def test_a_line_nested_beyond_32_levels_fails_whatever_a_parser_takes(store):
+    store.apply([ask()], origin="agent")
+    for depth in (33, 100_000):  # one a parser walks, one it gives up on: the reader counts the levels itself
+        with store.path.open("a", encoding="utf-8") as handle:
+            handle.write("[" * depth + "]" * depth + "\n")
+        state = store.state()
+        assert state.integrity["reason"] == "not_canonical" and state.integrity["seq"] == 3
+        store.path.write_bytes(store.path.read_bytes().rsplit(b"\n", 2)[0] + b"\n")
     assert store.state().ok
 
 

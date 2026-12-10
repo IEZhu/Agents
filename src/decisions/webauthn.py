@@ -16,12 +16,13 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
-import json
 import re
 
 from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+
+from src.decisions.canonical import loads
 
 RP_ID = "localhost"
 RP_ID_HASH = hashlib.sha256(RP_ID.encode("ascii")).digest()
@@ -100,8 +101,8 @@ def client_data(raw: bytes, *, kind: str, challenge: bytes | None, origin: str |
     challenge (a closed event read from an export); ``origin`` is the one origin a route takes, or
     the origins a log recorded for a signer; None takes any origin of the form http://localhost."""
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        value = loads(raw.decode("utf-8"))  # by RFC 8259, as every line of the log: no NaN, no parser's own limits
+    except ValueError:  # UnicodeDecodeError is a ValueError
         raise WebAuthnError("client_data", "the client data is not JSON in UTF-8") from None
     if not isinstance(value, dict) or not all(isinstance(value.get(name), str) for name in ("type", "challenge", "origin")):
         raise WebAuthnError("client_data", "the client data has no type, challenge and origin")
@@ -123,8 +124,8 @@ def client_data(raw: bytes, *, kind: str, challenge: bytes | None, origin: str |
 def challenge_of(raw: bytes) -> str | None:
     """The challenge a client data JSON names, as written; None when it names none."""
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        value = loads(raw.decode("utf-8"))
+    except ValueError:
         return None
     found = value.get("challenge") if isinstance(value, dict) else None
     return found if isinstance(found, str) else None
@@ -133,8 +134,8 @@ def challenge_of(raw: bytes) -> str | None:
 def origin_of(raw: bytes) -> str | None:
     """The origin a client data JSON names, as written; None when it names none."""
     try:
-        value = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError, RecursionError):
+        value = loads(raw.decode("utf-8"))
+    except ValueError:
         return None
     found = value.get("origin") if isinstance(value, dict) else None
     return found if isinstance(found, str) else None
