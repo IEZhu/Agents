@@ -3,6 +3,8 @@ from pathlib import Path
 import hashlib
 import json
 import os
+import re
+import stat
 import tempfile
 from src.runtime_paths import installation_root
 
@@ -83,3 +85,53 @@ def read_json(path, default=None):
         return json.loads(Path(path).read_text())
     except FileNotFoundError:
         return default
+
+
+# Opening flags that refuse a symbolic link and never wait on a FIFO, where the platform has them.
+_NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+_STRING = re.compile(r'"(?:[^"\\]|\\.)*"?', re.S)
+_BRACKETS = re.compile(r"[\[\]{}]")
+
+
+class StateFileError(ValueError):
+    """A state file that is not a regular file of a bounded size holding JSON nested within a bound: a link, a
+    FIFO or another kind of file, one too large, or one that does not parse."""
+
+
+def read_state_json(path, default=None, *, limit, depth):
+    """A JSON state file read as the decision log is read: never through a link and never waiting (a FIFO answers
+    at once), only as a regular file of at most ``limit`` bytes, its arrays and objects counted outside its strings
+    before it is parsed and refused deeper than ``depth``, so no reader stalls or meets a RecursionError. ``default``
+    while there is no file; StateFileError for any other form, OSError when it cannot be read."""
+    path = Path(path)
+    try:
+        before = os.lstat(path)
+    except FileNotFoundError:
+        return default
+    if not stat.S_ISREG(before.st_mode):
+        raise StateFileError(f"{path.name} is not a regular file")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | _NO_FOLLOW)
+    except FileNotFoundError:
+        return default
+    with os.fdopen(descriptor, "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+            raise StateFileError(f"{path.name} changed while it was opened")
+        raw = handle.read(limit + 1)
+    if len(raw) > limit:
+        raise StateFileError(f"{path.name} is larger than {limit} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise StateFileError(f"{path.name} is not UTF-8") from None
+    deepest = level = 0
+    for bracket in _BRACKETS.findall(_STRING.sub("", text)):
+        level += 1 if bracket in "[{" else -1
+        deepest = max(deepest, level)
+    if deepest > depth:
+        raise StateFileError(f"{path.name} nests deeper than {depth} levels")
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise StateFileError(f"{path.name} is not JSON") from None

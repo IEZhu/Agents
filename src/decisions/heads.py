@@ -12,8 +12,12 @@ until the log holds it again or the owner accepts the log as it is now (``accept
 **Accept the current log**, which a touch of the passkey signs once one is enrolled).
 
 A memory that cannot be used is never silent: when its lock cannot be taken within ``LOCK_SECONDS``
-(another process holds it, or it is a link), or the file cannot be read or written, every check
-answers a warning that says so (``memory_unavailable``), and no route waits on it any longer.
+(another process holds it, or it is a link), or the file cannot be read or written (a link, a FIFO,
+another kind of file, one too large or nested too deep, one that does not parse), every check answers
+a warning that says so (``memory_unavailable``), and no route waits on it any longer. A write holds the
+memory's lock from before its append, inside the log's lock, through the append and the note
+(``held``): when the lock cannot be taken in time or the file cannot be read, the write is refused
+with ``memory_unavailable`` and nothing is appended, so no write stands that the memory did not see.
 
 The file is the daemon's own state: the log's format says nothing of it, and a process of the same
 user that rewrites both the log and this file is a limit it does not lift. The file is replaced
@@ -27,7 +31,7 @@ from pathlib import Path
 import threading
 import time
 
-from src.daemon.state import atomic_private
+from src.daemon.state import StateFileError, atomic_private, read_state_json
 from src.decisions import validation as v
 from src.file_lock import file_lock
 from src.safe_store import StoreError
@@ -39,6 +43,9 @@ LOCK_SECONDS = 0.25
 _POLL_SECONDS = 0.02
 LOST = "head_lost"
 UNAVAILABLE = "memory_unavailable"
+# The file's bounds: one small entry per workspace, three levels of objects.
+FILE_MAX_BYTES = 1024 * 1024
+FILE_DEPTH = 4
 
 
 class Unavailable(Exception):
@@ -108,17 +115,14 @@ class HeadBook:
 
     def _read(self) -> dict:
         """Every workspace's entry as the file keeps it; {} while there is no file. Unavailable when the file
-        cannot be read."""
+        cannot be read: opened without following a link and without waiting, as a regular file of a bounded size,
+        and parsed within a bound of nesting, so neither a link, a FIFO nor a deep file stalls or raises."""
         try:
-            raw = self.path.read_bytes()
-        except FileNotFoundError:
-            return {}
+            value = read_state_json(self.path, {"v": VERSION, "heads": {}}, limit=FILE_MAX_BYTES, depth=FILE_DEPTH)
+        except StateFileError as error:
+            raise Unavailable(f"its file cannot be read ({error})") from None
         except OSError:
             raise Unavailable("its file cannot be read") from None
-        try:
-            value = json.loads(raw.decode("utf-8"))
-        except ValueError:
-            raise Unavailable("its file is not JSON") from None
         heads = value.get("heads") if isinstance(value, dict) and value.get("v") == VERSION else None
         if not isinstance(heads, dict):
             raise Unavailable("its file is not one this version wrote")
@@ -128,7 +132,7 @@ class HeadBook:
         try:
             atomic_private(self.path, json.dumps({"v": VERSION, "heads": heads}, indent=2) + "\n")
             self.path.chmod(0o600)
-        except OSError:
+        except (OSError, ValueError):  # ValueError: atomic_private refuses to replace a link
             raise Unavailable("its file cannot be written") from None
 
     def _seen(self, heads: dict, workspace: str) -> dict | None:

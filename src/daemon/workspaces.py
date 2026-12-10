@@ -10,13 +10,16 @@ import threading
 import uuid
 
 from src.file_lock import file_lock
-from .state import private_dir, read_json, write_json, state_dir
+from .state import StateFileError, private_dir, read_json, read_state_json, write_json, state_dir
 
 logger = logging.getLogger(__name__)
 
 # How long a tool waits for the client's roots/list answer; Claude Code and the
 # Claude desktop app answer at once.
 MCP_ROOTS_TIMEOUT_SECONDS = 5.0
+# The bounds workspace-lineage.json is read within: a small entry per registered id, four levels deep.
+LINEAGE_MAX_BYTES = 4 * 1024 * 1024
+LINEAGE_DEPTH = 6
 
 WORKSPACE_HINT = (
     "This server process can serve several sessions, as the one the Claude desktop app "
@@ -138,7 +141,7 @@ class WorkspaceRegistry:
         """Called only under the registration lock. A new id for a directory that was registered before
         under another path, which the registry no longer resolves, keeps that earlier id and its own
         earlier ones."""
-        lineage = read_json(self.lineage_path, {})
+        lineage = self._lineage()
         if not isinstance(lineage, dict):
             raise ValueError("lineage")
         mark = self._directory_mark(root)
@@ -177,19 +180,32 @@ class WorkspaceRegistry:
             return None
         return found[0]
 
-    def earlier(self, identity):
+    def _lineage(self):
+        """workspace-lineage.json as JSON, read without following a link and without waiting, as a regular file of
+        a bounded size and nesting: StateFileError or OSError for any other form, never a stall or a
+        RecursionError."""
+        return read_state_json(self.lineage_path, {}, limit=LINEAGE_MAX_BYTES, depth=LINEAGE_DEPTH)
+
+    def earlier_ids(self, identity):
         """The ids the workspace had before it was registered again under another path, each in the
         registry's own form: an entry of any other form, which a process that writes this file could put
         there, is dropped. A process that writes the registry or its lineage widens what a decision log's
-        reader accepts, as one that writes the signer file does (docs/decisions.md)."""
+        reader accepts, as one that writes the signer file does (docs/decisions.md). Returns those ids and,
+        when the lineage cannot be read, why: then no earlier id is known, which a reader says visibly."""
         try:
-            lineage = read_json(self.lineage_path, {})
-        except (ValueError, OSError):
-            return ()
+            lineage = self._lineage()
+        except StateFileError as error:  # its sentence names the file, never a path
+            return (), f"workspace-lineage.json cannot be read ({error})"
+        except OSError:
+            return (), "workspace-lineage.json cannot be read"
         entry = lineage.get(identity) if isinstance(lineage, dict) else None
         if not isinstance(entry, dict) or not isinstance(entry.get("earlier"), list):
-            return ()
-        return tuple(dict.fromkeys(item for item in entry["earlier"] if is_registry_id(item) and item != identity))
+            return (), None
+        return tuple(dict.fromkeys(item for item in entry["earlier"] if is_registry_id(item) and item != identity)), None
+
+    def earlier(self, identity):
+        """The workspace's earlier ids (``earlier_ids``), none when the lineage cannot be read."""
+        return self.earlier_ids(identity)[0]
 
     def _grant_checkout(self, identity, physical):
         """Called only under the registration lock, never from an MCP tool."""

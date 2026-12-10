@@ -10271,12 +10271,13 @@ function renderDecisionStats(data) {
 }
 
 // The head of each log: what a shared export can be checked against later; the earlier registry ids its
-// statements may name too; and how many events of writes that did not apply it holds.
+// statements may name too, or why none is known; and how many events of writes that did not apply it holds.
 function renderDecisionFooter(data) {
   const heads = (data.workspaces || []).filter((entry) => entry.chain_head).map((entry) => {
     const head = entry.chain_head, earlier = entry.earlier_ids || [];
     return `${entry.name}: ${head.seq} events, head ${head.hash.slice(0, 23)}…`
       + (earlier.length ? `, earlier ids ${earlier.join(", ")}` : "")
+      + (entry.lineage_warning ? `, no earlier id known: ${entry.lineage_warning}` : "")
       + (entry.not_applied ? `, ${entry.not_applied} event${entry.not_applied === 1 ? "" : "s"} of writes that did not apply` : "");
   });
   $("dq-footer").textContent = heads.length ? dqShown("Decision logs: " + heads.join(" · ")) : "";

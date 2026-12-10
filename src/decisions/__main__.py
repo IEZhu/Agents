@@ -206,22 +206,24 @@ def signer_key(value: str) -> tuple[str, str]:
     return webauthn.key_id(spki), key_digest(spki)
 
 
-def registered_ids(args: argparse.Namespace) -> tuple[str | None, tuple[str, ...], str]:
+def registered_ids(args: argparse.Namespace) -> tuple[str | None, tuple[str, ...], str, str | None]:
     """The workspace's registry id and its earlier ids: --workspace-id when given, else what this
-    installation's registry holds for the --workspace directory; and where they come from."""
+    installation's registry holds for the --workspace directory; where they come from; and why no earlier
+    id was taken, when the registry's lineage cannot be read."""
     given = getattr(args, "workspace_id", None)
     workspace = getattr(args, "workspace", None)
     if given:
-        return given, (), "from --workspace-id"
+        return given, (), "from --workspace-id", None
     if workspace is None:
-        return None, (), ""
+        return None, (), "", None
     from src.daemon.state import state_dir
     from src.daemon.workspaces import WorkspaceRegistry
     registry = WorkspaceRegistry(state_dir())
     identity = registry.identity_of(workspace)
     if identity is None:
-        return None, (), ""
-    return identity, registry.earlier(identity), "from this installation's registry"
+        return None, (), "", None
+    earlier, problem = registry.earlier_ids(identity)
+    return identity, earlier, "from this installation's registry", problem
 
 
 def _recorded(digest: str) -> dict:
@@ -242,7 +244,7 @@ def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
     takes no signature as the owner's, and so shares no decision's body. With --signer, the label and
     enrollment time come from the signer file's record of that key, or the label from --label."""
     origins = tuple(args.origin or ())
-    workspace, earlier, _ = registered_ids(args)
+    workspace, earlier, _, _ = registered_ids(args)
     label = getattr(args, "label", None)
     if label is not None and not args.signer:
         raise StoreError("invalid_request", "--label names the label of the key --signer names")
@@ -317,7 +319,7 @@ def head_memory(trust: Trust):
 
 
 def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
-           head_warning: dict | None = None) -> list[str]:
+           head_warning: dict | None = None, lineage: str | None = None) -> list[str]:
     """What a checked log holds, one line each, and its failure when it has one. Of an export, a signed event
     that comes without its body is held to no statement, so it is never counted as anyone's."""
     tally = {"signed": 0, "enrolled": 0, "unsigned": 0, "chat": 0, "outcomes": 0, "signed_outcomes": 0,
@@ -393,6 +395,8 @@ def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
     elif not shared:
         lines.append("workspace: none known, so no statement was held to a workspace: this installation's registry "
                      "does not know this directory; pass --workspace-id")
+    if lineage is not None:
+        lines.append(f"workspace lineage: {lineage}, so no earlier workspace id was taken")
     lines.append(f"addenda: {', '.join(f'{key} {value}' for key, value in sorted(state.addenda.items())) or 'none'}")
     if shared:
         lines.append(f"events whose body is not shared (closed): {tally['closed']}")
@@ -466,13 +470,13 @@ def newer_lines(state: fold.Folded) -> list[str]:
 
 
 def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | None = None,
-                     source: str = "") -> tuple[int, list[str]]:
+                     source: str = "", lineage: str | None = None) -> tuple[int, list[str]]:
     """Verify's status (0 or 1) and lines for a workspace's log."""
     trust = trust or Trust()
     state = fold.fold(DecisionStore(workspace, cache=None).read(), keep_events=True, trust=trust)
     memory = head_memory(trust)
     return (0 if state.ok else 1), report(state, shared=False, events=events, source=source,
-                                          head_warning=memory(state) if memory is not None else None)
+                                          head_warning=memory(state) if memory is not None else None, lineage=lineage)
 
 
 def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = None, source: str = "",
@@ -597,10 +601,12 @@ def main(argv: list[str] | None = None) -> int:
         accepted_unshown = {seq for group in getattr(args, "accept_unshown", []) for seq in group}
         if args.command == "verify":
             trust, said = trust_of(args, exporting=False)
+            lineage = registered_ids(args)[3]
             if args.workspace is not None:
                 if accepted_unshown:
                     raise StoreError("invalid_request", "--accept-unshown is for verify --shared and export")
-                status, lines = verify_workspace(args.workspace, events=args.events, trust=trust, source=said)
+                status, lines = verify_workspace(args.workspace, events=args.events, trust=trust, source=said,
+                                                 lineage=lineage)
             else:
                 status, lines = verify_shared(args.shared, events=args.events, trust=trust, source=said,
                                               accepted_unshown=accepted_unshown)
@@ -635,6 +641,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     except OSError as error:
         print(printable(f"error: {error.strerror or error}"), file=sys.stderr)
+        return 1
+    except Exception as error:  # noqa: BLE001 - the command answers with one line, never a traceback
+        print(printable(f"error: reader_error: this command could not finish ({type(error).__name__})"),
+              file=sys.stderr)
         return 1
 
 

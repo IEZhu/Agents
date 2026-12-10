@@ -3040,6 +3040,16 @@ def _decision_store(root) -> DecisionStore:
     return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier))
 
 
+def _decision_lineage_note(store: DecisionStore) -> str | None:
+    """Why no earlier workspace id was taken, when the registry's lineage cannot be read: said, never silent."""
+    from src.daemon.state import state_dir
+    from src.daemon.workspaces import WorkspaceRegistry
+    if store.trust.workspace is None:
+        return None
+    problem = WorkspaceRegistry(state_dir()).earlier_ids(store.trust.workspace)[1]
+    return None if problem is None else f"{problem}, so no earlier workspace id of this one was taken"
+
+
 def _decision_head_warning(store: DecisionStore, state) -> dict | None:
     """The newest head this installation saw of the workspace's log, when the log no longer holds it, or why
     its memory of heads cannot be used; a fold a write overtook is read again before it warns."""
@@ -3141,6 +3151,9 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=
     if store.trust.workspace is None:
         log["workspace_id_note"] = ("the daemon's registry does not know this directory, so no statement in its log "
                                     "was held to a workspace")
+    lineage = _decision_lineage_note(store)
+    if lineage is not None:
+        log["lineage_note"] = lineage
     warning = _decision_head_warning(store, state)
     if warning is not None:
         log["head_warning"] = warning

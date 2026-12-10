@@ -10,7 +10,8 @@ a path from the request, behind the UI session and the page header.
   decisions whose review date has come, counts of the answers per signer, the log's signers (which of
   them is the enrolled passkey), the log's head, whether its chain verifies and, when the log no longer
   holds the newest head the daemon saw of it, that head (``head_warning``), and the workspace's earlier
-  registry ids, which its statements may name too (``earlier_ids``). ``status`` is ``open``
+  registry ids, which its statements may name too (``earlier_ids``), or why none is known when the registry's
+  lineage cannot be read (``lineage_warning``). ``status`` is ``open``
   (the default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
   attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
@@ -298,12 +299,16 @@ class DecisionsUI:
                 continue
         return found
 
-    def _trust(self, identity: str) -> Trust:
+    def _lineage(self, identity: str) -> tuple[tuple[str, ...], str | None]:
+        """The workspace's earlier registry ids, and why none is known when the registry's lineage cannot be read."""
+        found = getattr(self.service.registry, "earlier_ids", None)
+        return found(identity) if found else ((), None)
+
+    def _trust(self, identity: str, earlier: tuple[str, ...] | None = None) -> Trust:
         """What the daemon's folds know beyond a log: the passkey enrolled here (its whole public key, the
         origins it signs at and its label), and the workspace's registry id with the ids the registry kept
         from its earlier registrations, one of which every statement in its log names."""
-        earlier = getattr(self.service.registry, "earlier", None)
-        return Trust.of(self.signers.trusted(), identity, earlier(identity) if earlier else ())
+        return Trust.of(self.signers.trusted(), identity, self._lineage(identity)[0] if earlier is None else earlier)
 
     def _store(self, workspace: object) -> DecisionStore:
         if not isinstance(workspace, str):
@@ -381,7 +386,8 @@ class DecisionsUI:
 
     def _queue(self, identity: str, root: Path, status: str, now: float) -> dict | None:
         """One workspace's entry of the listing; None while it has no queue."""
-        trust = self._trust(identity)
+        earlier, lineage = self._lineage(identity)
+        trust = self._trust(identity, earlier)
         store = DecisionStore(root, trust=trust)
         state = store.state()
         if not (state.decisions or state.head["seq"]):
@@ -394,7 +400,7 @@ class DecisionsUI:
             groups[item.fields["group"]] = groups.get(item.fields["group"], 0) + 1
         review = fold.ordered([item for item in decisions.values() if fold.review_due(item, now)])
         return {"workspace": identity, "name": root.name, "earlier_ids": list(trust.workspaces[1:]),
-                "total": len(decisions),
+                "lineage_warning": lineage, "total": len(decisions),
                 "counts": fold.counts(state, decisions.values(), now), "groups": groups,
                 "decisions": [fold.card(state, item, now) for item in shown[:CARDS_MAX]],
                 "omitted": max(0, len(shown) - CARDS_MAX),
