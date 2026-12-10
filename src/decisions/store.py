@@ -367,10 +367,11 @@ class _Writer:
                 signature = dict(self.signed.signature)
                 body = {**body, "statement": self.signed.statement, "item": signed_item}
             # An opening and a publish say open; so does what the enrolled passkey signs on a decision it
-            # opened or published, which is then shared at once.
+            # opened or published, which is then shared at once, but only while every entry of it before is
+            # shared: a signed event never shows in an export under a wording the export does not share.
             current = state.decisions.get(event_uid)
-            visible = kind in spec.SHARING_KINDS or (signature is not None and event_uid in state.opened
-                                                     and current is not None and current.published)
+            visible = kind in spec.SHARING_KINDS or (signature is not None and current is not None
+                                                     and all_shared(state, current))
             # The place is the draft's own; the lines get their final seq when they are chained.
             header = {"v": chain.HEADER_VERSION, "seq": state.head["seq"] + len(self.events) + 1, "at": self.at,
                       "kind": kind, "uid": event_uid, "visibility": "open" if visible else "closed",
@@ -580,6 +581,14 @@ class _Writer:
             found.append({"header": header, "body": body, "salt": salt})
             prev = digest(canonical(header))
         return found
+
+
+def all_shared(state: Folded, decision: Decision) -> bool:
+    """Whether an open decision shares, for this reader, every entry of it this version shows whole: only then does
+    a signed event of it say open, so an export never shows the owner's signature under an earlier wording while a
+    later one stays private. Otherwise the event is written closed, and a later publish shares it with the rest."""
+    return (decision.id in state.opened and decision.published
+            and all(seq in decision.shared for seq, _ in decision.entries if seq not in decision.private))
 
 
 def _written(decision: Decision, where: str) -> list[tuple[int, str]]:
