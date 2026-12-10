@@ -46,6 +46,19 @@ FORMAT_RANGES = ((0x00AD, 0x00AD), (0x0600, 0x0605), (0x061C, 0x061C), (0x06DD, 
                  (0xE0001, 0xE0001), (0xE0020, 0xE007F))
 FORMAT = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
                                   for low, high in FORMAT_RANGES) + "]")
+# Code points that draw nothing: every one with the Unicode property Default_Ignorable_Code_Point as of Unicode 17.0,
+# reserved ones included (the core's own table, which never follows a later Unicode). A text drops the two emoji
+# presentation selectors, U+FE0E and U+FE0F, and holds none of the others: no text the owner reads or signs, and no
+# string an export carries, holds a character nobody sees.
+INVISIBLE_RANGES = ((0x00AD, 0x00AD), (0x034F, 0x034F), (0x061C, 0x061C), (0x115F, 0x1160), (0x17B4, 0x17B5),
+                    (0x180B, 0x180F), (0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x206F), (0x3164, 0x3164),
+                    (0xFE00, 0xFE0F), (0xFEFF, 0xFEFF), (0xFFA0, 0xFFA0), (0xFFF0, 0xFFF8), (0x1BCA0, 0x1BCA3),
+                    (0x1D173, 0x1D17A), (0xE0000, 0xE0FFF))
+INVISIBLE = re.compile("[" + "".join(re.escape(chr(low)) + (f"-{re.escape(chr(high))}" if high != low else "")
+                                     for low, high in INVISIBLE_RANGES) + "]")
+PRESENTATION_SELECTORS = re.compile("[\ufe0e\ufe0f]")
+# Line and paragraph separators (categories Zl and Zp), which no ext string holds either.
+SEPARATORS = re.compile("[\u2028\u2029]")
 _WHITESPACE_RUN = re.compile(f"[{re.escape(WHITESPACE)}]+")
 _WHITESPACE_EDGES = re.compile(f"^[{re.escape(WHITESPACE)}]+|[{re.escape(WHITESPACE)}]+$")
 # A link is never followed by the store, but the page makes an anchor of it: whitespace, quotes,
@@ -156,7 +169,7 @@ def _not_text(where: str, limit: int, required: bool) -> DecisionError:
 
 def _checked(where: str, value: str, limit: int, required: bool) -> str:
     """Text as a normaliser leaves it: a character is a code point, one UTF-8 encodes; no control character
-    but the tabs and line breaks plain text keeps, and no format character."""
+    but the tabs and line breaks plain text keeps, no format character and no code point that draws nothing."""
     if required and not value:
         raise _not_text(where, limit, required)
     try:
@@ -168,6 +181,9 @@ def _checked(where: str, value: str, limit: int, required: bool) -> str:
     if FORMAT.search(value):
         raise refuse("invalid_request", f"{where} holds a format character, such as a zero-width space or a "
                                         "direction override, which no text here may hold")
+    if INVISIBLE.search(value):
+        raise refuse("invalid_request", f"{where} holds a character that draws nothing, such as a variation selector "
+                                        "or a Hangul filler, which no text here may hold")
     if len(value) > limit:
         raise refuse("invalid_request", f"{where} is {len(value)} characters; at most {limit}")
     return value
@@ -177,24 +193,30 @@ def _trimmed(value: str) -> str:
     return _WHITESPACE_EDGES.sub("", value)
 
 
+def _shown(value: str) -> str:
+    """A text without the emoji presentation selectors, U+FE0E and U+FE0F: an emoji draws without them, and
+    every other code point that draws nothing is refused."""
+    return PRESENTATION_SELECTORS.sub("", value)
+
+
 def line(where: str, value: object, limit: int, *, required: bool = False) -> str:
-    """One line: every run of whitespace, line breaks included, becomes one space, and none is left at
-    either end."""
+    """One line: the presentation selectors dropped, then every run of whitespace, line breaks included,
+    becomes one space, and none is left at either end."""
     if value is None and not required:
         return ""
     if not isinstance(value, str):
         raise _not_text(where, limit, required)
-    return _checked(where, " ".join(part for part in _WHITESPACE_RUN.split(value) if part), limit, required)
+    return _checked(where, " ".join(part for part in _WHITESPACE_RUN.split(_shown(value)) if part), limit, required)
 
 
 def text(where: str, value: object, limit: int, *, required: bool = False) -> str:
-    """Plain text whose line breaks are kept: a carriage return, with a line feed after it or not, becomes
-    a line feed, and only the whole text is trimmed of whitespace."""
+    """Plain text whose line breaks are kept: the presentation selectors dropped, a carriage return, with a
+    line feed after it or not, becomes a line feed, and only the whole text is trimmed of whitespace."""
     if value is None and not required:
         return ""
     if not isinstance(value, str):
         raise _not_text(where, limit, required)
-    return _checked(where, _trimmed(value.replace("\r\n", "\n").replace("\r", "\n")), limit, required)
+    return _checked(where, _trimmed(_shown(value).replace("\r\n", "\n").replace("\r", "\n")), limit, required)
 
 
 def key(where: str, value: object) -> str:
@@ -284,15 +306,20 @@ def follows_from(where: str, value: object) -> list[str]:
 
 
 def url(where: str, value: object) -> str:
-    if not isinstance(value, str) or not _trimmed(value):
+    """A link's address: the presentation selectors dropped and trimmed, then https:// or claude:// and more,
+    with no whitespace, control, format or invisible character, quotation mark (U+0022), angle bracket or
+    backslash."""
+    if not isinstance(value, str) or not _trimmed(_shown(value)):
         raise refuse("invalid_request", f"{where} is required text of 1 to {URL_MAX} characters")
-    value = _trimmed(value)
+    value = _trimmed(_shown(value))
     if len(value) > URL_MAX:
         raise refuse("invalid_request", f"{where} is {len(value)} characters; at most {URL_MAX}")
     scheme = next((scheme for scheme in LINK_SCHEMES if value.startswith(scheme)), None)
-    if scheme is None or len(value) == len(scheme) or URL_REFUSED.search(value) or FORMAT.search(value):
+    if (scheme is None or len(value) == len(scheme) or URL_REFUSED.search(value) or FORMAT.search(value)
+            or INVISIBLE.search(value)):
         raise refuse("invalid_link", f"{where} starts with https:// or claude:// and holds no whitespace, "
-                                     "control character, quote, angle bracket or backslash")
+                                     "control character, character that draws nothing, quotation mark, angle "
+                                     "bracket or backslash")
     try:
         value.encode("utf-8")
     except UnicodeEncodeError:
@@ -398,9 +425,32 @@ def content(fields: dict) -> dict:
 # --- extensions -----------------------------------------------------------------------------------
 
 
-def ext(where: str, value: object) -> dict:
+def _strings(value: object):
+    """Every string of a JSON value at any depth, the members' names of its objects included."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, str):
+            yield item
+        elif isinstance(item, dict):
+            stack.extend(item.keys())
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+
+
+def _drawn_whole(text: str) -> bool:
+    """A string of ext holds no code point that draws nothing and no control, format, line or paragraph separator:
+    refused, never dropped, since ext is an addendum's data, which this core passes on untouched."""
+    return not (INVISIBLE.search(text) or CONTROL.search(text) or "\t" in text or "\n" in text
+                or FORMAT.search(text) or SEPARATORS.search(text))
+
+
+def ext(where: str, value: object, depth: int = EXT_DEPTH_MAX) -> dict:
     """An ``ext`` object: keys ``<addendum id>/<name>``, any JSON values the canonical form carries,
-    at most 16 keys and 4,096 canonical bytes. It is kept and passed on untouched."""
+    at most 16 keys and 4,096 canonical bytes, its arrays and objects at most ``depth`` levels deep (30 in a body,
+    29 in a statement or an item, so the line holding it stays within 32), and every string in it, at any depth,
+    drawn whole. It is kept and passed on untouched."""
     message = (f"{where} is an object of at most {EXT_KEYS_MAX} keys <addendum id>/<name> whose canonical JSON "
                f"is at most {EXT_MAX_BYTES} bytes")
     if not isinstance(value, dict) or len(value) > EXT_KEYS_MAX:
@@ -408,6 +458,8 @@ def ext(where: str, value: object) -> dict:
     if not all(isinstance(name, str) and EXT_KEY.fullmatch(name) for name in value):
         raise refuse("invalid_request", f"{where} has a key that is not <addendum id>/<name> (four digits, "
                                         "not 0000, a slash, then a-z, 0-9 and . _ -)")
+    if value_nesting(value) > depth:
+        raise refuse("invalid_request", f"{where} nests arrays and objects more than {depth} levels deep")
     try:
         size = len(canonical(value))
     except (ValueError, RecursionError):
@@ -415,8 +467,9 @@ def ext(where: str, value: object) -> dict:
                                         "integer or a lone surrogate)") from None
     if size > EXT_MAX_BYTES:
         raise refuse("invalid_request", message)
-    if value_nesting(value) > EXT_DEPTH_MAX:
-        raise refuse("invalid_request", f"{where} nests arrays and objects more than {EXT_DEPTH_MAX} levels deep")
+    if not all(_drawn_whole(item) for item in _strings(value)):
+        raise refuse("invalid_request", f"{where} holds a string with a character that draws nothing or a control, "
+                                        "format or separator character, which no ext string may hold")
     return value
 
 
