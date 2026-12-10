@@ -10,9 +10,11 @@ body against its commitment, the log events' bodies to exactly the members the c
 signers and the origins they sign at, every signature, the statement a signature covers, a signed
 event's time and body to exactly what its statement and item sign, a signed challenge used in one
 write only, one event per item of a statement in each write, no other event of a signed decision in
-its write, and addenda used only after a ``spec`` event introduced them. The first failure ends the
-check; what comes after a break is not trusted. The fold (``fold.py``) then applies the events,
-which decides what opened and what is shared.
+its write, and addenda used only after a ``spec`` event introduced them. A write is told by its
+events, never by its batch number alone, and the signer, origin and spec events of a write that
+breaks off or that the fold does not apply count for nothing. The first failure ends the check; what
+comes after a break is not trusted. The fold (``fold.py``) then applies the events, which decides
+what opened and what is shared.
 """
 from __future__ import annotations
 
@@ -177,7 +179,13 @@ class Verifier:
         self.addenda: dict[str, str] = {}  # the addenda a spec event introduced, with the hash it named
         self.counts: dict[str, int] = {}  # the last signature counter of each signer
         self.challenges: dict[str, tuple[int, dict]] = {}  # each signed challenge: its write and signature
-        self._write: list[Event] = []  # the events of the write being read
+        self.uids: list[str | None] = []  # the uid of every header, by seq - 1
+        self._write: list[Event] = []  # the events of the write being read, while it is not whole
+        self._open = False  # a write is being read and is not whole yet
+        self._write_id = 0  # the write the line being read belongs to, told by its events, never by its number
+        # What the log events of the newest write registered (a signer, an origin, an addendum, a counter), taken
+        # back when that write breaks off or does not apply: nothing in a write that does not apply counts.
+        self._undo: list = []
 
     @property
     def head(self) -> dict:
@@ -217,6 +225,9 @@ class Verifier:
             raise self.fail("unknown_algorithm", f"the algorithm {error} needs a newer reader") from None
         except ValueError as error:
             raise self.fail("not_canonical", f"the event holds what canonical JSON cannot carry: {error}") from None
+        # The write the line belongs to comes first: a write it shows broke off takes back what it registered,
+        # before this line is held to the signers and addenda that count.
+        member = self._join(header)
         self._uses(header)
         self._signature_object(header["signature"])
         signer_seen = bool(self.signers)
@@ -229,11 +240,54 @@ class Verifier:
         except ValueError as error:
             raise self.fail("not_canonical", f"the statement holds what canonical JSON cannot carry: {error}") from None
         event = Event(header, body, salt, digest(own), signer_seen, origin, spki, written)
-        self._track(event)
+        self._track(event, member)
         self.seq = header["seq"]
         self.headers.append(own)
         self.hashes.append(event.hash)
+        self.uids.append(header["uid"])
         return event
+
+    # --- writes ------------------------------------------------------------------------------------
+
+    def _join(self, header: dict) -> bool:
+        """Which write the line belongs to: a new one when its seq is its batch, the write being read when
+        it continues that one, else a write of its own that broke off at once. A write that is not whole
+        when another line begins breaks off, and what its log events registered is taken back. Returns
+        whether the line belongs to a write that may still be whole."""
+        continues = (self._open and self._write[0].header["batch"] == header["batch"]
+                     and self._write[0].header["of"] == header["of"])
+        if continues and header["seq"] != header["batch"]:
+            return True
+        self.break_off()
+        self._write_id += 1
+        self._undo = []
+        if header["seq"] != header["batch"]:
+            return False  # it continues no write: a write of its own that broke off
+        self._open = True
+        return True
+
+    def break_off(self) -> None:
+        """The write being read is not whole and never will be: nothing its log events registered counts.
+        The fold calls it at the end of the log, whose last write may be torn."""
+        if self._open:
+            self._open = False
+            self._write = []
+            self._take_back()
+
+    def settle(self, applied: bool) -> None:
+        """The fold's verdict on the newest whole write: when it did not apply (a rule refused one of its
+        events), what its log events registered is taken back, as for a write that broke off."""
+        if not applied:
+            self._take_back()
+        self._undo = []
+
+    def _take_back(self) -> None:
+        for undo in reversed(self._undo):
+            undo()
+        self._undo = []
+
+    def _keep(self, undo) -> None:
+        self._undo.append(undo)
 
     def _link(self, header: dict) -> None:
         if self.seq == 0:
@@ -277,7 +331,9 @@ class Verifier:
             raise self.fail("core_mismatch", "the log names another core specification than this reader's")
         if self.addenda.get(addendum, named) != named:
             raise self.fail("addendum_conflict", f"addendum {addendum} was introduced with another hash")
-        self.addenda[addendum] = named
+        if addendum not in self.addenda:
+            self.addenda[addendum] = named
+            self._keep(lambda: self.addenda.pop(addendum, None))
 
     def _signer(self, header: dict, body: dict) -> None:
         key, public = body.get("key_id"), body.get("public_key")
@@ -296,6 +352,7 @@ class Verifier:
             raise self.fail("signer_invalid", "a key has one signer event in a log")
         self.signers[key] = {"key_id": key, "public_key": public, "spki": spki, "label": body["label"],
                              "created_at": body["created_at"], "seq": header["seq"], "origins": [origin]}
+        self._keep(lambda: self.signers.pop(key, None))
 
     def _origin(self, header: dict, body: dict) -> None:
         """An origin event's own fields: the signer it extends, an origin new to it and the statement
@@ -369,7 +426,8 @@ class Verifier:
         allowed = (body["origin"],) if origin_event else tuple(signer["origins"])
         known = self.challenges.get(written)
         if known is not None:
-            if known[0] != header["batch"]:
+            # A write is told by its events: once it is whole or has broken off, its challenges are spent.
+            if known[0] != self._write_id:
                 raise self.fail("signature_reused", "a challenge signed for another write is repeated here")
             if known[1] != signature:
                 raise self.fail("signature_reused", "the events of one write signed with one touch carry one signature")
@@ -381,17 +439,27 @@ class Verifier:
                 count = webauthn.check_assertion(signer["spki"], auth_data, client_data, signed, challenge=challenge,
                                                  origin=allowed, last_count=None if origin_event else self.counts.get(key))
                 if not origin_event:
-                    self.counts[key] = count
+                    self._count(key, count)
             else:
                 webauthn.client_data(client_data, kind="webauthn.get", challenge=challenge, origin=allowed)
         except webauthn.WebAuthnError as error:
             raise self.fail("signature_invalid", f"{error.check}: {error}") from None
-        self.challenges.setdefault(written, (header["batch"], dict(signature)))
+        if known is None:
+            self.challenges[written] = (self._write_id, dict(signature))
+            if origin_event:  # an origin event of a write that does not apply may be written again
+                self._keep(lambda: self.challenges.pop(written, None))
         if statement is not None:
             self._statement(header, body, statement)
         if origin_event:
             signer["origins"].append(body["origin"])
+            self._keep(lambda: signer["origins"].remove(body["origin"]))
         return webauthn.origin_of(client_data), signer["spki"], written
+
+    def _count(self, key: str, count: int) -> None:
+        missing = object()
+        before = self.counts.get(key, missing)
+        self.counts[key] = count
+        self._keep(lambda: self.counts.pop(key, None) if before is missing else self.counts.__setitem__(key, before))
 
     def _statement(self, header: dict, body: dict, statement: dict) -> None:
         """What a statement says that the log alone can check: its kind for this event, the head and
@@ -457,20 +525,15 @@ class Verifier:
         if "by" in members and body.get("by") != "ui":
             raise self.fail("statement_mismatch", f"a signed {kind} is the web UI's own, by: ui")
 
-    # --- writes ------------------------------------------------------------------------------------
-
-    def _track(self, event: Event) -> None:
-        """Gather the events of a write; a whole one is held to the statements it carries."""
-        header = event.header
-        if header["seq"] == header["batch"]:
-            self._write = [event]
-        elif self._write and self._write[0].header["batch"] == header["batch"] and self._write[0].header["of"] == header["of"]:
-            self._write.append(event)
-        else:
-            self._write = []
+    def _track(self, event: Event, member: bool) -> None:
+        """Gather the events of a write; a whole one is held to the statements it carries. A line that
+        continues no write broke off at once: nothing it registered counts."""
+        if not member:
+            self._take_back()
             return
-        if len(self._write) == header["of"]:
-            events, self._write = self._write, []
+        self._write.append(event)
+        if len(self._write) == event.header["of"]:
+            events, self._write, self._open = self._write, [], False
             self._whole_write(events)
 
     def _whole_write(self, events: list[Event]) -> None:

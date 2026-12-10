@@ -25,7 +25,9 @@ passkey, says open and follows such a reveal or publish. An opening or a publish
 did not sign shares nothing; a reader that knows no enrolled passkey shares no decision's body. An
 event of a kind this reader does not know changes nothing; one that says open on a decision that is
 not open, or one that is ``critical`` and relies on an addendum this reader lacks, marks its decision
-``needs_newer_reader``, whose bodies are then shared by no export of this version.
+``needs_newer_reader``, whose bodies are then shared by no export of this version. Nothing in a write
+that does not apply has any effect: its critical events mark nothing, and the verifier takes back the
+signer, origin and spec events it held (``chain.Verifier.settle``).
 """
 from __future__ import annotations
 
@@ -462,6 +464,10 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
     cannot read), else None."""
     header, body = event.header, event.body
     kind, at = header["kind"], header["at"]
+    lacking = [addendum for addendum in header["uses"] if not addendum_known(state, addendum)]
+    if header.get("critical") and lacking:
+        _mark_newer(state, event, lacking)  # its decision, or the log, needs a newer reader; nothing is guessed
+        return PASSED_NEWER
     if kind in spec.LOG_KINDS:
         return None
     if kind not in spec.DECISION_KINDS:
@@ -469,9 +475,7 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
         if event.uid is not None and header["visibility"] == "open" and event.uid not in state.opened:
             state.newer.add(event.uid)  # an opening this reader cannot check
         return PASSED_UNKNOWN
-    lenient = any(not addendum_known(state, addendum) for addendum in header["uses"])
-    if header.get("critical") and lenient:
-        return PASSED_NEWER  # its decision is marked needs_newer_reader; nothing is guessed
+    lenient = bool(lacking)
     if not lenient:
         _require(set(body) <= BODY_FIELDS[kind], f"a {kind} event holds a field no writer writes")
     ext = _ext(body)
@@ -533,6 +537,16 @@ def apply_event(state: Folded, event: chain.Event, start: tuple[int, dict, tuple
     return None
 
 
+def _mark_newer(state: Folded, event: chain.Event, lacking: list[str]) -> None:
+    """A critical event of an addendum this reader lacks, in a write that applies: its decision, or the
+    whole log for an event of the log, needs a newer reader."""
+    state.newer_events.append({"seq": event.seq, "kind": event.kind, "uid": event.uid, "uses": lacking})
+    if event.uid is None:
+        state.needs_newer_reader = True
+    else:
+        state.newer.add(event.uid)
+
+
 def _share(decision: Decision, event: chain.Event, enrolled: bool) -> None:
     """What this reader shares of a decision after one of its events applied: the entries a reveal or a
     publish signed by the enrolled passkey names, and that event itself; the enrolled passkey's own
@@ -583,6 +597,7 @@ def apply_batch(state: Folded, batch: list[chain.Event]) -> None:
     undo: list[Callable[[], None]] = []
     starts: dict[tuple, tuple[int, dict, tuple]] = {}
     unknown, newer = len(state.unknown), set(state.newer)
+    newer_events, needs_newer = len(state.newer_events), state.needs_newer_reader
     passed: dict[int, str] = {}
     try:
         for event in batch:
@@ -598,6 +613,8 @@ def apply_batch(state: Folded, batch: list[chain.Event]) -> None:
             restore()
         del state.unknown[unknown:]
         state.newer.intersection_update(newer)
+        del state.newer_events[newer_events:]
+        state.needs_newer_reader = needs_newer
         raise
     for event in batch:  # what a reveal or a publish of the enrolled passkey signs with its own statement
         if (event.kind in spec.SHARING_KINDS and event.seq not in passed and event.challenge is not None
@@ -672,13 +689,6 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
         if shared:
             seen.append(event)
         header = event.header
-        lacking = [addendum for addendum in header["uses"] if not verifier.knows(addendum)]
-        if header.get("critical") and lacking:
-            state.newer_events.append({"seq": event.seq, "kind": event.kind, "uid": event.uid, "uses": lacking})
-            if event.uid is None:
-                state.needs_newer_reader = True
-            else:
-                state.newer.add(event.uid)
         if header["seq"] == header["batch"]:
             if run:
                 _passed_over(state, run, "torn")
@@ -690,14 +700,24 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
             run = []
             continue
         if len(run) == header["of"]:
-            if not shared:
+            if shared:
+                # A reader of an export applies nothing and cannot tell a write the rules refused: it takes
+                # every whole write as one that applies, and marks what its critical events mark.
+                for one in run:
+                    lacking = [addendum for addendum in one.header["uses"] if not verifier.knows(addendum)]
+                    if one.header.get("critical") and lacking:
+                        _mark_newer(state, one, lacking)
+                verifier.settle(True)
+            else:
                 try:
                     apply_batch(state, run)
+                    verifier.settle(True)
                 except chain.Failure as failure:
                     state.integrity = failure.as_dict()
                     break
                 except (KeyError, TypeError, ValueError) as error:
                     _passed_over(state, run, getattr(error, "code", "refused"))
+                    verifier.settle(False)
                 except Exception as error:  # noqa: BLE001 - one line never takes the reader down
                     _reader_error(state, run[-1].seq, error)
                     break
@@ -705,6 +725,7 @@ def fold(records: Iterable, *, shared: bool = False, keep_events: bool = False,
     else:
         if run:
             _passed_over(state, run, "torn")
+        verifier.break_off()  # a last write that is not whole counts for nothing, for a writer's next lines too
     if shared:
         _withheld(state, seen)
     state.head = verifier.head
