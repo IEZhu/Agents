@@ -6109,3 +6109,26 @@ def test_b1_r4_a_log_whose_first_write_broke_off_gets_the_cores_spec_event_again
     assert exported(setup, capsys, "shared.jsonl", "--include-unvouched", listed_tokens(setup))[0] == 0
     shared = [json.loads(line) for line in (setup.tmp / "shared.jsonl").read_text(encoding="utf-8").splitlines()]
     assert shared[1]["body"] == {"addendum": "0000", "hash": spec.ADDENDA["0000"]} and "body" not in shared[0]
+
+
+def test_b1_r1_a_retry_that_changes_nothing_finishes_a_record_that_lost_its_newline(setup):
+    """R1: when an ask lost only its final newline, the writer read it and an ordinary reader did not; a retry of the
+    same ask found nothing to change and wrote nothing, so decision_view never showed the decision, however often it
+    was retried. Such a retry finishes the record now, and notes the head it shows; it appends no event twice, and a
+    tail that is no record is left as it is."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    path.write_bytes(path.read_bytes()[:-1])  # the write's last newline is lost
+    assert store_of(setup).get("one") is None  # an ordinary read takes the last line for one still being written
+    held = lambda: setup.ui.heads.held(setup.workspace)  # noqa: E731
+    assert store_of(setup).apply([ask("one")], origin="agent", memory=held)["status"] == "unchanged"
+    assert store_of(setup).get("one") is not None and path.read_bytes().endswith(b"}\n")
+    assert len(lines_of(setup.project)) == 2  # the spec and the ask, nothing written twice
+    path.write_bytes(path.read_bytes()[:-1])  # cut once more: the memory saw the finished record
+    assert listed(setup)["head_warning"]["reason"] == "head_lost"
+    store_of(setup).apply([ask("one")], origin="agent")
+    with path.open("ab") as handle:
+        handle.write(b'{"header": {"torn')  # a write cut short: no record
+    before = path.read_bytes()
+    assert store_of(setup).apply([ask("one")], origin="agent")["status"] == "unchanged"
+    assert path.read_bytes() == before

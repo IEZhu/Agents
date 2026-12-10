@@ -507,7 +507,10 @@ its commitment, every signer with the origins it signs at, every signature and t
 its challenge, the statement each signature covers, what each signed event records against
 the item it signs, and that each signed write holds one event per item of its statement. A
 line that does not parse is a write that was torn and is skipped; a write torn part-way
-applies none of its events, and the next write goes on after the events that are whole. An
+applies none of its events, and the next write goes on after the events that are whole. A
+last line that lost only its newline is read by the writer, which holds the lock, but not by
+an ordinary reader, which takes it for a line still being written: a call that changes nothing
+finishes it then, so the retry of a write whose newline was lost is read too. An
 event the writers would refuse (a field no normaliser leaves as it is, a transition the
 rules forbid, an unsigned action of the user once the log holds a signer event) is not
 applied, and neither is the rest of its write. A line the reader cannot check for a reason

@@ -130,6 +130,13 @@ def parse_lines(raw: bytes, *, tail_complete: bool) -> list:
     return records
 
 
+def unterminated(raw: bytes) -> bool:
+    """Whether the file ends with a record that lost only its newline: text after the last newline that parses as a
+    line does, which an ordinary reader takes for a line still being written and the writer, under its lock, reads."""
+    tail = raw[raw.rfind(b"\n") + 1:]
+    return bool(tail.strip(b" \t\r")) and bool(parse_lines(tail, tail_complete=True))
+
+
 class FoldCache:
     """Each store's folded state for each trust it is read with, kept while its file's stamp (device,
     inode, size, modification and change time) stays the same, so a read of an unchanged queue costs
@@ -274,8 +281,9 @@ class DecisionStore:
 
     @contextlib.contextmanager
     def _writing(self):
-        """The open file under its exclusive lock, the state it held when the lock was taken, and the
-        verifier that checked it, ready to check what comes next."""
+        """The open file under its exclusive lock, the state it held when the lock was taken, the
+        verifier that checked it, ready to check what comes next, and whether the file ends with a
+        record that lost only its newline."""
         with safe_store.store_directory(self.root, DIRECTORY, create=True, private=True) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
@@ -284,7 +292,7 @@ class DecisionStore:
             raw = handle.read(MAX_STORE_BYTES + 1)
             verifier = chain.Verifier(trust=self.trust)
             state = decisions_fold.fold(parse_lines(raw, tail_complete=True), verifier=verifier)
-            yield handle, state, verifier
+            yield handle, state, verifier, unterminated(raw)
 
     def apply(self, ops: object, *, origin: str, max_ops: int = v.MAX_OPS, signed: Signed | None = None,
               signature_required: bool = False, memory: Callable[[], Any] | None = None) -> dict:
@@ -309,7 +317,7 @@ class DecisionStore:
         parsed = [v.parse_op(op, f"ops[{index}]", origin) for index, op in enumerate(ops)]
         if signed is not None and origin != "ui":
             raise ValueError("only the web UI's operations are signed")
-        with self._writing() as (handle, state, verifier):
+        with self._writing() as (handle, state, verifier, torn_newline):
             if not state.ok:
                 raise v.refuse("chain_broken", f"the decision log fails its check at event {state.integrity['seq']} "
                                                f"({state.integrity['reason']}); nothing is written until it is "
@@ -324,7 +332,19 @@ class DecisionStore:
             for op in parsed:
                 results.append(writer.plan(op, signature_required=required))
             if not writer.events:
-                return {"status": "unchanged", "results": results}
+                if not torn_newline:
+                    return {"status": "unchanged", "results": results}
+                # The log's last record lost only its newline: this writer reads it, its lock saying that no writer is
+                # at work, and an ordinary reader does not. A call that finds nothing to change finishes it, as any
+                # write's separator would, so the retry of an ask that stood is read; nothing is appended twice, and a
+                # record that failed its check was refused above.
+                with memory() if memory is not None else contextlib.nullcontext(None) as note:
+                    safe_store.append_line(handle, b"", MAX_STORE_BYTES, self.path)
+                    warning = note(Written(dict(verifier.head), list(verifier.hashes))) if note is not None else None
+                result = {"status": "unchanged", "results": results}
+                if warning is not None:
+                    result["head_warning"] = warning
+                return result
             lines = writer.lines(state.head)
             for line in lines:
                 try:
