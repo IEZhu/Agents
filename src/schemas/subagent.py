@@ -50,7 +50,7 @@ class StrictModel(BaseModel):
 class Budgets(StrictModel):
     max_skills: int = Field(default=3, ge=0, le=5)
     max_implants: int = Field(default=0, ge=0, le=2)
-    max_context_chars: int = Field(default=16000, ge=2000, le=64000)
+    max_context_chars: int = Field(default=24000, ge=2000, le=64000)
 
 
 class ContractBudgets(StrictModel):

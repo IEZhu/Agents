@@ -11,7 +11,7 @@ from src.engine import rules, subagent
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import contract_fingerprint, validate_result
 from src.schemas.artifacts import ArtifactDescriptor, ArtifactManifest
-from src.schemas.subagent import PreparedPackage
+from src.schemas.subagent import Budgets, PreparedPackage
 from tests.test_subagent import codes, report, request, worker_tree
 
 
@@ -229,7 +229,9 @@ def test_artifact_and_cooperation_rules_remain_mandatory_together(
 def test_artifact_and_cooperation_rules_cannot_be_dropped_for_combined_budget(
         artifact_worker_tree, rule_id):
     path = artifact_worker_tree / f"rules/subagents/rule-{rule_id}.mdc"
-    path.write_text(path.read_text() + "\n" + "Mandatory instruction. " * 800)
+    padding = "Mandatory instruction. "
+    # The padding alone outgrows the default budget, which the request leaves in place.
+    path.write_text(path.read_text() + "\n" + padding * (Budgets().max_context_chars // len(padding) + 1))
     response = prepare_subagent(request(artifact_manifest=manifest()))
     assert response.status == "error" and "context_budget_exceeded" in codes(response)
     assert "worker_context" not in response.model_dump()
