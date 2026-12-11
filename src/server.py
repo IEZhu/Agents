@@ -3050,14 +3050,22 @@ def _decision_lineage_note(store: DecisionStore) -> str | None:
     return None if problem is None else f"{problem}, so no earlier workspace id of this one was taken"
 
 
-def _decision_head_warning(store: DecisionStore, state) -> dict | None:
+def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, object]:
     """The newest head this installation saw of the workspace's log, when the log no longer holds it, or why
-    its memory of heads cannot be used; a fold a write overtook is read again before it warns. Read without
-    noting, as decision_view is a read-only tool: the writes note the heads they produce, and so do the tab's
-    reads."""
+    its memory of heads cannot be used, with the fold it was checked against: a fold a write overtook is read
+    again before it warns, and the answer is given from that second read, so its head, its queue and its
+    warning agree. Read without noting, as decision_view is a read-only tool: the writes note the heads they
+    produce, and so do the tab's reads."""
     from src.daemon.state import state_dir
-    return HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=store.state,
-                                       earlier=store.trust.workspaces[1:])
+    folds = [state]
+
+    def reread():
+        folds.append(store.state())
+        return folds[-1]
+
+    warning = HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=reread,
+                                          earlier=store.trust.workspaces[1:])
+    return warning, folds[-1]
 
 
 def _decision_memory(store: DecisionStore):
@@ -3221,7 +3229,7 @@ def _fit_stats(payload: dict) -> dict:
 
 def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=None) -> dict:
     now = store.clock()
-    state = store.state()
+    warning, state = _decision_head_warning(store, store.state())  # the fold the warning was checked against
     decisions = state.decisions
     log = {"chain_head": dict(state.head), "integrity": dict(state.integrity), "workspace_id": store.trust.workspace}
     if store.trust.workspace is None:
@@ -3230,7 +3238,6 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=
     lineage = _decision_lineage_note(store)
     if lineage is not None:
         log["lineage_note"] = lineage
-    warning = _decision_head_warning(store, state)
     if warning is not None:
         log["head_warning"] = warning
     if mode not in (None, "list", "stats"):

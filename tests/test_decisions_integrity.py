@@ -7189,3 +7189,38 @@ def test_b3_u1_an_acceptance_of_the_current_log_is_signed_only_at_an_origin_the_
     given = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
     done = setup.ui.accept_head({**body, "signed": owner.assertion(given, origin=moved)}, SESSION)
     assert done["status"] == "accepted" and listed(setup)["head_warning"] is None
+
+
+def test_b3_v2_decision_view_answers_from_the_fold_its_head_warning_was_checked_against(setup, monkeypatch):
+    """V2 of the third bot review of PR 935: when a write overtook decision_view's first read, the head memory read the
+    log again before it warned, but the answer gave the first read's head and queue beside a warning about the second:
+    here the first read holds two events, the memory remembers a third that a repair replaced, and the answer said the
+    log ends at seq 2 while its warning named the hash the log holds at seq 3. The answer is the read the warning was
+    checked against now, its head, its integrity and its queue, and the read still notes nothing."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store = server._decision_store(setup.project)
+    first = store.state()  # what decision_view's first read holds: two events
+    store_of(setup).apply([ask("two")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the tab's read notes the third event
+    path.write_bytes(prefix)
+    store_of(setup).apply([ask("three")], origin="agent")  # a repair puts another third event in its place
+    memory = setup.service.directory / "decision_heads.json"
+    remembered = memory.read_bytes()
+    replaced = lines_of(setup.project)[-1]["header"]
+    reads = []
+
+    def overtaken():
+        reads.append(len(reads))
+        return first if len(reads) == 1 else type(store).state(store)
+
+    monkeypatch.setattr(store, "state", overtaken)
+    view = server._decision_read(store, None, "all", None, None, 10)
+    assert len(reads) == 2  # the warning read the log again
+    now = digest(canonical(replaced))
+    assert view["head_warning"]["reason"] == "head_lost" and view["head_warning"]["now"] == now
+    assert view["chain_head"] == {"seq": replaced["seq"], "hash": now} and view["integrity"] == {"ok": True}
+    assert sorted(item["key"] for item in view["items"]) == ["one", "three"]
+    assert memory.read_bytes() == remembered  # read-only still

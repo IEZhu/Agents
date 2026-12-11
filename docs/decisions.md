@@ -479,7 +479,9 @@ counts. Every answer carries `chain_head {seq, hash}`, the log's head, and `inte
 `{ok: false, seq, reason, error}` when the log fails its check (below), and `head_warning`
 when the log no longer holds the newest head the daemon saw of it, `{reason: head_lost, seq,
 hash, at, now}`, or when that memory cannot be used, `{reason: memory_unavailable, error}`
-(below). Every answer stays
+(below). A read that a write overtook is read again before it warns of a lost head, and the
+answer then comes from that second read: its head, its queue and its warning are always of one
+read of the log. Every answer stays
 within the 50,000 characters Claude Code keeps inline ([result size](../src/result_size.py)):
 a listing drops its last items and says how many in `omitted`; one decision drops its oldest
 history entries, then its oldest comments and outcomes, then the last members of its `ext` by
