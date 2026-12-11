@@ -1,0 +1,454 @@
+"""Read the day's Claude Code threads from local transcripts into closed records (#915).
+
+Input: ``<config dir>/projects/<project>/<session id>.jsonl`` of every Claude Code configuration
+directory, and ``<project>/<session id>/**/*.jsonl`` (subagents) for output tokens only. Files are
+opened with ``open_regular``; no linked directory is listed and nothing else in a configuration
+directory is opened. The transcript format is internal to Claude Code: a row that is missing,
+changed or odd leaves a field empty and never drops the thread or aborts the read.
+
+Only identifiers, counters, times, model ids, open repositories and keyed digests leave this
+module. Titles, prompts, answers, folders, branches, file and project names, pull request URLs,
+unlisted repositories and peer messages are never kept, returned, raised or logged.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+import functools
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import subprocess
+from urllib.parse import urlsplit
+
+from src.environments import is_link
+from src.thread_status import managed_status
+
+from . import records
+from .settings import Settings
+
+GET_SESSION_SUFFIX = "ccd_session_mgmt__get_session"
+STARTED_VIA = ("launch", "fork", "subprocess")
+ENTRYPOINTS = {"claude-desktop": "desktop", "cli": "cli"}
+MAX_LINE_BYTES = 8 << 20
+EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
+ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OverflowError,
+       UnicodeError)
+
+
+@dataclass
+class _Session:
+    """What one session's own rows say, split into the day and everything up to the day's end."""
+
+    uuids: set = field(default_factory=set)
+    day_times: list = field(default_factory=list)
+    day_activity: bool = False
+    prompts: int = 0
+    prompted: bool = False
+    responses: dict = field(default_factory=dict)  # message.id -> largest output_tokens in the day
+    models: set = field(default_factory=set)
+    messages_from: dict = field(default_factory=dict)
+    entrypoints: list = field(default_factory=list)
+    first_entry: tuple | None = None  # (time, entrypoint) of the earliest own row that has one
+    first_cwd: tuple | None = None  # (time, folder) of the earliest own row that has one
+    status: str | None = None
+    status_at: datetime | None = None
+    title_key: datetime | None = None
+    prs: dict = field(default_factory=dict)
+    started_by: str | None = None
+    continues: str | None = None
+    app: str | None = None
+    get_session_calls: set = field(default_factory=set)
+    subagent_tokens: dict = field(default_factory=dict)
+
+
+@dataclass
+class Result:
+    day: date
+    threads: list
+    counted: dict
+    skipped_files: int = 0
+
+    def to_json(self) -> dict:
+        return {"day": self.day.isoformat(), "threads": self.threads, "counted": self.counted,
+                "skipped_files": self.skipped_files}
+
+
+def parse_time(value) -> datetime | None:
+    """An aware UTC time from an ISO 8601 string, or None for anything else."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        moment = datetime.fromisoformat(value)
+        if moment.tzinfo is None:
+            return None
+        moment = moment.astimezone(timezone.utc)
+    except ODD:
+        return None
+    return moment if 1000 <= moment.year <= 9999 else None
+
+
+def _rows(path: Path, link_check=is_link):
+    """Each JSON object row of a transcript with its time, or the nearest earlier row's time.
+
+    Lines that do not parse (a torn last line, a line nested deeper than the parser allows, bytes
+    that are not UTF-8) are skipped. ``OSError`` and ``Refused`` from opening reach the caller."""
+    from src.memory.native import open_regular
+    last_time = None
+    with open_regular(path, link_check) as stream:
+        while True:
+            line = stream.readline(MAX_LINE_BYTES + 1)
+            if not line:
+                return
+            if len(line) > MAX_LINE_BYTES:
+                while line and not line.endswith(b"\n"):
+                    line = stream.readline(MAX_LINE_BYTES + 1)
+                continue
+            try:
+                row = json.loads(line.decode("utf-8"))
+            except ODD:
+                continue
+            if not isinstance(row, dict):
+                continue
+            moment = parse_time(row.get("timestamp"))
+            if moment is not None:
+                last_time = moment
+            yield row, last_time
+
+
+def _kind(row) -> str | None:
+    value = row.get("type")
+    return value if isinstance(value, str) else None
+
+
+def _origin(row) -> dict:
+    origin = row.get("origin")
+    return origin if isinstance(origin, dict) else {}
+
+
+def _human_user(row) -> bool:
+    """A prompt the user typed: ``turnOrigin`` human, or none and ``origin.kind`` human; never meta or a tool result."""
+    if row.get("isMeta") is True:
+        return False
+    content = (row.get("message") or {}).get("content") if isinstance(row.get("message"), dict) else None
+    if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+        return False
+    if "turnOrigin" in row:
+        return row["turnOrigin"] == "human"
+    return _origin(row).get("kind") == "human"
+
+
+def _peer(origin: dict) -> str | None:
+    """The sending thread's app id for a message from another thread, never a hand-back."""
+    if origin.get("kind") != "peer" or "handback" in origin:
+        return None
+    return records.app_id(origin.get("from"))
+
+
+class Reader:
+    """Reads one day for the given configuration directories and settings."""
+
+    def __init__(self, settings: Settings, config_dirs, key: bytes, *, git=None, link_check=is_link):
+        self.settings = settings
+        self.config_dirs = [Path(d) for d in config_dirs]
+        self.key = key
+        self.git = git or _git_origin
+        self.link_check = link_check
+        self.skipped = 0
+
+    # -- listing --------------------------------------------------------------------------------
+
+    def _children(self, folder: Path):
+        """Entries of a directory that is not a link, without following links; nothing when unreadable."""
+        if self.link_check(folder):
+            return []
+        try:
+            with os.scandir(folder) as entries:
+                return sorted((Path(entry.path) for entry in entries), key=lambda p: p.name)
+        except OSError:
+            return []
+
+    def _transcripts(self, since: float):
+        """``(session id, main files, subagent files)`` for every session id, merged across directories."""
+        sessions: dict[str, tuple[list, list]] = {}
+        for config in self.config_dirs:
+            for project in self._children(config / "projects"):
+                if self.link_check(project) or not project.is_dir():
+                    continue
+                for item in self._children(project):
+                    if item.suffix != ".jsonl" or records.thread_id(item.stem) is None:
+                        continue
+                    if self.link_check(item):
+                        continue
+                    try:
+                        if os.lstat(item).st_mtime < since:
+                            continue
+                    except OSError:
+                        self.skipped += 1
+                        continue
+                    main, sub = sessions.setdefault(item.stem, ([], []))
+                    main.append(item)
+                    sub.extend(self._subagent_files(project / item.stem, since))
+        return sessions
+
+    def _subagent_files(self, folder: Path, since: float):
+        if self.link_check(folder) or not folder.is_dir():
+            return []
+        found = []
+        for root, dirs, files in os.walk(folder, followlinks=False):
+            dirs[:] = sorted(d for d in dirs if not self.link_check(Path(root) / d))
+            for name in sorted(files):
+                path = Path(root) / name
+                if name.endswith(".jsonl") and not self.link_check(path):
+                    try:
+                        if os.lstat(path).st_mtime >= since:
+                            found.append(path)
+                    except OSError:
+                        self.skipped += 1
+        return found
+
+    # -- reading --------------------------------------------------------------------------------
+
+    def read(self, day: date) -> Result:
+        start, end = self.settings.bounds(day)
+        records_out, counted = [], {"headless": {"threads": 0, "out_tokens": 0},
+                                    "scheduled": {"threads": 0, "out_tokens": 0}}
+        for session_id, (main, sub) in sorted(self._transcripts(start.timestamp()).items()):
+            state = _Session()
+            for path in main:
+                self._read_main(path, session_id, state, start, end)
+            for path in sub:
+                self._read_subagent(path, state, start, end)
+            if not state.day_activity:
+                continue
+            if state.prompted or state.status is not None:
+                records_out.append(records.validate(self._record(session_id, state)))
+            else:
+                bucket = "headless" if state.entrypoints and all(
+                    e.startswith("sdk") for e in state.entrypoints) else "scheduled"
+                counted[bucket]["threads"] += 1
+                counted[bucket]["out_tokens"] += self._tokens(state)
+        records_out.sort(key=lambda r: (r["first"], r["thread"]))
+        return Result(day, records_out, counted, self.skipped)
+
+    def _open(self, path: Path):
+        from src.memory.native import Refused
+        try:
+            yield from _rows(path, self.link_check)
+        except (OSError, Refused):
+            self.skipped += 1
+
+    def _read_main(self, path, session_id, state: _Session, start, end):
+        for row, moment in self._open(path):
+            try:
+                self._own_row(row, moment, session_id, state, start, end)
+            except ODD:
+                continue
+
+    def _own_row(self, row, moment, session_id, state: _Session, start, end):
+        if row.get("sessionId") != session_id or row.get("isSidechain") is True or row.get("isCompactSummary") is True:
+            return
+        if moment is not None and moment >= end:
+            return
+        uuid = row.get("uuid")
+        if isinstance(uuid, str):
+            if uuid in state.uuids:
+                return
+            state.uuids.add(uuid)
+        in_day = moment is not None and start <= moment < end
+        kind = _kind(row)
+        order = moment or EARLIEST
+        entry = row.get("entrypoint")
+        if isinstance(entry, str):
+            state.entrypoints.append(entry)
+            if state.first_entry is None or order < state.first_entry[0]:
+                state.first_entry = (order, entry)
+        if isinstance(row.get("cwd"), str) and row["cwd"] and (state.first_cwd is None or order < state.first_cwd[0]):
+            state.first_cwd = (order, row["cwd"])
+        if in_day:
+            state.day_times.append(moment)
+        if kind == "user":
+            self._user(row, state, in_day)
+        elif kind == "attachment":
+            self._attachment(row, state, in_day)
+        elif kind == "assistant":
+            self._assistant(row, state, in_day)
+        elif kind == "custom-title":
+            title = row.get("customTitle")
+            if isinstance(title, str) and (state.title_key is None or order >= state.title_key):
+                state.status, state.status_at, state.title_key = managed_status(title), moment, order
+        elif kind == "pr-link":
+            self._pr(row, state)
+        elif kind == "derived-from":
+            self._derived(row, session_id, state)
+
+    def _user(self, row, state, in_day):
+        peer = _peer(_origin(row))
+        if peer is not None:
+            if in_day:
+                state.day_activity = True
+                state.messages_from[peer] = state.messages_from.get(peer, 0) + 1
+            return
+        if in_day:
+            state.day_activity = True
+        if _human_user(row):
+            state.prompted = True
+            if in_day:
+                state.prompts += 1
+        self._app_from_result(row, state)
+
+    def _attachment(self, row, state, in_day):
+        attachment = row.get("attachment")
+        if not isinstance(attachment, dict) or attachment.get("type") != "queued_command":
+            return
+        origin = attachment.get("origin") if isinstance(attachment.get("origin"), dict) else {}
+        peer = _peer(origin)
+        if peer is not None:
+            if in_day:
+                state.messages_from[peer] = state.messages_from.get(peer, 0) + 1
+        elif origin.get("kind") == "human":
+            state.prompted = True
+            if in_day:
+                state.day_activity = True
+                state.prompts += 1
+
+    def _assistant(self, row, state, in_day):
+        message = row.get("message")
+        if not isinstance(message, dict):
+            return
+        for block in message.get("content") or ():
+            if (isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str)
+                    and block["name"].endswith(GET_SESSION_SUFFIX) and isinstance(block.get("input"), dict)
+                    and block["input"].get("session_id") == "self" and isinstance(block.get("id"), str)):
+                state.get_session_calls.add(block["id"])
+        if not in_day:
+            return
+        state.day_activity = True
+        message_id = message.get("id")
+        if not isinstance(message_id, str):
+            return
+        usage = message.get("usage")
+        tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+        tokens = tokens if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0 else 0
+        state.responses[message_id] = max(state.responses.get(message_id, 0), tokens)
+        state.models.add(records.model_name(message.get("model")))
+
+    def _app_from_result(self, row, state):
+        """The desktop app's id from the result of ``get_session(session_id="self")``: only its ``sessionId``."""
+        content = row["message"].get("content") if isinstance(row.get("message"), dict) else None
+        if not isinstance(content, list):
+            return
+        for block in content:
+            if not (isinstance(block, dict) and block.get("type") == "tool_result"
+                    and block.get("tool_use_id") in state.get_session_calls):
+                continue
+            parts = block.get("content")
+            texts = [parts] if isinstance(parts, str) else [
+                p.get("text") for p in parts or () if isinstance(p, dict) and p.get("type") == "text"]
+            for text in texts:
+                try:
+                    value = json.loads(text) if isinstance(text, str) and len(text) < 65536 else None
+                except ODD:
+                    continue
+                app = records.app_id(value.get("sessionId")) if isinstance(value, dict) else None
+                if app is not None:
+                    state.app = app
+
+    def _pr(self, row, state):
+        number, name, url = row.get("prNumber"), row.get("prRepository"), row.get("prUrl")
+        if not (isinstance(number, int) and not isinstance(number, bool) and number >= 0):
+            return
+        if not (isinstance(name, str) and isinstance(url, str)):
+            return
+        host = urlsplit(url).hostname
+        repo = records.repository(f"{host}/{name}") if host else None
+        if repo is not None:
+            state.prs[(repo, number)] = self._place(repo)
+
+    def _derived(self, row, session_id, state):
+        for source in row.get("sessions") or ():
+            if not isinstance(source, dict) or source.get("type") != "claude_code_session":
+                continue
+            other = source.get("id")
+            thread = records.thread_id(other)
+            if thread is None or other == session_id:
+                continue
+            via = source.get("via")
+            if via in STARTED_VIA:
+                state.started_by = thread
+            elif via in ("clear", "resume"):
+                state.continues = thread
+
+    def _read_subagent(self, path, state: _Session, start, end):
+        """Output tokens only: one response per ``message.id`` with its largest count, in the day."""
+        for row, moment in self._open(path):
+            try:
+                if _kind(row) != "assistant" or moment is None or not start <= moment < end:
+                    continue
+                message = row["message"]
+                usage = message.get("usage")
+                tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+                if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+                    key = (str(path), message["id"])
+                    state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
+            except ODD:
+                continue
+
+    # -- the record -----------------------------------------------------------------------------
+
+    def _digest(self, value: str) -> str:
+        return hmac.new(self.key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
+
+    def _place(self, repo: str) -> dict:
+        if repo in self.settings.open_repositories:
+            return {"class": "open", "repo": repo}
+        return {"class": "private", "digest": self._digest(repo)}
+
+    def _workspace(self, folder: str | None) -> dict | None:
+        if folder is None:
+            return None
+        repo = records.repository(self.git(folder) or "")
+        return self._place(repo) if repo else {"class": "private", "digest": self._digest(folder)}
+
+    @staticmethod
+    def _tokens(state: _Session) -> int:
+        return sum(state.responses.values()) + sum(state.subagent_tokens.values())
+
+    def _record(self, session_id: str, state: _Session) -> dict:
+        prs = [{**place, "number": number} for (repo, number), place in sorted(state.prs.items())]
+        return {
+            "thread": records.thread_id(session_id),
+            "app": state.app,
+            "entry": ENTRYPOINTS.get(state.first_entry[1], "other") if state.first_entry else "other",
+            "prompted": state.prompted,
+            "status": state.status,
+            "status_at": records.time_text(state.status_at) if state.status is not None and state.status_at else None,
+            "workspace": self._workspace(state.first_cwd[1] if state.first_cwd else None),
+            "prs": prs,
+            "started_by": state.started_by,
+            "continues": state.continues,
+            "first": records.time_text(min(state.day_times)),
+            "last": records.time_text(max(state.day_times)),
+            "prompts": state.prompts,
+            "responses": len(state.responses),
+            "out_tokens": self._tokens(state),
+            "models": sorted(state.models),
+            "messages_from": dict(sorted(state.messages_from.items())),
+        }
+
+
+@functools.lru_cache(maxsize=256)
+def _git_origin(folder: str) -> str | None:
+    """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds)."""
+    from src import executables
+    from src.user_flows import normalize_origin
+    try:
+        result = subprocess.run([executables.path("git"), "-C", folder, "config", "--get", "remote.origin.url"],
+                                capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    return normalize_origin(result.stdout) if result.returncode == 0 and result.stdout.strip() else None

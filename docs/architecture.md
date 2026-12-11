@@ -96,3 +96,4 @@ Agents/
 | **Memory** | Per-project summary and action history with optional [turn records](turn-records.md), and a read-only view of what the AI clients keep in their own memory ([shared memory](shared-memory.md)) |
 | **Validated claims** | Per-workspace verdicts about factual claims, filtered into the probability that each still holds ([validated claims](validated-claims.md)) |
 | **Work map** | A per-task, append-only map of delegated stages in the workspace, on which bound workers record their results so that the parent reads one line per stage ([work map](workmap-plan.md)) |
+| **Day map** | One closed record per Claude Code thread and day, read from the local transcripts without titles or text ([day map](day-map.md)) |
