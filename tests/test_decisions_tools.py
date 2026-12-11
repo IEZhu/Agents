@@ -210,7 +210,9 @@ async def test_one_long_decision_drops_its_oldest_history_and_comments_then_cuts
                       "revision": revision}], origin="ui")
     light = json.loads(await server.decision_view(key="light"))
     comments = light["decision"]["comments"]
-    assert comments and comments[-1]["text"].startswith("40 ") and "cut" not in light
+    assert comments and "cut" not in light
+    assert [comment["text"] for comment in comments] == [f"{revision} " + "c" * 1990
+                                                         for revision in range(41 - len(comments), 41)]
     assert light["omitted"]["history"] > 0 and light["omitted"]["comments"] == 40 - len(comments)
 
 
@@ -334,7 +336,7 @@ def test_what_a_decision_says_of_its_fit_is_counted_before_it_answers_result_too
     assert size(payload) <= server.DECISION_RESULT_BUDGET and "cut" not in payload
     comments = payload["decision"]["comments"]
     assert len(comments) == fitting - 1 and payload["omitted"] == {"comments": total - fitting + 1}
-    assert comments[-1]["text"].startswith(f"{total - 1:04d}")  # the newest are kept
+    assert comments == tight_decision(total, padding)["decision"]["comments"][total - fitting + 1:]  # the newest
 
 
 def test_the_names_of_the_texts_a_decision_cuts_are_counted_while_it_cuts():
@@ -378,7 +380,7 @@ def test_a_decision_keeps_every_comment_that_fits_beside_the_counts_it_sends():
     payload = server._fit_decision(tight_decision(total, padding))
     assert payload["status"] == "ok" and size(payload) <= server.DECISION_RESULT_BUDGET and "cut" not in payload
     assert len(payload["decision"]["comments"]) == fitting and payload["omitted"] == {"comments": total - fitting}
-    assert payload["decision"]["comments"][-1]["text"].startswith(f"{total - 1:04d}")  # the newest are kept
+    assert payload["decision"]["comments"] == sent(fitting, padding)["decision"]["comments"]  # the newest are kept
 
 
 # --- the fourth bot review of PR 935 ------------------------------------------------------------------------------
