@@ -382,8 +382,13 @@ them to the bytes it wrote (a file emptied or changed in place meanwhile fails),
 them as `verify --shared` does and with the same enrolled passkey. When that check fails, it empties
 the file and removes it from `--out` while that path still names it (`shared_check_failed`,
 with the check's lines): it moves what the path names aside first, under a name of its own,
-and removes only the file it wrote, so a file another process put there goes back and is
-never removed; when it cannot remove its file, the error says that the file still
+`.<name>.<16 hexadecimal characters>.taken-back` beside `--out`, and removes only the file
+it wrote, so a file another process put there is never removed. That file goes back to
+`--out`, unless a third file took the path meanwhile, which is never overwritten: then it
+stays under that name, and the export says where. An export stopped between moving it aside
+and putting it back (killed, or interrupted) leaves it under that name too, with no word of
+it, so look for that name beside `--out`. When the export cannot remove its own file, the
+error says that the file still
 stands there and must be removed before the next export; when the check finds what only a newer version can check, it keeps
 the file and exits 3, as `verify --shared` does. So a log that verifies never gives an export
 that does not, unnoticed, and the writes of a log that did not apply, torn or refused, never

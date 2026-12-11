@@ -677,9 +677,11 @@ def _remove_written(out: Path, handle) -> str | None:
     """Take back a file the export wrote: empty it through the descriptor it was written with, wherever it is now, and
     take it off ``out`` only when that path still names it. Whatever ``out`` names is first moved aside, under a name of
     this export's own in the same directory, and removed only when it is the file the export wrote; a file another
-    process put at ``out`` goes back there, never over one that took the path since. A look at the path followed by a
-    removal by its name would remove a file that took its place between the two. Returns None when nothing this export
-    wrote stands at ``out`` any more, else what still stands where and why, for the person to remove."""
+    process put at ``out`` goes back there, never over one that took the path since, and stays aside, said, when one
+    did. A process stopped between the move and the return leaves it aside with no word of it, which the guide says.
+    A look at the path followed by a removal by its name would remove a file that took its place between the two.
+    Returns None when nothing this export wrote stands at ``out`` any more, else what still stands where and why, for
+    the person to remove."""
     try:
         os.ftruncate(handle.fileno(), 0)
         emptied = True
