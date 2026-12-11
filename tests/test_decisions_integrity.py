@@ -7587,3 +7587,39 @@ def test_b5_an_entry_of_the_shape_keyed_by_registry_id_is_harmless(setup, capsys
     written = json.loads(lineage.read_text(encoding="utf-8"))
     assert written == {"v": 2, "dirs": {directory_mark(other): {"ids": [other_id]}}}
     assert b4_entry(setup, other_id)["integrity"]["reason"] == "statement_mismatch"
+
+
+def test_b5_x5_where_an_open_file_cannot_be_moved_an_export_that_fails_its_check_still_takes_its_file_back(
+        setup, capsys, monkeypatch):
+    """X5 of the fifth bot review of PR 935, the Windows job: Windows refuses to rename or remove a file while a
+    descriptor of this process holds it open (os.open there shares neither; WinError 32, "being used by another
+    process"), and the export moved its file aside while it still held it, so on Windows every export that failed its
+    own shared check left the file it wrote at --out, emptied, and said so. Played here by a rename refused while the
+    export's descriptor is open: the descriptor is closed first where open files cannot be moved, and the file is
+    taken back by the device and inode it gave."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    out = setup.tmp / "shared.jsonl"
+    handles = []
+    real_fdopen, real_rename = os.fdopen, os.rename
+
+    def opened(descriptor, mode="r", *rest, **named):
+        handle = real_fdopen(descriptor, mode, *rest, **named)
+        if mode == "w+b":
+            handles.append(handle)
+        return handle
+
+    def rename(source, target, *rest, **named):
+        if any(not handle.closed and os.path.samestat(os.fstat(handle.fileno()), os.lstat(source))
+               for handle in handles):
+            raise PermissionError(13, "The process cannot access the file because it is being used by another "
+                                      "process")
+        return real_rename(source, target, *rest, **named)
+
+    monkeypatch.setattr(cli, "_MOVES_OPEN_FILES", False, raising=False)
+    monkeypatch.setattr(cli, "shared_status", lambda *args, **named: (1, ["failure: as the shared check found it"]))
+    with monkeypatch.context() as patched:
+        patched.setattr(os, "fdopen", opened)
+        patched.setattr(os, "rename", rename)
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out))
+    assert handles and code == 1 and "error: shared_check_failed:" in said and "so it was removed" in said
+    assert not out.exists() and not list(setup.tmp.glob(".shared.jsonl.*"))

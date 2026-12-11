@@ -88,6 +88,9 @@ _NO_FOLLOW = (getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | geta
               | getattr(os, "O_BINARY", 0))
 # The largest file --signer reads: a public key, DER or base64url.
 SIGNER_FILE_MAX = 4_096
+# Whether a file a descriptor of this process holds open can be renamed and removed. Windows refuses both while one is
+# open (os.open there shares neither, WinError 32), so an export takes its file back after closing it (_remove_written).
+_MOVES_OPEN_FILES = os.name != "nt"
 # What verify --shared exits with for a file that holds bodies only a newer reader can vouch for: neither intact (0)
 # nor failed (1) for this version, and apart from argparse's own 2.
 NEEDS_NEWER_STATUS = 3
@@ -663,29 +666,34 @@ class SharedCheckFailed(StoreError):
         self.lines = lines
 
 
-def _names_written(out: Path, handle) -> bool:
-    """Whether the path ``out`` still names the file the export wrote through ``handle``: the same device and inode,
-    the path itself never followed."""
+def _names_written(out: Path, written: os.stat_result) -> bool:
+    """Whether the path ``out`` still names the file the export wrote, ``written`` being what its descriptor said of
+    that file: the same device and inode, the path itself never followed."""
     try:
-        return os.path.samestat(os.lstat(out), os.fstat(handle.fileno()))
+        return os.path.samestat(os.lstat(out), written)
     except OSError:
         return False
 
 
 def _remove_written(out: Path, handle) -> str | None:
     """Take back a file the export wrote: empty it through the descriptor it was written with, wherever it is now, and
-    take it off ``out`` only when that path still names it. Whatever ``out`` names is first moved aside, under a name of
-    this export's own in the same directory, and removed only when it is the file the export wrote; a file another
-    process put at ``out`` goes back there, never over one that took the path since, and stays aside, said, when one
-    did. A process stopped between the move and the return leaves it aside with no word of it, which the guide says.
-    A look at the path followed by a removal by its name would remove a file that took its place between the two.
-    Returns None when nothing this export wrote stands at ``out`` any more, else what still stands where and why, for
-    the person to remove."""
+    take it off ``out`` only when that path still names it, by the device and inode that descriptor gave. Whatever
+    ``out`` names is first moved aside, under a name of this export's own in the same directory, and removed only when
+    it is the file the export wrote; a file another process put at ``out`` goes back there, never over one that took
+    the path since, and stays aside, said, when one did. A process stopped between the move and the return leaves it
+    aside with no word of it, which the guide says. A look at the path followed by a removal by its name would remove
+    a file that took its place between the two. Where a file this process holds open cannot be moved
+    (``_MOVES_OPEN_FILES``: Windows), the descriptor is closed once the file is emptied, before the move; elsewhere it
+    stays open until the export is done, so the file it names keeps its inode meanwhile. Returns None when nothing
+    this export wrote stands at ``out`` any more, else what still stands where and why, for the person to remove."""
+    written = os.fstat(handle.fileno())
     try:
         os.ftruncate(handle.fileno(), 0)
         emptied = True
     except OSError:
         emptied = False
+    if not _MOVES_OPEN_FILES:
+        handle.close()
     what = "emptied" if emptied else "with the bytes it wrote, since it could not be emptied"
     aside = out.with_name(f".{out.name}.{secrets.token_hex(8)}.taken-back")
     try:
@@ -693,11 +701,11 @@ def _remove_written(out: Path, handle) -> str | None:
     except FileNotFoundError:
         return None  # --out names nothing now
     except OSError as error:
-        if not _names_written(out, handle):
+        if not _names_written(out, written):
             return None  # what stands at --out is not this export's, and stays there
         return (f"the file it wrote could not be removed ({error.strerror or error}) and still stands at --out, {what}; "
                 "remove it before exporting again")
-    if _names_written(aside, handle):
+    if _names_written(aside, written):
         try:
             os.unlink(aside)
         except OSError as error:
@@ -797,7 +805,7 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
                                     f"the file it wrote does not pass its own shared check: {last}; {left}",
                                     [line for line in said if line.startswith(("  seq ", "failure", "integrity",
                                                                               "signatures given", "needs a newer"))])
-        if not _names_written(out, handle):
+        if not _names_written(out, os.fstat(handle.fileno())):
             raise StoreError("output_replaced", "the export wrote and checked its file, but --out no longer names that "
                                                 "file: another process moved or replaced it, so what the path holds now "
                                                 "is not this export; export again to a new path")
