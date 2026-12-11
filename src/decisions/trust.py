@@ -5,9 +5,10 @@ write one for a key of its own. Whose key is the owner's comes from outside the 
 enrolled in this installation (``decision_signers.json``, ``signers.py``) with the origins it signs
 at and the label it was enrolled with, or the public key and the ``--origin`` a person gives
 ``verify``. A reader compares the whole public key, never the 64-bit key id alone. The registry ids
-of the workspace (the one it has now and those the registry kept when it was registered again under
-another path) say which workspace a statement must name. A reader that knows neither checks the
-log alone and says so.
+of the workspace (the one it has now and those the registry keeps for the directory that stands
+at its path, by that directory's mark) say which workspace a statement must name, and that mark says
+whose heads the daemon's memory holds the log to (``heads.py``). A reader that knows neither checks
+the log alone and says so.
 
 Trust decides only what a reader shares and what ``signer_enrolled`` says, never the folded state:
 every reader of one log folds the same decisions.
@@ -56,24 +57,29 @@ class Enrolled:
 class Trust:
     """``enrolled``: each enrolled passkey, or None when the reader does not know the enrolled
     passkeys; an empty tuple means none is enrolled. ``workspaces``: the registry id of the workspace
-    first, then the earlier ids the registry keeps for it; empty when the reader knows none."""
+    first, then the earlier ids the registry keeps for the directory at its path; empty when the reader
+    knows none. ``directory``: that directory's mark, read when those ids were, under which the daemon's
+    memory keeps the heads it saw of it; None when the reader knows none."""
 
     enrolled: tuple[Enrolled, ...] | None = None
     workspaces: tuple[str, ...] = ()
+    directory: str | None = None
 
     @classmethod
     def of(cls, enrolled: dict[str, dict] | None = None, workspace: str | None = None,
-           earlier: tuple[str, ...] | list[str] = ()) -> "Trust":
+           earlier: tuple[str, ...] | list[str] = (), directory: str | None = None) -> "Trust":
         """From a mapping of key id to ``{digest, origins, label?, created_at?}`` (None when not known), the
-        workspace's registry id and its earlier ids; an id UTF-8 cannot encode is no id."""
+        workspace's registry id, its earlier ids and the mark of its directory; an id UTF-8 cannot encode is
+        no id."""
         ids = tuple(dict.fromkeys(item for item in (workspace, *earlier) if _encodable(item))) if workspace else ()
+        directory = directory if ids else None
         if enrolled is None:
-            return cls(None, ids)
+            return cls(None, ids, directory)
         # Ordered by key id and digest: Enrolled itself has no order, and two enrolled passkeys must not raise.
         found = tuple(sorted((Enrolled(key, entry["digest"], tuple(sorted(entry["origins"])), entry.get("label"),
                                        entry.get("created_at"))
                               for key, entry in enrolled.items()), key=lambda item: (item.key_id, item.digest)))
-        return cls(found, ids)
+        return cls(found, ids, directory)
 
     @property
     def workspace(self) -> str | None:

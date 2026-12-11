@@ -3031,13 +3031,14 @@ def _decision_store(root) -> DecisionStore:
     """A workspace's decision queue, read as the daemon reads it: with the passkey enrolled in this
     installation (which signer is the owner's, ``signer_enrolled``, and what an opening shares) and
     with the registry id this installation's registry holds for the workspace's root, and the ids it
-    kept from earlier registrations, one of which every statement in the log must name."""
+    keeps for the directory that stands there now, one of which every statement in the log must name,
+    with that directory's mark, read now, under which the daemon remembers the heads it saw of it."""
     from src.daemon.state import state_dir
     from src.daemon.workspaces import WorkspaceRegistry
     registry = WorkspaceRegistry(state_dir())
     identity = registry.identity_of(root)
-    earlier = registry.earlier(identity) if identity else ()
-    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier))
+    mark, earlier, _ = registry.lineage(identity) if identity else (None, (), None)
+    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier, directory=mark))
 
 
 def _decision_lineage_note(store: DecisionStore) -> str | None:
@@ -3064,7 +3065,7 @@ def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, ob
         return folds[-1]
 
     warning = HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=reread,
-                                          earlier=store.trust.workspaces[1:])
+                                          directory=store.trust.directory)
     return warning, folds[-1]
 
 
@@ -3073,7 +3074,7 @@ def _decision_memory(store: DecisionStore):
     lock, through the note of the head it produced; the write is refused with memory_unavailable when it cannot be
     held."""
     from src.daemon.state import state_dir
-    return lambda: HeadBook(state_dir()).held(store.trust.workspace, store.trust.workspaces[1:])
+    return lambda: HeadBook(state_dir()).held(store.trust.workspace, directory=store.trust.directory)
 
 
 # What decision_view returns stays under Claude Code's inline limit with room for the workspace

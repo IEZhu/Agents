@@ -2,23 +2,28 @@
 
 A rewritten and re-linked tail verifies on its own: its hashes agree again. What the log no longer
 holds is a head a reader noted earlier. ``decision_heads.json`` in the service directory
-(``src/daemon/state.py``), never in a workspace, keeps for each workspace's registry id the newest
-``{seq, hash, at, n}`` the daemon has seen or written, ``n`` numbering the notes in the order they were
-written: the Decisions tab's reads note the head they read
-(decision_view, a read-only tool, and the command line's verify and export read the memory without
-changing it), and every write notes the head it produced while its writer still holds the log's
-lock, so a tail cut between a write and the next read is seen too. A read of a log that still holds
-the remembered head moves it forward to the log's head now; a read of a log that no longer holds it
-(another hash at that seq, or fewer events) keeps it and answers a warning instead (``head_lost``),
-until the log holds it again or the owner accepts the log as it is now (``accept``, the tab's
-**Accept the current log**, which a touch of the passkey signs once one is enrolled). A workspace
-registered again under another path keeps its earlier ids in the registry's lineage, and that
-registration gives its new id an entry of its own (``adopt``): a copy of the most recently noted entry,
-by ``n``, of the ids the lineage ties to its directory then, so a tail its log lost before the move is
-seen at the first read at the new path, and an acceptance or a note under its old path's id, which
-another directory at that path may make, changes nothing it is held to. While it has no entry (the
-memory could not be used at that registration), it is held to the newest entry of its earlier ids, and
-its first read that finds its log still holding that head gives it its own.
+(``src/daemon/state.py``), never in a workspace, keeps the newest ``{seq, hash, at, n}`` the daemon has
+seen or written of each directory a registered workspace's log was read in, under the directory's mark
+(``dirs``: its device, inode and, where the platform keeps one, birth time, ``src/daemon/workspaces.py``),
+and of each workspace's registry id, that is of its path, with the mark of the directory it was seen in
+(``heads``), ``n`` numbering the notes in the order they were written: the Decisions tab's reads note
+the head they read (decision_view, a read-only tool, and the command line's verify and export read the
+memory without changing it), and every write notes the head it produced while its writer still holds
+the log's lock, so a tail cut between a write and the next read is seen too.
+
+A reader is held to the entry of the directory it reads, whose mark it reads at that moment, so a checkout
+moved to another path, registered there or not, and moved back is held to the newest head seen of it at any
+of them, with nothing copied between ids; and to its path's entry when that was noted of the same directory or
+of one the memory cannot name (noted without a mark, or by the version before ``dirs``). A note or an
+acceptance of another directory at a path the checkout left changes nothing it is held to. A directory with no
+entry of its own, a new one or the same one with another mark (restored from a backup, copied in place, moved
+across file systems), is held to its path's entry, whatever directory was seen there, so a log put back at a
+path from an older copy is warned of, and a new directory at a path another left has its log accepted once.
+A read of a log that still holds the head it is held to moves it forward to the log's head now, as the
+directory's and its path's; a read of a log that no longer holds it (another hash at that seq, or fewer events)
+keeps it and answers a warning instead (``head_lost``), until the log holds it again or the owner accepts the
+log as it is now (``accept``, the tab's **Accept the current log**, which a touch of the passkey signs once one
+is enrolled).
 
 A memory that cannot be used is never silent: when its lock cannot be taken within ``LOCK_SECONDS``
 (another process holds it, or it is a link), or the file cannot be read or written (a link, a FIFO,
@@ -46,13 +51,15 @@ from src.file_lock import file_lock
 from src.safe_store import StoreError
 
 FILE = "decision_heads.json"
-VERSION = 1
+VERSION = 2
+# The version before the directories' entries, whose entries are keyed by registry id alone: read as the paths'.
+PATHS_ONLY = 1
 # The longest a read or a write waits for the memory's lock before it answers that the memory is unavailable.
 LOCK_SECONDS = 0.25
 _POLL_SECONDS = 0.02
 LOST = "head_lost"
 UNAVAILABLE = "memory_unavailable"
-# The file's bounds: one small entry per workspace, three levels of objects.
+# The file's bounds: one small entry per workspace and per directory, three levels of objects.
 FILE_MAX_BYTES = 1024 * 1024
 FILE_DEPTH = 4
 
@@ -65,16 +72,20 @@ def _whole(value: object, low: int) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= low
 
 
-def _valid(entry: object) -> bool:
-    """An entry as this version writes it, ``{seq, hash, at, n}``, or as the versions before ``n`` wrote it."""
-    return (isinstance(entry, dict) and set(entry) - {"n"} == {"seq", "hash", "at"} and _whole(entry["seq"], 0)
-            and isinstance(entry["hash"], str) and v.is_stamp(entry["at"]) and _whole(entry.get("n", 1), 1))
+def _valid(entry: object, *, path: bool = False) -> bool:
+    """An entry as this version writes it, ``{seq, hash, at, n}``, a path's with ``dir``, the mark of the directory
+    it was seen in, when that is known; or as the versions before ``n`` wrote it."""
+    members = {"seq", "hash", "at", "n", "dir"} if path else {"seq", "hash", "at", "n"}
+    return (isinstance(entry, dict) and {"seq", "hash", "at"} <= set(entry) <= members and _whole(entry["seq"], 0)
+            and isinstance(entry["hash"], str) and v.is_stamp(entry["at"]) and _whole(entry.get("n", 1), 1)
+            and isinstance(entry.get("dir", ""), str))
 
 
-def _entry(head: dict, at: str, heads: dict) -> dict:
+def _entry(head: dict, at: str, memory: dict) -> dict:
     """The entry a note or an acceptance writes: the head, the time, and ``n``, one more than every ``n`` the file
     holds, which orders the notes and acceptances where their times, whole seconds, are the same."""
-    numbers = [entry["n"] for entry in heads.values() if _valid(entry) and "n" in entry]
+    numbers = [entry["n"] for table in (memory["heads"], memory["dirs"]) for entry in table.values()
+               if isinstance(entry, dict) and _whole(entry.get("n"), 1)]
     return {"seq": head["seq"], "hash": head["hash"], "at": at, "n": max(numbers, default=0) + 1}
 
 
@@ -82,6 +93,23 @@ def _order(entry: dict) -> tuple:
     """The order in which entries were noted: by ``n``, which an entry of a version before it lacks and every later
     note has; between two such older entries, by their time, then the longer head, the cautious reading."""
     return (entry.get("n", 0), entry["at"], entry["seq"])
+
+
+def _plain(entry: dict) -> dict:
+    """An entry without the mark a path's entry names."""
+    return {name: value for name, value in entry.items() if name != "dir"}
+
+
+def _put(memory: dict, workspace: str, directory: str | None, entry: dict) -> bool:
+    """``entry`` as the directory's own and as its path's, which names that directory (with no mark known, as the
+    path's only); whether either changed."""
+    path = dict(entry) if directory is None else {**entry, "dir": directory}
+    changed = memory["heads"].get(workspace) != path
+    memory["heads"][workspace] = path
+    if directory is not None:
+        changed = changed or memory["dirs"].get(directory) != entry
+        memory["dirs"][directory] = dict(entry)
+    return changed
 
 
 def lost(seen: dict, state) -> dict:
@@ -112,25 +140,26 @@ class Held:
     notes that head and answers its warning; ``refuse_lost`` refuses a signed write before its append when the log,
     with the write, would no longer hold the head remembered for it."""
 
-    def __init__(self, book: "HeadBook | None" = None, heads: dict | None = None, workspace: str | None = None,
-                 earlier: tuple[str, ...] = ()):
-        self.book, self.heads, self.workspace, self.earlier = book, heads or {}, workspace, tuple(earlier)
+    def __init__(self, book: "HeadBook | None" = None, memory: dict | None = None, workspace: str | None = None,
+                 directory: str | None = None):
+        self.book, self.workspace, self.directory = book, workspace, directory
+        self.memory = memory or {"heads": {}, "dirs": {}}
 
     def __call__(self, written) -> dict | None:
-        return None if self.book is None else self.book._note(self.heads, self.workspace, written, self.earlier)
+        return None if self.book is None else self.book._note(self.memory, self.workspace, written, self.directory)
 
     def refuse_lost(self, written) -> None:
         """A signature vouches for the log up to its statement's head, so none is written onto a log that no longer
         holds the remembered head: a challenge given before an unrelated write and a cut back to its head would
         otherwise be taken, and the loss said only after the append."""
-        seen = self.book._seen(self.heads, self.workspace, self.earlier) if self.book is not None else None
+        seen = self.book._seen(self.memory, self.workspace, self.directory) if self.book is not None else None
         if seen is not None and not written.holds(seen):
             raise StoreError("head_warning", f"{words(lost(seen, written))}; nothing was written, since your "
                                              "signature would vouch for that log")
 
 
 class HeadBook:
-    """The heads the daemon saw, per workspace registry id."""
+    """The heads the daemon saw, per directory and per workspace registry id."""
 
     def __init__(self, directory: Path | str, clock=time.time):
         self.directory = Path(directory)
@@ -164,24 +193,28 @@ class HeadBook:
             self._lock.release()
 
     def _read(self) -> dict:
-        """Every workspace's entry as the file keeps it; {} while there is no file. Unavailable when the file
-        cannot be read: opened without following a link and without waiting, as a regular file of a bounded size,
-        and parsed within a bound of nesting, so neither a link, a FIFO nor a deep file stalls or raises."""
+        """Every entry as the file keeps it, ``{heads, dirs}``; both empty while there is no file, and ``dirs`` empty
+        for a file of the version before it. Unavailable when the file cannot be read: opened without following a link
+        and without waiting, as a regular file of a bounded size, and parsed within a bound of nesting, so neither a
+        link, a FIFO nor a deep file stalls or raises."""
         try:
-            value = read_state_json(self.path, {"v": VERSION, "heads": {}}, limit=FILE_MAX_BYTES, depth=FILE_DEPTH)
+            value = read_state_json(self.path, {"v": VERSION, "heads": {}, "dirs": {}}, limit=FILE_MAX_BYTES,
+                                    depth=FILE_DEPTH)
         except StateFileError as error:
             raise Unavailable(f"its file cannot be read ({error})") from None
         except OSError:
             raise Unavailable("its file cannot be read") from None
-        heads = value.get("heads") if isinstance(value, dict) and value.get("v") == VERSION else None
-        if not isinstance(heads, dict):
+        version = value.get("v") if isinstance(value, dict) else None
+        heads = value.get("heads") if version in (VERSION, PATHS_ONLY) else None
+        dirs = value.get("dirs") if version == VERSION else {}
+        if not isinstance(heads, dict) or not isinstance(dirs, dict):
             raise Unavailable("its file is not one this version wrote")
-        return heads
+        return {"heads": heads, "dirs": dirs}
 
-    def _write(self, heads: dict) -> None:
-        """Replace the file with ``heads``, never with one its next read would refuse: a file that would be larger than
-        the bound reads take is not written, and the file stays as it was."""
-        text = json.dumps({"v": VERSION, "heads": heads}, indent=2) + "\n"
+    def _write(self, memory: dict) -> None:
+        """Replace the file with ``memory``, never with one its next read would refuse: a file that would be larger
+        than the bound reads take is not written, and the file stays as it was."""
+        text = json.dumps({"v": VERSION, "heads": memory["heads"], "dirs": memory["dirs"]}, indent=2) + "\n"
         if len(text.encode("utf-8")) > FILE_MAX_BYTES:
             raise Unavailable(f"its file would be larger than {FILE_MAX_BYTES} bytes, which its reads refuse, so it "
                               "was kept as it was")
@@ -191,73 +224,67 @@ class HeadBook:
         except (OSError, ValueError):  # ValueError: atomic_private refuses to replace a link
             raise Unavailable("its file cannot be written") from None
 
-    def _seen(self, heads: dict, workspace: str, earlier: tuple[str, ...] = ()) -> dict | None:
-        """The head remembered for the workspace: its own entry, or, while it has none, the most recently noted of
-        the entries of its earlier registry ids, which the registry's lineage ties to the same directory registered
-        again under another path. So a moved checkout's first read at its new path is held to the head its log was
-        seen at before the move, never taken as a new start; an unrelated checkout, a copy, has no such ids. Its
-        registration gives it an entry of its own (``adopt``), so this fallback holds only while that could not."""
-        for identity in (workspace, *earlier):
-            entry = heads.get(identity)
-            if entry is not None and not _valid(entry):
-                raise Unavailable("its entry for this workspace is not one this version wrote")
-        if heads.get(workspace) is not None:
-            return heads[workspace]
-        found = [heads[identity] for identity in earlier if heads.get(identity) is not None]
-        return max(found, key=_order) if found else None
+    def _seen(self, memory: dict, workspace: str, directory: str | None) -> dict | None:
+        """The head remembered for the directory with the mark ``directory`` at the workspace's path: its own entry,
+        or its path's when that was noted of it or of a directory the memory cannot name, the more recently noted of
+        the two (by ``n``). While it has no entry of its own, its path's, whatever directory was seen there: a
+        directory the memory has not seen, at a path that had a head, is held to that head, so a log put back there
+        from an older copy is never taken as a new start. Another directory's note at its path never holds a
+        directory that has an entry of its own."""
+        own = memory["dirs"].get(directory) if directory is not None else None
+        path = memory["heads"].get(workspace)
+        if own is not None and not _valid(own):
+            raise Unavailable("its entry for this directory is not one this version wrote")
+        if path is not None and not _valid(path, path=True):
+            raise Unavailable("its entry for this workspace is not one this version wrote")
+        if own is None:
+            return path
+        if path is None or path.get("dir", directory) != directory:
+            return own
+        return max((own, path), key=_order)
 
     def check(self, workspace: str | None, state, *, note: bool = True, reread=None,
-              earlier: tuple[str, ...] = ()) -> dict | None:
+              directory: str | None = None) -> dict | None:
         """The warning for the workspace's log as ``state`` holds it (a fold, or the head a write produced):
         the head this installation saw before when the log no longer holds it, or why the memory cannot be
-        used; else None, after keeping the log's head when it is newer, or when the workspace has no entry of its
+        used; else None, after keeping the log's head when it is newer, or when the directory has no entry of its
         own yet (unless ``note`` is false, as for the command line, which only reads). ``reread`` folds the log
-        again: a reader whose fold a write overtook checks once more before it warns. ``earlier`` are the
-        workspace's earlier registry ids (``_seen``)."""
+        again: a reader whose fold a write overtook checks once more before it warns. ``directory`` is the mark of
+        the directory the log was read in (``_seen``)."""
         if not workspace:
             return None
-        found = self._check(workspace, state, note, earlier)
+        found = self._check(workspace, state, note, directory)
         if found is not None and found["reason"] == LOST and reread is not None:
             fresh = reread()
             if fresh is not state:
-                found = self._check(workspace, fresh, note, earlier)
+                found = self._check(workspace, fresh, note, directory)
         return found
 
-    def _check(self, workspace: str, state, note: bool, earlier: tuple[str, ...] = ()) -> dict | None:
+    def _check(self, workspace: str, state, note: bool, directory: str | None) -> dict | None:
         try:
             with self._locked():
-                heads = self._read()
-                seen = self._seen(heads, workspace, earlier)
+                memory = self._read()
+                seen = self._seen(memory, workspace, directory)
                 if seen is not None and not state.holds(seen):
                     return lost(seen, state)
                 head = state.head
-                # A head held by a workspace's earlier ids is noted as its own even when the log has not moved past it.
-                if not note or (heads.get(workspace) is not None and seen["seq"] >= head["seq"]):
+                if not note:
                     return None
-                heads[workspace] = _entry(head, v.iso(self.clock()), heads)
-                self._write(heads)
+                first = directory is not None and directory not in memory["dirs"]
+                if seen is None or head["seq"] > seen["seq"] or first:
+                    entry = _entry(head, v.iso(self.clock()), memory)  # newer, or the directory's first of its own
+                elif directory is None:
+                    return None
+                else:  # the head it is held to, as the directory's and its path's, which names who was read there
+                    entry = _plain(seen)
+                if _put(memory, workspace, directory, entry):
+                    self._write(memory)
                 return None
         except Unavailable as error:
             return unavailable(str(error))
 
-    def adopt(self, workspace: str, earlier: tuple[str, ...]) -> dict | None:
-        """The entry a checkout registered again under another path takes at that registration (the registry's
-        ``register``): while the workspace has no entry of its own, a copy of the most recently noted entry of
-        ``earlier``, the ids the lineage ties to its directory then, with its time and an ``n`` of its own, under the
-        memory's lock. From then on what it is held to no longer follows theirs, which another directory at such a
-        path may note or accept. Returns the entry written, or None when there is nothing to copy or it has an entry
-        already; Unavailable when the memory cannot be used."""
-        with self._locked():
-            heads = self._read()
-            seen = self._seen(heads, workspace, tuple(earlier))
-            if seen is None or heads.get(workspace) is not None:
-                return None
-            heads[workspace] = _entry(seen, seen["at"], heads)
-            self._write(heads)
-            return dict(heads[workspace])
-
     @contextlib.contextmanager
-    def held(self, workspace: str | None, earlier: tuple[str, ...] = ()):
+    def held(self, workspace: str | None, *, directory: str | None = None):
         """The memory held for one write: its lock taken before the append, inside the log's lock, and held through
         the append and the note. StoreError memory_unavailable when it cannot be taken within ``LOCK_SECONDS`` or
         the file cannot be read, so the write is refused and nothing stands that the memory did not see; otherwise
@@ -269,51 +296,53 @@ class HeadBook:
         with contextlib.ExitStack() as stack:
             try:
                 stack.enter_context(self._locked())
-                heads = self._read()
-                self._seen(heads, workspace, earlier)
+                memory = self._read()
+                self._seen(memory, workspace, directory)
             except Unavailable as error:
                 raise StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; "
                                               "nothing was written, since the head of this write could not be noted; "
                                               "mend decision_heads.json in its state directory by hand") from None
-            yield Held(self, heads, workspace, earlier)
+            yield Held(self, memory, workspace, directory)
 
-    def _note(self, heads: dict, workspace: str, written, earlier: tuple[str, ...] = ()) -> dict | None:
+    def _note(self, memory: dict, workspace: str, written, directory: str | None) -> dict | None:
         """The head a write produced, noted under the lock ``held`` keeps; a warning when the log no longer holds the
         remembered head, or when the file cannot be written now."""
         try:
-            seen = self._seen(heads, workspace, earlier)
+            seen = self._seen(memory, workspace, directory)
         except Unavailable as error:
             return unavailable(str(error))
         if seen is not None and not written.holds(seen):
             return lost(seen, written)
         if seen is not None and seen["seq"] >= written.head["seq"]:
             return None
-        heads[workspace] = _entry(written.head, v.iso(self.clock()), heads)
+        _put(memory, workspace, directory, _entry(written.head, v.iso(self.clock()), memory))
         try:
-            self._write(heads)
+            self._write(memory)
         except Unavailable as error:
             return unavailable(str(error))
         return None
 
-    def accept(self, workspace: str, seen: dict, state, earlier: tuple[str, ...] = (), reread=None) -> dict:
-        """The owner accepts the log as it is now: the head remembered for the workspace, which must still be
-        ``seen``, is replaced by the log's head. Refused while the memory cannot be used. ``reread`` folds the log
-        again under the memory's lock, which every write of a registered workspace holds through its append: a log
-        whose head is no longer ``state``'s is refused (content_changed), so an acceptance of a log that was not
-        there, which no log lock can hold, never takes in a write that created it meanwhile."""
+    def accept(self, workspace: str, seen: dict, state, *, directory: str | None = None, reread=None) -> dict:
+        """The owner accepts the log as it is now: the head remembered for the directory at the workspace's path,
+        which must still be ``seen``, is replaced by the log's head, as the directory's and its path's. Refused while
+        the memory cannot be used. ``reread`` folds the log again under the memory's lock, which every write of a
+        registered workspace holds through its append: a log whose head is no longer ``state``'s is refused
+        (content_changed), so an acceptance of a log that was not there, which no log lock can hold, never takes in
+        a write that created it meanwhile."""
         try:
             with self._locked():
-                heads = self._read()
-                current = self._seen(heads, workspace, earlier)
+                memory = self._read()
+                current = self._seen(memory, workspace, directory)
                 if current is None or {name: current[name] for name in ("seq", "hash")} != seen:
                     raise StoreError("content_changed", "the remembered head is not the one the page showed; nothing "
                                                         "was changed")
                 if reread is not None and dict(reread().head) != dict(state.head):
                     raise StoreError("content_changed", "the log changed after the page showed it; nothing was "
                                                         "changed")
-                heads[workspace] = _entry(state.head, v.iso(self.clock()), heads)
-                self._write(heads)
-                return dict(heads[workspace])
+                entry = _entry(state.head, v.iso(self.clock()), memory)
+                _put(memory, workspace, directory, entry)
+                self._write(memory)
+                return dict(entry)
         except Unavailable as error:
             raise StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; mend "
                                           "decision_heads.json in its state directory by hand") from None

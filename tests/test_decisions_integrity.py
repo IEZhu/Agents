@@ -2721,8 +2721,10 @@ def test_t12_a_head_memory_that_cannot_be_used_is_a_visible_warning(setup, case)
 
 
 def test_t8_a_copied_log_is_read_under_its_earlier_ids_only_as_the_lineage_says_and_the_tab_shows_them(setup, capsys):
-    """Scenario a: the log of workspace A copied into workspace B is refused; once a process adds A's id to B's
-    entry of workspace-lineage.json (a limit, as for the signer file), it is read, and the tab names that id."""
+    """Scenario a: the log of workspace A copied into workspace B is refused; once a process adds A's id to the ids
+    workspace-lineage.json keeps for B's directory (a limit, as for the signer file), it is read, and the tab names
+    that id."""
+    from src.daemon.workspaces import directory_mark
     store_of(setup).apply([ask("deploy.prod")], origin="agent")
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
@@ -2737,7 +2739,7 @@ def test_t8_a_copied_log_is_read_under_its_earlier_ids_only_as_the_lineage_says_
     assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
     lineage_file = setup.service.directory / "workspace-lineage.json"
     lineage = json.loads(lineage_file.read_text())
-    lineage[other_id]["earlier"] = [setup.workspace, "not-a-registry-id", "\ud800"]
+    lineage["dirs"][directory_mark(other)]["ids"] += [setup.workspace, "not-a-registry-id", "\ud800"]
     lineage_file.write_text(json.dumps(lineage), encoding="utf-8")
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == other_id)
     assert entry["integrity"] == {"ok": True} and entry["earlier_ids"] == [setup.workspace]
@@ -2772,13 +2774,14 @@ def test_t12_a_lineage_id_no_encoder_takes_is_dropped_and_nothing_raises(setup, 
     import subprocess
     import sys
     from src import server
+    from src.daemon.workspaces import directory_mark
     store_of(setup).apply([ask("one")], origin="agent")
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
     page_act(setup, owner, "one", "answer", option="a")
     lineage_file = setup.service.directory / "workspace-lineage.json"
     lineage = json.loads(lineage_file.read_text())
-    lineage[setup.workspace]["earlier"] = ["\ud800"]
+    lineage["dirs"][directory_mark(setup.project)]["ids"].append("\ud800")
     lineage_file.write_text(json.dumps(lineage) + "\n")
     entry = listed(setup)
     assert entry.get("unreadable") is None and entry["integrity"] == {"ok": True} and entry["earlier_ids"] == []
@@ -6301,7 +6304,7 @@ def test_b1_r13_r24_a_moved_checkout_is_held_to_the_head_its_log_was_seen_at_bef
     assert code == 1 and "error: head_warning:" in said
     # The owner accepts the log as it is at the new path: from then on the new id's own entry holds it.
     setup.ui.heads.accept(new_id, {"seq": entry["head_warning"]["seq"], "hash": entry["head_warning"]["hash"]},
-                          store.state(), (setup.workspace,))
+                          store.state(), directory=store.trust.directory)
     assert next(item for item in setup.ui.listing("all")["workspaces"]
                 if item["workspace"] == new_id)["head_warning"] is None
     # A copy is another directory, with no earlier id: its own log, cut or not, starts its own memory.
@@ -6313,12 +6316,14 @@ def test_b1_r13_r24_a_moved_checkout_is_held_to_the_head_its_log_was_seen_at_bef
                 if item["workspace"] == copy_id)["head_warning"] is None
 
 
-def test_b1_r10_r26_registering_again_mends_a_lineage_its_first_registration_could_not_write(setup, monkeypatch):
+def test_b1_r10_r26_registering_again_mends_a_lineage_its_first_registration_could_not_write(setup, monkeypatch,
+                                                                                              capsys):
     """R10, R26: when a move's registration saved the new id but could not write the lineage, registering again found
     that id and, the id not being new, looked for no earlier one: the log's signed statements, which name the id it had
-    before the move, then failed it however often it was registered again. An id with no lineage entry looks for its
-    directory's earlier ids when it is registered again now, with the same directory mark and the same check that the
-    earlier id no longer resolves."""
+    before the move, then failed it however often it was registered again. The lineage keeps a directory's ids under
+    its mark now (the fifth bot review): a registration that cannot write the file changes nothing the directory's
+    earlier registrations recorded, so its log is read under its first id at once, and registering again records the
+    new id too, which a statement signed at the new path names after the checkout moves on."""
     from src.daemon import workspaces
     store_of(setup).apply([ask("one")], origin="agent")
     owner = Authenticator(counter=False)
@@ -6336,13 +6341,22 @@ def test_b1_r10_r26_registering_again_mends_a_lineage_its_first_registration_cou
     with monkeypatch.context() as patched:
         patched.setattr(workspaces, "write_json", failing)
         new_id = setup.registry.register(moved)  # saved, its lineage not written
-    assert setup.registry.earlier(new_id) == ()
-    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
-    assert entry["integrity"]["ok"] is False  # the statement names an id this one does not know yet
-    assert setup.registry.register(moved) == new_id
     assert setup.registry.earlier(new_id) == (setup.workspace,)
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == new_id)
-    assert entry["integrity"] == {"ok": True}
+    assert entry["integrity"] == {"ok": True}  # the statement names an id of the same directory
+    marked = json.loads(setup.registry.lineage_path.read_text())["dirs"][workspaces.directory_mark(moved)]["ids"]
+    assert new_id not in marked  # what the registration could not write
+    assert setup.registry.register(moved) == new_id
+    card = card_of(setup.ui.listing("all"), "one")
+    body = {"workspace": new_id, "id": card["id"], "action": "comment", "text": "signed at the second path",
+            **shown(card)}
+    setup.ui.act({**body, "signed": owner.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
+    third = setup.tmp / "third"
+    moved.rename(third)
+    third_id = setup.registry.register(third)
+    assert set(setup.registry.earlier(third_id)) == {setup.workspace, new_id}
+    code, said = cli_run(capsys, "verify", "--workspace", str(third))
+    assert code == 0 and "integrity: ok" in said
 
 
 def test_b1_r9_a_log_moved_aside_is_listed_with_its_warning_and_a_never_used_workspace_is_not(setup):
@@ -7382,3 +7396,194 @@ def test_b4_w5_a_moved_checkout_registered_again_keeps_the_head_accepted_at_its_
                           "head": entry["chain_head"]}, SESSION)  # and accepts it as it is
     assert setup.registry.register(second) == second_id
     assert b4_entry(setup, second_id)["head_warning"] is None
+
+
+# --- the fifth bot review of PR 935 ------------------------------------------------------------------------------
+
+
+def test_b5_x2_a_checkout_moved_back_to_its_first_path_is_held_to_the_newest_head_seen_of_it(setup, capsys):
+    """X2 of the fifth bot review of PR 935, its major finding: a checkout registered at a first path, moved to a
+    second where a newer head of its log was noted, then moved back, was held to its first path's older entry again,
+    since a registration copied no entry over one the path's id had already; a tail lost after the second path's
+    note was then taken there without a warning. The daemon keeps the heads it saw of the directory itself now, under
+    its mark, which a reader reads when it reads, so the newest head seen of it at any path holds it at every path."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    assert listed(setup)["head_warning"] is None  # the first path's read notes the head
+    first, second = setup.project, setup.tmp / "second"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    DecisionStore(second, cache=None).apply([ask("two")], origin="agent")
+    seen = b4_entry(setup, second_id)["chain_head"]  # the second path's read notes the newer head
+    (second / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix)  # then the log loses that tail
+    second.rename(first)  # and the checkout comes back to its first path
+    assert setup.registry.register(first) == setup.workspace
+    warning = listed(setup)["head_warning"]
+    assert warning is not None and warning["reason"] == "head_lost"
+    assert {"seq": warning["seq"], "hash": warning["hash"]} == seen
+    view = server._decision_read(server._decision_store(first), None, None, None, None, 30)
+    assert view["head_warning"]["reason"] == "head_lost"
+    code, said = cli_run(capsys, "export", "--workspace", str(first), "--out", str(setup.tmp / "out.jsonl"))
+    assert code == 1 and "error: head_warning:" in said
+
+
+def test_b5_x3_another_directory_not_registered_at_a_path_a_checkout_left_takes_none_of_its_ids(setup, capsys):
+    """X3 of the fifth bot review of PR 935, its first architecture finding: the directory mark was compared when a
+    checkout was registered, never when a reader took the earlier ids, so another directory put at a path the
+    checkout had left, and not registered, was read under the earlier ids the path's id had for the checkout: a log
+    copied there, holding a statement the owner signed under the checkout's first id, verified as this workspace's.
+    A reader reads the mark of the directory at the path when it reads and takes only the ids recorded for that
+    directory."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed at the first path")
+    first, second, third = setup.project, setup.tmp / "second", setup.tmp / "third"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    second.rename(third)  # the checkout moves on
+    third_id = setup.registry.register(third)
+    assert set(setup.registry.earlier(third_id)) == {setup.workspace, second_id}
+    (second / "data" / "decisions").mkdir(parents=True)  # another directory at the second path, not registered
+    shutil.copyfile(third / "data" / "decisions" / "decisions.jsonl", second / "data" / "decisions" / "decisions.jsonl")
+    assert setup.registry.earlier(second_id) == ()
+    entry = b4_entry(setup, second_id)
+    assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
+    view = server._decision_read(server._decision_store(second), None, None, None, None, 30)
+    assert view["integrity"]["reason"] == "statement_mismatch"
+    code, said = cli_run(capsys, "verify", "--workspace", str(second))
+    assert code == 1 and "statement_mismatch" in said
+    code, said = cli_run(capsys, "verify", "--workspace", str(third))  # the checkout itself
+    assert code == 0 and "integrity: ok" in said
+
+
+def test_b5_x4_a_checkout_back_at_its_path_after_another_directory_was_accepted_there_keeps_its_own_head(setup):
+    """X4 of the fifth bot review of PR 935, its second architecture finding: another directory registered at the path
+    a checkout left is held to the head the daemon saw at that path until the owner accepts its log, since the daemon
+    cannot tell it from that path's log put back from an older copy; once the owner had accepted it and it took
+    writes, the checkout coming back to its path was held to the other directory's head, under the id they share, and
+    the owner had to accept an intact log again. A directory with an entry of its own is held to it and to no other
+    directory's note at its path."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the tab's read notes the checkout's head
+    first, second = setup.project, setup.tmp / "second"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    assert b4_entry(setup, second_id)["head_warning"] is None
+    first.mkdir()  # another directory at the first path, registered there
+    assert setup.registry.register(first) == setup.workspace
+    b4_accept_at_the_old_path(setup)  # held to the checkout's head until the owner accepts its log as it is
+    DecisionStore(first, cache=None).apply([ask("theirs")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # and its own head is noted
+    first.rename(setup.tmp / "theirs")  # that directory goes, and the checkout comes back
+    second.rename(first)
+    assert setup.registry.register(first) == setup.workspace
+    entry = listed(setup)
+    assert entry["head_warning"] is None and entry["integrity"] == {"ok": True}
+    assert [card["key"] for card in entry["decisions"]] == ["one"]
+
+
+def test_b5_a_log_put_back_at_its_path_from_an_older_copy_is_another_directory_held_to_the_paths_head(setup, capsys):
+    """A mark change behaves as a new directory, never as silent continuity: a checkout restored at its path from a
+    backup (or copied there, or moved there from another file system) has another mark, so it takes none of the
+    checkout's entry, and, having none of its own, it is held to the head the daemon saw at its path, whatever
+    directory that was: an older log put back there is warned of until the owner accepts it, as for any directory
+    that takes a path another left. The head seen at the path is the checkout's newest even when the checkout came
+    back to the path from another one with no write since, since a read there notes it as the path's."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None
+    backup = setup.tmp / "backup"
+    shutil.copytree(setup.project, backup)  # a backup of the checkout, its log as it is now
+    first, second = setup.project, setup.tmp / "second"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    DecisionStore(second, cache=None).apply([ask("two")], origin="agent")
+    seen = b4_entry(setup, second_id)["chain_head"]  # a newer head, noted at the second path
+    second.rename(first)  # back at the first path, with no write since
+    assert setup.registry.register(first) == setup.workspace
+    assert listed(setup)["head_warning"] is None
+    shutil.rmtree(first)
+    shutil.copytree(backup, first)  # restored from the backup: the same path, another directory, an older log
+    entry = listed(setup)
+    warning = entry["head_warning"]
+    assert warning is not None and warning["reason"] == "head_lost"
+    assert {"seq": warning["seq"], "hash": warning["hash"]} == seen
+    assert entry["earlier_ids"] == [] and setup.registry.earlier(setup.workspace) == ()
+    code, said = cli_run(capsys, "export", "--workspace", str(first), "--out", str(setup.tmp / "out.jsonl"))
+    assert code == 1 and "error: head_warning:" in said
+    setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
+                          "head": entry["chain_head"]}, SESSION)  # the owner accepts the restored log as it is
+    assert listed(setup)["head_warning"] is None
+    assert setup.registry.register(first) == setup.workspace and listed(setup)["head_warning"] is None
+
+
+def test_b5_a_directory_whose_mark_lost_its_birth_time_is_a_new_directory(setup, capsys, monkeypatch):
+    """Where the platform or the file system reports no birth time, a directory's mark is its device and inode alone,
+    which differs from the mark the same directory had with one: a mark change, which behaves as a new directory and
+    never as silent continuity. The checkout takes none of its earlier ids then, so a statement signed under one is
+    refused, and registering it again ties none back; with its birth time back it is the directory it was."""
+    from src.daemon import workspaces
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed at the first path")
+    moved = setup.tmp / "moved"
+    setup.project.rename(moved)
+    new_id = setup.registry.register(moved)
+    assert setup.registry.earlier(new_id) == (setup.workspace,)
+    assert b4_entry(setup, new_id)["integrity"] == {"ok": True}
+    real = workspaces.directory_mark
+    with monkeypatch.context() as patched:
+        patched.setattr(workspaces, "directory_mark", lambda root: (lambda mark: mark and
+                                                                    mark.rsplit(":", 1)[0] + ":-")(real(root)))
+        assert setup.registry.earlier(new_id) == ()
+        entry = b4_entry(setup, new_id)
+        assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
+        assert setup.registry.register(moved) == new_id and setup.registry.earlier(new_id) == ()
+        code, said = cli_run(capsys, "verify", "--workspace", str(moved))
+        assert code == 1 and "statement_mismatch" in said
+    assert setup.registry.earlier(new_id) == (setup.workspace,)
+    assert b4_entry(setup, new_id)["integrity"] == {"ok": True}
+
+
+def test_b5_an_entry_of_the_shape_keyed_by_registry_id_is_harmless(setup, capsys):
+    """The daemon's memory of heads and the registry's lineage were keyed by registry id before the fifth bot review.
+    Both are new in this pull request, so nothing installed needs migrating; an entry of that shape, in a fixture or a
+    developer's daemon, is harmless: a head noted under the workspace's id is read as its path's, which holds a
+    directory with no entry of its own (a cut is still seen), and an earlier id listed under an id ties nothing."""
+    from src.daemon.workspaces import directory_mark
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed here")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    head = store_of(setup).state().head
+    other = setup.tmp / "other"
+    other.mkdir()
+    other_id = setup.registry.register(other)
+    (other / "data" / "decisions").mkdir(parents=True)
+    shutil.copyfile(path, other / "data" / "decisions" / "decisions.jsonl")
+    memory = setup.service.directory / "decision_heads.json"
+    memory.write_text(json.dumps({"v": 1, "heads": {setup.workspace: {"seq": head["seq"], "hash": head["hash"],
+                                                                          "at": "2026-12-01T09:00:00Z"}}}),
+                      encoding="utf-8")
+    lineage = setup.service.directory / "workspace-lineage.json"
+    old_mark = [int(part) for part in directory_mark(other).split(":")]
+    lineage.write_text(json.dumps({other_id: {"dir": old_mark, "earlier": [setup.workspace]}}), encoding="utf-8")
+    entry = b4_entry(setup, other_id)
+    assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
+    assert entry["lineage_warning"] is None
+    assert listed(setup)["head_warning"] is None  # its log holds the head noted under its id
+    assert json.loads(memory.read_text(encoding="utf-8"))["v"] == 2
+    path.write_bytes(prefix)  # a cut after it
+    warning = listed(setup)["head_warning"]
+    assert warning["reason"] == "head_lost" and {"seq": warning["seq"], "hash": warning["hash"]} == dict(head)
+    assert setup.registry.register(other) == other_id
+    written = json.loads(lineage.read_text(encoding="utf-8"))
+    assert written == {"v": 2, "dirs": {directory_mark(other): {"ids": [other_id]}}}
+    assert b4_entry(setup, other_id)["integrity"]["reason"] == "statement_mismatch"

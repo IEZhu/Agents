@@ -376,16 +376,19 @@ class DecisionsUI:
                 continue
         return found
 
-    def _lineage(self, identity: str) -> tuple[tuple[str, ...], str | None]:
-        """The workspace's earlier registry ids, and why none is known when the registry's lineage cannot be read."""
-        found = getattr(self.service.registry, "earlier_ids", None)
-        return found(identity) if found else ((), None)
+    def _lineage(self, identity: str) -> tuple[str | None, tuple[str, ...], str | None]:
+        """The mark of the directory that stands at the workspace's path now, read now, the registry ids recorded for
+        that directory at its other paths, and why none is known when the registry's lineage cannot be read."""
+        found = getattr(self.service.registry, "lineage", None)
+        return found(identity) if found else (None, (), None)
 
-    def _trust(self, identity: str, earlier: tuple[str, ...] | None = None) -> Trust:
+    def _trust(self, identity: str, lineage: tuple | None = None) -> Trust:
         """What the daemon's folds know beyond a log: the passkey enrolled here (its whole public key, the
-        origins it signs at and its label), and the workspace's registry id with the ids the registry kept
-        from its earlier registrations, one of which every statement in its log names."""
-        return Trust.of(self.signers.trusted(), identity, self._lineage(identity)[0] if earlier is None else earlier)
+        origins it signs at and its label), and the workspace's registry id with the ids the registry keeps
+        for the directory at its path, one of which every statement in its log names, and that directory's
+        mark, under which the daemon remembers the heads it saw of it."""
+        mark, earlier, _ = self._lineage(identity) if lineage is None else lineage
+        return Trust.of(self.signers.trusted(), identity, earlier, directory=mark)
 
     def _store(self, workspace: object) -> DecisionStore:
         if not isinstance(workspace, str):
@@ -466,14 +469,14 @@ class DecisionsUI:
         nothing of it: a log moved aside or cut to nothing is listed with its warning, and so is a workspace with no
         queue while that memory cannot be used, which then cannot tell such a log from one never used; a workspace
         never used is not listed."""
-        earlier, lineage = self._lineage(identity)
-        trust = self._trust(identity, earlier)
+        lineage = self._lineage(identity)
+        trust = self._trust(identity, lineage)
         store = DecisionStore(root, trust=trust)
         state = store.state()
         empty = not (state.decisions or state.head["seq"])
         if empty:
             # Asked without noting, so a workspace with no queue gets no entry in the memory.
-            gone = self.heads.check(identity, state, note=False, reread=store.state, earlier=trust.workspaces[1:])
+            gone = self.heads.check(identity, state, note=False, reread=store.state, directory=trust.directory)
             if gone is None:
                 return None
         decisions = state.decisions
@@ -484,7 +487,7 @@ class DecisionsUI:
             groups[item.fields["group"]] = groups.get(item.fields["group"], 0) + 1
         review = fold.ordered([item for item in decisions.values() if fold.review_due(item, now)])
         return {"workspace": identity, "name": root.name, "earlier_ids": list(trust.workspaces[1:]),
-                "lineage_warning": lineage, "total": len(decisions),
+                "lineage_warning": lineage[2], "total": len(decisions),
                 "counts": fold.counts(state, decisions.values(), now), "groups": groups,
                 "decisions": [fold.card(state, item, now) for item in shown[:CARDS_MAX]],
                 "omitted": max(0, len(shown) - CARDS_MAX),
@@ -492,7 +495,7 @@ class DecisionsUI:
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
                 "chain_head": dict(state.head), "integrity": dict(state.integrity),
                 "head_warning": gone if empty else self.heads.check(identity, state, reread=store.state,
-                                                                    earlier=trust.workspaces[1:]),
+                                                                    directory=trust.directory),
                 # What an export would share that the owner did not open, as the export lists it, and how many
                 # events of writes that did not apply the log holds (the product's own writers write none).
                 "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in unvouched[:UNVOUCHED_MAX]],
@@ -506,7 +509,7 @@ class DecisionsUI:
             raise StoreError("unknown_decision", "no decision has this id")
         return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock()),
                 "head_warning": self.heads.check(workspace, state, reread=store.state,
-                                                 earlier=store.trust.workspaces[1:])}
+                                                 directory=store.trust.directory)}
 
     # --- the user's actions --------------------------------------------------------------------------
 
@@ -554,7 +557,7 @@ class DecisionsUI:
         next read is seen too; when it cannot be held the write is refused with memory_unavailable."""
         signed = body.get("signed")
         workspace = body.get("workspace")
-        memory = (lambda: self.heads.held(workspace, store.trust.workspaces[1:]))  # noqa: E731
+        memory = (lambda: self.heads.held(workspace, directory=store.trust.directory))  # noqa: E731
         if signed is None:
             # Whether a passkey is enrolled is looked at, and the write appended, with no first enrollment between.
             with self._enrollment.unsigned():
@@ -716,7 +719,7 @@ class DecisionsUI:
             items.append(statements.item(decision, payload=self._payload(op, decision, state)))
         # The owner's next signature vouches for the log up to the head its statement names: never for a tail the
         # daemon cannot tell from a rewritten one. After the per-decision checks, whose conflict redraws the card.
-        warning = self.heads.check(body["workspace"], state, reread=store.state, earlier=store.trust.workspaces[1:])
+        warning = self.heads.check(body["workspace"], state, reread=store.state, directory=store.trust.directory)
         if warning is not None:
             raise StoreError("head_warning", f"{heads.words(warning)}; nothing is asked of the passkey until then")
         first = parsed[0]
@@ -800,7 +803,7 @@ class DecisionsUI:
         seen, head = self._head_pair(body.get("seen"), "seen"), self._head_pair(body.get("head"), "head")
         store = self._store(body.get("workspace"))
         state = store.state()
-        warning = self.heads.check(body["workspace"], state, note=False, earlier=store.trust.workspaces[1:])
+        warning = self.heads.check(body["workspace"], state, note=False, directory=store.trust.directory)
         if warning is None:
             raise StoreError("invalid_transition", "this workspace's log holds the head the daemon saw; there is "
                                                    "nothing to accept")
@@ -856,7 +859,8 @@ class DecisionsUI:
             with store.holding() as locked:
                 if dict(locked.head) != head:
                     raise StoreError("content_changed", "the log changed after the page showed it; nothing was changed")
-                accepted = self.heads.accept(workspace, seen, locked, locked.trust.workspaces[1:], reread=store.state)
+                accepted = self.heads.accept(workspace, seen, locked, directory=locked.trust.directory,
+                                             reread=store.state)
         return {"status": "accepted", "workspace": workspace, "head": accepted}
 
     # --- origins ------------------------------------------------------------------------------------

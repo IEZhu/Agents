@@ -17,9 +17,11 @@ logger = logging.getLogger(__name__)
 # How long a tool waits for the client's roots/list answer; Claude Code and the
 # Claude desktop app answer at once.
 MCP_ROOTS_TIMEOUT_SECONDS = 5.0
-# The bounds workspace-lineage.json is read within: a small entry per registered id, four levels deep.
+# The bounds workspace-lineage.json is read within: a small entry per directory, four levels deep.
 LINEAGE_MAX_BYTES = 4 * 1024 * 1024
 LINEAGE_DEPTH = 6
+# The form workspace-lineage.json is written in: {"v": 2, "dirs": {<directory mark>: {"ids": [registry id, ...]}}}.
+LINEAGE_VERSION = 2
 
 WORKSPACE_HINT = (
     "This server process can serve several sessions, as the one the Claude desktop app "
@@ -83,14 +85,47 @@ def is_registry_id(value):
         return False
 
 
+def directory_mark(root):
+    """What tells one directory from another across a rename, as a key: its device and inode, and its birth time where
+    the platform keeps one, so an inode a deleted directory left is not taken for it (``<device>:<inode>:<birth time in
+    nanoseconds>``, ``-`` for none); None when the directory cannot be read. A move within one file system keeps it;
+    a move to another, a restore from a backup and a copy give another directory, with another mark."""
+    try:
+        info = os.stat(root)
+    except (OSError, ValueError):
+        return None
+    birth = (getattr(info, "st_birthtime_ns", None) or int(getattr(info, "st_birthtime", 0) * 1_000_000_000)
+             or None)
+    return f"{info.st_dev}:{info.st_ino}:{'-' if birth is None else birth}"
+
+
+def _directories(value, *, writing=False):
+    """Each directory's registry ids as workspace-lineage.json keeps them in its form (``LINEAGE_VERSION``), by the
+    directory's mark; an entry or an id of another form is dropped. The form before it, keyed by registry id, holds
+    none: such an entry ties no id to any directory, and a registration writes the file in this form. A file of any
+    other form is left as it is: ValueError for a registration, no ids for a reader."""
+    if isinstance(value, dict) and "v" not in value:  # no file yet, or the form keyed by registry id
+        return {}
+    if not isinstance(value, dict) or value.get("v") != LINEAGE_VERSION or not isinstance(value.get("dirs"), dict):
+        if writing:
+            raise ValueError("lineage")
+        return {}
+    found = {}
+    for mark, entry in value["dirs"].items():
+        ids = entry.get("ids") if isinstance(entry, dict) else None
+        if isinstance(ids, list):
+            found[mark] = list(dict.fromkeys(item for item in ids if is_registry_id(item)))
+    return found
+
+
 class WorkspaceRegistry:
     def __init__(self, directory):
         self.directory = Path(directory)
         self.path = self.directory / "workspaces.json"
         self.checkout_path = self.directory / "checkout-access.json"
-        # Each id's directory (device, inode and, where the platform keeps one, birth time) and the ids
-        # the same directory had before it was registered again under another path: a decision log's
-        # statements name the id it had when they were signed.
+        # Each directory's registry ids, by its mark (device, inode and, where the platform keeps one, birth
+        # time): the ids of every path it was registered at, since a decision log's statements name the id
+        # it had when they were signed.
         self.lineage_path = self.directory / "workspace-lineage.json"
 
     def register(self, root, *, physical_root=None):
@@ -114,12 +149,10 @@ class WorkspaceRegistry:
                 records[identity] = str(root)
                 write_json(self.path, records)
             try:
-                tied = self._note_lineage(identity, root, records)
+                self._note_directory(identity, root)
             except (ValueError, OSError, TypeError) as error:
                 # Earlier ids only widen what a decision log's reader accepts; registration never fails on them.
                 logger.warning("Workspace lineage unavailable: %s", type(error).__name__)
-            else:
-                self._own_head(identity, tied)
             try:
                 self._grant_checkout(identity, physical)
             except (ValueError, OSError) as error:
@@ -129,64 +162,22 @@ class WorkspaceRegistry:
                 logger.warning("Cooperation checkout grant unavailable: %s", type(error).__name__)
             return identity
 
-    @staticmethod
-    def _directory_mark(root):
-        """What tells one directory from another across a rename: its device and inode, and its birth
-        time where the platform keeps one, so an inode a deleted directory left is not taken for it."""
-        info = os.stat(root)
-        return [info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)
-                or int(getattr(info, "st_birthtime", 0) * 1_000_000_000) or None]
-
-    def _note_lineage(self, identity, root, records):
-        """Called only under the registration lock. An id for a directory that was registered before under
-        another path, which the registry no longer resolves, keeps that earlier id and its own earlier ones:
-        a new id, an id that has no lineage entry yet, whose first registration saved it but could not write
-        the lineage, and an id registered again at its own path after the directory came back from another,
-        whose statements name the id it had there. Each is tied with the same directory mark and the same check
-        that the earlier id no longer resolves, at every registration. The earlier ids an entry holds belong to the
-        directory it was noted for: another directory registered at the same path, a copy or a new checkout, takes
-        the path's id and none of them. Returns the ids it tied that way at this registration, those of the paths
-        this directory left that no other directory holds now; the earlier ids their entries bring are not among
-        them."""
-        lineage = self._lineage()
-        if not isinstance(lineage, dict):
-            raise ValueError("lineage")
-        mark = self._directory_mark(root)
-        entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
-        kept = entry.get("earlier", []) if entry.get("dir") == mark else []
-        earlier = [item for item in kept if is_registry_id(item)]
-        tied = []
-        for other, saved in lineage.items():
-            if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
-                    or saved.get("dir") != mark or records.get(other) in (None, str(root))):
-                continue
-            try:
-                self.resolve(other)
-                continue  # still a live registration of its own
-            except WorkspaceError:
-                tied.append(other)
-                earlier = sorted({*earlier, other, *(item for item in saved.get("earlier", [])
-                                                     if is_registry_id(item))} - {identity})
-        if entry.get("dir") != mark or entry.get("earlier", []) != earlier:
-            lineage[identity] = {"dir": mark, "earlier": earlier}
-            write_json(self.lineage_path, lineage)
-        return tuple(tied)
-
-    def _own_head(self, identity, tied):
-        """Called only under the registration lock, after the lineage tied ``tied`` to ``identity``. The daemon's
-        memory of heads (``src/decisions/heads.py``) gives ``identity``, while it has no entry of its own, a copy of
-        the most recently noted entry of those ids, so a moved checkout is held from its registration on to the head
-        its log was seen at before the move, and an acceptance or a note under its old path's id, which another
-        directory at that path may make, changes nothing it is held to. Only the ids tied now count: an earlier id
-        their entries bring may be the id of a path another directory holds. Registration never fails on it; while
-        the memory cannot be used, the checkout's reads go on to its earlier ids' entries, as before."""
-        if not tied:
-            return
-        from src.decisions.heads import HeadBook, Unavailable
-        try:
-            HeadBook(self.directory).adopt(identity, tied)
-        except Unavailable as error:  # its sentence names no path
-            logger.warning("Decision head memory unavailable at registration: %s", error)
+    def _note_directory(self, identity, root):
+        """Called only under the registration lock: records ``identity`` among the registry ids of the directory that
+        stands at ``root`` now, under its mark (``directory_mark``). A reader of that directory takes each of them as
+        one of its own wherever it stands (``lineage``), and another directory, which has another mark, takes none of
+        them: no id is tied to another at a registration, so nothing depends on the order in which a moved checkout
+        and another directory at a path it left are registered, and a registration that could not write the file
+        changes no id the directory's other registrations recorded."""
+        mark = directory_mark(root)
+        if mark is None:
+            raise OSError("the directory cannot be read")
+        directories = _directories(self._lineage(), writing=True)
+        ids = directories.get(mark, [])
+        if identity not in ids:
+            directories[mark] = [*ids, identity]
+            write_json(self.lineage_path, {"v": LINEAGE_VERSION,
+                                           "dirs": {key: {"ids": value} for key, value in directories.items()}})
 
     def identity_of(self, root):
         """The registry id of the workspace at ``root``, or None when it is not registered."""
@@ -211,22 +202,32 @@ class WorkspaceRegistry:
         RecursionError."""
         return read_state_json(self.lineage_path, {}, limit=LINEAGE_MAX_BYTES, depth=LINEAGE_DEPTH)
 
-    def earlier_ids(self, identity):
-        """The ids the workspace had before it was registered again under another path, each in the
-        registry's own form: an entry of any other form, which a process that writes this file could put
-        there, is dropped. A process that writes the registry or its lineage widens what a decision log's
-        reader accepts, as one that writes the signer file does (docs/decisions.md). Returns those ids and,
-        when the lineage cannot be read, why: then no earlier id is known, which a reader says visibly."""
+    def lineage(self, identity):
+        """The directory that stands at the workspace's path now, read now, and what the registry keeps for it: its
+        mark (``directory_mark``; None when the workspace does not resolve or its directory cannot be read), the
+        registry ids it was registered under at its other paths, each in the registry's own form (an entry of any other
+        form, which a process that writes this file could put there, is dropped), and why none is known when the
+        lineage cannot be read, which a reader then says visibly. The ids are those recorded for that mark, checked
+        when a reader reads, never only at a registration: another directory that took a path a checkout left,
+        registered or not, takes none of the checkout's, and a directory with another mark (moved across file systems,
+        restored from a backup, a copy) is a new one. A process that writes the registry or its lineage widens what a
+        decision log's reader accepts, as one that writes the signer file does (docs/decisions.md)."""
         try:
-            lineage = self._lineage()
+            mark = directory_mark(self.resolve(identity))
+        except WorkspaceError:
+            return None, (), None
+        try:
+            value = self._lineage()
         except StateFileError as error:  # its sentence names the file, never a path
-            return (), f"workspace-lineage.json cannot be read ({error})"
+            return mark, (), f"workspace-lineage.json cannot be read ({error})"
         except OSError:
-            return (), "workspace-lineage.json cannot be read"
-        entry = lineage.get(identity) if isinstance(lineage, dict) else None
-        if not isinstance(entry, dict) or not isinstance(entry.get("earlier"), list):
-            return (), None
-        return tuple(dict.fromkeys(item for item in entry["earlier"] if is_registry_id(item) and item != identity)), None
+            return mark, (), "workspace-lineage.json cannot be read"
+        ids = _directories(value).get(mark, []) if mark is not None else []
+        return mark, tuple(item for item in ids if item != identity), None
+
+    def earlier_ids(self, identity):
+        """The workspace's earlier ids (``lineage``) and why none is known when the lineage cannot be read."""
+        return self.lineage(identity)[1:]
 
     def earlier(self, identity):
         """The workspace's earlier ids (``earlier_ids``), none when the lineage cannot be read."""
