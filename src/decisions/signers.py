@@ -36,6 +36,7 @@ ORIGINS_MAX = 16
 # a statement or a signature inside an origin entry, six levels down.
 FILE_MAX_BYTES = 1024 * 1024
 FILE_DEPTH = 6
+_NO_FILE = object()  # what reading the file gives while there is none
 
 
 def origins(record: dict) -> list[str]:
@@ -100,10 +101,10 @@ class SignerBook:
         never through a link and never waiting, as a regular file within its bounds: a FIFO, a link (one that leads
         nowhere too), a directory, or a file too large, too deep or not JSON answers signers_unreadable at once."""
         try:
-            value = read_state_json(self.path, None, limit=FILE_MAX_BYTES, depth=FILE_DEPTH)
+            value = read_state_json(self.path, _NO_FILE, limit=FILE_MAX_BYTES, depth=FILE_DEPTH)
         except (StateFileError, OSError):
             raise StoreError("signers_unreadable", "the enrolled passkeys cannot be read") from None
-        if value is None:
+        if value is _NO_FILE:  # a file that holds JSON null is one to mend, never no file
             return []
         records = value.get("signers") if isinstance(value, dict) and value.get("v") == VERSION else None
         if not isinstance(records, list) or not all(_valid(record) for record in records):

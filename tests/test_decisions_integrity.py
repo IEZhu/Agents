@@ -6880,3 +6880,25 @@ def test_b2_t4_verify_and_export_read_the_log_again_before_they_say_a_head_was_l
     assert code == 0 and "head warning: the daemon saw event 4 of this log" in said
     code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "cut.jsonl"))
     assert code == 1 and "error: head_warning:" in said
+
+
+def test_b2_t8_a_signer_file_that_holds_null_is_unreadable_never_an_empty_list(setup):
+    """T8 of the second bot review of PR 935: the signer file's reader took JSON null for no file, so a file holding null
+    read as no signer while the file's presence still made a passkey enrolled: the tab showed an enrolled passkey whose
+    file reads fine, and signing failed with no_signer instead of saying that the file needs mending. Null is
+    signers_unreadable now, as any other form the file must not have; no file is still no signer."""
+    from src.decisions.signers import SignerBook
+    book = SignerBook(setup.service.directory)
+    assert book.signers() == [] and not book.enrolled()
+    (setup.service.directory / "decision_signers.json").write_text("null\n", encoding="utf-8")
+    with pytest.raises(StoreError) as raised:
+        book.signers()
+    assert raised.value.code == "signers_unreadable"
+    signing = setup.ui.listing("all")["signing"]
+    assert (signing["enrolled"], signing["readable"], signing["signers"]) == (True, False, [])
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge({"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
+                                 **shown(card)}, SESSION)
+    assert raised.value.code == "signers_unreadable"
