@@ -6693,7 +6693,8 @@ def test_b1_r13_of_two_earlier_entries_the_most_recently_noted_holds_a_checkout_
 
 def test_b1_r2_a_reveal_this_reader_cannot_show_whole_is_not_shared_itself(setup, one_asked):
     """R2: the owner's reveal that uses an addendum this reader lacks stays private for it too, as the core says of such
-    an event, named or not: it is not shared with what it names. What it names stays shared, as the core states."""
+    an event, named or not: it is not shared with what it names. Nor is what it names, since the core's decision of the
+    second round (test_b2_t5_...): such a reveal names nothing for this reader."""
     owner, uid = one_asked
     decision = daemon_state_of(setup).get("one")
     named = [hashed for _, hashed in decision.entries]
@@ -6705,7 +6706,7 @@ def test_b1_r2_a_reveal_this_reader_cannot_show_whole_is_not_shared_itself(setup
     state = daemon_state_of(setup)
     decision = state.get("one")
     assert state.ok and seq in decision.private and seq not in decision.shared
-    assert {place for place, _ in decision.entries if place not in decision.private} <= decision.shared
+    assert not decision.shared and decision.published is False
 
 
 # --- the second bot review of PR 935 ------------------------------------------------------------------------------
@@ -6763,3 +6764,53 @@ def test_b2_r30_the_core_names_the_bytes_the_workspace_digest_is_taken_of(setup)
     enroll(setup.ui, owner)
     page_act(setup, owner, "one", "comment", text="signed")
     assert lines_of(setup.project)[-1]["body"]["statement"]["workspace"] == expected
+
+
+def test_b2_t5_an_owner_reveal_this_reader_cannot_show_whole_names_nothing_and_its_export_verifies(setup, capsys,
+                                                                                                  one_asked):
+    """T5 of the second bot review of PR 935, and the second half of R2 of the first, a core decision: the owner's reveal
+    written under an addendum this reader lacks stayed private but shared what it named, so the export carried the
+    ask's body that only that reveal vouched for, while the export's reader, which holds the reveal without its body,
+    takes it as naming nothing: the export failed its own check (body_not_vouched) and was removed. The core says now
+    that such a reveal names nothing for this reader: the fold shares none of what it names, so the export holds none
+    of it and both checks accept it; the entries are shared once the owner publishes them, and a reveal this reader
+    shows whole, the control, shares its decision's ask as before."""
+    owner, uid = one_asked
+    store_of(setup).apply([ask("two", question="The control's question?")], origin="agent")
+    decision = daemon_state_of(setup).get("one")
+    named = [hashed for _, hashed in decision.entries]
+    item = statements.item(decision, payload={"reveal": {"entries": named}})
+    written = newer_write(setup, owner, [("reveal", uid, {"by": "ui", "entries": named}, item,
+                                          {"visibility": "open", "uses": ["0001"]})],
+                          kind="reveal", items=[item], prefix=[ADDENDUM_0001])
+    seq = written[-1]["header"]["seq"]
+    state = daemon_state_of(setup)
+    decision = state.get("one")
+    asked = [place for place, _ in decision.entries if place != seq]
+    assert state.ok and uid in state.opened and seq in decision.private and asked
+    assert not decision.shared and decision.published is False
+    assert card_of(setup.ui.listing("all"), "one")["unpublished"] == len(asked)
+    page_act(setup, owner, "two", "reveal")  # the control: the owner opens the other decision in the tab
+    control = [place for place, _ in daemon_state_of(setup).get("two").entries]
+
+    def export_and_verify(name: str, *accepted: str) -> dict[int, dict]:
+        out = setup.tmp / name
+        code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                             "--include-unvouched", listed_tokens(setup), *accepted)
+        assert code in (0, 3) and out.exists(), said
+        code, said = verified(capsys, "--shared", str(out), *accepted)
+        assert code in (0, 3), said
+        return {json.loads(line)["header"]["seq"]: json.loads(line) for line in out.read_text().splitlines()}
+
+    shared = export_and_verify("unreadable.jsonl")
+    assert not any("body" in shared[place] for place in [*asked, seq]) and "First question?" not in json.dumps(shared)
+    assert all("body" in shared[place] for place in control)
+    page_act(setup, owner, "one", "publish")  # another publish of the enrolled passkey shares them
+    assert set(asked) <= daemon_state_of(setup).get("one").shared
+    # The publish signs the decision's revision, which counts the reveal the file shows without its body: the person
+    # reads that and accepts it, as the core's count rule asks.
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "first.jsonl"),
+                         "--include-unvouched", listed_tokens(setup))
+    assert code == 1 and f"--accept-unshown {seq} to accept it" in said
+    shared = export_and_verify("published.jsonl", "--accept-unshown", str(seq))
+    assert all("body" in shared[place] for place in asked) and "body" not in shared[seq]

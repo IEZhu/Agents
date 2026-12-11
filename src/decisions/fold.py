@@ -16,21 +16,21 @@ signed event whose statement does not match the decision it was signed for (its 
 its question, the entries it names, as the decision was just before the first event of the write
 signed with that statement) is not refused but a failure of the log, as a broken link is.
 
-The folded state is the same for every reader of a log: a decision is open once a reveal of it
-applied, whoever signed it, never from a header alone. What a reader shares depends on what it
-knows beyond the log (``trust.py``): a reader that knows the enrolled passkey shares an applied event
-of an open decision when an applied reveal or publish signed by that passkey names the event's header
-hash, signs it with the same statement or is that event, or when the event is itself signed by that
-passkey, says open and follows such a reveal or publish. An opening or a publish the enrolled passkey
-did not sign shares nothing; a reader that knows no enrolled passkey shares no decision's body. An
-event of a kind this reader does not know changes nothing; one that says open on a decision that is
-not open, or one that is ``critical`` and relies on an addendum this reader lacks, marks its decision
-``needs_newer_reader``, whose bodies are then shared by no export of this version. Only an ask every
-reader applies creates a decision: a critical event, or one of a kind this reader does not know, that
-names a decision no earlier applied event created does not apply (unknown_decision), so every reader
-holds every decision's key. Nothing in a write that does not apply has any effect: its critical events
-mark nothing, and the verifier takes back the signer, origin and spec events it held
-(``chain.Verifier.settle``).
+The folded state is the same for every reader of a log: a decision is open once a reveal of it applied,
+whoever signed it, never from a header alone. What a reader shares depends on what it knows beyond the
+log (``trust.py``): a reader that knows the enrolled passkey shares an applied event of an open
+decision when an applied reveal or publish signed by that passkey names the event's header hash, signs
+it with the same statement or is that event, or when the event is itself signed by that passkey, says
+open and follows such a reveal or publish. An opening or a publish the enrolled passkey did not sign
+shares nothing, and so does one this reader cannot show whole; a reader that knows no enrolled passkey
+shares no decision's body. An event of a kind this reader does not know changes nothing; one that says
+open on a decision that is not open, or one that is ``critical`` and relies on an addendum this reader
+lacks, marks its decision ``needs_newer_reader``, whose bodies are then shared by no export of this
+version. Only an ask every reader applies creates a decision: a critical event, or one of a kind this
+reader does not know, that names a decision no earlier applied event created does not apply
+(unknown_decision), so every reader holds every decision's key. Nothing in a write that does not apply
+has any effect: its critical events mark nothing, and the verifier takes back the signer, origin and
+spec events it held (``chain.Verifier.settle``).
 
 A reader of an export (``shared``) applies nothing. It computes what the export may share from the
 headers and the signed statements alone (``vouched``), holds a signed event that comes without its body
@@ -116,7 +116,7 @@ class Decision:
     entries: tuple = ()  # (seq, header hash) of every event of it in a write that applied, any kind, in seq order
     private: frozenset = frozenset()  # the seqs of the entries this reader cannot show whole, never shared
     shared: frozenset = frozenset()  # the seqs of the entries this reader shares
-    published: bool = False  # an applied reveal or publish signed by the enrolled passkey, for this reader
+    published: bool = False  # an applied reveal or publish signed by the enrolled passkey that this reader shows whole
     pending_keys: tuple = ()  # keys its applied asks named before a decision had them
 
 
@@ -679,10 +679,15 @@ def _share(state: Folded, decision: Decision, event: chain.Event, enrolled: bool
     events that say open once such a reveal or publish applied. The events signed with the same
     statement as such a reveal or publish are added when their write applied (``apply_batch``). An event this
     reader cannot show whole, one that uses an addendum it lacks, stays private for it, named or not, whatever
-    else would share it: the reveal or publish itself, or the enrolled passkey's own event that says open."""
+    else would share it: the enrolled passkey's own event that says open, say. A reveal or a publish it cannot
+    show whole is no such reveal or publish for it, as the core says: it names nothing, shares nothing signed with
+    its statement and lets no later event of the owner's share itself, so what it names is shared only by another
+    opening or publish of the enrolled passkey, as an export's reader, which holds it without its body, reads it."""
     if not enrolled:
         return
     if event.kind in spec.SHARING_KINDS:
+        if event.seq in decision.private:
+            return
         named = set(_places(state, event, decision.entries, event.body["entries"]))
         decision.shared = decision.shared | {seq for seq, _ in decision.entries
                                              if seq in named and seq not in decision.private} | (
@@ -748,7 +753,7 @@ def apply_batch(state: Folded, batch: list[chain.Event]) -> None:
         raise
     for event in batch:  # what a reveal or a publish of the enrolled passkey signs with its own statement
         if (event.kind in spec.SHARING_KINDS and event.seq not in passed and event.challenge is not None
-                and _enrolled(state, event) is True):
+                and _enrolled(state, event) is True and event.seq not in state.decisions[event.uid].private):
             decision = state.decisions[event.uid]
             decision.shared = decision.shared | {other.seq for other in batch if other.uid == event.uid
                                                  and other.challenge == event.challenge and other.seq not in passed
