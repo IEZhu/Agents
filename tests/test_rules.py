@@ -27,6 +27,7 @@ _EXPECTED_RULE_NAMES = {
     "answer-timestamp",
     "no-fabrication",
     "honest-uncertainty",
+    "derived-values",
     "anti-sycophancy",
     "language-match",
     "serve-the-request",
@@ -363,6 +364,60 @@ def test_compressed_fixture_matches_live_no_fabrication_rule():
     if not fixture.exists():
         pytest.skip("compressed fixture not present in this checkout")
     assert fixture.read_bytes() == live.read_bytes()
+
+
+_DERIVED_VALUES_LOAD_BEARING_PHRASES = (
+    # the obligation, and what does not meet it
+    "second path",
+    "rereading the same calculation is not a second path",
+    # the way out for a value that will not re-derive
+    "mark it unverified",
+    "what would settle it",
+    "never leave it stated as fact",
+    # the narrow mandate: a broad audit rebuilt the deliverable instead (#937)
+    "corrects discrepancies only",
+    "never restructures, rewrites or regenerates",
+    "never touches a section whose values agree",
+    "not permission to rebuild",
+    # silence where nothing was derived
+    "nothing derived",
+)
+
+
+def test_derived_values_keeps_its_second_path_and_narrow_mandate():
+    """A rewording may not drop the second path or the limits on the checking pass."""
+    rule = next(r for r in rules_module.get_rules(strict=True) if r.name == "derived-values")
+    text = " ".join(rule.body.lower().split())
+    missing = [p for p in _DERIVED_VALUES_LOAD_BEARING_PHRASES if p not in text]
+    assert not missing, f"derived-values lost load-bearing phrase(s): {missing}"
+
+
+def test_derived_values_loads_between_honest_uncertainty_and_anti_sycophancy(monkeypatch):
+    """Priority 25 puts it in that place in rules_block and the footer's Rules list."""
+    from src import component_toggles
+    from src.engine import persona
+    from src.schemas.protocol import PersonaDescriptor
+
+    monkeypatch.setattr(component_toggles, "disabled", lambda kind: frozenset())
+    monkeypatch.setattr(persona, "agents_core_version", lambda: "test")
+    # The call build_persona_bundle makes; subscribed user rules are not built-ins.
+    loaded = [r for r in rules_module.get_rules(fresh=True, strict=True, apply_toggles=True)
+              if not r.name.startswith("user:")]
+    names = [r.name for r in loaded]
+    expected = ["honest-uncertainty", "derived-values", "anti-sycophancy"]
+    start = names.index("honest-uncertainty")
+    assert names[start:start + 3] == expected
+    assert next(r for r in loaded if r.name == "derived-values").priority == 25
+
+    block = rules_module.format_rules_for_prompt(loaded)
+    positions = [block.index(f"### Rule: {name}\n") for name in expected]
+    assert positions == sorted(positions)
+
+    footer = persona.persona_footer(PersonaDescriptor(
+        agent="universal_agent", activation_id="a", bundle_revision="b" * 64, scope="s",
+        skills_loaded=[], implants_loaded=[], rules_loaded=names))
+    assert f"**Rules**: {', '.join(names)}" in footer
+    assert ", ".join(expected) in footer
 
 
 def test_answer_timestamp_rule_forbids_inventing_the_time():
