@@ -7043,3 +7043,83 @@ def test_b2_t14_a_checkout_moved_back_to_its_first_path_keeps_the_id_it_had_betw
     assert code == 0 and "integrity: ok" in said
     page_act(setup, owner, "one", "comment", text="signed at the first path again")
     assert daemon_state_of(setup).ok
+
+
+def b2_held_before_round_two(state, seen, accepted):
+    """_held_to_the_file as ec1890d5 wrote it, a record per event without a body and signed item after it: the reference
+    the records of each such event are held to."""
+    failure, uncounted, unshown = None, set(), set()
+    for event, hidden, whole in b1_signed_items_before_round_one(state, seen):
+        if whole:
+            uncounted.update((one.seq, event.seq) for one in hidden)
+            continue
+        unshown.update((one.seq, event.seq, one.seq in accepted) for one in hidden)
+        if failure is not None:
+            continue
+        refused = [one.seq for one in hidden if one.seq not in accepted]
+        if refused:
+            failure = ("wording_not_shown", event.seq, tuple(refused))
+            continue
+        if hidden:
+            continue
+        failure = ("statement_mismatch", event.seq, ())
+    return failure, uncounted, unshown
+
+
+def test_b2_t6_events_without_a_body_before_many_signed_items_are_named_once_each(capsys):
+    """T6 of the second bot review of PR 935: holding the shared signed items to the file copied the events without a
+    body before each item, and kept a record for every such event and item, so an export of a thousand events without a
+    body followed by a thousand signed items of one decision kept a million records, which the 8 MiB cap does not bound,
+    and verify printed each event's line with every item's seq. Each decision keeps one list of those events now, each
+    item where its own run of them ends, and each event is named once with the first twenty items after it and how many
+    more there are; on 400 random exports that is what the records of every pair said."""
+    import tracemalloc
+    from src.decisions import fold as fold_module
+    fields = {"title": "Plan", "question": "Which?"}
+    content = statements.content_hash({**v.DEFAULTS, **fields})
+
+    def decision(uid: str, start: int, hidden: int, signed: int, counted: bool) -> list:
+        made = [SimpleNamespace(uid=uid, seq=start, kind="ask", body={"key": "plan", "fields": fields}, held=None,
+                                challenge=None, header={"signature": None})]
+        made += [SimpleNamespace(uid=uid, seq=start + 1 + index, kind="comment", body=None, held=None, challenge=None,
+                                 header={"signature": None}) for index in range(hidden)]
+        for index in range(signed):
+            revision = 1 + index + (0 if counted else hidden)
+            made.append(SimpleNamespace(uid=uid, seq=start + 1 + hidden + index, kind="comment", held=None,
+                                        body={"text": "x", "item": {"key": "plan", "revision": revision,
+                                                                    "content_hash": content}},
+                                        challenge=f"{uid[0]}{index}", header={"signature": {"key_id": "k"}}))
+        return made
+
+    seen = decision("a" * 32, 1, 1000, 1000, True) + decision("b" * 32, 2002, 1000, 1000, False)
+    folded = fold_module.Folded()
+    tracemalloc.start()
+    try:
+        fold_module._held_to_the_file(folded, seen, frozenset())
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 16 * 1024 * 1024, peak  # the records of every pair took hundreds of MiB here
+    assert len(folded.uncounted) == len(folded.unshown) == 1000
+    assert all(item["signed"] == list(range(1002, 1022)) and item["more"] == 980 for item in folded.uncounted)
+    assert folded.integrity["reason"] == "wording_not_shown" and folded.integrity["seq"] == 3003
+    lines = cli.uncounted_lines(folded) + cli.unshown_lines(folded)
+    assert len(lines) == 2002 and max(len(line) for line in lines) < 400
+    assert lines[1] == ("  seq 2 (comment) comes without its body, and this reader takes it as one the signatures at seq "
+                        + ", ".join(map(str, range(1002, 1022))) + " and 980 more after them do not count, since their "
+                        "revisions count exactly the events of its decision that come with their bodies")
+    for seed in range(400):
+        state, seen = b1_events(60, seed)
+        accepted = {event.seq for event in seen if event.body is None and seed % 3 and event.seq % 2}
+        reference = b2_held_before_round_two(state, seen, accepted)
+        folded = fold_module.Folded()
+        folded.not_applied, folded.newer = {seq: "x" for seq in state.not_applied}, set(state.newer)
+        fold_module._held_to_the_file(folded, seen, frozenset(accepted))
+        assert all(item["more"] == 0 for item in folded.uncounted + folded.unshown), seed
+        assert {(item["seq"], signed) for item in folded.uncounted for signed in item["signed"]} == reference[1], seed
+        assert {(item["seq"], signed, item["accepted"]) for item in folded.unshown
+                for signed in item["signed"]} == reference[2], seed
+        failure = None if folded.ok else folded.integrity
+        assert (failure and (failure["reason"], failure["seq"])) == (reference[0] and reference[0][:2]), seed
+        if reference[0] and reference[0][0] == "wording_not_shown":
+            assert f"--accept-unshown {','.join(map(str, reference[0][2]))} to" in failure["error"], seed

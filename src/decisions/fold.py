@@ -146,9 +146,12 @@ class Folded:
     newer_events: list = field(default_factory=list)  # the critical events of an addendum it lacks
     withheld: list = field(default_factory=list)  # in an export: the events it may share, without their body
     newer_bodies: list = field(default_factory=list)  # in an export: bodies a newer reader vouches for, not this one
-    unshown: list = field(default_factory=list)  # in an export: events without a body before a shared signed item
-    # In an export: events without a body that the shared signed item after them does not count (its revision counts
-    # exactly the events of its decision before it that come with their bodies): of writes that did not apply.
+    # In an export: events without a body before a shared signed item that the file does not show, each once with the
+    # first of the signed items after it (``signed``) and how many others there are (``more``).
+    unshown: list = field(default_factory=list)
+    # In an export: events without a body that the shared signed items after them do not count (their revision counts
+    # exactly the events of its decision before them that come with their bodies), of writes that did not apply, each
+    # once, as ``unshown`` holds its own.
     uncounted: list = field(default_factory=list)
     held: list = field(default_factory=list)  # in an export: events without a body whose signer, origin or addendum
     # is not counted in the file, held to nothing
@@ -878,6 +881,22 @@ def _ask_step(folded: tuple[str | None, dict] | None, event: chain.Event) -> tup
     return named, {**fields, **given}
 
 
+class _Prefix:
+    """The first ``count`` events of a decision's list of events without their bodies, never a copy of them: the hidden
+    events before one shared signed item. Many items of one decision share that one list."""
+
+    __slots__ = ("events", "count")
+
+    def __init__(self, events: list, count: int):
+        self.events, self.count = events, count
+
+    def __iter__(self):
+        return iter(self.events[index] for index in range(self.count))
+
+    def __len__(self) -> int:
+        return self.count
+
+
 def _signed_items(state: Folded, seen: list[chain.Event]) -> list[tuple]:
     """In an export: each shared signed item (a signed event of a decision that comes with its body and its item), with
     the events of its decision before the first event of its write signed with the same statement that come without
@@ -885,7 +904,8 @@ def _signed_items(state: Folded, seen: list[chain.Event]) -> list[tuple]:
     the item names. Events of a write that broke off and events held to nothing are none of them. Each decision's
     events are walked once, in seq order, keeping for each place what the events before it hold (how many come with
     their bodies, what their asks fold to, which come without), so a decision with many signed items costs one walk
-    and never a copy of its history per item."""
+    and never a copy of its history per item: the events without a body before an item are the first ones of its
+    decision's one list of them (``_Prefix``)."""
     events: dict[str, list[chain.Event]] = {}
     firsts: dict[tuple, int] = {}  # the first event of each decision signed with each challenge
     for event in seen:
@@ -920,7 +940,29 @@ def _signed_items(state: Folded, seen: list[chain.Event]) -> list[tuple]:
         item, folded = event.body["item"], folds[place]
         whole = (folded is not None and item.get("key") == folded[0] and item.get("revision") == counts[place]
                  and _matches_wording(item.get("content_hash"), folded[1]))
-        found.append((event, hidden[:bisect.bisect_left(places, place)], whole))
+        found.append((event, _Prefix(hidden, bisect.bisect_left(places, place)), whole))
+    return found
+
+
+# The signed items a report names for each event without a body before them; the others it counts.
+SIGNED_NAMED = 20
+
+
+def _named_after(hidden: list, items: list[tuple[int, int]]) -> list[tuple[list[int], int]]:
+    """For each event of a decision's ``hidden`` list, in order: the seqs of the signed items, given as (how many of the
+    list come before the item, its seq), that it comes before, the first ``SIGNED_NAMED`` of them by seq, and how many
+    others there are. One pass over the items, by how many events come before them, keeping only the lowest seqs: many
+    items after many events cost their sum, never their product."""
+    by_reach = sorted(items, key=lambda item: -item[0])
+    lowest: list[int] = []
+    found: list = [None] * len(hidden)
+    taken = index = 0
+    for position in range(len(hidden) - 1, -1, -1):
+        while index < len(by_reach) and by_reach[index][0] > position:
+            bisect.insort(lowest, by_reach[index][1])
+            del lowest[SIGNED_NAMED:]
+            taken, index = taken + 1, index + 1
+        found[position] = (list(lowest), taken - len(lowest))
     return found
 
 
@@ -934,21 +976,24 @@ def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
     of it before then without its body (closed or withheld) means the file does not show the wording the signature was
     given for: each such event is named (``Folded.unshown``), and the file fails (wording_not_shown) unless the person
     accepts every one of them by its seq after reading them. Where every one comes with its body, the item is held to
-    the folded asks (statement_mismatch). A decision that needs a newer reader is that reader's to hold."""
+    the folded asks (statement_mismatch). A decision that needs a newer reader is that reader's to hold. Each event
+    without a body is named once, with the signed items it comes before (``_named_after``), never once per pair of the
+    two, so neither the check nor its report grows as their product."""
     failure = None
-    for event, hidden, whole in _signed_items(state, seen):
-        if whole:
-            # Every event the signature counts comes with its body: one without its body is not among them.
-            state.uncounted.extend({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": event.seq}
-                                   for one in hidden)
+    decisions: dict[str, tuple[list, list, list, list]] = {}  # each decision's hidden events, whole and other items
+    for event, before, whole in _signed_items(state, seen):
+        hidden, count = before.events, before.count
+        if event.uid not in decisions:
+            unaccepted = [0]  # how many of its first events without a body the person did not accept
+            for one in hidden:
+                unaccepted.append(unaccepted[-1] + (one.seq not in accepted))
+            decisions[event.uid] = (hidden, [], [], unaccepted)
+        entry = decisions[event.uid]
+        (entry[1] if whole else entry[2]).append((count, event.seq))
+        if whole or failure is not None:
             continue
-        for one in hidden:
-            state.unshown.append({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": event.seq,
-                                  "accepted": one.seq in accepted})
-        if failure is not None:
-            continue
-        refused = [one.seq for one in hidden if one.seq not in accepted]
-        if refused:
+        if entry[3][count]:
+            refused = [one.seq for one in before if one.seq not in accepted]
             one = len(refused) == 1
             failure = {"ok": False, "seq": event.seq, "reason": "wording_not_shown",
                        "error": f"the signature was given for a wording this file does not show: seq "
@@ -956,11 +1001,21 @@ def _held_to_the_file(state: Folded, seen: list[chain.Event], accepted) -> None:
                                 f"{'its body' if one else 'their bodies'}; read {'it' if one else 'them'}, then pass "
                                 f"--accept-unshown {','.join(map(str, refused))} to accept {'it' if one else 'them'}"}
             continue
-        if hidden:
+        if count:
             continue  # accepted: the person read that the file does not show what was signed
         failure = {"ok": False, "seq": event.seq, "reason": "statement_mismatch",
                    "error": "the signed item names another key, revision or wording of its decision than the "
                             "file's shared events of it fold to"}
+    for hidden, counted, other, _ in decisions.values():
+        # Every event the signature counts comes with its body: one without its body is not among them.
+        for one, (named, more) in zip(hidden, _named_after(hidden, counted) if counted else ()):
+            if named:
+                state.uncounted.append({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": named,
+                                        "more": more})
+        for one, (named, more) in zip(hidden, _named_after(hidden, other) if other else ()):
+            if named:
+                state.unshown.append({"seq": one.seq, "kind": one.kind, "uid": one.uid, "signed": named, "more": more,
+                                      "accepted": one.seq in accepted})
     if failure is not None and state.ok:
         state.integrity = failure
 

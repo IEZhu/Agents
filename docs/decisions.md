@@ -442,7 +442,9 @@ where an event of the item's decision before it comes without its body, it names
 says that the signature was given for a wording the file does not show, and fails
 (`wording_not_shown`) unless `--accept-unshown` names that event's seq once the person has
 read it; where every one comes with its body, it folds the shared asks and holds the item's
-key, revision and question to them (`statement_mismatch`). A body this version cannot show
+key, revision and question to them (`statement_mismatch`). Verify names each event without
+its body once, with the first twenty signed items after it and how many more there are. A
+body this version cannot show
 whole, or one of a decision it marks needs a newer reader, is neither vouched for nor taken
 as an edit: verify names it (`needs_newer_reader`, with its seq), vouches for nothing of
 that decision, and exits 3, apart from 0 for an intact file and 1 for a failure.

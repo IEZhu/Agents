@@ -561,37 +561,36 @@ def uncounted_lines(state: fold.Folded) -> list[str]:
     """Of an export: each event without its body that this reader takes as one the shared signed item after it does
     not count, since the item's revision counts exactly the events of its decision that come with their bodies. It is
     the inference it is, worded so: a reader of an export cannot tell a refused whole write from one that applied."""
-    found: dict[int, dict] = {}
-    for item in state.uncounted:
-        found.setdefault(item["seq"], {**item, "signed": set()})["signed"].add(item["signed"])
-    if not found:
+    if not state.uncounted:
         return []
-    lines = [f"events without a body this reader takes as ones no shared signature counts: {len(found)}"]
-    for seq, item in sorted(found.items()):
-        signed = ", ".join(str(one) for one in sorted(item["signed"]))
+    lines = [f"events without a body this reader takes as ones no shared signature counts: {len(state.uncounted)}"]
+    for item in sorted(state.uncounted, key=lambda entry: entry["seq"]):
+        signed = ", ".join(str(one) for one in item["signed"]) + _more(item["more"])
         whose = (f"the signature at seq {signed} does not count, since its revision counts"
-                 if len(item["signed"]) == 1 else
+                 if len(item["signed"]) + item["more"] == 1 else
                  f"the signatures at seq {signed} do not count, since their revisions count")
-        lines.append(f"  seq {seq} ({item['kind']}) comes without its body, and this reader takes it as one {whose} "
-                     "exactly the events of its decision that come with their bodies")
+        lines.append(f"  seq {item['seq']} ({item['kind']}) comes without its body, and this reader takes it as one "
+                     f"{whose} exactly the events of its decision that come with their bodies")
     return lines
+
+
+def _more(count: int) -> str:
+    """The signed items after an event without a body that its line counts and does not name."""
+    return f" and {count} more after them" if count else ""
 
 
 def unshown_lines(state: fold.Folded) -> list[str]:
     """Of an export: each event without its body that comes before a shared signed item of its decision, so the
     file does not show the wording that signature was given for, with the signed events it stands before."""
-    found: dict[int, dict] = {}
-    for item in state.unshown:
-        entry = found.setdefault(item["seq"], {**item, "signed": []})
-        entry["signed"].append(item["signed"])
-    if not found:
+    if not state.unshown:
         return []
-    lines = [f"signatures given for a wording this file does not show: {len(found)} event"
-             f"{'s' if len(found) != 1 else ''} without a body before a shared signed item"]
-    for seq, item in sorted(found.items()):
-        signed = ", ".join(str(one) for one in sorted(set(item["signed"])))
-        lines.append(f"  seq {seq} ({item['kind']}) comes without its body, so the signature at seq {signed} was given "
-                     f"for a wording this file does not show" + (" (accepted)" if item["accepted"] else ""))
+    count = len(state.unshown)
+    lines = [f"signatures given for a wording this file does not show: {count} event"
+             f"{'s' if count != 1 else ''} without a body before a shared signed item"]
+    for item in sorted(state.unshown, key=lambda entry: entry["seq"]):
+        signed = ", ".join(str(one) for one in item["signed"]) + _more(item["more"])
+        lines.append(f"  seq {item['seq']} ({item['kind']}) comes without its body, so the signature at seq {signed} was "
+                     f"given for a wording this file does not show" + (" (accepted)" if item["accepted"] else ""))
     return lines
 
 
