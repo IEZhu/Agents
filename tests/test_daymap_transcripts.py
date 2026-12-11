@@ -1,0 +1,450 @@
+"""The day map's transcript reader, settings and command line (#915)."""
+
+from __future__ import annotations
+
+import copy
+from datetime import date, datetime, timedelta, timezone
+import hashlib
+import hmac
+import json
+import logging
+import os
+from pathlib import Path
+
+import pytest
+
+from src.daymap import __main__ as cli, records, settings as settings_module
+from src.daymap.settings import Settings, SettingsError
+from src.daymap.transcripts import Reader
+
+FIXTURE = Path(__file__).parent / "fixtures" / "daymap" / "rows.jsonl"
+ROWS = [json.loads(line) for line in FIXTURE.read_text(encoding="utf-8").splitlines()]
+SID = "11111111-1111-4111-8111-111111111111"
+DAY = date(2026, 12, 8)
+KEY = b"k" * 32
+UTC = Settings(timezone="UTC")
+
+
+def sid(n: int) -> str:
+    return f"{n:08x}-0000-4000-8000-{n:012x}"
+
+
+def rows(session_id: str, *, at: str = "2026-12-08T09", uuid_prefix: str | None = None) -> list[dict]:
+    """The committed rows moved to another session, hour and uuid range."""
+    moved = copy.deepcopy(ROWS)
+    for index, row in enumerate(moved):
+        row["sessionId"] = session_id
+        if "uuid" in row:
+            row["uuid"] = f"{(uuid_prefix or session_id[:8])}-0000-4000-8000-{index:012x}"
+        if "timestamp" in row:
+            row["timestamp"] = at + row["timestamp"][13:]
+    return moved
+
+
+def write(config: Path, project: str, session_id: str, lines, *, name: str | None = None) -> Path:
+    path = config / "projects" / project / (name or session_id + ".jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab") as stream:
+        for line in lines:
+            stream.write(line if isinstance(line, bytes) else (json.dumps(line) + "\n").encode())
+    return path
+
+
+def read(config: Path, settings: Settings = UTC, day: date = DAY, git=lambda folder: None):
+    return Reader(settings, [config], KEY, git=git).read(day)
+
+
+def by_thread(result) -> dict:
+    return {record["thread"]: record for record in result.threads}
+
+
+def digest(value: str) -> str:
+    return hmac.new(KEY, value.encode(), hashlib.sha256).hexdigest()[:16]
+
+
+def test_record_has_every_field(tmp_path):
+    write(tmp_path, "-work-demo", SID, ROWS)
+    result = read(tmp_path, Settings(timezone="UTC", open_repositories=("github.com/owner/name",)))
+    assert result.threads == [{
+        "thread": "claude:" + SID,
+        "app": "local_22222222-2222-4222-8222-222222222222",
+        "entry": "desktop",
+        "prompted": True,
+        "status": "needs_user",
+        "status_at": "2026-12-08T09:03:00Z",
+        "workspace": {"class": "private", "digest": digest("/work/demo")},
+        "prs": [{"class": "open", "repo": "github.com/owner/name", "number": 7}],
+        "started_by": "claude:44444444-4444-4444-8444-444444444444",
+        "continues": None,
+        "first": "2026-12-08T09:00:00Z",
+        "last": "2026-12-08T09:04:00Z",
+        "prompts": 2,
+        "responses": 1,
+        "out_tokens": 120,
+        "models": ["claude-opus-5-5"],
+        "messages_from": {"local_33333333-3333-4333-8333-333333333333": 1},
+    }]
+    assert set(result.threads[0]) == set(records.FIELDS)
+    assert result.counted == {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+
+
+def _assistant(session_id, uuid, at, message_id, tokens, *, entry="cli", model="claude-sonnet-5-5"):
+    return {"type": "assistant", "sessionId": session_id, "uuid": uuid, "timestamp": at, "entrypoint": entry,
+            "message": {"id": message_id, "role": "assistant", "model": model, "content": [],
+                        "usage": {"output_tokens": tokens}}}
+
+
+def _user(session_id, uuid, at, *, entry="cli", **extra):
+    return {"type": "user", "sessionId": session_id, "uuid": uuid, "timestamp": at, "entrypoint": entry,
+            "message": {"role": "user", "content": "text"}, **extra}
+
+
+def test_fixture_cases(tmp_path):
+    t = "2026-12-08T10:00:00Z"
+    queued, scheduled, headless, compacted = sid(1), sid(2), sid(3), sid(4)
+    parent, fork, split, cleared = sid(5), sid(6), sid(7), sid(8)
+    yesterday, started, repeated = sid(9), sid(10), sid(11)
+    write(tmp_path, "p", queued, [r for r in rows(queued) if r["type"] in ("attachment", "assistant")])
+    write(tmp_path, "p", scheduled, [_user(scheduled, sid(101), t, turnOrigin="scheduled"),
+                                     _assistant(scheduled, sid(102), t, "m-s", 7)])
+    write(tmp_path, "p", headless, [_user(headless, sid(103), t, entry="sdk-py", turnOrigin="sdk"),
+                                    _assistant(headless, sid(104), t, "m-h", 9, entry="sdk-cli")])
+    write(tmp_path, "p", compacted, [_user(compacted, sid(105), t, turnOrigin="human", isCompactSummary=True),
+                                     _assistant(compacted, sid(106), t, "m-c", 3)])
+    write(tmp_path, "p", parent, rows(parent))
+    # A fork copies its parent's rows under the parent's sessionId; only its own rows count.
+    write(tmp_path, "p", fork, rows(parent) + [_assistant(fork, sid(107), t, "m-f", 5)])
+    split_rows = rows(split)
+    write(tmp_path, "one", split, split_rows[:3])
+    write(tmp_path, "two", split, split_rows[1:])  # the same uuids again in a second project directory
+    write(tmp_path, "p", cleared, [_user(cleared, sid(108), t, turnOrigin="human"),
+                                   {"type": "derived-from", "v": 1, "sessionId": cleared, "sessions": [
+                                       {"type": "claude_code_session", "id": parent, "via": "clear"}]}])
+    write(tmp_path, "p", yesterday, [_user(yesterday, sid(109), "2026-12-07T10:00:00Z", turnOrigin="human"),
+                                     _assistant(yesterday, sid(110), t, "m-y", 4)])
+    write(tmp_path, "p", started, [{"type": "derived-from", "v": 1, "sessionId": started, "sessions": [
+                                       {"type": "claude_code_session", "id": parent, "via": "subprocess"}]},
+                                   _assistant(started, sid(111), t, "m-st", 6),
+                                   {"type": "custom-title", "sessionId": started, "customTitle": "⏳ text"}])
+    write(tmp_path, "p", repeated, [_user(repeated, sid(112), t, turnOrigin="human"),
+                                    _assistant(repeated, sid(113), t, "m-r", 50),
+                                    _assistant(repeated, sid(114), "2026-12-08T10:00:05Z", "m-r", 80),
+                                    {"type": "mystery", "sessionId": repeated, "timestamp": t}],
+          )
+    write(tmp_path, "p", repeated, [b'{"type": "user", "sessionId": "' + repeated.encode()])  # a torn last line
+    sub = tmp_path / "projects" / "p" / repeated / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text("".join(json.dumps({**_assistant(repeated, sid(115 + i), t, "m-sub", n), "isSidechain": True}) + "\n"
+                           for i, n in enumerate((10, 30))))
+    result = read(tmp_path)
+    threads = by_thread(result)
+    assert threads["claude:" + queued]["prompts"] == 1
+    assert threads["claude:" + queued]["entry"] == "desktop"
+    assert result.counted == {"headless": {"threads": 1, "out_tokens": 9},
+                              "scheduled": {"threads": 3, "out_tokens": 7 + 3 + 5}}
+    assert "claude:" + compacted not in threads and "claude:" + fork not in threads
+    assert threads["claude:" + parent]["prompts"] == 2
+    assert threads["claude:" + split]["prompts"] == 2 and threads["claude:" + split]["responses"] == 1
+    assert threads["claude:" + split]["status"] == "needs_user"
+    assert threads["claude:" + cleared]["continues"] == "claude:" + parent
+    assert threads["claude:" + cleared]["status"] is None  # no title at all
+    assert threads["claude:" + yesterday]["prompted"] is True and threads["claude:" + yesterday]["prompts"] == 0
+    assert threads["claude:" + yesterday]["first"] == "2026-12-08T10:00:00Z"
+    assert (threads["claude:" + started]["prompted"], threads["claude:" + started]["status"]) == (False, "waiting")
+    assert threads["claude:" + started]["started_by"] == "claude:" + parent
+    assert threads["claude:" + repeated]["responses"] == 1
+    assert threads["claude:" + repeated]["out_tokens"] == 80 + 30
+    assert len(threads) == 7
+
+
+def test_each_prompt_and_peer_rule_needs_its_row(tmp_path):
+    t, s = "2026-12-08T10:00:00Z", sid(20)
+    peer = "local_33333333-3333-4333-8333-333333333333"
+    write(tmp_path, "p", s, [
+        _user(s, sid(201), t, turnOrigin="human"),
+        _user(s, sid(202), t, isMeta=True, origin={"kind": "human"}),
+        {**_user(s, sid(203), t, turnOrigin="human"),
+         "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "x", "content": "text"}]}},
+        _user(s, sid(204), t, turnOrigin="task_notification", origin={"kind": "human"}),
+        _user(s, sid(205), t, turnOrigin="peer", origin={"kind": "peer", "from": peer, "handback": True}),
+        {"type": "attachment", "sessionId": s, "uuid": sid(206), "timestamp": t,
+         "attachment": {"type": "queued_command", "prompt": "text", "origin": {"kind": "peer", "from": peer}}},
+        _user(s, sid(207), t, origin={"kind": "human"}),
+    ])
+    record = read(tmp_path).threads[0]
+    assert record["prompts"] == 2  # the first and the last row; turnOrigin absent counts origin.kind
+    assert record["messages_from"] == {peer: 1}  # the queued peer message, not the hand-back
+
+
+PLANT = "zqplanted7f3a"
+
+
+def test_privacy_no_planted_text_leaves_the_reader(tmp_path, monkeypatch, capsys, caplog):
+    caplog.set_level(logging.DEBUG)
+    s = sid(30)
+    lines = rows(s)
+    lines[0].update(cwd=f"/work/{PLANT}", gitBranch=PLANT, slug=PLANT,
+                    message={"role": "user", "content": PLANT})
+    lines[1]["attachment"]["prompt"] = PLANT
+    lines[2]["message"]["content"].append({"type": "text", "text": PLANT})
+    lines[4]["origin"].update(name=PLANT, body=PLANT)
+    lines[5]["customTitle"] = "🙋 " + PLANT
+    lines[6].update(prRepository=f"owner/{PLANT}", prUrl=f"https://github.com/owner/{PLANT}/pull/7")
+    for kind in ("ai-title", "agent-name", "last-prompt", "frame-link", "relocated"):
+        lines.append({"type": kind, "sessionId": s, "aiTitle": PLANT, "agentName": PLANT, "lastPrompt": PLANT,
+                      "url": PLANT, "path": PLANT})
+    config = tmp_path / "config"
+    write(config, f"-work-{PLANT}", s, lines)
+    (config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")).mkdir()  # unreadable
+    write(config, f"-work-{PLANT}", sid(32), [PLANT.encode() + b"\xff\xfe{[\n", b"[" * 100000 + b"\n"])
+    state = tmp_path / "state"
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
+    monkeypatch.setattr("src.daymap.transcripts._git_origin", lambda folder: f"github.com/owner/{PLANT}")
+    assert cli.main(["--state", str(state), "enable", "--timezone", "UTC"]) == 0
+    enabled = capsys.readouterr()
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08", "--json"]) == 0
+    as_json = capsys.readouterr()
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 0
+    as_table = capsys.readouterr()
+    shown = json.loads(as_json.out)
+    assert len(shown["threads"]) == 1 and shown["skipped_files"] == 1
+    assert shown["threads"][0]["status"] == "needs_user"
+    assert shown["threads"][0]["workspace"]["class"] == "private"
+    assert "1 threads" in as_table.out
+    everything = enabled.out + enabled.err + as_json.out + as_json.err + as_table.out + as_table.err + caplog.text
+    assert PLANT not in everything
+    for path in (state / "daymap").iterdir():
+        assert PLANT not in path.read_text(encoding="utf-8", errors="replace")
+
+
+def test_a_day_in_madrid_starts_at_four_and_follows_daylight_saving():
+    madrid = Settings(timezone="Europe/Madrid", day_start_hour=4)
+    spring, autumn = madrid.bounds(date(2027, 3, 27)), madrid.bounds(date(2026, 10, 24))
+    assert spring[1] - spring[0] == timedelta(hours=23)
+    assert autumn[1] - autumn[0] == timedelta(hours=25)
+    assert spring[0] == datetime(2027, 3, 27, 3, tzinfo=timezone.utc)
+    assert madrid.day_of(datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc)) == date(2026, 12, 7)
+    assert madrid.day_of(datetime(2026, 12, 8, 3, 0, tzinfo=timezone.utc)) == date(2026, 12, 8)
+
+
+def test_a_linked_file_or_directory_under_projects_is_not_read(tmp_path):
+    outside = tmp_path / "outside"
+    write(outside, "real", sid(40), rows(sid(40)))
+    config = tmp_path / "config"
+    (config / "projects" / "p").mkdir(parents=True)
+    try:
+        (config / "projects" / "linked").symlink_to(outside / "projects" / "real", target_is_directory=True)
+        (config / "projects" / "p" / (sid(40) + ".jsonl")).symlink_to(
+            outside / "projects" / "real" / (sid(40) + ".jsonl"))
+    except OSError:
+        pytest.skip("symlinks are not available")
+    assert read(config).threads == []
+
+
+def test_a_file_older_than_the_day_is_not_opened(tmp_path):
+    path = write(tmp_path, "p", SID, ROWS)
+    old = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
+    os.utime(path, (old, old))
+    assert read(tmp_path).threads == []
+
+
+def test_odd_rows_leave_fields_empty_and_keep_the_thread(tmp_path):
+    t, s = "2026-12-08T10:00:00Z", sid(50)
+    write(tmp_path, "p", s, [
+        _user(s, sid(501), t, turnOrigin="human"),
+        {"type": 7, "sessionId": s, "timestamp": t},
+        {"type": "assistant", "sessionId": s, "uuid": sid(502), "timestamp": "0001-01-01T00:00:00+14:00",
+         "message": {"id": 5, "usage": {"output_tokens": "many"}}},
+        {"type": "custom-title", "sessionId": s, "customTitle": ["not", "text"]},
+        {"type": "pr-link", "sessionId": s, "prNumber": True, "prRepository": "o/n", "prUrl": "https://h/o/n/pull/1"},
+        _user(s, sid(503), "9999-12-31T23:59:59-23:00", turnOrigin="human"),
+    ])
+    record = read(tmp_path).threads[0]
+    # Both out-of-range times count as missing, so those rows take the earlier row's time.
+    assert (record["prompts"], record["responses"], record["status"], record["prs"]) == (2, 0, None, [])
+
+
+def test_validate_refuses_unknown_keys_and_values_without_echoing_them(tmp_path):
+    write(tmp_path, "p", SID, ROWS)
+    record = read(tmp_path).threads[0]
+    with pytest.raises(records.InvalidRecord) as unknown:
+        records.validate({**record, PLANT: 1})
+    with pytest.raises(records.InvalidRecord) as bad:
+        records.validate({**record, "workspace": {"class": "private", "digest": PLANT}})
+    assert PLANT not in str(unknown.value) + str(bad.value)
+    assert "workspace" in str(bad.value)
+
+
+def test_settings_commands_and_a_linked_directory(tmp_path, monkeypatch, capsys):
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "add", "git@github.com:Owner/Name.git"]) == 0
+    assert cli.main(["--state", str(state), "open-repo", "list"]) == 0
+    assert capsys.readouterr().out.strip().endswith("github.com/owner/name")
+    assert cli.main(["--state", str(state), "enable", "--timezone", "Europe/Madrid"]) == 0
+    assert settings_module.load(state).timezone == "Europe/Madrid" and settings_module.load(state).enabled
+    assert cli.main(["--state", str(state), "disable"]) == 0
+    assert settings_module.load(state) == Settings(timezone="Europe/Madrid", open_repositories=("github.com/owner/name",))
+    assert "no service.json" in capsys.readouterr().err
+    monkeypatch.setattr("src.schedules.tick.local_zone", lambda: timezone(timedelta(hours=1)))
+    with pytest.raises(SettingsError):
+        settings_module.enable(Settings())
+    linked = tmp_path / "linked-state"
+    linked.mkdir()
+    try:
+        (linked / "daymap").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    (tmp_path / "elsewhere").mkdir()
+    for attempt in (lambda: settings_module.update(linked, lambda s: s), lambda: settings_module.load(linked),
+                    lambda: settings_module.digest_key(linked)):
+        with pytest.raises(SettingsError):
+            attempt()
+    assert list((tmp_path / "elsewhere").iterdir()) == []
+
+
+def test_the_guide_states_what_is_read_kept_and_never_kept():
+    guide = (Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8")
+    for heading in ("## What is read", "## What is kept", "## What is never kept"):
+        assert heading in guide
+
+
+def test_a_project_that_cannot_be_examined_is_skipped_without_its_name(tmp_path, monkeypatch, capsys):
+    config, state = tmp_path / "config", tmp_path / "state"
+    write(config, "-work-ok", SID, ROWS)
+    write(config, f"-work-{PLANT}", sid(60), rows(sid(60)))
+    real_lstat, real_stat = os.lstat, os.stat
+
+    def refusing(real):
+        def examine(path, *args, **kwargs):
+            if os.fspath(path).endswith(PLANT):  # the project directory itself, as with EACCES on it
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+            return real(path, *args, **kwargs)
+        return examine
+
+    monkeypatch.setattr("os.lstat", refusing(real_lstat))
+    monkeypatch.setattr("os.stat", refusing(real_stat))
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
+    assert cli.main(["--state", str(state), "enable", "--timezone", "UTC"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08", "--json"]) == 0
+    output = capsys.readouterr()
+    shown = json.loads(output.out)
+    assert [r["thread"] for r in shown["threads"]] == ["claude:" + SID] and shown["skipped_files"] >= 1
+    assert PLANT not in output.out + output.err
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs",
+                        lambda directory=None: (_ for _ in ()).throw(PermissionError(13, "denied", f"/x/{PLANT}")))
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 1
+    assert PLANT not in capsys.readouterr().err
+
+
+def test_sidechain_rows_and_rows_after_the_day_do_not_count(tmp_path):
+    t, s, late = "2026-12-08T10:00:00Z", sid(70), sid(71)
+    write(tmp_path, "p", s, [_user(s, sid(701), t, turnOrigin="human"),
+                             {**_user(s, sid(702), t, turnOrigin="human"), "isSidechain": True}])
+    write(tmp_path, "p", late, [_assistant(late, sid(711), t, "m-l", 4),
+                                _user(late, sid(712), "2026-12-09T10:00:00Z", turnOrigin="human"),
+                                {"type": "custom-title", "sessionId": late, "customTitle": "🙋 text"}])
+    result = read(tmp_path)
+    assert [r["prompts"] for r in result.threads] == [1]
+    assert result.counted["scheduled"] == {"threads": 1, "out_tokens": 4}
+
+
+def test_the_workspace_comes_from_the_folder_origin(tmp_path):
+    write(tmp_path, "p", SID, ROWS)
+    listed = Settings(timezone="UTC", open_repositories=("github.com/owner/name",))
+    record = read(tmp_path, listed, git=lambda folder: "github.com/owner/name").threads[0]
+    assert record["workspace"] == {"class": "open", "repo": "github.com/owner/name"}
+    unlisted = read(tmp_path, git=lambda folder: "github.com/owner/name").threads[0]
+    assert unlisted["workspace"] == {"class": "private", "digest": digest("github.com/owner/name")}
+
+
+def test_git_origin_reads_the_folders_remote(tmp_path):
+    import subprocess
+    from src.daymap.transcripts import _git_origin
+    try:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "git@github.com:Owner/Name.git"],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git is not available")
+    assert _git_origin(str(tmp_path)) == "github.com/owner/name"
+    assert _git_origin(str(tmp_path / "missing")) is None
+
+
+def test_a_subagent_file_in_two_project_directories_counts_once(tmp_path):
+    for project in ("one", "two"):
+        write(tmp_path, project, SID, ROWS)
+        sub = tmp_path / "projects" / project / SID / "subagents" / "agent-a1.jsonl"
+        sub.parent.mkdir(parents=True)
+        sub.write_text(json.dumps({**_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100),
+                                   "isSidechain": True}) + "\n")
+    assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
+
+
+def test_validate_and_settings_refuse_odd_values(tmp_path):
+    write(tmp_path, "p", SID, ROWS)
+    record = read(tmp_path).threads[0]
+    for odd in ("2026-19-99T99:99:99Z", "٢٠٢٦-12-08T09:00:00Z"):
+        with pytest.raises(records.InvalidRecord):
+            records.validate({**record, "first": odd})
+    folder = tmp_path / "state" / "daymap"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps({"open_repositories": [None]}))
+    with pytest.raises(SettingsError):
+        settings_module.load(tmp_path / "state")
+
+
+def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch):
+    write(tmp_path, "-work-ok", SID, ROWS)
+    write(tmp_path, f"-work-{PLANT}", sid(61), rows(sid(61)))
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if os.fspath(path).endswith(PLANT):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    result = read(tmp_path)
+    assert [r["thread"] for r in result.threads] == ["claude:" + SID]
+    assert result.skipped_files == 1
+
+
+def test_git_runs_in_the_folder_without_naming_it(tmp_path, monkeypatch):
+    import subprocess
+    from src.daymap import transcripts
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0, stdout="git@github.com:Owner/Name.git\n", stderr="")
+
+    monkeypatch.setattr(transcripts.subprocess, "run", run)
+    folder = str(tmp_path / f"work-{PLANT}")
+    assert transcripts._git_origin.__wrapped__(folder) == "github.com/owner/name"
+    (args, kwargs), = calls
+    assert not any(PLANT in str(arg) for arg in args) and kwargs["cwd"] == folder
+
+
+def test_reads_take_a_shared_lock_and_threads_refuses_a_missing_state(tmp_path, monkeypatch, capsys):
+    import contextlib
+    import src.file_lock
+    state = tmp_path / "state"
+    assert settings_module.load(state) == Settings() and not state.exists()
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 2
+    assert not state.exists() and "does not exist" in capsys.readouterr().err
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, True))
+    settings_module.digest_key(state)
+    seen = []
+    real = src.file_lock.file_lock
+
+    @contextlib.contextmanager
+    def recording(path, **kwargs):
+        seen.append(kwargs.get("shared", False))
+        with real(path, **kwargs) as lease:
+            yield lease
+
+    monkeypatch.setattr(src.file_lock, "file_lock", recording)
+    assert settings_module.load(state).enabled
+    settings_module.digest_key(state)
+    assert seen == [True, True]
