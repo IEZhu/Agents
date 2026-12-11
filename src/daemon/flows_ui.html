@@ -353,6 +353,88 @@ details.persona summary { cursor: pointer; }
 .ad-profile legend { padding: 0 0 6px; font-weight: 600; }
 .ad-profile .meta { margin: 8px 0 0; }
 .ad-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* The Decisions tab takes the place of the list and the item, like the Work map; only it scrolls.
+   Its cards stack in one column and every row wraps, so a 400 px window needs no sideways scroll. */
+#decisions-page { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--edge) var(--edge); gap: var(--edge); }
+#decisions-page > * { width: 100%; max-width: 62rem; margin: 0 auto; }
+#decisions-page [hidden] { display: none !important; }
+#decisions-page [tabindex="-1"]:focus:not(:focus-visible) { outline: none; }
+.dq-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+.dq-head h2 { margin: 0; font-size: 18px; }
+.dq-counts { margin: 0; color: var(--muted); }
+.dq-filters { display: flex; flex-wrap: wrap; gap: 6px; flex: 1 1 100%; min-width: 0; }
+.dq-filters input { flex: 1 1 12rem; min-width: 0; }
+.dq-filters select { min-width: 0; max-width: 100%; }
+#dq-body { display: flex; flex-direction: column; gap: var(--edge); }
+#dq-alert { overflow-wrap: anywhere; }
+.dq-empty { margin: 0; padding: 16px; color: var(--muted); background: var(--panel); border-radius: var(--r-block); }
+.dq-section { min-width: 0; padding: 4px 12px 12px; background: var(--panel); border-radius: var(--r-block); }
+.dq-section > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 0; cursor: pointer; }
+.dq-section > summary h3 { margin: 0; font-size: 15px; }
+.dq-cards { display: flex; flex-direction: column; gap: 10px; }
+/* Agent text keeps its line breaks and breaks anywhere rather than widening the card. */
+.dq-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; overflow-wrap: anywhere;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-card); }
+.dq-card[data-priority="now"] { border-color: var(--st-attn); }
+.dq-card > * { margin: 0; }
+.dq-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+.dq-card-head h4 { margin: 0; font-size: 15px; }
+.dq-meta { color: var(--muted); font-size: 12px; }
+.dq-text { white-space: pre-wrap; }
+.dq-context > summary, .dq-more > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+.dq-more { display: flex; flex-direction: column; gap: 6px; }
+.dq-publish { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.dq-publish input { flex: none; margin-top: 3px; }
+.dq-options { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.dq-option { display: flex; gap: 8px; align-items: flex-start; min-width: 0; }
+.dq-option input { flex: none; margin-top: 3px; }
+.dq-option-detail { display: block; color: var(--muted); font-size: 12px; white-space: pre-wrap; }
+.chip.dq-recommended { background: var(--st-done-bg); color: var(--st-done); }
+.dq-rec { padding: 8px 10px; background: var(--st-done-bg); border-radius: var(--r-notice); }
+.dq-links, .dq-comments { margin: 0; padding-left: 1.2em; }
+.dq-jump { padding: 0 6px; font-size: 12px; }
+.dq-answer { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 8px 10px;
+  background: var(--chip); border-radius: var(--r-notice); }
+.dq-answer > p { margin: 0; }
+.dq-quote { margin: 0; padding-left: 10px; border-left: 3px solid var(--line); white-space: pre-wrap; }
+.dq-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dq-form { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+#decisions-page textarea { flex: none; min-height: 4rem; resize: vertical; }
+.dq-form input[type="date"] { max-width: 100%; }
+.dq-waiting { padding: 12px; background: var(--panel); border-radius: var(--r-block); }
+.dq-waiting h3 { margin: 0 0 6px; font-size: 14px; }
+.dq-waiting ul { margin: 0; padding-left: 1.2em; }
+/* Signing with a passkey, the answered decisions due for a review, the counts per signer and the log's head. */
+.dq-sign { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 12px;
+  background: var(--panel); border-radius: var(--r-block); }
+.dq-sign > p { margin: 0; flex: 1 1 16rem; min-width: 0; overflow-wrap: anywhere; }
+.dq-enroll { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dq-enroll input { width: 10rem; min-width: 0; max-width: 100%; }
+.dq-review { display: flex; flex-direction: column; gap: 8px; padding: 4px 12px 12px; background: var(--panel);
+  border-radius: var(--r-block); }
+.dq-review > h3 { margin: 8px 0 0; font-size: 15px; }
+.dq-review > p { margin: 0; }
+.chip.dq-opened { background: var(--st-done-bg); color: var(--st-done); }
+.dq-outcomes { margin: 0; padding-left: 1.2em; }
+.dq-quality { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; min-width: 0; }
+.dq-quality input[type="number"] { width: 5rem; }
+.dq-stats { padding: 12px; background: var(--panel); border-radius: var(--r-block); }
+.dq-stats h3 { margin: 0 0 6px; font-size: 14px; }
+.dq-stats ul { margin: 0; padding-left: 1.2em; overflow-wrap: anywhere; }
+.dq-footer { margin: 0; overflow-wrap: anywhere; }
+#dq-confirm, #dq-open, #dq-accept { width: min(36rem, calc(100% - 32px)); margin: auto; padding: 16px; color: var(--text);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-dialog); }
+#dq-confirm h3, #dq-open h3, #dq-accept h3 { margin: 0 0 8px; font-size: 15px; }
+#dq-confirm ul { margin: 8px 0 12px; padding-left: 1.2em; overflow-wrap: anywhere; }
+#dq-open p, #dq-accept p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.dq-entries { max-height: 22rem; overflow-y: auto; margin: 0 0 10px; padding-left: 1.2em; overflow-wrap: anywhere; }
+.dq-entries li { margin: 0 0 6px; }
+.dq-key { font: 12px var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  #decisions-page { padding-top: 8px; }
+  .dq-section { padding: 4px 8px 8px; }
+  .dq-card { padding: 10px; }
+}
 /* ==========================================================================================
    WORK MAP — the read-only view of a task's work map. The visual language (tokens, card
    anatomy, layout direction, motion) is the visual design's; what each mark encodes and what
@@ -1185,6 +1267,7 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <button data-tab="history" aria-pressed="false">History</button>
     <button data-tab="memory" aria-pressed="false">Memory</button>
     <button data-tab="workmap" aria-pressed="false">Work map</button>
+    <button data-tab="decisions" aria-pressed="false">Decisions</button>
     <a href="/ui/mcp">MCP</a>
   </div>
   <button id="new">New flow</button>
@@ -1321,6 +1404,76 @@ dialog::backdrop { background: rgba(0,0,0,.35); }
     <pre id="wm-result-text" tabindex="0"></pre>
   </dialog>
 </section>
+<!-- The Decisions tab: the questions sessions put to the user, from every registered repository. -->
+<section id="decisions-page" class="hidden" aria-labelledby="dq-title">
+  <div class="dq-head">
+    <h2 id="dq-title" tabindex="-1">Decisions</h2>
+    <p class="dq-counts" id="dq-counts" aria-live="polite"></p>
+    <div class="dq-filters" role="group" aria-label="Filter the decisions">
+      <input type="search" id="dq-search" placeholder="Search the decisions" aria-label="Search the decisions" autocomplete="off" spellcheck="false">
+      <select id="dq-status" aria-label="Status"><option value="open">Open</option><option value="answered">Answered</option><option value="deferred">Deferred</option><option value="withdrawn">Withdrawn</option><option value="review_due">Review due</option><option value="all">All</option></select>
+      <select id="dq-group" aria-label="Group"><option value="">All groups</option></select>
+      <select id="dq-visibility" aria-label="Visibility"><option value="">Closed and open</option><option value="closed">Closed</option><option value="open">Open</option></select>
+    </div>
+  </div>
+  <div id="dq-alert" class="notice hidden" role="status"></div>
+  <div id="dq-integrity" class="notice error hidden" role="alert"></div>
+  <div id="dq-heads" class="notice error hidden" role="alert"></div>
+  <div id="dq-unvouched" class="notice hidden" role="status"></div>
+  <!-- Signing: a passkey enrolled here signs the user's answers; WebAuthn signs at localhost only. -->
+  <div class="dq-sign" id="dq-sign" hidden>
+    <p id="dq-sign-text"></p>
+    <a id="dq-sign-link" hidden>Open at localhost to sign</a>
+    <div class="dq-enroll" id="dq-enroll" hidden>
+      <input id="dq-sign-label" value="owner" maxlength="80" autocomplete="off" spellcheck="false" aria-label="Name for the passkey">
+      <button type="button" id="dq-enroll-button" class="primary">Enroll a passkey</button>
+    </div>
+    <button type="button" id="dq-origin-button" hidden>Add this address</button>
+    <p class="dq-meta" id="dq-sign-warn" hidden></p>
+  </div>
+  <section class="dq-review" id="dq-review" aria-labelledby="dq-review-title" hidden>
+    <h3 id="dq-review-title">Review consequences</h3>
+    <p class="dq-meta">The review date of these answers has come. Say what happened, so later decisions can learn from it.</p>
+    <div class="dq-cards" id="dq-review-list"></div>
+  </section>
+  <div id="dq-body"><p class="dq-empty">Loading…</p></div>
+  <aside class="dq-stats" id="dq-stats" aria-labelledby="dq-stats-title" hidden>
+    <h3 id="dq-stats-title">Answers and outcomes</h3>
+    <ul id="dq-stats-list"></ul>
+  </aside>
+  <aside class="dq-waiting" id="dq-waiting" aria-labelledby="dq-waiting-title" hidden>
+    <h3 id="dq-waiting-title">Also waiting for you</h3>
+    <ul id="dq-waiting-list"></ul>
+  </aside>
+  <p class="dq-meta dq-footer" id="dq-footer"></p>
+  <!-- Accept recommendations asks here, in the page, and names every decision it will answer. -->
+  <dialog id="dq-confirm" aria-labelledby="dq-confirm-title">
+    <h3 id="dq-confirm-title">Accept the recommendations?</h3>
+    <p class="meta" id="dq-confirm-note"></p>
+    <ul id="dq-confirm-list"></ul>
+    <div class="bar"><button type="button" id="dq-confirm-ok" class="primary">Accept these</button><button type="button" id="dq-confirm-cancel">Cancel</button></div>
+  </dialog>
+  <!-- Opening a decision asks here, in the page, and says that it cannot be undone. -->
+  <dialog id="dq-open" aria-labelledby="dq-open-title">
+    <h3 id="dq-open-title">Open this decision?</h3>
+    <p id="dq-open-key" class="dq-key"></p>
+    <p id="dq-open-name"></p>
+    <p id="dq-open-note">Opening shares every entry listed below, each with its own text: the question as it was worded at each step, a withdrawal's reason, an answer that was taken back, outcomes, comments and extension data. What is added later stays private until you sign it here or publish it. Anyone given the export can read what is shared and check it against the log. This cannot be undone: an open decision never becomes closed again.</p>
+    <ul id="dq-open-entries" class="dq-entries"></ul>
+    <p id="dq-open-left-note" hidden>Not shared: this version cannot show these entries whole, so it leaves them out.</p>
+    <ul id="dq-open-left" class="dq-entries" hidden></ul>
+    <p id="dq-open-keys" hidden></p>
+    <div class="bar"><button type="button" id="dq-open-ok" class="primary">Open it for good</button><button type="button" id="dq-open-cancel">Cancel</button></div>
+  </dialog>
+  <!-- Accepting a log that no longer holds the head the daemon saw: both heads first, then one touch. -->
+  <dialog id="dq-accept" aria-labelledby="dq-accept-title">
+    <h3 id="dq-accept-title">Accept the current log?</h3>
+    <p id="dq-accept-name"></p>
+    <p id="dq-accept-text"></p>
+    <p class="meta" id="dq-accept-note">Accept it only if you moved or cut the log yourself, or you have checked what follows: the daemon then remembers the log as it is now, and signing here is possible again.</p>
+    <div class="bar"><button type="button" id="dq-accept-ok" class="primary">Accept the current log</button><button type="button" id="dq-accept-cancel">Cancel</button></div>
+  </dialog>
+</section>
 <section id="landing" class="hidden" aria-labelledby="landing-title">
   <h2 id="landing-title" tabindex="-1">Overview</h2>
   <div id="landing-alert" class="notice hidden" role="status"></div>
@@ -1416,8 +1569,10 @@ function showSignIn() {
   autodev.shown = false;
   $("autodev-page").classList.add("hidden");
   $("autodev-chip").classList.add("hidden");
-  // The Work map too: its map and a stored result shown in it are for a session to see.
+  // The Work map too: its map and a stored result shown in it are for a session to see. And the
+  // Decisions tab: its queues and the answers in them.
   stopWorkmap();
+  stopDecisions();
   $("signin").classList.remove("hidden");
 }
 
@@ -3859,6 +4014,7 @@ $("sync-reload").addEventListener("click", () => {
 // A page in the place of the list and the item (Sync, the landing page): no tab is active.
 function leaveSections() {
   if (state.tab === "workmap") hideWorkmapPage();
+  if (state.tab === "decisions") hideDecisionsPage();
   $("main").classList.add("hidden");
   $("item-actions").classList.add("hidden");
   $("new").classList.add("hidden");
@@ -3872,6 +4028,7 @@ function leaveSections() {
 // was on the page that hid.
 function showSections(focusTab) {
   if (state.tab === "workmap") showWorkmapPage(null).catch(workmapFailed);
+  else if (state.tab === "decisions") showDecisionsPage().catch(decisionsFailed);
   else $("main").classList.remove("hidden");
   for (const button of $("tabs").children) {
     const on = button.dataset.tab === state.tab;
@@ -9656,6 +9813,1387 @@ window.addEventListener("hashchange", () => {
   }
 });
 
+// --- Decisions: the questions sessions put to the user, answered here ---------------------------
+// The registered repositories' decision queues (/ui/api/decisions…, decisions_ui.py). Every text a
+// session wrote is set as text, never as markup, and only an https:// or claude:// link becomes a
+// link. Accept recommendations, Open this decision and Publish ask in dialogs of the page's own, never
+// with the browser's; Open, Publish and an answer with Publish open checked draw every entry they share,
+// each with its own text, and the decision's key, before the touch, and list by seq and kind the entries
+// this version cannot show whole, which they leave out. Once a passkey is enrolled, an answer, an outcome or an opening is signed with it: the page
+// asks for the statement's challenge, navigator.credentials.get signs it after Touch ID, and the
+// assertion goes with the action. WebAuthn signs only at http://localhost:<port>, never at an IP address.
+// Every action names the card as the page drew it: its revision, the content hash of its question and the
+// entries hash of its applied entries, so a decision that changed meanwhile is refused, never signed.
+// Every text drawn from a queue draws each code point that draws nothing or no ink, every whitespace but U+0020 and the
+// line feed, every U+0020 that ends a line or the text, every control, format, separator, private use or unassigned
+// character, and every code point to which the page's own font gives no advance and no ink, as a visible escape, and
+// an ext object every character outside printable ASCII.
+
+// Code points that draw nothing: every one with the Unicode property Default_Ignorable_Code_Point as of Unicode 17.0,
+// the core specification's own table (The fold's rules), which no stored text holds; drawn escaped all the same.
+const DQ_INVISIBLE = [[0x00AD, 0x00AD], [0x034F, 0x034F], [0x061C, 0x061C], [0x115F, 0x1160], [0x17B4, 0x17B5],
+  [0x180B, 0x180F], [0x200B, 0x200F], [0x202A, 0x202E], [0x2060, 0x206F], [0x3164, 0x3164], [0xFE00, 0xFE0F],
+  [0xFEFF, 0xFEFF], [0xFFA0, 0xFFA0], [0xFFF0, 0xFFF8], [0x1BCA0, 0x1BCA3], [0x1D173, 0x1D17A], [0xE0000, 0xE0FFF]];
+const DQ_HIDDEN = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Co}\p{Cn}]/u;
+// Code points that draw no ink, the core's other table (U+2800 BRAILLE PATTERN BLANK, U+FFFC OBJECT REPLACEMENT
+// CHARACTER and the like), and the tab and the spaces other than U+0020, which draw as U+0020 does: no stored text holds
+// one; drawn escaped all the same.
+const DQ_BLANK = [[0x2800, 0x2800], [0x303F, 0x303F], [0xFFFC, 0xFFFC], [0x13441, 0x13442], [0x16FE4, 0x16FE4],
+  [0x1D159, 0x1D159]];
+const DQ_SPACES = /[\t\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/u;
+// Overlay marks, the core's table of the code points whose Canonical_Combining_Class in Unicode 17.0 is 1: each draws
+// over the character before it, whose ink can cover its own. Combining marks, the categories Mn and Me by the browser's
+// own Unicode data (for Unicode 17.0 the core's table; a later mark is unassigned, and so escaped, in an earlier
+// browser): every mark of a run after the second, since marks stacked on one character can draw over one another. No
+// stored text holds an overlay mark or more than three marks in a row; drawn escaped all the same.
+const DQ_OVERLAY = [[0x0334, 0x0338], [0x1CD4, 0x1CD4], [0x1CE2, 0x1CE8], [0x20D2, 0x20D3], [0x20D8, 0x20DA],
+  [0x20E5, 0x20E6], [0x20EA, 0x20EB], [0x10A39, 0x10A39], [0x16AF0, 0x16AF4], [0x1BC9E, 0x1BC9E], [0x1D167, 0x1D169]];
+const DQ_MARK = /[\p{Mn}\p{Me}]/u;
+const DQ_MARKS_SHOWN = 2;
+
+function dqEscape(char) {
+  return `\\u{${char.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}}`;
+}
+
+// The font the page draws a queue's text in (the body's), at a size that measures finely. A code point outside ASCII
+// to which it gives no advance and an empty ink box draws nothing, whatever the tables above say: dqShown draws it as
+// an escape too, so a font or an engine that blanks a code point no table holds is caught where the text is drawn.
+// Each code point is measured once, with the canvas's TextMetrics, and kept; where the page has no canvas context, or
+// one that does not measure ink, the tables alone apply. A code point the font gives no advance, ink or not, draws
+// every copy of a run over the first, so dqShown also draws every copy after the first of such a run as an escape.
+const DQ_MEASURE_FONT = '32px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+const dqMeasured = new Map();  // code point -> {blank, flat}: draws nothing; takes no advance
+let dqMeasure;  // the canvas context that measures, null where there is none; undefined until first asked
+
+function dqMetricsOf(char) {
+  if (char.codePointAt(0) < 0x80) return { blank: false, flat: false };
+  if (dqMeasured.has(char)) return dqMeasured.get(char);
+  if (dqMeasure === undefined) {
+    try {
+      dqMeasure = document.createElement("canvas").getContext("2d") || null;
+      if (dqMeasure) dqMeasure.font = DQ_MEASURE_FONT;
+    } catch (error) {
+      dqMeasure = null;  // no document or no canvas: the tables alone apply
+    }
+  }
+  let blank = false, flat = false;
+  if (dqMeasure) {
+    try {
+      const metrics = dqMeasure.measureText(char);
+      const found = [metrics.width, metrics.actualBoundingBoxLeft, metrics.actualBoundingBoxRight,
+        metrics.actualBoundingBoxAscent, metrics.actualBoundingBoxDescent];
+      if (found.every((value) => typeof value === "number" && Number.isFinite(value))) {
+        const [width, left, right, ascent, descent] = found;
+        blank = width <= 0 && (left + right <= 0 || ascent + descent <= 0);
+        flat = width <= 0;
+      }
+    } catch (error) {
+      blank = false;  // a context that cannot measure this one: the tables alone apply to it
+      flat = false;
+    }
+  }
+  const found = { blank, flat };
+  dqMeasured.set(char, found);
+  return found;
+}
+
+function dqDrawsNothing(char) {
+  return dqMetricsOf(char).blank;
+}
+
+// A text as the tab draws it: line feeds as they are, a plain text keeps them; every code point of the tables above,
+// every combining mark of a run after the second, every whitespace other than U+0020 and the line feed, every U+0020
+// before a line feed, and every control, format, separator, private use or unassigned character as \u{XXXX}, and so is
+// every code point the page's font draws as nothing (dqDrawsNothing), and every copy after the first of a run of a
+// code point the font gives no advance. A text drawn whole, a queue's text set in an
+// element of white-space: pre-wrap (whole), also has every U+0020 at its end escaped, which hangs unseen there; the
+// page's own words end with a space before the next part of their line, which stays a space. Pure but for that
+// measuring, kept per code point: the tests call it.
+function dqShown(text, whole = false) {
+  if (text === null || text === undefined) return text;
+  const chars = [...String(text)];
+  // Read from the end: a U+0020 hangs when only U+0020 stands between it and the next line feed, or the end of a text
+  // drawn whole.
+  const hangs = new Array(chars.length).fill(false);
+  for (let index = chars.length - 1, ending = whole; index >= 0; index -= 1) {
+    if (chars[index] === "\n") ending = true;
+    else if (chars[index] === " ") hangs[index] = ending;
+    else ending = false;
+  }
+  let out = "", marks = 0, previous = "";
+  chars.forEach((char, index) => {
+    const code = char.codePointAt(0);
+    const ranged = (table) => table.some(([low, high]) => code >= low && code <= high);
+    marks = DQ_MARK.test(char) ? marks + 1 : 0;
+    const stacked = char === previous && dqMetricsOf(char).flat;  // a copy drawn over the one before it
+    previous = char;
+    const hidden = code !== 0x0A && (hangs[index] || ranged(DQ_INVISIBLE) || ranged(DQ_BLANK) || ranged(DQ_OVERLAY)
+      || marks > DQ_MARKS_SHOWN || DQ_SPACES.test(char) || DQ_HIDDEN.test(char) || dqDrawsNothing(char) || stacked);
+    out += hidden ? dqEscape(char) : char;
+  });
+  return out;
+}
+
+// An ext object as JSON, every character outside printable ASCII escaped: ext is an addendum's data, never drawn as
+// text that could hide another one.
+function dqExtText(value) {
+  return JSON.stringify(value).replace(/[^\x20-\x7e]/gu, dqEscape);
+}
+
+// The classes of the elements a queue's text is drawn whole in, its line breaks kept (white-space: pre-wrap).
+const DQ_WHOLE = new Set(["dq-text", "dq-option-detail", "dq-quote"]);
+
+// node() for a text of a queue: drawn as dqShown draws it, whole in an element of one of those classes.
+function dqNode(tag, parent, text, className) {
+  return node(tag, parent, dqShown(text, DQ_WHOLE.has(className)), className);
+}
+
+const DECISIONS_POLL_MS = 15000;
+const DQ_PRIORITY_WORD = { now: "Now", soon: "Soon", later: "Later" };
+const DQ_STATUS_WORD = { open: "Open", answered: "Answered", deferred: "Deferred", withdrawn: "Withdrawn" };
+const DQ_VERDICT_WORD = { better: "Better than expected", as_expected: "As expected", worse: "Worse than expected",
+  mixed: "Mixed", unclear: "Unclear yet" };
+const DQ_CONFLICT = "This decision changed meanwhile, so nothing was saved. It is shown as it is now: check it and try again.";
+const DQ_CANCELLED = "The passkey did not sign (cancelled or timed out), so nothing was saved.";
+// The actions a passkey signs once one is enrolled; a reopening is signed when the answer it takes away is,
+// and deferring never is.
+const DQ_SIGNED_ACTIONS = ["answer", "outcome", "reveal", "publish", "comment"];
+// Every page on localhost shares the passkey's relying party, so only the daemon's own page may prompt.
+const DQ_TOUCH_ONLY_HERE = "Touch the sensor only when the prompt comes from this page: any page on localhost can ask your passkey to sign.";
+// `gen` drops a listing another one overtook. `cards` keeps each card while its decision stays the same,
+// so a poll never takes away what the user is typing in it; `collapsed` the sections folded away.
+// `opening` is the card the Open or Publish dialog is about, with the action it takes; `accepting` the log the
+// Accept dialog is about.
+// The most decisions one Accept recommendations writes: the server's own bound of a write (validation.MAX_OPS).
+const DQ_BATCH_MAX = 50;
+// The cards of one repository the listing sends (decisions_ui.CARDS_MAX); it counts the rest in `omitted`.
+const DQ_CARDS_MAX = 200;
+const dq = { shown: false, gen: 0, data: null, signature: "", timer: null, cards: new Map(), collapsed: new Set(),
+  confirm: null, opening: null, accepting: null, busy: false, written: new Map() };
+const DQ_KIND_WORD = { ask: "Asked", withdraw: "Withdrawn", answer: "Answered", defer: "Deferred", comment: "Comment",
+  reopen: "Reopened, the answer taken back", outcome: "Outcome", reveal: "Opened", publish: "Published" };
+const DQ_FIELD_WORD = { title: "Title", question: "Question", context: "Context", options: "Options",
+  recommended: "Recommended option", recommendation: "Recommendation", recommended_by: "Recommended by", group: "Group",
+  priority: "Priority", blocks: "Blocks", depends_on: "Depends on", follows_from: "Follows from", links: "Links",
+  source: "Source" };
+
+function dqLinkable(url) {
+  return typeof url === "string" && (url.startsWith("https://") || url.startsWith("claude://"));
+}
+
+// Where a passkey can sign: the page at localhost, in a browser that has WebAuthn.
+function dqAtLocalhost() {
+  return location.hostname === "localhost";
+}
+
+function dqWebAuthn() {
+  return typeof navigator !== "undefined" && Boolean(navigator.credentials) && typeof window.PublicKeyCredential !== "undefined";
+}
+
+function dqLocalUrl() {
+  const signing = (dq.data && dq.data.signing) || {};
+  return (signing.origin || `http://localhost:${location.port}`) + "/ui#decisions";
+}
+
+function dqSignatureRequired() {
+  return `This needs your passkey, so nothing was saved. Open ${dqLocalUrl()} and do it there: a passkey signs only at localhost.`;
+}
+
+function dqB64Decode(text) {
+  const plain = String(text).replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(plain + "===".slice((plain.length + 3) % 4));
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+function dqB64Encode(buffer) {
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+function dqSignerName(key) {
+  if (!key) return "unsigned";
+  const signer = (((dq.data && dq.data.signing) || {}).signers || []).find((item) => item.key_id === key);
+  return signer ? `${signer.label} (key ${key})` : `key ${key}`;
+}
+
+// How a signed entry is marked: Signed only by the passkey enrolled here, a warning for any other key.
+function dqSignedChip(parent, entry) {
+  if (!entry.signer) return dqNode("span", parent, "Unsigned", "chip");
+  if (entry.signer_enrolled) return dqNode("span", parent, "Signed", "chip dq-opened");
+  return dqNode("span", parent, "Signed by another key", "chip warn");
+}
+
+function dqAnotherKey(entry) {
+  return `Signed by the key ${entry.signer}, which is not the passkey enrolled here: do not take it as yours.`;
+}
+
+// Every word of the query appears in the title, the key, the question, the group or the context.
+function dqMatches(item, query) {
+  const words = String(query || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return true;
+  const text = [item.title, item.key, item.question, item.group, item.context].join("\n").toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
+// What a group's Accept recommendations answers: an open or due decision that has a recommended option.
+function dqAcceptable(item) {
+  return Boolean(item.recommended) && (item.status === "open" || item.due) && !item.needs_newer_reader;
+}
+
+// The cards as sections, one per repository and group, in the listing's order: priority now first, then
+// the decisions that block something, then the oldest. `group` is null for every group, `visibility` ""
+// for both. Pure: the tests call it.
+function dqSections(data, query, group, visibility = "") {
+  const entries = (data.workspaces || []).filter((entry) => (entry.decisions || []).length);
+  const sections = [];
+  for (const entry of entries) {
+    const groups = new Map();
+    for (const item of entry.decisions) {
+      if ((group !== null && item.group !== group) || !dqMatches(item, query)) continue;
+      if (visibility && item.visibility !== visibility) continue;
+      if (!groups.has(item.group)) groups.set(item.group, []);
+      groups.get(item.group).push(item);
+    }
+    for (const [name, items] of groups) {
+      sections.push({ workspace: entry.workspace, repo: entry.name, group: name, items, many: entries.length > 1 });
+    }
+  }
+  return sections;
+}
+
+function decisionsAlert(message) {
+  $("dq-alert").textContent = dqShown(message || "");
+  $("dq-alert").classList.toggle("hidden", !message);
+}
+
+function decisionsFailed(error) {
+  if (error.signedOut) return;
+  decisionsAlert(dq.data ? `Could not refresh the decisions (${error.message}). Showing them as they were.`
+    : `The decisions could not be read: ${error.message}`);
+}
+
+async function showDecisionsPage() {
+  dq.shown = true;
+  $("decisions-page").classList.remove("hidden");
+  $("dq-title").focus();
+  await loadDecisions(true);
+  scheduleDecisionsPoll();
+}
+
+function hideDecisionsPage() {
+  dq.shown = false;
+  clearTimeout(dq.timer);
+  dq.timer = null;
+  closeDecisionConfirm();
+  closeOpenConfirm();
+  closeAcceptConfirm();  // a modal left open would keep the sign-in form from taking input
+  $("decisions-page").classList.add("hidden");
+}
+
+// Signed out: the queues leave the page and the polls stop, as on the Work map.
+function stopDecisions() {
+  dq.gen += 1;
+  hideDecisionsPage();
+  dq.data = null;
+  dq.signature = "";
+  dq.cards = new Map();
+  dq.written = new Map();
+  for (const id of ["dq-body", "dq-waiting-list", "dq-confirm-list", "dq-review-list", "dq-stats-list", "dq-open-entries",
+    "dq-open-left", "dq-heads", "dq-unvouched"]) {
+    $(id).replaceChildren();
+  }
+  for (const id of ["dq-counts", "dq-footer", "dq-sign-text", "dq-open-name", "dq-open-key", "dq-accept-text"]) {
+    $(id).textContent = "";
+  }
+  for (const id of ["dq-waiting", "dq-review", "dq-stats", "dq-sign"]) $(id).hidden = true;
+  $("dq-integrity").classList.add("hidden");
+  $("dq-heads").classList.add("hidden");
+  $("dq-unvouched").classList.add("hidden");
+}
+
+function scheduleDecisionsPoll() {
+  clearTimeout(dq.timer);
+  dq.timer = null;
+  if (!dq.shown || state.signedOut) return;
+  dq.timer = setTimeout(() => loadDecisions().catch(decisionsFailed).finally(scheduleDecisionsPoll), DECISIONS_POLL_MS);
+}
+
+// `force` draws the listing even when it is the one on screen: after an action, or on a new status filter.
+async function loadDecisions(force = false) {
+  const gen = ++dq.gen;
+  const status = $("dq-status").value || "open";
+  let data;
+  try {
+    data = await api("/ui/api/decisions/list?" + new URLSearchParams({ status }).toString());
+  } catch (error) {
+    if (gen === dq.gen) decisionsFailed(error);
+    return;
+  }
+  if (gen !== dq.gen || !dq.shown) return;
+  decisionsAlert("");
+  const signature = JSON.stringify(data);
+  if (!force && signature === dq.signature) return;
+  dq.signature = signature;
+  dq.data = data;
+  renderDecisions();
+}
+
+function dqGroupChoice() {
+  const value = $("dq-group").value || "";
+  return value.startsWith("g:") ? value.slice(2) : null;
+}
+
+function renderDecisionCounts(data) {
+  const total = { open: 0, now: 0, blocking: 0 };
+  for (const entry of data.workspaces || []) {
+    for (const name of Object.keys(total)) total[name] += (entry.counts || {})[name] || 0;
+  }
+  $("dq-counts").textContent = `${total.open} open · ${total.now} priority now · ${total.blocking} blocking something`;
+}
+
+// The group filter lists the groups the listing holds and keeps the one chosen while it still has cards.
+function renderDecisionGroups(data) {
+  const select = $("dq-group"), current = select.value || "";
+  const names = new Set();
+  for (const entry of data.workspaces || []) for (const name of Object.keys(entry.groups || {})) names.add(name);
+  select.replaceChildren();
+  dqNode("option", select, "All groups").value = "";
+  for (const name of [...names].sort((a, b) => a.localeCompare(b))) dqNode("option", select, name || "Ungrouped").value = "g:" + name;
+  select.value = [...names].some((name) => "g:" + name === current) ? current : "";
+}
+
+function dqEmptyText(data) {
+  if ((data.workspaces || []).some((entry) => (entry.decisions || []).length)) {
+    const left = (data.workspaces || []).reduce((sum, entry) => sum + (entry.omitted || 0), 0);
+    return left ? `No listed decision matches the search or the filters; ${left} more ${left === 1 ? "is" : "are"} not `
+      + `listed here, and the search does not reach ${left === 1 ? "it" : "them"}.`
+      : "No decision matches the search or the filters.";
+  }
+  if ((data.workspaces || []).some((entry) => entry.unreadable)) {
+    return "No decision of the queues that could be read is listed here; the queue that could not be read is named above.";
+  }
+  const status = data.status || "open";
+  if (status === "open") return "Nothing waits for your decision. A decision appears here when a session asks one with decision_update.";
+  if (status === "review_due") return "No answered decision is due for a review.";
+  return status === "all" ? "No decisions yet." : `No ${status} decisions.`;
+}
+
+function renderDecisions() {
+  const data = dq.data;
+  if (!data) return;
+  // The field that has the keyboard: drawing the list again takes its card out, which loses the browser's focus,
+  // and puts it back when the card is kept as it was; the focus and what was selected in the field go back with it.
+  const active = document.activeElement;
+  const selected = active && typeof active.selectionStart === "number"
+    ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+  renderDecisionsNow(data);
+  if (active && active !== document.activeElement && ["dq-body", "dq-review-list"].some((id) => $(id).contains(active))) {
+    active.focus({ preventScroll: true });
+    if (selected && typeof active.setSelectionRange === "function") active.setSelectionRange(...selected);
+  }
+}
+
+function renderDecisionsNow(data) {
+  renderDecisionCounts(data);
+  renderDecisionGroups(data);
+  renderDecisionSigning(data);
+  renderDecisionIntegrity(data);
+  const seen = new Set();
+  renderDecisionReview(data, seen);
+  const body = $("dq-body");
+  body.replaceChildren();
+  const sections = dqSections(data, $("dq-search").value, dqGroupChoice(), $("dq-visibility").value || "");
+  if (!sections.length) dqNode("p", body, dqEmptyText(data), "dq-empty");
+  for (const section of sections) {
+    const key = section.workspace + "/" + section.group;
+    const details = dqNode("details", body, null, "dq-section");
+    details.open = !dq.collapsed.has(key);
+    details.addEventListener("toggle", () => { if (details.open) dq.collapsed.delete(key); else dq.collapsed.add(key); });
+    const summary = dqNode("summary", details);
+    dqNode("h3", summary, section.group || "Ungrouped");
+    if (section.many) dqNode("span", summary, section.repo, "chip");
+    dqNode("span", summary, `${section.items.length} decision${section.items.length === 1 ? "" : "s"}`, "dq-meta");
+    const acceptable = section.items.filter(dqAcceptable);
+    if (acceptable.length) {
+      // One batch takes at most DQ_BATCH_MAX decisions, as the server does: the first of them, in the queue's order,
+      // are offered and confirmed as one write, and the rest wait for the next accept.
+      const offered = acceptable.slice(0, DQ_BATCH_MAX), left = acceptable.length - offered.length;
+      const accept = dqNode("button", summary, left ? `Accept recommendations (first ${offered.length} of ${acceptable.length})`
+        : `Accept recommendations (${acceptable.length})`);
+      accept.type = "button";
+      accept.addEventListener("click", (event) => {
+        if (event && event.preventDefault) event.preventDefault();  // a button in a summary does not fold it
+        openDecisionConfirm(section.workspace, offered, left);
+      });
+    }
+    const cards = dqNode("div", details, null, "dq-cards");
+    for (const item of section.items) {
+      seen.add(section.workspace + "/" + item.id);
+      cards.appendChild(decisionCard(section.workspace, item));
+    }
+  }
+  // The listing sends a repository's first DQ_CARDS_MAX cards, in the queue's order, and counts the rest: the search
+  // and the group filter see only those it sent, which the page says, with where to find the rest.
+  for (const entry of (data.workspaces || []).filter((item) => item.omitted)) {
+    dqNode("p", body, `${entry.name}: ${entry.omitted} more decision${entry.omitted === 1 ? "" : "s"} of this status `
+      + `${entry.omitted === 1 ? "is" : "are"} not listed here, as the tab lists ${DQ_CARDS_MAX} a repository in the queue's `
+      + "order; the search and the group filter cover the listed ones only. Choose another status, or read them with "
+      + "decision_view.", "dq-meta dq-omitted");
+  }
+  for (const id of [...dq.cards.keys()]) if (!seen.has(id)) dq.cards.delete(id);
+  renderDecisionStats(data);
+  renderWaiting(data);
+  renderDecisionFooter(data);
+}
+
+// The passkey: how to enroll one at localhost, which one signs and its fingerprint to compare, the address it
+// signs at, or where to go to sign.
+function renderDecisionSigning(data) {
+  const signing = data.signing || {};
+  const box = $("dq-sign"), text = $("dq-sign-text"), link = $("dq-sign-link"), enroll = $("dq-enroll");
+  const origin = $("dq-origin-button"), warn = $("dq-sign-warn");
+  link.hidden = true;
+  enroll.hidden = true;
+  origin.hidden = true;
+  warn.hidden = true;
+  box.hidden = false;
+  if (!dqAtLocalhost()) {
+    text.textContent = signing.enrolled
+      ? "Your answers are signed with your passkey, and a passkey signs only at localhost, never at an IP address."
+      : "A passkey can sign your answers, and it signs only at localhost, never at an IP address.";
+    link.textContent = "Open at localhost to sign";
+    link.setAttribute("href", dqLocalUrl());
+    link.hidden = false;
+    return;
+  }
+  if (signing.enrolled && signing.readable === false) {
+    text.textContent = "The enrolled passkey cannot be read, so answers cannot be signed until its file is mended by hand.";
+    return;
+  }
+  if (signing.enrolled) {
+    const signer = (signing.signers || [])[0];
+    text.textContent = signer ? dqShown(`Your answers are signed with the passkey ${signer.label} (key ${signer.key_id}, `
+      + `fingerprint ${signer.fingerprint}): each one asks for Touch ID.`) : "Your answers are signed with your passkey.";
+    if (!dqWebAuthn()) text.textContent += " This browser cannot use a passkey, so answer in one that can.";
+    warn.textContent = DQ_TOUCH_ONLY_HERE;
+    warn.hidden = false;
+    if (signer && signing.origin_recorded === false) {
+      text.textContent = dqShown(`This page is at ${signing.origin}, an address your passkey ${signer.label} has not signed at: `
+        + `it signs at ${(signer.origins || []).join(", ")}. If you moved the daemon's port yourself, add this address with `
+        + "one touch; until then nothing here can be signed.");
+      origin.hidden = !dqWebAuthn();
+    }
+    return;
+  }
+  text.textContent = dqWebAuthn()
+    ? "Answers here are not signed yet. Enroll a passkey (Touch ID) to sign each answer, so an agent cannot answer for you."
+    : "Answers here are not signed yet, and this browser cannot use a passkey.";
+  enroll.hidden = !dqWebAuthn();
+}
+
+function renderDecisionIntegrity(data) {
+  const broken = (data.workspaces || []).filter((entry) => entry.integrity && entry.integrity.ok === false);
+  // A queue the daemon could not read at all comes with no integrity and no cards: named here, never taken for empty.
+  const unreadable = (data.workspaces || []).filter((entry) => entry.unreadable);
+  const banner = $("dq-integrity");
+  banner.textContent = dqShown([
+    ...broken.map((entry) => `The decision log of ${entry.name} fails its check at event ${entry.integrity.seq} `
+      + `(${entry.integrity.reason}): its decisions are shown as they were before that event, and it takes no change until it is recovered by hand.`),
+    ...unreadable.map((entry) => `The decision queue of ${entry.name} cannot be read, so none of its decisions is shown; `
+      + "the other queues are."),
+  ].join(" "));
+  banner.classList.toggle("hidden", !broken.length && !unreadable.length);
+  // A log that no longer holds the newest head the daemon saw of it: its end was rewritten, cut or replaced. Or the
+  // daemon's memory of heads cannot be used, so it cannot tell. Either way nothing here is signed until it can.
+  const lost = (data.workspaces || []).filter((entry) => entry.head_warning);
+  const heads = $("dq-heads");
+  heads.replaceChildren();
+  for (const entry of lost) {
+    const warning = entry.head_warning, line = dqNode("p", heads);
+    if (warning.reason === "memory_unavailable") {
+      dqNode("span", line, `The decision log of ${entry.name}: ${warning.error}, so the daemon cannot tell whether its end `
+        + "was rewritten, and nothing of it is signed here until that memory is mended by hand.");
+      continue;
+    }
+    dqNode("span", line, `The decision log of ${entry.name} no longer holds event ${warning.seq}, which the daemon saw there `
+      + `on ${dateTime(warning.at)}: its end was rewritten, cut or replaced. Unless you moved it aside or cut it yourself, `
+      + "do not trust what follows it; nothing of it is signed here until you accept the log as it is now. ");
+    const accept = dqNode("button", line, "Accept the current log");
+    accept.type = "button";
+    accept.addEventListener("click", () => openAcceptConfirm(entry));
+  }
+  // What a write answered of the head it produced, which the listing alone may no longer say.
+  let written = 0;
+  for (const [workspace, warning] of dq.written) {
+    const entry = (data.workspaces || []).find((candidate) => candidate.workspace === workspace);
+    if (!entry) continue;
+    written += 1;
+    dqNode("p", heads, warning.reason === "memory_unavailable"
+      ? `The last action on the decision log of ${entry.name} was written, but the daemon could not note the head it `
+        + `produced (${warning.error}): until that memory is mended by hand, a cut of that write would not be seen.`
+      : `The last action on the decision log of ${entry.name} was written, but the log no longer holds event `
+        + `${warning.seq}, which the daemon saw there: its end was rewritten, cut or replaced.`);
+  }
+  heads.classList.toggle("hidden", !lost.length && !written);
+  // What an export of each log would share that you did not open, as the export lists it: shared only when you name
+  // each item by its seq and the start of its header's hash.
+  const listed = (data.workspaces || []).filter((entry) => (entry.unvouched || []).length);
+  const unvouched = $("dq-unvouched");
+  unvouched.replaceChildren();
+  for (const entry of listed) {
+    const total = entry.unvouched_total || entry.unvouched.length;
+    dqNode("p", unvouched, `An export of ${entry.name} would share ${total} item${total === 1 ? "" : "s"} you did not open; `
+      + "it lists them and shares one only when you name it as listed, by its seq and the start of its header's hash:");
+    const list = dqNode("ul", unvouched);
+    for (const item of entry.unvouched) dqNode("li", list, item.text);
+    if (total > entry.unvouched.length) dqNode("li", list, `and ${total - entry.unvouched.length} more, which verify lists`, "dq-meta");
+  }
+  unvouched.classList.toggle("hidden", !listed.length);
+}
+
+// The answered decisions whose review date has come: a short card each, with the outcome form.
+function renderDecisionReview(data, seen) {
+  const list = $("dq-review-list");
+  list.replaceChildren();
+  let count = 0;
+  for (const entry of data.workspaces || []) {
+    for (const item of entry.review || []) {
+      count += 1;
+      seen.add("review/" + entry.workspace + "/" + item.id);
+      list.appendChild(decisionCard(entry.workspace, item, "review/"));
+    }
+  }
+  $("dq-review").hidden = !count;
+}
+
+function dqStatsLine(name, group) {
+  const parts = [`${group.answered} answered`];
+  if (group.followed_share !== null && group.followed_share !== undefined) {
+    parts.push(`${Math.round(group.followed_share * 100)}% followed the recommendation`);
+  }
+  for (const bucket of ["followed", "overridden"]) {
+    const counts = Object.entries((group.outcomes || {})[bucket] || {}).filter(([, value]) => value);
+    if (counts.length) parts.push(`${bucket}: ` + counts.map(([verdict, value]) => `${value} ${DQ_VERDICT_WORD[verdict] || verdict}`).join(", "));
+  }
+  const calibration = group.calibration || {};
+  if (calibration.measured) {
+    parts.push(`confidence ${calibration.mean_confidence}% against ${Math.round(calibration.good_share * 100)}% better or as expected (${calibration.measured})`);
+  }
+  return `${name}: ` + parts.join(" · ");
+}
+
+// Counts only: per repository and signer, never a text the answers hold.
+function renderDecisionStats(data) {
+  const list = $("dq-stats-list");
+  list.replaceChildren();
+  for (const entry of data.workspaces || []) {
+    for (const [signer, group] of Object.entries(entry.stats || {})) {
+      const name = signer === "unsigned" ? "Unsigned answers" : signer === "chat" ? "Answers from chat" : `Signed by ${dqSignerName(signer)}`;
+      dqNode("li", list, ((data.workspaces || []).length > 1 ? entry.name + ", " : "") + dqStatsLine(name, group));
+    }
+  }
+  $("dq-stats").hidden = !list.children.length;
+}
+
+// The head of each log: what a shared export can be checked against later; the earlier registry ids its
+// statements may name too, or why none is known; and how many events of writes that did not apply it holds.
+function renderDecisionFooter(data) {
+  const heads = (data.workspaces || []).filter((entry) => entry.chain_head).map((entry) => {
+    const head = entry.chain_head, earlier = entry.earlier_ids || [];
+    return `${entry.name}: ${head.seq} events, head ${head.hash.slice(0, 23)}…`
+      + (earlier.length ? `, earlier ids ${earlier.join(", ")}` : "")
+      + (entry.lineage_warning ? `, no earlier id known: ${entry.lineage_warning}` : "")
+      + (entry.not_applied ? `, ${entry.not_applied} event${entry.not_applied === 1 ? "" : "s"} of writes that did not apply` : "");
+  });
+  $("dq-footer").textContent = heads.length ? dqShown("Decision logs: " + heads.join(" · ")) : "";
+}
+
+// The work-map nodes that need attention, per repository: counts only, and the way to the Work map tab.
+function renderWaiting(data) {
+  const list = $("dq-waiting-list"), waiting = data.waiting || [];
+  list.replaceChildren();
+  for (const entry of waiting) {
+    const item = dqNode("li", list);
+    const plural = entry.nodes === 1 ? "node needs" : "nodes need";
+    dqNode("span", item, `${entry.name}: ${entry.nodes} work-map ${plural} attention in ${entry.maps} map${entry.maps === 1 ? "" : "s"}. `);
+    dqNode("a", item, "Open the Work map").setAttribute("href", "#workmap");
+  }
+  $("dq-waiting").hidden = !waiting.length;
+}
+
+// A card is built again only when its decision changed: a poll keeps what is typed in it. What decides it is
+// everything the card draws (the whole listing item, and whether a passkey is enrolled, which decides Publish and
+// Publish open), so nothing rewritten under the same revision, a question, an outcome, a chat answer or a comment,
+// and no enrollment made since, is ever left on screen as it was.
+function decisionCard(workspace, item, place = "") {
+  const id = place + workspace + "/" + item.id;
+  const enrolled = Boolean(((dq.data && dq.data.signing) || {}).enrolled);
+  const signature = JSON.stringify(item) + (enrolled ? "\nenrolled" : "");
+  const kept = dq.cards.get(id);
+  if (kept && kept.signature === signature) return kept.element;
+  const entry = { signature, workspace, item, note: null, element: null, review: place === "review/" };
+  entry.element = buildDecisionCard(entry);
+  dq.cards.set(id, entry);
+  return entry.element;
+}
+
+function dqMetaLine(item) {
+  const parts = [`asked ${workmapCardAge(item.created_at)} ago`];
+  const source = Object.entries(item.source || {}).map(([name, value]) => `${name} ${value}`);
+  if (source.length) parts.push("from " + source.join(", "));
+  if (item.status === "deferred" && item.deferred_until) parts.push(`deferred until ${dateTime(item.deferred_until)}`);
+  if (item.revision > 1) parts.push(`changed ${workmapCardAge(item.updated_at)} ago`);
+  return parts.join(" · ");
+}
+
+function buildDecisionCard(entry) {
+  const { workspace, item } = entry;
+  const card = dqNode("article", null, null, "dq-card");
+  card.dataset.id = item.id;
+  card.dataset.status = item.status;
+  card.dataset.priority = item.priority;
+  card.dataset.visibility = item.visibility;
+  card.setAttribute("tabindex", "-1");
+  if (item.due) card.dataset.due = "";
+  const head = dqNode("header", card, null, "dq-card-head");
+  dqNode("h4", head, item.title);
+  dqNode("span", head, DQ_PRIORITY_WORD[item.priority] || item.priority, item.priority === "now" ? "chip warn" : "chip");
+  if (item.due) dqNode("span", head, "Due", "chip warn");
+  else if (item.status !== "open") dqNode("span", head, DQ_STATUS_WORD[item.status] || item.status, "chip");
+  if (item.review_due) dqNode("span", head, "Review due", "chip warn");
+  // Open for every reader of the log; published only once an opening or a publish the passkey signed shares it.
+  const opened = item.visibility === "open";
+  dqNode("span", head, !opened ? "Closed" : item.published ? "Open" : "Open, not yet published with your passkey",
+    !opened ? "chip" : item.published ? "chip dq-opened" : "chip warn");
+  if (item.needs_newer_reader) dqNode("span", head, "Needs a newer version", "chip warn");
+  if (item.group) dqNode("span", head, item.group, "chip");
+  dqNode("p", card, dqMetaLine(item), "dq-meta");
+  dqNode("p", card, `Key ${item.key}`, "dq-key");  // what every ask and every signed item of it holds
+  if (item.needs_newer_reader) {
+    dqNode("p", card, "A newer version of Agents-Core wrote a change to this decision that this version cannot read, so it takes no action here.", "dq-meta");
+  }
+  dqNode("p", card, item.question, "dq-text");
+  if (item.context && !entry.review) {
+    const context = dqNode("details", card, null, "dq-context");
+    context.open = item.context.length <= 400;  // a long background is folded until it is wanted
+    dqNode("summary", context, "Context");
+    dqNode("p", context, item.context, "dq-text");
+  }
+  const live = (item.status === "open" || item.status === "deferred") && !item.needs_newer_reader && !entry.review;
+  const chosen = { option: null, update: () => {} };
+  if (item.options.length && !entry.review) dqOptions(card, entry, chosen, live);
+  if ((item.recommendation || item.recommended_by) && !entry.review) dqRecommendation(card, item);
+  if (item.links.length && !entry.review) dqLinks(card, item.links);
+  if (item.blocks.length && !entry.review) dqNode("p", card, "Blocks: " + item.blocks.join("; "), "dq-meta");
+  if (item.depends_on.length && !entry.review) dqKeys(card, workspace, item.depends_on, "Depends on: ");
+  if ((item.follows_from || []).length) dqKeys(card, workspace, item.follows_from, "Follows from: ");
+  if ((item.led_to || []).length) dqKeys(card, workspace, item.led_to, "Led to: ");
+  if (item.answer) dqAnswer(card, entry);
+  if ((item.outcomes || []).length) dqOutcomes(card, item.outcomes);
+  if (item.comments.length && !entry.review) {
+    const list = dqNode("ul", card, null, "dq-comments");
+    for (const comment of item.comments) {
+      const line = dqNode("li", list);
+      dqNode("span", line, comment.text, "dq-text");
+      dqNode("span", line, " ");
+      dqSignedChip(line, comment);
+      dqNode("span", line, " " + dateTime(comment.at), "dq-meta");
+      if (comment.signer && !comment.signer_enrolled) dqNode("p", line, dqAnotherKey(comment), "dq-meta");
+    }
+  }
+  if (item.opening && !entry.review) dqOpening(card, entry);
+  if (entry.review) {
+    if (!item.needs_newer_reader) dqOutcomeForm(card, entry, null, true);  // a card that takes no action offers none
+  } else if (!item.needs_newer_reader) {
+    const row = live ? dqActions(card, entry, chosen) : dqNode("div", card, null, "dq-actions");
+    if (!live && item.status === "answered") dqOutcomeForm(card, entry, row, false);
+    if (!live) dqForms(card, entry, row, { own: false, defer: false });
+    if (item.visibility !== "open") {
+      const open = dqNode("button", row, "Open this decision");
+      open.type = "button";
+      open.addEventListener("click", () => openOpenConfirm(entry, "reveal"));
+    } else if (item.unpublished && ((dq.data && dq.data.signing) || {}).enrolled) {
+      const label = item.published ? `Publish ${item.unpublished} new entr${item.unpublished === 1 ? "y" : "ies"}` : "Publish";
+      const publish = dqNode("button", row, label);
+      publish.type = "button";
+      publish.addEventListener("click", () => openOpenConfirm(entry, "publish"));
+    }
+  }
+  entry.note = dqNode("p", card, "", "dq-meta");
+  entry.note.setAttribute("role", "status");
+  return card;
+}
+
+function dqOptions(card, entry, chosen, live) {
+  const { workspace, item } = entry;
+  const fieldset = dqNode("fieldset", card, null, "dq-options");
+  dqNode("legend", fieldset, "Options", "dq-meta");
+  for (const option of item.options) {
+    const label = dqNode("label", fieldset, null, "dq-option");
+    if (live) {
+      const input = dqNode("input", label);
+      input.type = "radio";
+      input.name = `dq-${workspace}-${item.id}`;
+      input.value = option.key;
+      input.addEventListener("change", () => { chosen.option = option.key; chosen.update(); });
+    }
+    const words = dqNode("span", label);
+    dqNode("span", words, option.label);
+    if (option.key === item.recommended) dqNode("span", words, "Recommended", "chip dq-recommended");
+    if (item.answer && item.answer.option === option.key) dqNode("span", words, "Chosen", "chip");
+    if (option.detail) dqNode("span", words, option.detail, "dq-option-detail");
+  }
+}
+
+function dqRecommendation(card, item) {
+  const box = dqNode("p", card, null, "dq-rec");
+  const option = item.options.find((candidate) => candidate.key === item.recommended);
+  dqNode("strong", box, option ? `Recommended: ${option.label}. ` : "Recommendation: ");
+  if (item.recommendation) dqNode("span", box, item.recommendation, "dq-text");
+  if (item.recommended_by) dqNode("span", box, ` (by ${item.recommended_by})`, "dq-meta");
+}
+
+function dqLinks(card, links, className = "dq-links") {
+  const list = dqNode("ul", card, null, className);
+  for (const link of links) {
+    const line = dqNode("li", list);
+    if (dqLinkable(link.url)) {
+      const linked = dqNode("a", line, link.label);
+      linked.setAttribute("href", link.url);
+      linked.setAttribute("rel", "noopener");
+      linked.setAttribute("target", "_blank");
+      linked.title = dqShown(link.url);
+    } else {
+      dqNode("span", line, link.label);
+      dqNode("span", line, " " + link.url, "dq-meta");
+    }
+  }
+}
+
+// Keys of decisions (depends on, follows from, led to): one the listing holds scrolls to its card.
+function dqKeys(card, workspace, keys, label) {
+  const line = dqNode("p", card, null, "dq-meta");
+  dqNode("span", line, label);
+  const entry = ((dq.data && dq.data.workspaces) || []).find((candidate) => candidate.workspace === workspace);
+  keys.forEach((key, index) => {
+    if (index) dqNode("span", line, ", ");
+    const target = entry && entry.decisions.find((candidate) => candidate.key === key);
+    if (!target) { dqNode("span", line, key); return; }
+    const jump = dqNode("button", line, key, "dq-jump");
+    jump.type = "button";
+    jump.addEventListener("click", () => scrollToDecision(workspace, target.id));
+  });
+}
+
+function scrollToDecision(workspace, id) {
+  const entry = dq.cards.get(workspace + "/" + id);
+  if (!entry) { decisionsAlert("That decision is hidden by the search or the filters."); return; }
+  entry.element.scrollIntoView({ block: "center", behavior: wmCalm() ? "auto" : "smooth" });
+  entry.element.focus({ preventScroll: true });
+}
+
+// When the decision was opened, and with which key: an opening by another key is a warning, never Signed, and
+// one the passkey did not sign shares nothing until the passkey publishes the decision.
+function dqOpening(card, entry) {
+  const { item } = entry, opening = item.opening;
+  const line = dqNode("p", card, null, "dq-meta");
+  dqNode("span", line, `Opened ${dateTime(opening.at)} `);
+  dqSignedChip(line, opening);
+  if (opening.signer && !opening.signer_enrolled) dqNode("span", line, " " + dqAnotherKey(opening));
+  // Said before Publish is offered: an opening you did not make here shares nothing, and Publish is yours to give.
+  if (!opening.signer_enrolled) dqNode("span", line, " · Opened without your passkey.");
+  if (!item.published) {
+    dqNode("span", line, " · Not yet published with your passkey: nothing of it is shared until you publish it"
+      + (((dq.data && dq.data.signing) || {}).enrolled ? " with one touch." : ", after enrolling a passkey."));
+  } else if (item.unpublished) {
+    dqNode("span", line, ` · ${item.unpublished} entr${item.unpublished === 1 ? "y" : "ies"} not yet published: `
+      + "what was added after the opening stays private until you publish it.");
+  }
+  // A signed answer is shared only once every entry before it is: said before the answer form offers Publish open.
+  if (item.unpublished && (item.status === "open" || item.status === "deferred")) {
+    dqNode("span", line, " An answer given now is not shared until those entries are published: check Publish open "
+      + "with it to publish them together, or publish them later.");
+  }
+}
+
+function dqAnswer(card, entry) {
+  const { item } = entry, answer = item.answer;
+  const box = dqNode("div", card, null, "dq-answer");
+  const head = dqNode("p", box);
+  const option = item.options.find((candidate) => candidate.key === answer.option);
+  dqNode("strong", head, option ? `Answered: ${option.label}` : "Answered");
+  if (answer.by === "chat") dqNode("span", head, "from chat", "chip warn");
+  else dqSignedChip(head, answer);
+  dqNode("span", head, " " + dateTime(answer.at), "dq-meta");
+  if (answer.text) dqNode("p", box, answer.text, "dq-text");
+  if (answer.by === "chat") {
+    dqNode("blockquote", box, answer.quote, "dq-quote");
+    dqNode("p", box, `Recorded from the chat by ${answer.recorded_by}`, "dq-meta");
+  } else if (answer.signer && answer.signer_enrolled) {
+    dqNode("p", box, `Signed with the passkey ${dqSignerName(answer.signer)}`, "dq-meta");
+  } else if (answer.signer) {
+    dqNode("p", box, dqAnotherKey(answer), "dq-meta");
+  }
+  const quality = [];
+  if (answer.confidence) quality.push(`${answer.confidence}% sure`);
+  if (answer.review_at) quality.push(`review on ${answer.review_at}`);
+  if (quality.length) dqNode("p", box, quality.join(" · "), "dq-meta");
+  if (answer.expected) dqNode("p", box, "Expected: " + answer.expected, "dq-text");
+  if (item.status === "answered" && !entry.review && !item.needs_newer_reader) {
+    const reopen = dqNode("button", box, "Reopen");
+    reopen.type = "button";
+    reopen.addEventListener("click", () => sendDecision(entry, { action: "reopen" }));
+  }
+}
+
+function dqOutcomes(card, outcomes) {
+  const list = dqNode("ul", card, null, "dq-outcomes");
+  for (const outcome of outcomes) {
+    const line = dqNode("li", list);
+    dqNode("strong", line, DQ_VERDICT_WORD[outcome.verdict] || outcome.verdict);
+    const by = outcome.by === "agent" ? `seen by agent ${outcome.agent}`
+      : !outcome.signer ? "by you, unsigned" : outcome.signer_enrolled ? "signed" : "signed by another key";
+    dqNode("span", line, ` · ${by} · ${dateTime(outcome.at)}`, "dq-meta");
+    if (outcome.signer && !outcome.signer_enrolled) dqNode("p", line, dqAnotherKey(outcome), "dq-meta");
+    if (outcome.note) dqNode("p", line, outcome.note, "dq-text");
+    if ((outcome.links || []).length) dqLinks(line, outcome.links);
+  }
+}
+
+// What happened after an answer: a verdict and a note, signed like an answer once a passkey is enrolled.
+function dqOutcomeForm(card, entry, row, shown) {
+  const form = dqNode("div", card, null, "dq-form");
+  const verdict = dqNode("select", form);
+  verdict.setAttribute("aria-label", "What happened");
+  for (const [value, label] of Object.entries(DQ_VERDICT_WORD)) dqNode("option", verdict, label).value = value;
+  const note = dqNode("textarea", form);
+  note.rows = 2;
+  note.placeholder = "What happened, in a few words (optional)";
+  note.setAttribute("aria-label", note.placeholder);
+  const send = dqNode("button", form, "Record outcome", shown ? "primary" : "");
+  send.type = "button";
+  send.addEventListener("click", () => sendDecision(entry, { action: "outcome", verdict: verdict.value || "better",
+    note: note.value.trim(), links: [] }));
+  if (shown) return;
+  form.hidden = true;
+  const toggle = dqNode("button", row, "Add outcome");
+  toggle.type = "button";
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", () => {
+    form.hidden = !form.hidden;
+    toggle.setAttribute("aria-expanded", String(!form.hidden));
+  });
+}
+
+// Answer with the chosen option and an optional note; without options the note is the answer. How sure,
+// what is expected, when to look at the consequences and whether to publish it open go with it. Returns
+// the row of the card's buttons.
+function dqActions(card, entry, chosen) {
+  const { item } = entry;
+  const free = !item.options.length;
+  const note = dqNode("textarea", card);
+  note.rows = 2;
+  note.placeholder = free ? "Your answer" : "Optional note with the answer";
+  note.setAttribute("aria-label", note.placeholder);
+  const quality = dqNode("details", card, null, "dq-more");
+  dqNode("summary", quality, "Confidence, expectation, review date");
+  const fields = dqNode("div", quality, null, "dq-quality");
+  const sure = dqNode("label", fields, "Sure (50 to 100%) ");
+  const confidence = dqNode("input", sure);
+  confidence.type = "number";
+  confidence.min = "50";
+  confidence.max = "100";
+  const when = dqNode("label", fields, "Review on ");
+  const review = dqNode("input", when);
+  review.type = "date";
+  const expected = dqNode("textarea", quality);
+  expected.rows = 2;
+  expected.placeholder = "What you expect to happen (optional)";
+  expected.setAttribute("aria-label", expected.placeholder);
+  let publish = null;
+  if (item.visibility !== "open") {
+    const label = dqNode("label", card, null, "dq-publish");
+    publish = dqNode("input", label);
+    publish.type = "checkbox";
+    const keys = item.pending_keys || [];
+    dqNode("span", label, "Publish open: share this decision with its answer. This cannot be undone."
+      + (keys.length ? ` It also shares the keys it named before they were asked: ${keys.join(", ")}.` : ""));
+  } else if (item.unpublished && ((dq.data && dq.data.signing) || {}).enrolled) {
+    // An open decision with entries not yet published: the answer and those entries are published together, after
+    // the Publish dialog drew each of them; unchecked, the answer waits for a later Publish with them.
+    const label = dqNode("label", card, null, "dq-publish");
+    publish = dqNode("input", label);
+    publish.type = "checkbox";
+    dqNode("span", label, `Publish open: share this answer with the ${item.unpublished} entr`
+      + `${item.unpublished === 1 ? "y" : "ies"} not yet published. This cannot be undone.`);
+  }
+  const row = dqNode("div", card, null, "dq-actions");
+  const answer = dqNode("button", row, "Answer", "primary");
+  answer.type = "button";
+  chosen.update = () => { answer.disabled = free ? !note.value.trim() : !chosen.option; };
+  note.addEventListener("input", () => chosen.update());
+  chosen.update();
+  answer.addEventListener("click", () => {
+    const body = { action: "answer", text: note.value.trim() };
+    if (chosen.option) body.option = chosen.option;
+    const typed = String(confidence.value || "").trim();
+    if (typed) {  // a whole number from 50 to 100 as typed, never one parseInt cut a fraction from
+      const percent = Number(typed);
+      if (!Number.isInteger(percent) || percent < 50 || percent > 100) {
+        setDecisionNote(entry, "How sure you are is a whole number from 50 to 100, or left empty; nothing was sent.");
+        return;
+      }
+      body.confidence = percent;
+    }
+    if (expected.value.trim()) body.expected = expected.value.trim();
+    if (review.value) body.review_at = review.value;
+    if (publish && publish.checked) {
+      // The answer opens the decision, or publishes what it added since: the same dialog as Open or Publish draws
+      // every entry it shares, and the answer, before any touch.
+      const opens = item.visibility !== "open";
+      body[opens ? "reveal" : "publish"] = true;
+      openOpenConfirm(entry, opens ? "answer" : "answer_publish", body);
+      return;
+    }
+    sendDecision(entry, body);
+  });
+  dqForms(card, entry, row, { own: !free, defer: true });
+  return row;
+}
+
+// Own answer, Defer and Comment each open a small form under the card's buttons.
+function dqForms(card, entry, row, show) {
+  const forms = [];
+  const toggle = (label, build) => {
+    const button = dqNode("button", row, label);
+    button.type = "button";
+    button.setAttribute("aria-expanded", "false");
+    const form = dqNode("div", card, null, "dq-form");
+    form.hidden = true;
+    build(form);
+    forms.push([button, form]);
+    button.addEventListener("click", () => {
+      for (const [other, otherForm] of forms) {
+        const open = other === button && otherForm.hidden;
+        otherForm.hidden = !open;
+        other.setAttribute("aria-expanded", String(open));
+      }
+    });
+  };
+  const textForm = (form, placeholder, label, action) => {
+    const text = dqNode("textarea", form);
+    text.rows = 3;
+    text.placeholder = placeholder;
+    text.setAttribute("aria-label", placeholder);
+    const send = dqNode("button", form, label);
+    send.type = "button";
+    send.addEventListener("click", () => { if (text.value.trim()) sendDecision(entry, { action, text: text.value.trim() }); });
+  };
+  if (show.own) toggle("Own answer", (form) => textForm(form, "Your own answer, in place of the options", "Send answer", "answer"));
+  if (show.defer) {
+    toggle("Defer", (form) => {
+      const day = 24 * 3600 * 1000, pick = (offset) => new Date(Date.now() + offset).toISOString().slice(0, 10);
+      const date = dqNode("input", form);
+      date.type = "date";
+      date.setAttribute("aria-label", "Defer until");
+      date.setAttribute("min", pick(day));
+      date.setAttribute("max", pick(89 * day));
+      const send = dqNode("button", form, "Defer until then");
+      send.type = "button";
+      send.addEventListener("click", () => {
+        const until = new Date(date.value + "T09:00");  // nine in the morning, here
+        if (!date.value || Number.isNaN(until.getTime())) { setDecisionNote(entry, "Pick a date first."); return; }
+        sendDecision(entry, { action: "defer", until: until.toISOString() });
+      });
+    });
+  }
+  toggle("Comment", (form) => textForm(form, "A comment for the session that asked", "Add comment", "comment"));
+}
+
+function setDecisionNote(entry, message) {
+  if (entry && entry.note) entry.note.textContent = dqShown(message || "");
+}
+
+// An action posted as it is, or, once a passkey is enrolled and the page can sign, signed: the statement's
+// challenge from the server, Touch ID, and the assertion with the action. A page that cannot sign posts it
+// unsigned, and the server's signature_required says where to go.
+async function dqSend(path, body, signed) {
+  const signing = (dq.data && dq.data.signing) || {};
+  if (!signed || !signing.enrolled || !dqAtLocalhost() || !dqWebAuthn()) return api(path, { method: "POST", body });
+  const given = await api("/ui/api/decisions/sign-challenge", { method: "POST", body });
+  const credential = await navigator.credentials.get({ publicKey: {
+    challenge: dqB64Decode(given.challenge), rpId: given.rp_id, userVerification: "required", timeout: given.timeout,
+    allowCredentials: (given.allow_credentials || []).map((id) => ({ type: "public-key", id: dqB64Decode(id) })) } });
+  const response = credential.response;
+  const assertion = { challenge_id: given.challenge_id, credential_id: dqB64Encode(credential.rawId),
+    authenticator_data: dqB64Encode(response.authenticatorData), client_data_json: dqB64Encode(response.clientDataJSON),
+    signature: dqB64Encode(response.signature) };
+  return api(path, { method: "POST", body: { ...body, signed: assertion } });
+}
+
+// What a refused or cancelled action says on its card, or in the tab's notice.
+function dqRefusal(error) {
+  if (error && error.name === "NotAllowedError") return DQ_CANCELLED;
+  const code = error && error.data && error.data.code;
+  if (code === "signature_required") return dqSignatureRequired();
+  return error.message;
+}
+
+// What the passkey signs for this action on this card: the signed actions, and a reopening of a signed answer.
+function dqSigns(item, action) {
+  return DQ_SIGNED_ACTIONS.includes(action) || (action === "reopen" && Boolean(item.answer && item.answer.signer));
+}
+
+async function sendDecision(entry, body) {
+  if (dq.busy) return;
+  const { workspace, item } = entry;
+  dq.busy = true;
+  setDecisionNote(entry, "");
+  try {
+    // The question's content hash and the entries hash as this card shows them: the server refuses the action,
+    // and asks for no touch, when the decision is no longer what the card shows.
+    dqNoteWritten(workspace, await dqSend("/ui/api/decisions/act", { workspace, id: item.id, revision: item.revision,
+      content_hash: item.content_hash, entries_hash: item.entries_hash, ...body }, dqSigns(item, body.action)));
+  } catch (error) {
+    dq.busy = false;
+    if (error.signedOut) return;
+    const code = error.data && error.data.code;
+    if (code === "stale_revision" || code === "content_changed") await reloadDecision(workspace, item, entry.review);
+    else setDecisionNote(entry, dqRefusal(error));
+    return;
+  }
+  dq.busy = false;
+  await loadDecisions(true);
+}
+
+// The head warning a write answered (the daemon's memory could not note the head the write produced, or the log no
+// longer holds the head it remembers): shown beside the listing's own, until a later write of that log answers none.
+function dqNoteWritten(workspace, answer) {
+  if (answer && answer.head_warning) dq.written.set(workspace, answer.head_warning);
+  else dq.written.delete(workspace);
+}
+
+// After a conflict the listing is read again through the path a poll takes, whose generation keeps an answer older
+// than the listing on screen from being drawn, and with the status filter chosen: the decision is drawn as it is now
+// with the message on its card, or, when it no longer shows under that filter, the tab's notice says so.
+async function reloadDecision(workspace, item, review = false) {
+  dq.signature = "";  // the next listing is drawn whatever it holds
+  await loadDecisions(true);
+  if (!dq.shown) return;
+  const card = dq.cards.get((review ? "review/" : "") + workspace + "/" + item.id) || dq.cards.get(workspace + "/" + item.id);
+  if (card) {
+    setDecisionNote(card, DQ_CONFLICT);
+    return;
+  }
+  decisionsAlert(`The decision ${item.title} changed meanwhile, so nothing was saved, and it no longer shows under this `
+    + "status: choose All to see it as it is now.");
+}
+
+function openDecisionConfirm(workspace, items, left = 0) {
+  dq.confirm = { workspace, items: items.map((item) => ({ id: item.id, revision: item.revision,
+    content_hash: item.content_hash, entries_hash: item.entries_hash })) };
+  const list = $("dq-confirm-list");
+  list.replaceChildren();
+  for (const item of items) {
+    const line = dqNode("li", list);
+    const option = item.options.find((candidate) => candidate.key === item.recommended);
+    dqNode("strong", line, item.title);
+    dqNode("span", line, ": " + (option ? option.label : item.recommended));
+  }
+  const signing = (dq.data && dq.data.signing) || {};
+  $("dq-confirm-note").textContent = `${items.length} decision${items.length === 1 ? "" : "s"} will be answered with `
+    + "the recommended option, all of them or, if one changed meanwhile, none."
+    + (signing.enrolled ? " One touch of your passkey signs them all." : "")
+    + (left ? ` One write takes at most ${DQ_BATCH_MAX}: the other ${left} of this group wait for the next accept.` : "");
+  const dialog = $("dq-confirm");
+  if (!dialog.open) dialog.showModal();
+  $("dq-confirm-cancel").focus();
+}
+
+function closeDecisionConfirm() {
+  dq.confirm = null;
+  const dialog = $("dq-confirm");
+  if (dialog.open) dialog.close();
+}
+
+async function acceptDecisions() {
+  const pending = dq.confirm;
+  if (!pending || dq.busy) return;
+  dq.busy = true;
+  try {
+    dqNoteWritten(pending.workspace, await dqSend("/ui/api/decisions/batch",
+      { workspace: pending.workspace, action: "accept_recommended", items: pending.items }, true));
+  } catch (error) {
+    dq.busy = false;
+    closeDecisionConfirm();
+    if (error.signedOut) return;
+    await loadDecisions(true);
+    const code = error.data && error.data.code;  // another 409, such as an address the passkey has not signed at, says its own
+    decisionsAlert(code === "stale_revision" || code === "content_changed"
+      ? "Some of these decisions changed meanwhile, so none was answered. They are shown as they are now: check them and accept again."
+      : dqRefusal(error));
+    return;
+  }
+  dq.busy = false;
+  closeDecisionConfirm();
+  await loadDecisions(true);
+}
+
+const DQ_OPEN_NOTE = "Opening shares every entry listed below, each with its own text: the question as it was worded at "
+  + "each step, a withdrawal's reason, an answer that was taken back, outcomes, comments and extension data. What is added "
+  + "later stays private until you sign it here or publish it. Anyone given the export can read what is shared and check it "
+  + "against the log. This cannot be undone: an open decision never becomes closed again.";
+const DQ_PUBLISH_NOTE = "Publishing shares every entry listed below, each with its own text, beside what is shared of this "
+  + "decision already. Anyone given the export can read what is shared and check it against the log. This cannot be undone.";
+const DQ_ANSWER_PUBLISH_NOTE = "Your answer is published with every entry listed below, each with its own text, beside what is "
+  + "shared of this decision already: an answer is shared only together with what came before it. Anyone given the "
+  + "export can read what is shared and check it against the log. This cannot be undone.";
+const DQ_ANSWER_OPEN_NOTE = "Your answer opens this decision: with it, opening shares every entry listed below, each with its "
+  + "own text: the question as it was worded at each step, a withdrawal's reason, an answer that was taken back, outcomes, "
+  + "comments and extension data. Anyone given the export can read what is shared and check it against the log. This "
+  + "cannot be undone: an open decision never becomes closed again.";
+
+// One value of an ask's field, as text: options with their details, links with their addresses, keys as named.
+function dqFieldText(name, value) {
+  if (name === "options") return (value || []).map((option) => `${option.key}: ${option.label}`
+    + (option.detail ? ` (${option.detail})` : "")).join("; ");
+  if (name === "links") return (value || []).map((link) => `${link.label} ${link.url}`).join("; ");
+  if (name === "source") return Object.entries(value || {}).map(([key, text]) => `${key} ${text}`).join(", ");
+  if (Array.isArray(value)) return value.join(", ");
+  return value === null || value === undefined ? "none" : String(value);
+}
+
+// The options a decision had when the event at `seq` was written: those the last ask before it set, as the history holds
+// them, none before any; an entry without a seq (the answer the dialog is about to send) takes the options shown now.
+function dqOptionsAt(item, seq) {
+  if (seq === undefined || seq === null) return item.options || [];
+  let options = [];
+  for (const entry of item.history || []) {
+    if (entry.seq >= seq) break;
+    if (entry.kind === "ask" && entry.fields && Array.isArray(entry.fields.options)) options = entry.fields.options;
+  }
+  return options;
+}
+
+// What one entry of a decision's history says, each part its own line: what an opening or a publish shares of it.
+function dqEntryParts(item, entry) {
+  const parts = [];
+  if (entry.kind === "ask") {
+    for (const [name, value] of Object.entries(entry.fields || {})) parts.push(`${DQ_FIELD_WORD[name] || name}: ${dqFieldText(name, value)}`);
+    if ((entry.pending_keys || []).length) parts.push(`Keys named before they were asked: ${entry.pending_keys.join(", ")}`);
+  } else if (entry.kind === "withdraw") {
+    parts.push(`Reason: ${entry.reason || "none"}`);
+  } else if (entry.kind === "answer") {
+    // The label the option had when the answer was given; its key when that label is not known, never a later label.
+    const option = dqOptionsAt(item, entry.seq).find((candidate) => candidate.key === entry.option);
+    if (entry.option) parts.push(`Option: ${option ? option.label : entry.option}`);
+    if (entry.text) parts.push(`Text: ${entry.text}`);
+    if (entry.quote) parts.push(`Quoted from the chat by ${entry.recorded_by}: ${entry.quote}`);
+    if (entry.confidence) parts.push(`Confidence: ${entry.confidence}%`);
+    if (entry.expected) parts.push(`Expected: ${entry.expected}`);
+    if (entry.review_at) parts.push(`Review on ${entry.review_at}`);
+  } else if (entry.kind === "defer") {
+    parts.push(`Until ${dateTime(entry.until)}`);
+  } else if (entry.kind === "comment") {
+    parts.push(entry.text || "");
+  } else if (entry.kind === "outcome") {
+    parts.push(`${DQ_VERDICT_WORD[entry.verdict] || entry.verdict}${entry.agent ? `, seen by agent ${entry.agent}` : ""}`);
+    if (entry.note) parts.push(entry.note);
+    for (const link of entry.links || []) parts.push(`${link.label} ${link.url}`);
+  }
+  if (entry.ext && Object.keys(entry.ext).length) parts.push(`Extension data: ${dqExtText(entry.ext)}`);
+  if (entry.statement_ext && Object.keys(entry.statement_ext).length) {
+    parts.push(`Signed extension data: ${dqExtText(entry.statement_ext)}`);
+  }
+  return parts;
+}
+
+// The entries an opening or a publish shares, drawn in the dialog before the touch, oldest first.
+function dqEntryList(list, item, entries) {
+  list.replaceChildren();
+  for (const entry of entries) {
+    const line = dqNode("li", list);
+    const head = dqNode("p", line, null, "dq-meta");
+    dqNode("strong", head, DQ_KIND_WORD[entry.kind] || entry.kind);
+    dqNode("span", head, ` · ${dateTime(entry.at)} · `);
+    dqSignedChip(head, entry);
+    for (const part of dqEntryParts(item, entry)) dqNode("p", line, part, "dq-text");
+  }
+  if (!entries.length) dqNode("li", list, "No entry.", "dq-meta");
+}
+
+// The entries an opening or a publish leaves out because this version cannot show them whole, by seq and kind.
+function dqLeftOut(item, entries) {
+  const list = $("dq-open-left"), note = $("dq-open-left-note");
+  list.replaceChildren();
+  for (const entry of entries) dqNode("li", list, `Event ${entry.seq} · ${DQ_KIND_WORD[entry.kind] || entry.kind} · `
+    + "not shared: this version cannot show it whole", "dq-meta");
+  list.hidden = note.hidden = !entries.length;
+}
+
+// Open this decision, Publish what it added, or answer and open it at once: the page draws, in its own dialog, the
+// decision's key, every entry the action shares and the keys it names, lists what it leaves out, says that it is
+// for good, and only then signs it. `body` is the answer an answer with Publish open checked sends.
+function openOpenConfirm(entry, mode = "reveal", body = null) {
+  dq.opening = { entry, mode, body };
+  const { item } = entry, answered = mode === "answer_publish";
+  const publish = mode === "publish" || answered, answer = mode === "answer" || answered;
+  const unshared = (item.history || []).filter((one) => !publish || !one.shared);
+  const entries = unshared.filter((one) => one.whole !== false);
+  $("dq-open-title").textContent = answered ? "Answer and publish these entries?" : publish ? "Publish these entries?"
+    : answer ? "Answer and open this decision?" : "Open this decision?";
+  $("dq-open-key").textContent = dqShown(`Key ${item.key}`);
+  $("dq-open-name").textContent = dqShown(item.title);
+  $("dq-open-note").textContent = answered ? DQ_ANSWER_PUBLISH_NOTE : publish ? DQ_PUBLISH_NOTE
+    : answer ? DQ_ANSWER_OPEN_NOTE : DQ_OPEN_NOTE;
+  $("dq-open-ok").textContent = answered ? "Answer and publish them" : publish ? "Publish them"
+    : answer ? "Answer and open it for good" : "Open it for good";
+  dqEntryList($("dq-open-entries"), item, entries);
+  if (answer) {  // the answer itself goes with what the opening or the publish shares, drawn as the others are
+    const line = dqNode("li", $("dq-open-entries"));
+    dqNode("p", line, `Your answer, signed with the ${answered ? "publish" : "opening"}`, "dq-meta");
+    for (const part of dqEntryParts(item, { kind: "answer", ...body })) dqNode("p", line, part, "dq-text");
+  }
+  dqLeftOut(item, unshared.filter((one) => one.whole === false));
+  // A key this decision named before that decision was asked is kept as written: what shares the entry shares it.
+  const keys = publish ? [...new Set(entries.flatMap((one) => one.pending_keys || []))] : item.pending_keys || [];
+  $("dq-open-keys").textContent = dqShown(keys.length
+    ? `${publish ? "Publishing" : "Opening"} also shares these keys, which this decision named before they were asked: `
+      + `${keys.join(", ")}. If one names a decision you keep closed, cancel.`
+    : "");
+  $("dq-open-keys").hidden = !keys.length;
+  const dialog = $("dq-open");
+  if (!dialog.open) dialog.showModal();
+  $("dq-open-cancel").focus();
+}
+
+function closeOpenConfirm() {
+  dq.opening = null;
+  const dialog = $("dq-open");
+  if (dialog.open) dialog.close();
+}
+
+async function openDecision() {
+  const pending = dq.opening;
+  closeOpenConfirm();
+  if (pending) await sendDecision(pending.entry, pending.body || { action: pending.mode });
+}
+
+// Accept a log that no longer holds the head the daemon saw: the dialog shows the head it remembers and what the log
+// holds now, and the passkey signs the acceptance once one is enrolled. Daemon state, never a log event.
+function openAcceptConfirm(entry) {
+  const warning = entry.head_warning, head = entry.chain_head;
+  dq.accepting = { workspace: entry.workspace, seen: { seq: warning.seq, hash: warning.hash },
+                   head: { seq: head.seq, hash: head.hash } };
+  $("dq-accept-name").textContent = dqShown(`The decision log of ${entry.name}`);
+  $("dq-accept-text").textContent = `The daemon remembers event ${warning.seq} with the hash ${warning.hash}, seen there on `
+    + `${dateTime(warning.at)}. The log now holds ${head.seq} events, its head ${head.hash}; at event ${warning.seq} it holds `
+    + (warning.now ? `the hash ${warning.now}.` : "nothing: it is shorter now.");
+  const dialog = $("dq-accept");
+  if (!dialog.open) dialog.showModal();
+  $("dq-accept-cancel").focus();
+}
+
+function closeAcceptConfirm() {
+  dq.accepting = null;
+  const dialog = $("dq-accept");
+  if (dialog.open) dialog.close();
+}
+
+async function acceptLog() {
+  const pending = dq.accepting;
+  closeAcceptConfirm();
+  if (!pending || dq.busy) return;
+  dq.busy = true;
+  try {
+    await dqSend("/ui/api/decisions/accept-head", { action: "accept_head", ...pending }, true);
+  } catch (error) {
+    dq.busy = false;
+    if (!error.signedOut) decisionsAlert(dqRefusal(error));
+    return;
+  }
+  dq.busy = false;
+  await loadDecisions(true);
+}
+
+async function enrollPasskey() {
+  if (dq.busy || !dqWebAuthn()) return;
+  const label = $("dq-sign-label").value.trim() || "owner";
+  dq.busy = true;
+  try {
+    const options = await api("/ui/api/decisions/enroll-challenge");
+    const credential = await navigator.credentials.create({ publicKey: {
+      challenge: dqB64Decode(options.challenge), rp: options.rp,
+      user: { id: dqB64Decode(options.user_id), name: label, displayName: label },
+      pubKeyCredParams: options.algorithms.map((alg) => ({ type: "public-key", alg })),
+      authenticatorSelection: { userVerification: "required", residentKey: "preferred" },
+      attestation: "none", timeout: options.timeout } });
+    const response = credential.response;
+    await api("/ui/api/decisions/enroll", { method: "POST", body: {
+      challenge_id: options.challenge_id, label, credential_id: dqB64Encode(credential.rawId),
+      public_key: dqB64Encode(response.getPublicKey()), public_key_algorithm: response.getPublicKeyAlgorithm(),
+      client_data_json: dqB64Encode(response.clientDataJSON), authenticator_data: dqB64Encode(response.getAuthenticatorData()) } });
+  } catch (error) {
+    dq.busy = false;
+    if (error.signedOut) return;
+    const code = error.data && error.data.code;
+    if (code === "signer_enrolled") {
+      await loadDecisions(true);  // the tab then shows the passkey that is enrolled, with its fingerprint
+      decisionsAlert("A passkey is enrolled already, and you did not just enroll this one: another process of your user "
+        + "may have enrolled its own. Check the fingerprint the tab shows against your passkey's; if it is not yours, "
+        + "move decision_signers.json aside by hand and enroll again.");
+      return;
+    }
+    decisionsAlert(error.name === "NotAllowedError" ? "The passkey was not enrolled (cancelled or timed out)." : dqRefusal(error));
+    return;
+  }
+  dq.busy = false;
+  await loadDecisions(true);
+}
+
+// After the daemon's port moved, the passkey adds this page's origin with one signed statement, here.
+async function addDecisionOrigin() {
+  if (dq.busy || !dqWebAuthn() || !dqAtLocalhost()) return;
+  dq.busy = true;
+  try {
+    const given = await api("/ui/api/decisions/sign-challenge", { method: "POST", body: { action: "origin" } });
+    const credential = await navigator.credentials.get({ publicKey: {
+      challenge: dqB64Decode(given.challenge), rpId: given.rp_id, userVerification: "required", timeout: given.timeout,
+      allowCredentials: (given.allow_credentials || []).map((id) => ({ type: "public-key", id: dqB64Decode(id) })) } });
+    const response = credential.response;
+    await api("/ui/api/decisions/origin", { method: "POST", body: { signed: {
+      challenge_id: given.challenge_id, credential_id: dqB64Encode(credential.rawId),
+      authenticator_data: dqB64Encode(response.authenticatorData), client_data_json: dqB64Encode(response.clientDataJSON),
+      signature: dqB64Encode(response.signature) } } });
+  } catch (error) {
+    dq.busy = false;
+    if (!error.signedOut) decisionsAlert(dqRefusal(error));
+    return;
+  }
+  dq.busy = false;
+  await loadDecisions(true);
+}
+
+$("dq-confirm-cancel").addEventListener("click", closeDecisionConfirm);
+$("dq-confirm-ok").addEventListener("click", () => { acceptDecisions().catch(decisionsFailed); });
+$("dq-confirm").addEventListener("close", () => { dq.confirm = null; });
+$("dq-open-cancel").addEventListener("click", closeOpenConfirm);
+$("dq-open-ok").addEventListener("click", () => { openDecision().catch(decisionsFailed); });
+$("dq-open").addEventListener("close", () => { dq.opening = null; });
+$("dq-accept-cancel").addEventListener("click", closeAcceptConfirm);
+$("dq-accept-ok").addEventListener("click", () => { acceptLog().catch(decisionsFailed); });
+$("dq-accept").addEventListener("close", () => { dq.accepting = null; });
+$("dq-enroll-button").addEventListener("click", () => { enrollPasskey().catch(decisionsFailed); });
+$("dq-origin-button").addEventListener("click", () => { addDecisionOrigin().catch(decisionsFailed); });
+$("dq-status").addEventListener("change", () => { loadDecisions(true).catch(decisionsFailed); });
+$("dq-group").addEventListener("change", renderDecisions);
+$("dq-visibility").addEventListener("change", renderDecisions);
+$("dq-search").addEventListener("input", renderDecisions);
+
 // --- tabs --------------------------------------------------------------------------------
 
 async function showTab(tab, link) {
@@ -9673,17 +11211,23 @@ async function showTab(tab, link) {
     state.current = null; state.draft = null; setDirty(false);
   }
   if (state.tab === "workmap") hideWorkmapPage();
+  if (state.tab === "decisions") hideDecisionsPage();
   state.tab = tab;
   for (const button of $("tabs").children) {
     button.classList.toggle("active", button.dataset.tab === tab);
     button.setAttribute("aria-pressed", String(button.dataset.tab === tab));
   }
   $("new").classList.toggle("hidden", tab !== "flows");
-  // The Work map tab is a page of its own in place of the list and the item.
-  $("main").classList.toggle("hidden", tab === "workmap");
+  // The Work map and Decisions tabs are pages of their own in place of the list and the item.
+  $("main").classList.toggle("hidden", tab === "workmap" || tab === "decisions");
   if (tab === "workmap") {
     $("item-actions").classList.add("hidden");
     await showWorkmapPage(link);
+    return;
+  }
+  if (tab === "decisions") {
+    $("item-actions").classList.add("hidden");
+    await showDecisionsPage();
     return;
   }
   $("search").value = state.queries[tab];
@@ -9737,15 +11281,18 @@ window.addEventListener("beforeunload", (event) => {
 
 (async () => {
   // /ui opens the landing page unless "Don't show on open" is checked; #overview, the version's link
-  // opened in a new browser tab, opens it either way, and #autodev opens the Autodev page.
+  // opened in a new browser tab, opens it either way, #autodev opens the Autodev page, and #decisions the
+  // Decisions tab (the link a page at 127.0.0.1 gives to sign at localhost).
   const overviewLink = location.hash === "#overview", autodevLink = location.hash === "#autodev";
+  const decisionsLink = location.hash === "#decisions";
   const entryLink = historyLink(location.hash), mapLink = workmapLink(location.hash);
-  if (overviewLink || autodevLink) history.replaceState(null, "", location.pathname);
-  if (overviewLink || (!entryLink && !autodevLink && !mapLink && !landingOff())) showLanding(false);
+  if (overviewLink || autodevLink || decisionsLink) history.replaceState(null, "", location.pathname);
+  if (overviewLink || (!entryLink && !autodevLink && !mapLink && !decisionsLink && !landingOff())) showLanding(false);
   try {
     await login();
     if (entryLink) await openHistoryLink(entryLink);
     else if (mapLink) await openWorkmapLink(mapLink);
+    else if (decisionsLink) await showTab("decisions");
     else await loadList();
     if (autodevLink) showAutodevPage();
   } catch (error) {

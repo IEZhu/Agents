@@ -20,9 +20,11 @@ the landing page's statistics and overview (``/ui/api/stats``, ``usage.py``; ``/
 the Autodev page (``/ui/api/autodev…``, ``autodev_ui.py``), which reads and writes the
 autodev schedule's settings and runs the CLIs' ``--version`` and ``--help``, and the overview's
 Updates section (``/ui/api/updates``, ``updates_ui.py``), which saves the branch the
-installation follows, and the Work map tab (``/ui/api/workmap…``, ``workmap_ui.py``), which shows
-the repositories' work maps and stored stage results. The Work map tab's polls, like the
-statistics', are not activity.
+installation follows, the Work map tab (``/ui/api/workmap…``, ``workmap_ui.py``), which shows
+the repositories' work maps and stored stage results, and the Decisions tab
+(``/ui/api/decisions…``, ``decisions_ui.py``), which shows the repositories' decision queues and
+takes the user's answers. The Work map tab's polls and the Decisions tab's reads, like the
+statistics', are not activity; an answer is.
 """
 import asyncio
 import hashlib
@@ -43,6 +45,7 @@ from src.flows import FlowCatalog, FlowError
 from src.user_flows import FlowLibrary
 from src.version import agents_core_version
 from .autodev_ui import AutodevUI, is_autodev_path
+from .decisions_ui import DecisionsUI, is_decisions_path
 from .history_ui import HistoryUI, is_history_path
 from .memory_ui import MemoryUI, is_memory_path
 from .peer import loopback_peer_is_owner
@@ -124,6 +127,7 @@ class FlowsUI:
         self.autodev = AutodevUI(service)
         self.updates = UpdatesUI(service)
         self.workmap = WorkmapUI(service)
+        self.decisions = DecisionsUI(service, maps=self.workmap.cache)
 
     # --- access ----------------------------------------------------------------------
 
@@ -140,13 +144,23 @@ class FlowsUI:
     def _sign(self, key: bytes, payload: str) -> str:
         return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
 
-    def _new_cookie(self, key: bytes | None = None) -> str | None:
-        """Sign with ``key`` (the one that authenticated the request) so a renewal never crosses a revocation."""
+    def _new_cookie(self, key: bytes | None = None, session: str | None = None) -> str | None:
+        """Sign with ``key`` (the one that authenticated the request) so a renewal never crosses a revocation.
+
+        The middle part names the session: a sign-in makes a new one, and a renewal keeps it, so what
+        is bound to a session (the Decisions tab's signing challenges) outlives the sliding renewals.
+        """
         key = key or read_session_key(self.service.directory)
         if key is None:
             return None
-        payload = f"{int(self.clock())}.{secrets.token_urlsafe(12)}"
+        payload = f"{int(self.clock())}.{session or secrets.token_urlsafe(12)}"
         return f"{payload}.{self._sign(key, payload)}"
+
+    @staticmethod
+    def _session_id(request: Request) -> str:
+        """The session a valid cookie names: its middle part, kept by every renewal."""
+        parts = request.cookies.get(COOKIE, "").split(".")
+        return parts[1] if len(parts) == 3 else ""
 
     def _session(self, request: Request) -> bytes | None:
         """A cookie is valid when signed with the current key and renewed within SESSION_TTL.
@@ -207,7 +221,7 @@ class FlowsUI:
         syncing = is_sync_path(path)
         page_only = (syncing or path in PAGE_READS or is_history_path(path) or is_memory_path(path)
                      or is_autodev_path(path) or is_updates_path(path) or is_workmap_path(path)
-                     or path == "/ui/api/mcp")
+                     or is_decisions_path(path) or path == "/ui/api/mcp")
         if page_only and request.method == "GET" and not self._page_request(request):
             return await self._json({"error": "origin_not_allowed"}, 403)(scope, receive, send)
         if path == "/ui/api/session" and request.method == "POST":
@@ -222,16 +236,19 @@ class FlowsUI:
         # a queued one must not hold the drain that would end it.
         counted = not syncing
         # The Sync page's and the statistics' polls are not activity: an open page must not hold
-        # back an automatic update.
+        # back an automatic update. Neither are the Decisions tab's reads; its answers are.
         active = not ((syncing and self.sync.passive(request.method, path)) or path in PAGE_READS
-                      or (is_updates_path(path) and request.method == "GET") or is_workmap_path(path))
+                      or (is_updates_path(path) and request.method == "GET") or is_workmap_path(path)
+                      or (is_decisions_path(path) and request.method == "GET"))
         if counted:
             self.service.inflight += 1
         if active:
             self.service.last_activity = time.monotonic()
+        session = self._session_id(request)
+        scope["agents_ui_session"] = session
         try:
             response = await self._api(request, path)
-            renewed = await asyncio.to_thread(self._new_cookie, session_key)
+            renewed = await asyncio.to_thread(self._new_cookie, session_key, session)
             if renewed:
                 self._set_cookie(response, renewed)  # sliding window
         finally:
@@ -337,6 +354,8 @@ class FlowsUI:
             return await self.updates.handle(request, path)
         if is_workmap_path(path):
             return await self.workmap.handle(request, path)
+        if is_decisions_path(path):
+            return await self.decisions.handle(request, path)
         query = request.query_params
         try:
             if path == STATS_PATH and request.method == "GET":

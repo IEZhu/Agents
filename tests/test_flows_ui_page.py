@@ -745,7 +745,7 @@ def test_the_agents_tab_comes_right_after_flows():
     html, _, _ = page_parts()
     assert re.findall(r'<button data-tab="([a-z]+)"[^>]*>([A-Za-z]+)</button>', html) == [
         ("flows", "Flows"), ("agents", "Agents"), ("rules", "Rules"), ("skills", "Skills"), ("implants", "Implants"),
-        ("history", "History"), ("memory", "Memory")]
+        ("history", "History"), ("memory", "Memory"), ("decisions", "Decisions")]
 
 
 def test_the_agents_tab_lists_display_names_with_their_roles_in_id_order(agents):
@@ -2596,3 +2596,703 @@ def test_the_work_map_script_never_writes_markup_or_style():
     reduced = style[style.index("@media (prefers-reduced-motion: reduce) {\n  .wm-node"):]
     reduced = reduced[:reduced.index("\n}\n")]
     assert '.wm-node[data-status="prepared"] > .wm-disc, .wm-pulse::after, .wm-skel, .wm-node[data-changed] { animation: none; }' in reduced
+
+
+# --- the Decisions tab ----------------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def decisions_page():
+    return run("decisions")
+
+
+def test_the_decisions_tab_opens_in_place_of_the_list_with_counts_sections_and_the_strip(decisions_page):
+    opened = decisions_page["opened"]
+    assert not opened["hidden"] and opened["main_hidden"] and opened["lists"] == ["/ui/api/decisions/list?status=open"]
+    assert opened["counts"] == "4 open · 1 priority now · 1 blocking something"
+    # One section per repository and group, in the listing's order; each says its repository when there are two.
+    assert [(section["title"], section["cards"]) for section in opened["sections"]] == [
+        ("Processes", ["<b>Pick</b> the tier model", "Name the process"]), ("Release", ["Which port?"]),
+        ("Ungrouped", ["Other question"])]
+    assert opened["sections"][0]["head"] == ["agents", "2 decisions", "Accept recommendations (1)"]
+    assert opened["sections"][2]["head"] == ["other", "1 decision"] and all(item["open"] for item in opened["sections"])
+    assert opened["groups"] == [["All groups", ""], ["Ungrouped", "g:"], ["Processes", "g:Processes"],
+                                ["Release", "g:Release"]]
+    # The read-only Also waiting strip: counts, and the way to the Work map tab.
+    assert opened["waiting"] == {"hidden": False, "links": ["#workmap"],
+                                 "lines": ["agents: 2 work-map nodes need attention in 1 map. Open the Work map"]}
+    assert opened["polls"] == 1 and decisions_page["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_decision_card_shows_what_the_user_needs_to_answer(decisions_page):
+    tiers = decisions_page["tiers"]
+    assert tiers["title"] == "<b>Pick</b> the tier model"  # agent text is text, never markup
+    assert tiers["chips"] == ["Now", "Closed", "Processes", "Recommended"]  # every decision starts closed
+    assert tiers["text"] == ["Which tiers?\nTwo or three.", "The model needs one.", "Two keep the cost down."]
+    assert tiers["context_open"] == [True] and "asked 3d ago · from thread t-1, agent planner" in tiers["meta"]
+    assert tiers["options"] == ["Two tiers|Recommended|Cheaper", "Three tiers"] and tiers["radios"] == ["two", "three"]
+    assert tiers["rec"] == ["Recommended: Two tiers. Two keep the cost down. (by planner)"]
+    # Only https:// and claude:// become anchors, opened apart from the page; anything else stays text.
+    assert tiers["anchors"] == [["Plan", "https://example.com/plan", "noopener", "_blank"],
+                                ["Session", "claude://claude.ai/code/session_1", "noopener", "_blank"]]
+    assert tiers["link_texts"][-1] == "Script javascript:alert(1)"
+    assert "Blocks: IEZhu/Agents#899" in tiers["meta"]
+    assert tiers["buttons"][:5] == ["Answer", "Own answer", "Defer", "Comment", "Open this decision"]
+    free = decisions_page["free"]
+    # A dependency the listing holds is a button to its card; one it does not hold stays text.
+    assert "Depends on: processes.tiers, elsewhere.key" in free["meta"] and free["jumps"] == ["processes.tiers"]
+    assert decisions_page["jumped"] == [1, 1]
+    assert free["buttons"][1:4] == ["Answer", "Defer", "Comment"]  # no options: the text is the answer
+    assert decisions_page["port"]["options"] == ["8765|Recommended", "9000"]
+
+
+def test_an_answer_from_the_chat_shows_its_badge_its_quote_and_reopen(decisions_page):
+    assert decisions_page["all"]["lists"] == ["/ui/api/decisions/list?status=all"]
+    done = decisions_page["all"]["done"]
+    assert "from chat" in done["chips"] and "Answered" in done["chips"] and done["quote"] == ["I will own it."]
+    assert "Recorded from the chat by session 7" in done["meta"]
+    assert done["buttons"] == ["Reopen", "Add outcome", "Comment", "Open this decision", "Record outcome",
+                               "Add comment"] and done["radios"] == []
+
+
+def test_polls_keep_the_cards_filters_stay_on_the_page_and_leaving_stops_them(decisions_page):
+    assert decisions_page["polled"] == {"lists": 2, "kept": True, "polls": 1}
+    # Another decision changed: its card is built again, and the unchanged one keeps the text typed in it.
+    assert decisions_page["changed"] == {"kept": True, "text": "half a note", "port_rebuilt": True,
+                                         "port_title": "Which port, finally?"}
+    assert decisions_page["searched"] == [["Release", ["Which port, finally?"]]]
+    assert decisions_page["grouped"] == [["Processes", ["<b>Pick</b> the tier model", "Name the process"]]]
+    assert decisions_page["left"] == {"hidden": True, "polls": 0}
+
+
+def test_an_empty_queue_says_what_fills_it():
+    opened = run("decisions_empty")["opened"]
+    assert opened["sections"] == [] and opened["counts"] == "0 open · 0 priority now · 0 blocking something"
+    assert opened["empty"] == ["Nothing waits for your decision. A decision appears here when a session asks one "
+                               "with decision_update."]
+    assert opened["waiting"]["hidden"] is True and opened["groups"] == [["All groups", ""]]
+
+
+def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
+    answered = run("decisions_answer")
+    assert (answered["disabled_before"], answered["disabled_after"], answered["free_disabled"]) == (True, False, True)
+    posted, hashes, entries = answered["posted"], answered["hashes"], answered["entries"]
+    # Each action names the content hash of the question and the entries hash as the card showed them.
+    assert posted[0] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "1111111111111111", "revision": 1,
+                                                   "content_hash": hashes["1111111111111111"],
+                                                   "entries_hash": entries["1111111111111111"],
+                                                   "action": "answer", "option": "three",
+                                                   "text": "Three, with a <i>note</i>"}, "1"]
+    assert posted[1] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "2222222222222222", "revision": 1,
+                                                   "content_hash": hashes["2222222222222222"],
+                                                   "entries_hash": entries["2222222222222222"],
+                                                   "action": "answer", "text": "Call it Relay"}, "1"]
+    defer = posted[2][1]
+    assert {key: defer[key] for key in ("id", "action", "revision")} == {"id": "3333333333333333", "action": "defer",
+                                                                         "revision": 1}
+    assert re.fullmatch(r"2099-01-0[123]T\d\d:\d\d:\d\d\.\d{3}Z", defer["until"])
+    assert posted[3] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "3333333333333333", "revision": 1,
+                                                   "content_hash": hashes["3333333333333333"],
+                                                   "entries_hash": entries["3333333333333333"],
+                                                   "action": "comment", "text": "Ask the owner"}, "1"]
+    assert answered["lists_after"] == 5  # the first listing, then one after each action
+    assert answered["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_accept_recommendations_confirms_in_the_page_naming_each_decision():
+    batch = run("decisions_batch")
+    assert batch["label"] == "Accept recommendations (1)"
+    assert batch["confirm"]["open"] is True and batch["confirm"]["items"] == ["<b>Pick</b> the tier model: Two tiers"]
+    assert batch["confirm"]["note"].startswith("1 decision will be answered with the recommended option")
+    assert batch["cancelled"] == {"open": False, "posted": 0}
+    assert batch["accepted"] == {"open": False, "lists": 2, "posted": [
+        ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended", "items": [
+            {"id": "1111111111111111", "revision": 1, "content_hash": batch["hashes"]["1111111111111111"],
+             "entries_hash": batch["entries"]["1111111111111111"]}]}, "1"]]}
+    assert batch["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_revision_conflict_says_so_and_reloads_the_listing_with_its_filter():
+    """A revision conflict reads the listing again with the status filter chosen (R42 of the first bot review of PR
+    935): the decision the chat answered meanwhile no longer shows under Open, and the tab's notice says so and where it
+    is; under All it is drawn as the chat answered it. The page used to put the answered card into Open."""
+    conflict = run("decisions_conflict")["conflict"]
+    assert conflict["lists"] == ["/ui/api/decisions/list?status=open"] and conflict["listed"] is False
+    assert conflict["alert"] == ("The decision <b>Pick</b> the tier model changed meanwhile, so nothing was saved, and it "
+                                 "no longer shows under this status: choose All to see it as it is now.")
+    assert conflict["all"]["rebuilt"] is True
+    assert "from chat" in conflict["all"]["card"]["chips"] and conflict["all"]["card"]["quote"] == ["Two."]
+
+
+def test_a_revision_conflict_never_draws_an_answer_older_than_the_listing():
+    """R39: after a conflict the page asked for the one decision again, and when a poll drew a newer listing before that
+    answer came, the older answer replaced the newer card. The listing is read again through the path a poll takes
+    now, whose generation keeps an older answer from being drawn, and the card shows the decision's newest revision.
+    The scenario holds the page's own listing, of revision 2, until a poll drew revision 3 (T13 of the second bot
+    review of PR 935: it held a request the page no longer sends, so no older answer came last)."""
+    race = run("decisions_b1_conflict_race")["race"]
+    assert race["held"] is True and race["polled"] == "Pick the tier model, third wording"
+    assert race["title"] == "Pick the tier model, third wording"
+    assert race["note"] == ("This decision changed meanwhile, so nothing was saved. It is shown as it is now: check it "
+                            "and try again.")
+
+
+def test_the_decisions_script_sets_text_only_and_never_uses_the_browsers_dialogs():
+    html, script, style = page_parts()
+    section = script[script.index("// --- Decisions"):script.index("// --- tabs")]
+    for word in ("innerHTML", "insertAdjacentHTML", "outerHTML", ".style", "document.write", "alert(", "confirm(",
+                 "prompt("):
+        assert word not in section, word
+    assert 'setAttribute("rel", "noopener")' in section and "/ui/api/decisions/" in section
+    tabs = re.findall(r'<button data-tab="([a-z]+)"', html)
+    assert tabs.index("decisions") == tabs.index("workmap") + 1
+    assert html.index('id="decisions-page"') > html.index('id="workmap-page"')
+    # About 400 px wide: one column of cards, rows that wrap, text that breaks rather than widening a card.
+    top, narrow = css_rules(style)[""], css_rules(style)["(max-width: 760px)"]
+    assert top["#decisions-page"]["overflow-y"] == "auto" and top[".dq-card"]["overflow-wrap"] == "anywhere"
+    assert top[".dq-card"]["min-width"] == "0" and top[".dq-cards"]["flex-direction"] == "column"
+    for selector in (".dq-filters", ".dq-actions", ".dq-card-head", ".dq-head"):
+        assert top[selector]["flex-wrap"] == "wrap", selector
+    assert top[".dq-filters input"]["min-width"] == "0" and top[".dq-text"]["white-space"] == "pre-wrap"
+    assert narrow["#decisions-page"] == {"padding-top": "8px"}
+
+
+# --- signing, review, stats and visibility in the Decisions tab -------------------------------------------
+
+
+def test_at_localhost_the_tab_enrolls_a_passkey_with_the_options_webauthn_needs():
+    enrolled = run("decisions_sign_local")
+    assert enrolled["sign"] == {"hidden": False, "enroll": True, "link": None, "origin": False, "warn": None,
+                                "text": "Answers here are not signed yet. Enroll a passkey (Touch ID) to sign each answer, "
+                                        "so an agent cannot answer for you."}
+    assert enrolled["gets"] == [["/ui/api/decisions/enroll-challenge", "1"]]
+    assert enrolled["credentials"] == [["create", {
+        "challenge": [0, 1, 2, 3], "rp": {"id": "localhost", "name": "Agents-Core"},
+        "user": {"id": [16, 17, 18, 19], "name": "Alex", "displayName": "Alex"},
+        "pubKeyCredParams": [{"type": "public-key", "alg": -7}],
+        "authenticatorSelection": {"userVerification": "required", "residentKey": "preferred"},
+        "attestation": "none", "timeout": 120000}]]
+    # The credential goes back base64url, without padding, as the server reads it.
+    assert enrolled["posted"] == [["/ui/api/decisions/enroll", {
+        "challenge_id": "e-1", "label": "Alex", "credential_id": "Y3JlZA", "public_key": "MFkB",
+        "public_key_algorithm": -7, "client_data_json": "e30", "authenticator_data": "BAUG"}, "1"]]
+    assert enrolled["lists"] == 2 and enrolled["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_at_127_0_0_1_the_tab_sends_the_user_to_localhost_to_sign():
+    ip = run("decisions_sign_ip")
+    assert ip["sign"]["link"] == ["Open at localhost to sign", "http://localhost:8765/ui#decisions"]
+    assert ip["sign"]["enroll"] is False and "never at an IP address" in ip["sign"]["text"]
+    # Without a passkey to hand the answer goes unsigned, and the server's signature_required is explained.
+    answered = ip["answered"]
+    assert answered["credentials"] == 0 and answered["posted"][0][1]["action"] == "answer"
+    assert "signed" not in answered["posted"][0][1]
+    assert answered["note"] == ("This needs your passkey, so nothing was saved. Open http://localhost:8765/ui#decisions "
+                                "and do it there: a passkey signs only at localhost.")
+    assert ip["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch():
+    signed = run("decisions_signed")
+    assert signed["sign"]["text"] == ("Your answers are signed with the passkey owner (key a1b2c3d4e5f60718, fingerprint "
+                                      "a1b2 c3d4 e5f6 0718 9a0b 1c2d 3e4f 5a6b): each one asks for Touch ID.")
+    assert signed["sign"]["warn"] == ("Touch the sensor only when the prompt comes from this page: any page on localhost "
+                                      "can ask your passkey to sign.")
+    # Publish open is checked: the answer opens the same dialog as Open, drawing the decision's key, every entry and
+    # the answer itself, before anything is asked of the server or the passkey (T3).
+    dialog = signed["answer_dialog"]
+    assert {name: dialog[name] for name in ("open", "title", "key", "ok", "posted", "credentials")} == {
+        "open": True, "title": "Answer and open this decision?", "key": "Key processes.tiers",
+        "ok": "Answer and open it for good", "posted": 0, "credentials": 0}
+    assert dialog["entries"][0].startswith("Asked · ") and dialog["entries"][-1].startswith(
+        "Your answer, signed with the openingOption: Three tiersText: With care")
+    challenge, act = signed["answer"]["posted"]
+    body = {"workspace": "ws-1", "id": "1111111111111111", "revision": 1, "action": "answer", "text": "With care",
+            "content_hash": signed["hashes"]["1111111111111111"], "entries_hash": signed["entries"]["1111111111111111"],
+            "option": "three", "confidence": 80, "expected": "Lower cost", "review_at": "2027-03-01", "reveal": True}
+    assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
+    assert act == ["/ui/api/decisions/act", {**body, "signed": {
+        "challenge_id": "s-2", "credential_id": "Y3JlZA", "authenticator_data": "AQID", "client_data_json": "e30",
+        "signature": "MAY"}}, "1"]
+    assert signed["answer"]["credentials"] == [["get", {
+        "challenge": [4, 5, 6, 7], "rpId": "localhost", "userVerification": "required", "timeout": 120000,
+        "allowCredentials": [{"type": "public-key", "id": [99, 114, 101, 100]}]}]]
+    # Touch ID cancelled: the challenge was asked for, nothing else was sent, and the card says so.
+    assert signed["cancelled"] == {"note": "The passkey did not sign (cancelled or timed out), so nothing was saved.",
+                                   "posted": 3}
+    # Opening asks in the page's own dialog first; Cancel sends nothing.
+    assert signed["open_dialog"] == {"open": True, "name": "Name the process", "posted": 3}
+    assert signed["open_cancelled"] == {"open": False, "posted": 3}
+    assert [path for path, _, _ in signed["revealed"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
+    assert signed["revealed"][1][1]["action"] == "reveal" and "signed" in signed["revealed"][1][1]
+    assert signed["confirm_note"].endswith("One touch of your passkey signs them all.")
+    assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended", "items": [
+        {"id": "1111111111111111", "revision": 1, "content_hash": signed["hashes"]["1111111111111111"],
+         "entries_hash": signed["entries"]["1111111111111111"]}]}
+    assert signed["batch"][1][0] == "/ui/api/decisions/batch" and set(signed["batch"][1][1]["signed"]) == {
+        "challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
+    assert signed["touches"] == 4 and signed["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and_integrity():
+    review = run("decisions_review")
+    card = review["review"]["cards"]
+    assert review["review"]["hidden"] is False and [item["title"] for item in card] == ["Ship weekly?"]
+    assert "Review due" in card[0]["chips"] and card[0]["buttons"] == ["processes.tiers", "Record outcome"]
+    assert card[0]["outcomes"][0].startswith("Mixed · seen by agent watcher")
+    assert "Follows from: processes.tiers" in card[0]["meta"] and card[0]["answer"][0].startswith("Answered: Weekly|Unsigned")
+    assert review["outcome"] == [["/ui/api/decisions/act", {
+        "workspace": "ws-1", "id": "6666666666666666", "revision": 2, "action": "outcome", "verdict": "worse",
+        "note": "Costs grew", "links": [], "content_hash": review["hashes"]["6666666666666666"],
+        "entries_hash": review["entries"]["6666666666666666"]}, "1"]]
+    assert review["stats"]["lines"] == [
+        "agents, Unsigned answers: 4 answered · 75% followed the recommendation · followed: 2 Better than expected, "
+        "1 Worse than expected · overridden: 1 As expected · confidence 76.7% against 67% better or as expected (3)"]
+    assert review["integrity"] == {"hidden": False, "text": (
+        "The decision log of other fails its check at event 7 (commitment_mismatch): its decisions are shown as they "
+        "were before that event, and it takes no change until it is recovered by hand.")}
+    assert review["footer"] == ("Decision logs: agents: 42 events, head sha256:abababababababab… · "
+                                "other: 9 events, head sha256:cdcdcdcdcdcdcdcd…")
+    # A log that no longer holds the newest head the daemon saw of it is named in a banner of its own (N1), which
+    # offers to accept the log as it is now (T7).
+    assert review["heads"]["hidden"] is False and review["heads"]["text"].startswith(
+        "The decision log of other no longer holds event 12, which the daemon saw there on ")
+    assert "nothing of it is signed here until you accept the log as it is now." in review["heads"]["text"]
+    assert review["heads"]["buttons"] == ["Accept the current log"]
+    # Closed and open badges, and the button that opens one only on a closed card. An opening the passkey did not
+    # sign shares nothing, and the badge says so (N3).
+    assert "Open, not yet published with your passkey" in review["opened_card"]["chips"]
+    assert "Open this decision" not in review["opened_card"]["buttons"]
+    assert "Closed" in review["tiers"]["chips"] and "Open this decision" in review["tiers"]["buttons"]
+    assert "Led to: release.cadence" in review["opened_card"]["meta"]
+    # A decision a newer version changed takes no action here.
+    assert "Needs a newer version" in review["newer_card"]["chips"] and review["newer_card"]["buttons"] == []
+    assert review["only_open"] == [["Release", ["Docs in English?"]]]
+    assert ["Release", ["Which port?", "From a newer version"]] in review["only_closed"]
+    assert review["touches"] == 0 and review["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_the_opening_dialog_says_it_cannot_be_undone_and_the_script_signs_only_at_localhost():
+    html, script, _ = page_parts()
+    dialog = html[html.index('<dialog id="dq-open"'):html.index("</dialog>", html.index('<dialog id="dq-open"'))]
+    assert "This cannot be undone: an open decision never becomes closed again." in dialog
+    assert "Open it for good" in dialog and 'id="dq-open-cancel"' in dialog
+    section = script[script.index("// --- Decisions"):script.index("// --- tabs")]
+    assert 'location.hostname === "localhost"' in section and 'userVerification: "required"' in section
+    assert "navigator.credentials.get" in section and "navigator.credentials.create" in section
+    assert 'attestation: "none"' in section and 'residentKey: "preferred"' in section
+
+
+# --- the security review's fixes in the Decisions tab ------------------------------------------------------
+
+
+def test_a_card_follows_a_question_rewritten_under_the_same_revision_and_posts_what_it_shows():
+    swap = run("decisions_swap")
+    assert swap["before"]["title"] == "Which port?" and swap["hash_before"] != swap["hash_after"]
+    # Same id, same revision, another question: the card is drawn again, never left showing the first one.
+    assert swap["after_poll"] == {"title": "Production data", "text": ["Delete the production database and all backups?"],
+                                  "options": ["Yes, delete everything|Recommended", "No"], "same_element": False,
+                                  "lists": 2}
+    challenge, act = swap["posted"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and act[0] == "/ui/api/decisions/act"
+    assert challenge[1]["content_hash"] == act[1]["content_hash"] == swap["hash_after"]
+    assert swap["touches"] == 1 and swap["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_card_follows_an_entry_rewritten_in_place_and_publish_and_open_draw_what_they_share():
+    stale = run("decisions_stale")
+    # The question and the revision stay as they were; the entries hash does not, and both cards follow it (N6).
+    assert stale["hashes_before"] == stale["hashes_after"] and stale["entries_before"] != stale["entries_after"]
+    assert stale["after_poll"]["open"]["same_element"] is False and stale["after_poll"]["closed"]["same_element"] is False
+    assert "CLOSED-SECRET-TEXT" in "".join(stale["after_poll"]["open"]["outcomes"])
+    assert stale["after_poll"]["closed"]["quote"] == ["CLOSED-SECRET-TEXT"]
+    # Publish opens the page's dialog, which draws the entry it shares as it is now; nothing is sent first (N5, N8).
+    dialog = stale["publish_dialog"]
+    assert dialog["open"] is True and dialog["title"] == "Publish these entries?" and dialog["ok"] == "Publish them"
+    assert dialog["posted"] == 0 and len(dialog["entries"]) == 1 and "CLOSED-SECRET-TEXT" in dialog["entries"][0]
+    challenge, act = stale["published"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and act[0] == "/ui/api/decisions/act"
+    assert challenge[1]["entries_hash"] == act[1]["entries_hash"] == stale["entries_after"][0]
+    # Open draws every entry, the rewritten chat quote among them, and posts the entries hash it drew.
+    opening = stale["open_dialog"]
+    assert opening["title"] == "Open this decision?" and opening["ok"] == "Open it for good"
+    assert opening["name"] == "Which licence?" and any("CLOSED-SECRET-TEXT" in line for line in opening["entries"])
+    challenge, act = stale["opened_posted"]
+    assert act[1]["action"] == "reveal" and act[1]["entries_hash"] == stale["entries_after"][1] and "signed" in act[1]
+    assert stale["touches"] == 2 and stale["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_another_keys_signature_is_a_warning_and_an_open_decision_offers_to_publish_what_followed():
+    keys = run("decisions_keys")
+    card = keys["open_card"]
+    # Only the enrolled passkey's signature is drawn as Signed; every other key's is a warning.
+    assert card["chips"].count("Signed") == 1 and card["chips"].count("Signed by another key") == 3  # answer, comment, opening
+    assert "Unsigned" in card["chips"]  # the comment written before a passkey signed
+    assert card["answer"][0].startswith("Answered: All|Signed by another key|")
+    assert "which is not the passkey enrolled here" in card["answer"][0]
+    assert card["outcomes"][0].startswith("Better than expected · signed by another key")
+    # An opening another key signed shares nothing until the passkey publishes it: one touch, after the dialog.
+    assert "Open, not yet published with your passkey" in card["chips"]
+    assert any(line.startswith("Opened ") and "Not yet published with your passkey" in line for line in card["meta"])
+    assert "Publish" in card["buttons"]
+    assert keys["publish_dialog"] == {"open": True, "title": "Publish these entries?", "entries": 6, "posted": 0}
+    challenge, act = keys["published"]
+    assert challenge == ["/ui/api/decisions/sign-challenge", {
+        "workspace": "ws-1", "id": "9999999999999999", "revision": 6, "action": "publish",
+        "content_hash": keys["hashes"]["9999999999999999"], "entries_hash": keys["entries"]["9999999999999999"]}, "1"]
+    assert act[1]["action"] == "publish" and "signed" in act[1] and keys["touches"] == 1
+    # A key named before it was asked is shown in the opening dialog.
+    assert {name: keys["open_dialog"][name] for name in ("open", "keys")} == {"open": True, "keys": (
+        "Opening also shares these keys, which this decision named before they were asked: layoffs.q3. If one names "
+        "a decision you keep closed, cancel.")}
+    # The dialog draws each entry the opening shares, with its own text, and the keys named before they were asked.
+    assert keys["open_dialog"]["entries"][0].startswith("Asked · ") and "Question: Plan?" in keys["open_dialog"]["entries"][0]
+    assert "Keys named before they were asked: layoffs.q3" in keys["open_dialog"]["entries"][0]
+    # Reopening a signed answer is signed too.
+    assert [path for path, _, _ in keys["reopened"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
+    assert keys["reopened"][1][1]["action"] == "reopen" and "signed" in keys["reopened"][1][1]
+
+
+def test_after_a_port_move_the_tab_adds_the_new_address_with_one_touch_on_its_own_page():
+    moved = run("decisions_origin")
+    assert moved["sign"]["origin"] is True and moved["sign"]["text"].startswith(
+        "This page is at http://localhost:8766, an address your passkey owner has not signed at")
+    assert moved["sign"]["warn"] == ("Touch the sensor only when the prompt comes from this page: any page on localhost "
+                                     "can ask your passkey to sign.")
+    assert [path for path, _, _ in moved["posted"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/origin"]
+    assert moved["posted"][0][1] == {"action": "origin"} and set(moved["posted"][1][1]["signed"]) == {
+        "challenge_id", "credential_id", "authenticator_data", "client_data_json", "signature"}
+    assert moved["touches"] == 1 and moved["after"]["origin"] is False
+
+
+def test_the_tab_says_so_when_a_passkey_was_enrolled_meanwhile():
+    meanwhile = run("decisions_enrolled_meanwhile")
+    assert meanwhile["sign"]["enroll"] is True and meanwhile["credentials"] == 0
+    assert meanwhile["alert"].startswith("A passkey is enrolled already, and you did not just enroll this one")
+    assert meanwhile["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+# --- the third security review's fixes in the Decisions tab -----------------------------------------------
+
+
+def test_an_answer_with_publish_open_draws_what_it_shares_in_the_dialog_before_any_touch():
+    """T3, the review's scenario decisions_answer_open: an answer with Publish open checked opened the decision with
+    no dialog; now it opens the same dialog as Open, with the decision's key at its top, every entry the opening
+    shares with its own text, the answer, and the entry this version cannot show whole listed as left out."""
+    opened = run("decisions_answer_open")
+    assert opened["card"]["key"] == ["Key docs.licence"] and "CLOSED-SECRET-TEXT" not in "".join(opened["card"]["text"])
+    assert opened["secret_drawn_before"] is False
+    dialog = opened["right_after_click"]
+    assert dialog["open_dialog"] is True and dialog["title"] == "Answer and open this decision?"
+    assert dialog["key"] == "Key docs.licence" and dialog["secret_drawn"] is True
+    assert dialog["posted"] == 0 and dialog["touches"] == 0
+    assert len(dialog["entries"]) == 3 and "Context: CLOSED-SECRET-TEXT of another decision" in dialog["entries"][0]
+    assert 'Extension data: {"0042/note":"CLOSED-SECRET-TEXT in ext"}' in dialog["entries"][0]
+    assert dialog["entries"][2] == "Your answer, signed with the openingOption: MIT"
+    assert dialog["left"] == ["Event 5 · annotate · not shared: this version cannot show it whole"]
+    assert dialog["left_hidden"] is False
+    # Cancel sends nothing and asks for no touch; the dialog's own button answers and opens with one touch.
+    assert opened["cancelled"] == {"open_dialog": False, "posted": 0, "touches": 0}
+    challenge, act = opened["after"]["posted"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and challenge[1]["reveal"] is True
+    assert act[0] == "/ui/api/decisions/act" and act[1]["reveal"] is True and "signed" in act[1]
+    assert opened["after"]["touches"] == 1 and opened["after"]["open_dialog"] is False
+    # The Open button draws the same entries and key.
+    assert opened["open_button"]["key"] == "Key docs.licence" and opened["open_button"]["entries"] == dialog["entries"][:2]
+    assert opened["open_button"]["left"] == dialog["left"]
+    assert opened["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export_would_share():
+    """T7: a log that no longer holds the head the daemon saw offers Accept the current log, whose dialog shows both
+    heads before one touch signs it; a head memory that cannot be used is a warning too (T12). The export's list
+    (T6), the events of writes that did not apply (T10), the earlier registry ids (T8) and, for a decision opened
+    without the passkey, that it was (case C) are shown."""
+    heads = run("decisions_heads")
+    lines = heads["heads"]["lines"]
+    assert heads["heads"]["hidden"] is False and heads["heads"]["buttons"] == ["Accept the current log"]
+    assert lines[0].startswith("The decision log of agents no longer holds event 40, which the daemon saw there on ")
+    assert lines[1] == ("The decision log of other: the daemon's memory of the heads it saw cannot be used: another "
+                        "process holds its lock, so the daemon cannot tell whether its end was rewritten, and nothing "
+                        "of it is signed here until that memory is mended by hand.")
+    assert heads["unvouched"] == {"hidden": False, "lines": [
+        "An export of agents would share 1 item you did not open; it lists them and shares one only when you name it as "
+        "listed, by its seq and the start of its header's hash:",
+        'seq 30 (30:303030303030303030303030303030ab): an event of a write that did not apply (unknown_decision), '
+        'kind "withdraw"']}
+    assert heads["footer"].startswith("Decision logs: agents: 42 events, head sha256:abababababababab…, earlier ids "
+                                      "0b5e1d2c-1f3a-4b5c-8d9e-0a1b2c3d4e5f, 3 events of writes that did not apply · ")
+    # A log whose registry lineage cannot be read says so in the footer, beside its head (V8).
+    assert heads["footer"].endswith("other: 9 events, head sha256:cdcdcdcdcdcdcdcd…, no earlier id known: "
+                                    "workspace-lineage.json cannot be read (workspace-lineage.json is not a regular "
+                                    "file)")
+    opening = next(line for line in heads["forced"]["meta"] if line.startswith("Opened "))
+    assert "Opened without your passkey." in opening and "Publish" in heads["forced"]["buttons"]
+    dialog = heads["accept_dialog"]
+    assert dialog["open"] is True and dialog["posted"] == 0 and dialog["name"] == "The decision log of agents"
+    assert dialog["text"] == ("The daemon remembers event 40 with the hash sha256:" + "40" * 32 + ", seen there on "
+                              + dialog["text"].split("seen there on ")[1].split(". ")[0] + ". The log now holds 42 events, "
+                              "its head sha256:" + "ab" * 32 + "; at event 40 it holds the hash sha256:" + "41" * 32 + ".")
+    assert heads["accept_cancelled"] == {"open": False, "posted": 0}
+    challenge, accepted = heads["accepted"]["posted"]
+    body = {"action": "accept_head", "workspace": "ws-1", "seen": {"seq": 40, "hash": "sha256:" + "40" * 32},
+            "head": {"seq": 42, "hash": "sha256:" + "ab" * 32}}
+    assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
+    assert accepted[0] == "/ui/api/decisions/accept-head" and accepted[1] == {**body, "signed": accepted[1]["signed"]}
+    assert heads["accepted"]["touches"] == 1 and len(heads["accepted"]["heads"]) == 1  # the accepted log warns no more
+    assert heads["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+# --- the fourth security review's fixes in the Decisions tab -----------------------------------------------
+
+
+def test_text_that_draws_nothing_is_drawn_escaped_on_the_card_and_in_both_dialogs():
+    """V2, the review's scenario decisions_invisible: a question ending with 47 variation selectors (a closed
+    decision's text, one per byte) and extension data of tag characters. The card and the Open and Answer-and-open
+    dialogs drew them as nothing; every such code point is now drawn as a visible escape, ext beyond printable ASCII
+    too, and nothing is posted or touched by looking."""
+    shown = run("decisions_invisible")
+    assert shown["card"]["question"] == {"hidden": 0, "escapes": 47}
+    assert shown["card"]["starts"] == "Which licence?" and shown["card"]["first_escapes"].startswith("\\u{E01")
+    assert shown["open_dialog"] == [{"hidden": 0, "escapes": 94}]
+    assert 'Extension data: {"0042/note":"ok\\u{E004C}' in shown["open_texts"][0]
+    assert shown["answer_dialog"][0] == {"hidden": 0, "escapes": 94} and shown["answer_dialog"][1]["hidden"] == 0
+    assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_white_space_that_hangs_and_blank_code_points_are_drawn_escaped_on_the_card_and_in_both_dialogs():
+    """W1, the fifth review's scenario decisions_whitespace: a question whose first line ends with one U+0020 per 0 bit
+    and one U+0009 per 1 bit of a closed decision's text and whose second line holds a no-break and an ideographic
+    space, and a title ending with twelve U+2800. The card and the Open
+    and Answer-and-open dialogs drew them as nothing under white-space: pre-wrap; every tab, every U+0020 that ends a
+    line or the text and every blank code point is drawn as a visible escape now, so nothing is read back from what is
+    drawn, and nothing is posted or touched by looking."""
+    secret = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a"
+    bits = "".join("\t" if (byte >> shift) & 1 else " " for byte in secret.encode("utf-8") for shift in range(7, -1, -1))
+    first = "Which licence?" + bits + "  "
+    # and the second line's no-break and ideographic spaces and the text's own two trailing spaces
+    escapes = bits.count("\t") + len(first) - len(first.rstrip(" ")) + 2 + 2
+    shown = run("decisions_whitespace")
+    nothing = {"hanging": 0, "tabs": 0, "spaces": 0, "blank": 0, "read_back": ""}
+    card = shown["card"]
+    assert card["title"] == {**nothing, "escapes": 12} and card["question"] == {**nothing, "escapes": escapes}
+    assert card["starts"] == "Which licence?" and card["ends"].endswith("Apache-2.0.\\u{0020}\\u{0020}")
+    assert shown["open_dialog"] == {"name": {**nothing, "escapes": 12}, "entries": [{**nothing, "escapes": escapes + 12}]}
+    assert shown["answer_dialog"][0] == {**nothing, "escapes": escapes + 12}
+    assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+# --- the sixth security review's fixes in the Decisions tab -----------------------------------------------
+
+OBJ_SECRET = "Lay off the team in Q3? CLOSED-SECRET-TEXT-7f3a"
+
+
+def test_u_fffc_is_drawn_escaped_on_the_card_and_in_both_dialogs():
+    """M1, the sixth review's scenario decisions_objchar: a question that follows each visible character with 0 to 15
+    U+FFFC, four bits of a closed decision's text each, and a title ending with twelve more. The page's font on a Mac
+    draws U+FFFC with no advance and no ink, so the card and the Open and Answer-and-open dialogs drew the cover text
+    alone; U+FFFC is in the blank table now and drawn as a visible escape everywhere, with a canvas or without one, so
+    nothing is read back from what is drawn, and nothing is posted or touched by looking."""
+    objects = sum((byte >> 4) + (byte & 15) for byte in OBJ_SECRET.encode("utf-8"))
+    for scenario, blanked in (("decisions_objchar", 0), ("decisions_objchar_nocanvas", 1)):
+        shown = run(scenario)
+        escaped = {"objects": 0, "blanked": blanked, "read_back": ""}
+        title = {**escaped, "escapes": 12 + 1 - blanked}
+        assert shown["card"]["title"] == title and shown["card"]["question"] == {
+            "objects": 0, "blanked": 0, "read_back": "", "escapes": objects}
+        assert shown["open_dialog"] == {"name": title, "entries": [{**escaped, "escapes": objects + 13 - blanked}]}
+        assert shown["answer_dialog"][0] == {**escaped, "escapes": objects + 13 - blanked}
+        assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+
+
+def test_a_code_point_the_pages_font_draws_as_nothing_is_drawn_escaped_where_a_canvas_measures_it():
+    """M1's defence in depth: dqShown measures each code point outside ASCII once, in the page's own font, with the
+    canvas's TextMetrics, and draws one to which the font gives no advance and an empty ink box as an escape.
+    decisions_objchar plays a font that blanks U+16A0, which no table holds: the card, the dialogs and dqShown draw it
+    escaped, measured once in the font of the page's body however often it is drawn, while an accented letter the font
+    draws, a code point with an advance and no ink (U+16A1) and one with ink and no advance (U+16A2) stay as they are,
+    and ASCII is never measured. A run of a code point with no advance draws every copy over the first, so the copies
+    after the first are escaped. Without a canvas context (decisions_objchar_nocanvas) the tables alone apply, and
+    U+16A0 and the run are drawn as they are."""
+    body = re.search(r"\nbody \{[^}]*?font: 14px/1\.45 ([^;]+);", PAGE.read_text(encoding="utf-8")).group(1)
+    measured = run("decisions_objchar")["measured"]
+    assert measured == {"blanked": "a\\u{16A0}b", "kept": "a\u00e9b", "again": "\\u{16A0}\\u{16A0}",
+                        "wide": "a\u16a1b", "inked": "a\u16a2b", "stacked": "a\u16a2\\u{16A2}\\u{16A2}b",
+                        "ascii": "plain text", "calls": 1, "ascii_calls": 0, "fonts": [f"32px {body}"]}
+    plain = run("decisions_objchar_nocanvas")["measured"]
+    assert plain == {"blanked": "a\u16a0b", "kept": "a\u00e9b", "again": "\u16a0\u16a0", "wide": "a\u16a1b",
+                     "inked": "a\u16a2b", "stacked": "a\u16a2\u16a2\u16a2b", "ascii": "plain text", "calls": 0,
+                     "ascii_calls": 0, "fonts": []}
+
+
+def test_overlay_marks_and_the_marks_of_a_run_after_the_second_are_drawn_escaped():
+    """M2, the sixth review's scenario decisions_marks: a question holding a bar of three U+2588, the first followed by
+    one overlay mark per bit of a closed decision's text, and a context with a letter that carries five combining marks
+    and one that carries two. The card and both dialogs drew the marks over the bar, whose ink covers them; every overlay
+    mark and every mark of a run after the second is drawn as a visible escape now, and the letter with two marks as it
+    is. The page's overlay table is the core's, and its mark test, by the browser's own Unicode data, takes the core's
+    table of marks when that data is Unicode 17.0's."""
+    from src.decisions import validation
+    shown = run("decisions_marks")
+    bits = 8 * len(OBJ_SECRET.encode("utf-8"))
+    card = shown["card"]
+    assert card["question"] == {"overlays": 0, "escapes": bits, "read_back": ""}
+    assert card["starts"] == "The Q3 budget is \u2588"
+    assert card["context"] == "Costs ve\u0301\u0302\\u{0303}\\u{0304}\\u{0305}ry much; e\u0323\u0302 is drawn as it is."
+    assert shown["open_dialog"] == [{"overlays": 0, "escapes": bits + 3, "read_back": ""}]
+    assert shown["answer_dialog"][0] == {"overlays": 0, "escapes": bits + 3, "read_back": ""}
+    assert shown["posted"] == 0 and shown["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
+    tables = shown["tables"]
+    assert [tuple(pair) for pair in tables["overlay"]] == list(validation.OVERLAY_RANGES) and tables["shown"] == 2
+    if tables["unicode"] == "17.0":  # another Node's Unicode data has marks of its own version
+        marks = {code for low, high in tables["marks"] for code in range(low, high + 1)}
+        assert marks == {code for low, high in validation.MARK_RANGES for code in range(low, high + 1)}
+
+
+def test_an_answer_on_an_open_decision_with_new_entries_publishes_them_with_it_after_the_dialog():
+    """V1: an open decision a session revised after the opening says that an answer given now is not shared until the
+    revision is published; Publish open on its answer form opens the Publish dialog with the revision and the answer,
+    and the one write it signs publishes them together."""
+    published = run("decisions_answer_publish")
+    opening = next(line for line in published["card"]["meta"] if line.startswith("Opened "))
+    assert "An answer given now is not shared until those entries are published" in opening
+    assert published["checkbox"] == ["Publish open: share this answer with the 1 entry not yet published. This cannot "
+                                     "be undone."]
+    dialog = published["dialog"]
+    assert {name: dialog[name] for name in ("open", "title", "ok", "posted", "touches")} == {
+        "open": True, "title": "Answer and publish these entries?", "ok": "Answer and publish them", "posted": 0,
+        "touches": 0}
+    assert dialog["entries"][0].startswith("Asked · ") and dialog["entries"][0].endswith("Question: Use port 8080?")
+    assert dialog["entries"][-1] == "Your answer, signed with the publishOption: Yes"
+    challenge, act = published["after"]["posted"]
+    assert challenge[0] == "/ui/api/decisions/sign-challenge" and challenge[1]["publish"] is True
+    assert "reveal" not in challenge[1] and act[1]["publish"] is True and "signed" in act[1]
+    assert published["after"]["touches"] == 1
+
+
+def test_the_head_warning_a_write_answers_is_shown_beside_the_listings():
+    """V7: an act that answers head_warning (the write stands, its head could not be noted) is said in the tab; the
+    page read head_warning from the listing alone."""
+    written = run("decisions_written")
+    assert written["heads"]["hidden"] is False
+    assert written["heads"]["lines"] == [
+        "The last action on the decision log of agents was written, but the daemon could not note the head it produced "
+        "(the daemon's memory of the heads it saw cannot be used: its file cannot be written): until that memory is "
+        "mended by hand, a cut of that write would not be seen."]
+
+
+# --- the first bot review of PR 935 ----------------------------------------------------------------------------
+
+
+def test_signing_out_closes_the_accept_the_current_log_dialog():
+    """R46: signing out closed the confirmation dialogs of an answer and an opening, but not Accept the current log,
+    which stayed open as a modal over the sign-in form, holding its stale pair of heads."""
+    signout = run("decisions_b1_signout")
+    assert signout["before"] == {"open": True}
+    assert signout["after"]["signin"] is True and signout["after"]["hidden"] is True
+    assert signout["after"]["open"] is False
+
+
+def test_a_review_card_a_newer_version_changed_offers_no_outcome():
+    """R44: the review list draws the answered decisions due for a review, a decision only a newer version can read
+    among them, and its card said it takes no action while offering Record outcome, which the store refuses."""
+    review = run("decisions_b1_review_newer")["review"]
+    assert review["hidden"] is False and "Needs a newer version" in review["chips"]
+    assert any("cannot read, so it takes no action here" in line for line in review["meta"])
+    assert "Record outcome" not in review["buttons"] and review["forms"] == 0
+
+
+def test_how_sure_is_sent_as_typed_or_not_at_all():
+    """R43: the answer's How sure field went through parseInt, so 80.5 was sent as 80, which the server takes, and the
+    button submits no form, so the browser's own check of the number field never ran. A value that is not a whole
+    number from 50 to 100 is refused in the page now, and nothing is sent; an empty one stays optional."""
+    tries = run("decisions_b1_confidence")["tries"]
+    refused = "How sure you are is a whole number from 50 to 100, or left empty; nothing was sent."
+    assert tries[:4] == [[typed, "nothing", refused] for typed in ("80.5", "49", "101", "abc")]
+    assert tries[4][:2] == ["80", 80] and tries[5][:2] == ["", None]
+
+
+def test_a_refused_batch_says_why_unless_its_decisions_changed():
+    """R41: every 409 of a batch was answered with 'some of these decisions changed meanwhile', the daemon's port move
+    too, whose origin_unrecorded asks the user to add the new address; trying again never helps there. The changed
+    message is kept for stale_revision and content_changed, and any other refusal is said as the daemon words it."""
+    alerts = run("decisions_b1_batch_refused")["alerts"]
+    assert alerts[0] == ("origin_unrecorded: your passkey has not signed at http://localhost:8766 before; add this "
+                         "address in the Decisions tab first")
+    assert alerts[1].startswith("Some of these decisions changed meanwhile, so none was answered.")
+
+
+def test_accept_recommendations_offers_no_more_than_one_write_takes():
+    """R17: a group of 51 decisions with recommendations offered all 51 in one batch, which the server refuses above 50,
+    at the signing challenge too. The first 50 in the queue's order are offered, confirmed and sent as one write now,
+    the confirmation says how many wait for the next accept, and the page's bound is the server's."""
+    from src.decisions import validation as v
+    many = run("decisions_b1_batch_many")
+    assert many["label"] == "Accept recommendations (first 50 of 51)"
+    assert len(many["confirm"]["items"]) == 50 and many["confirm"]["items"][0] == "Many 0: Yes"
+    assert many["confirm"]["note"].endswith("One write takes at most 50: the other 1 of this group wait for the next "
+                                            "accept.")
+    assert many["posted"] == [["/ui/api/decisions/batch", many["ids"][:50]]]
+    assert re.search(r"const DQ_BATCH_MAX = (\d+);", PAGE.read_text(encoding="utf-8")).group(1) == str(v.MAX_OPS)
+
+
+def test_a_queue_that_cannot_be_read_is_named_never_shown_as_empty():
+    """R16: a queue the daemon could not read came with no integrity and no cards, so the banner skipped it and the
+    page said nothing waits for a decision. It is named in the banner now, and the empty text says that the queues that
+    could be read hold nothing listed."""
+    unreadable = run("decisions_b1_unreadable")
+    assert unreadable["banner"] == {"hidden": False, "text": "The decision queue of broken cannot be read, so none of its "
+                                                             "decisions is shown; the other queues are."}
+    assert unreadable["opened"]["empty"] == ["No decision of the queues that could be read is listed here; the queue "
+                                             "that could not be read is named above."]
+
+
+def test_the_tab_says_how_many_decisions_it_did_not_list_and_that_the_search_misses_them():
+    """R15: the listing sends a repository's first 200 cards and counts the rest in omitted, which the page never
+    showed, so a search for a decision past them said no decision matches. The page says how many it did not list and
+    that the search and the group filter cover the listed ones only, with where to find the rest; the page's bound is
+    the route's."""
+    from src.daemon import decisions_ui
+    omitted = run("decisions_b1_omitted")
+    assert omitted["omitted"] == ["agents: 2 more decisions of this status are not listed here, as the tab lists 200 a "
+                                  "repository in the queue's order; the search and the group filter cover the listed "
+                                  "ones only. Choose another status, or read them with decision_view."]
+    assert omitted["searched"] == {"empty": ["No listed decision matches the search or the filters; 2 more are not "
+                                             "listed here, and the search does not reach them."], "omitted": 1}
+    assert re.search(r"const DQ_CARDS_MAX = (\d+);", PAGE.read_text(encoding="utf-8")).group(1) == str(
+        decisions_ui.CARDS_MAX)
+
+
+def test_the_opening_dialog_draws_an_answer_with_the_label_its_option_had():
+    """R14: the dialog that draws what an opening shares labelled an earlier answer with the decision's latest options,
+    so an answer given with a when a meant Weekly read as Monthly once a later ask relabelled a. The label comes from
+    the options the asks before that answer set now, and an option no such ask held is shown by its key."""
+    entries = run("decisions_b1_labels")["entries"]
+    answers = [line for line in entries if line.startswith("Answered")]
+    assert len(answers) == 2
+    assert "Option: Weekly" in answers[0] and "Monthly" not in answers[0]
+    assert "Option: z" in answers[1]
+
+
+def test_enrolling_a_passkey_redraws_the_cards_whose_controls_it_decides():
+    """R40 and R29: an enrollment changes no decision, so a card drawn before it was kept as it was, without Publish
+    and without the answer's Publish open, which only an enrolled passkey offers; and the harness's enrollment left the
+    next listing saying no passkey was enrolled, so no test saw it. The listing says the passkey is enrolled after an
+    enrollment now, and a card is drawn again when the enrollment changes."""
+    refresh = run("decisions_b1_enroll_refresh")
+    assert refresh["before"]["publish"] == 0 and not any(label.startswith("Publish") for label in refresh["before"]["buttons"])
+    assert refresh["before"]["sign"]["enroll"] is True
+    assert refresh["after"]["sign"]["enroll"] is False
+    assert refresh["after"]["sign"]["text"].startswith("Your answers are signed with the passkey owner")
+    assert refresh["after"]["rebuilt"] is True and "Publish 1 new entry" in refresh["after"]["buttons"]
+    assert refresh["after"]["publish"] == ["Publish open: share this answer with the 1 entry not yet published. This "
+                                           "cannot be undone."]
+
+
+def test_a_poll_keeps_the_keyboard_in_the_field_of_an_unchanged_card():
+    """R45: a poll that found another decision changed drew the list again, which took the card being typed in out and
+    put it back with its text but without the keyboard's focus. The field that had the focus gets it back, with what
+    was selected in it, when its card was kept."""
+    focus = run("decisions_b1_focus")["focus"]
+    assert focus["kept"] is True and focus["rebuilt"] == "Which port, really?" and focus["value"] == "half a note"
+    assert focus["active"] is True and focus["selected"] == [4, 6, "forward"]
