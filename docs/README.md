@@ -238,6 +238,7 @@ that package reads them.
 - [Subagent implementation plan](proposals/subagent-implementation-plan.md)
 - [Work map plan](workmap-plan.md), with its
   [implementation plan](proposals/workmap-implementation-plan.md)
+- [Watch service design](proposals/watch-service-design.md)
 - [Shared local inference and KV cache handoff](shared-kv-mcp/START_HERE.md), whose contract
   package is the [proposed MCP contract](shared-kv-mcp/api-contract.md), the
   [architecture and invariants](shared-kv-mcp/architecture.md), the
