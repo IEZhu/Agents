@@ -485,7 +485,8 @@ name and the last keys of its `led_to` (`omitted: {history, comments, outcomes, 
 led_to}`), and only then halves its longest texts, naming them in `cut`; the stats keep the
 counts of the signers with the most answers and say how many others they left out
 (`omitted: {signers}`); what still does not fit answers `result_too_large` instead of a
-result over that limit.
+result over that limit. What an answer says of its fit, `omitted` and `cut`, is counted in
+it while it is fitted, so a list gives up one more entry before that answer is given.
 
 Both tools resolve the workspace exactly as the work-map tools do: over HTTP the workspace
 registered for the connection decides, and over stdio the client's MCP roots. A `workspace`

@@ -306,3 +306,51 @@ async def test_the_stats_of_many_signers_keep_within_the_budget_and_count_what_t
         many[name]["answered"] for name in many if name not in kept)  # the most answers first
     assert list(kept) == sorted(kept) and all(kept[name] == many[name] for name in kept)
 
+
+def tight_decision(comments: int, padding: int) -> dict:
+    """A decision whose texts are too short to cut, with ``comments`` comments of a thousand characters and a field no cut
+    reaches padded with ``padding`` characters."""
+    return {"status": "ok", "mode": "decision", "decision": {
+        "key": "tight", "history": [], "outcomes": [], "led_to": [], "ext": {}, "title": "Tight", "question": "Q",
+        "context": "", "recommendation": "", "recommended_by": "", "group": "", "options": [], "blocks": [],
+        "links": [], "source": {}, "answer": None, "follows_from": ["k" * padding],
+        "comments": [{"text": f"{index:04d}" + "c" * 996, "at": "2026-12-09T12:00:00Z", "by": "ui", "signer": None,
+                      "signer_enrolled": None} for index in range(comments)]}}
+
+
+def test_what_a_decision_says_of_its_fit_is_counted_before_it_answers_result_too_large():
+    """T10 of the second bot review of PR 935: the comments were fitted to the budget before omitted said how many went,
+    so where the comments that fit left less room than that count takes, and no text was long enough to cut, a decision
+    answered result_too_large although one comment fewer fit with the count. The count stands in the payload, at its
+    largest, while the lists are fitted now: one more comment goes, and the answer fits and says so."""
+    size = lambda payload: shown_size(server.to_json(payload))  # noqa: E731
+    total = 60
+    fitting = next(count for count in range(total, 0, -1) if size(tight_decision(count, 0)) <= server.DECISION_RESULT_BUDGET)
+    room = server.DECISION_RESULT_BUDGET - size(tight_decision(fitting, 0))
+    padding = room - 3  # what the comments that fit leave: three characters, less than the count of what went
+    assert size(tight_decision(fitting, padding)) == server.DECISION_RESULT_BUDGET - 3
+    payload = server._fit_decision(tight_decision(total, padding))
+    assert payload["status"] == "ok", payload
+    assert size(payload) <= server.DECISION_RESULT_BUDGET and "cut" not in payload
+    comments = payload["decision"]["comments"]
+    assert len(comments) == fitting - 1 and payload["omitted"] == {"comments": total - fitting + 1}
+    assert comments[-1]["text"].startswith(f"{total - 1:04d}")  # the newest are kept
+
+
+def test_the_names_of_the_texts_a_decision_cuts_are_counted_while_it_cuts():
+    """T10 of the second bot review of PR 935, for cut: the names of the texts cut joined the payload only after the
+    cutting, which stopped once the texts fit without them, so a decision with many long texts went on to answer
+    result_too_large once the names were added. The names stand in the payload as they grow now, so the cutting goes
+    on while they take the room, and the decision fits, naming every text it cut."""
+    size = lambda payload: shown_size(server.to_json(payload))  # noqa: E731
+    record = tight_decision(0, 0)
+    record["decision"]["options"] = [{"key": f"o{index:03d}", "label": "L" * 100, "detail": ""} for index in range(300)]
+    padding = server.DECISION_RESULT_BUDGET + 5_000 - size(record)
+    record["decision"]["follows_from"] = ["k" * padding]
+    assert size(record) == server.DECISION_RESULT_BUDGET + 5_000
+    payload = server._fit_decision(record)
+    assert payload["status"] == "ok", payload
+    assert size(payload) <= server.DECISION_RESULT_BUDGET and "omitted" not in payload
+    cut = [f"options[{index}].label" for index, option in enumerate(payload["decision"]["options"])
+           if option["label"].endswith("…")]
+    assert cut and sorted(cut) == payload["cut"]

@@ -3154,14 +3154,22 @@ def _fit_decision(payload: dict) -> dict:
     comments and outcomes, then the last members of ext by name and the last keys of led_to, which
     neither holds a limit of its own (ext gathers what every ask set, led_to names every decision
     that follows this one), then the longest texts are cut in half until it fits. What still does not
-    fit answers result_too_large rather than a result over the budget, each cut counted otherwise."""
+    fit answers result_too_large rather than a result over the budget, each cut counted otherwise. What the
+    answer says of the fit stands in the payload while it is fitted, the counts of what was left out
+    (``omitted``) at their largest and the names of the texts cut (``cut``) as they grow, so a list gives up
+    one more entry, and the cutting goes on, rather than leave that room to no one."""
     record = payload["decision"]
-    omitted = {name: _keep_fitting(payload, record[name], newest=True) for name in ("history", "comments", "outcomes")}
-    omitted["ext"] = _keep_fitting_members(payload, record["ext"])  # extension data before the keys of what followed
+    if _decision_fits(payload):
+        return payload
+    omitted = dict.fromkeys(("history", "comments", "outcomes", "ext", "led_to"), 0)
+    payload["omitted"] = {name: len(record[name]) for name in omitted}
+    for name in ("history", "comments", "outcomes"):
+        omitted[name] = _keep_fitting(payload, record[name], newest=True)
+    omitted["ext"] = _keep_fitting_members(payload, record["ext"])  # extension data before the keys of led_to
     omitted["led_to"] = _keep_fitting(payload, record["led_to"], newest=False)
-    omitted = {name: count for name, count in omitted.items() if count}
-    if omitted:
-        payload["omitted"] = omitted
+    del payload["omitted"]
+    if any(omitted.values()):
+        payload["omitted"] = {name: count for name, count in omitted.items() if count}
     cut = set()
     while not _decision_fits(payload):
         places = [place for place in _decision_texts(record) if len(place[1][place[2]]) > DECISION_CUT_FLOOR]
@@ -3170,7 +3178,6 @@ def _fit_decision(payload: dict) -> dict:
         name, holder, key = max(places, key=lambda place: len(place[1][place[2]]))
         holder[key] = holder[key][:len(holder[key]) // 2] + "…"
         cut.add(name)
-    if cut:
         payload["cut"] = sorted(cut)
     if not _decision_fits(payload):
         return {"status": "error", "code": "result_too_large",
