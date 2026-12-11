@@ -1223,6 +1223,11 @@ def test_a_read_by_quota_keys_puts_a_quarantined_holder_that_still_excludes_firs
     assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
     first = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
     assert [p["participant_id"] for p in first["participants"]] == [holder["participant_id"]]
+    # An ID filter leaves both holders out of the snapshot, not out of the decision.
+    other = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]],
+                   participant_ids=[spender["participant_id"]])
+    assert [c["participant_id"] for c in other["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
+    assert other["participants"] == []
 
 
 def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):

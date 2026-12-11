@@ -207,8 +207,10 @@ def _concerning_allowances(snapshots, keys, now, holders, windows):
     another suspicion quarantines a claim whose holder may still be live, and
     such a claim keeps refusing an acquire until that holder lapses, so it is
     the current blocker. That one input is the exception to the rule above: a
-    suspected holder's mail call refreshes its last_seen, so its quarantined
-    claim can exclude again without a revision, as it does for an acquire.
+    mail call of a suspected holder, or of its parent relaying for it,
+    refreshes the holder's last_seen, so its quarantined claim can exclude
+    again without a revision, as an acquire then finds, and move ahead of the
+    lapsed claims between two pages.
     ``holders`` are all the repository's participants, since an ID filter can
     leave a claim's holder out of the snapshot.
     """
