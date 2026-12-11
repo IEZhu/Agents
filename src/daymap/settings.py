@@ -106,7 +106,8 @@ def _parse(raw: dict) -> Settings:
         return value
 
     from .records import repository
-    repos = pick("open_repositories", lambda v: isinstance(v, list) and all(repository(r) == r for r in v))
+    repos = pick("open_repositories",
+                 lambda v: isinstance(v, list) and all(isinstance(r, str) and repository(r) == r for r in v))
     return Settings(
         enabled=pick("enabled", lambda v: isinstance(v, bool)),
         timezone=pick("timezone", lambda v: v is None or (isinstance(v, str) and 0 < len(v) <= 64)),

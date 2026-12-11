@@ -21,6 +21,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 from urllib.parse import urlsplit
 
@@ -161,6 +162,18 @@ class Reader:
 
     # -- listing --------------------------------------------------------------------------------
 
+    def _directory(self, path: Path) -> bool:
+        """A real directory, not a link; a path that cannot be examined counts as skipped, never raises."""
+        if self.link_check(path):
+            return False
+        try:
+            return stat.S_ISDIR(os.lstat(path).st_mode)
+        except FileNotFoundError:
+            return False
+        except OSError:
+            self.skipped += 1
+            return False
+
     def _children(self, folder: Path):
         """Entries of a directory that is not a link, without following links; nothing when unreadable."""
         if self.link_check(folder):
@@ -176,7 +189,7 @@ class Reader:
         sessions: dict[str, tuple[list, list]] = {}
         for config in self.config_dirs:
             for project in self._children(config / "projects"):
-                if self.link_check(project) or not project.is_dir():
+                if not self._directory(project):
                     continue
                 for item in self._children(project):
                     if item.suffix != ".jsonl" or records.thread_id(item.stem) is None:
@@ -195,7 +208,7 @@ class Reader:
         return sessions
 
     def _subagent_files(self, folder: Path, since: float):
-        if self.link_check(folder) or not folder.is_dir():
+        if not self._directory(folder):
             return []
         found = []
         for root, dirs, files in os.walk(folder, followlinks=False):
@@ -392,7 +405,7 @@ class Reader:
                 usage = message.get("usage")
                 tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
                 if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
-                    key = (str(path), message["id"])
+                    key = message["id"]  # the same subagent file in two project directories counts once
                     state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
             except ODD:
                 continue

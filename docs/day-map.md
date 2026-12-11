@@ -16,7 +16,8 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
 - A transcript is read line by line. A line that does not parse (a torn last line, bytes that are not
   UTF-8, nesting deeper than the parser allows) and a row of an unknown type or shape are skipped:
   the format is internal to Claude Code, so a missing or changed row leaves a field empty and never
-  drops the thread. A file that cannot be opened only adds one to `skipped_files`.
+  drops the thread. A file or directory that cannot be opened or examined only adds one to
+  `skipped_files`.
 - Only a session's own rows count: rows whose `sessionId` equals the file's name, without
   `isSidechain` or `isCompactSummary`. A fork or a resumed session copies its parent's rows under the
   old `sessionId`, and a compaction summary carries `turnOrigin: "human"`. The same session in two
@@ -90,8 +91,9 @@ python -m src.daymap open-repo add|remove|list [repository]
 
 Each takes `--state <dir>`, as `python -m src.daemon` does. `threads` works while the day map is
 disabled. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
-one given with `--timezone`; when the machine has no zone name, or on Windows without the `tzdata`
-package, it asks for `--timezone`. Commands that write print the state directory and warn when it
+one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
+has no zone database of its own and none is found there, so on Windows run `pip install tzdata` in
+the installation's environment first: without it no zone name, `--timezone` included, can be saved. Commands that write print the state directory and warn when it
 holds no `service.json`: a state directory belongs to one installation, and the running service may
 use another.
 

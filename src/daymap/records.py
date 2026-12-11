@@ -15,7 +15,7 @@ from src.thread_status import STATUSES
 UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
 THREAD = re.compile(r"claude:" + UUID)
 APP = re.compile(r"local_" + UUID)
-TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+TIME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
 DIGEST = re.compile(r"[0-9a-f]{16}")
 REPOSITORY = re.compile(r"[a-z0-9.-]+(?::[0-9]+)?(?:/[a-z0-9_.-]+){2,}")
 MODEL = re.compile(r"claude-[a-z0-9.-]{1,40}")
@@ -74,6 +74,17 @@ def _text(value, pattern) -> bool:
     return isinstance(value, str) and bool(pattern.fullmatch(value))
 
 
+def _time(value) -> bool:
+    """A time in the record's form that is also a real date and time."""
+    if not _text(value, TIME):
+        return False
+    try:
+        datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return False
+    return True
+
+
 def _place(value, field: str, extra=()) -> None:
     """An open repository or a private digest, plus the keys ``extra`` names."""
     if not isinstance(value, dict):
@@ -105,11 +116,11 @@ def validate(record) -> dict:
         "entry": record["entry"] in ENTRIES,
         "prompted": isinstance(record["prompted"], bool),
         "status": record["status"] is None or (isinstance(record["status"], str) and record["status"] in STATUSES),
-        "status_at": record["status_at"] is None or _text(record["status_at"], TIME),
+        "status_at": record["status_at"] is None or _time(record["status_at"]),
         "started_by": record["started_by"] is None or _text(record["started_by"], THREAD),
         "continues": record["continues"] is None or _text(record["continues"], THREAD),
-        "first": _text(record["first"], TIME),
-        "last": _text(record["last"], TIME),
+        "first": _time(record["first"]),
+        "last": _time(record["last"]),
         "prompts": _counter(record["prompts"]),
         "responses": _counter(record["responses"]),
         "out_tokens": _counter(record["out_tokens"]),

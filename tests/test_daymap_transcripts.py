@@ -306,3 +306,86 @@ def test_the_guide_states_what_is_read_kept_and_never_kept():
     guide = (Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8")
     for heading in ("## What is read", "## What is kept", "## What is never kept"):
         assert heading in guide
+
+
+def test_a_project_that_cannot_be_examined_is_skipped_without_its_name(tmp_path, monkeypatch, capsys):
+    config, state = tmp_path / "config", tmp_path / "state"
+    write(config, "-work-ok", SID, ROWS)
+    write(config, f"-work-{PLANT}", sid(60), rows(sid(60)))
+    real_lstat = os.lstat
+
+    def lstat(path, *args, **kwargs):
+        if PLANT in os.fspath(path):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.lstat", lstat)
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
+    assert cli.main(["--state", str(state), "enable", "--timezone", "UTC"]) == 0
+    capsys.readouterr()
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08", "--json"]) == 0
+    output = capsys.readouterr()
+    shown = json.loads(output.out)
+    assert [r["thread"] for r in shown["threads"]] == ["claude:" + SID] and shown["skipped_files"] >= 1
+    assert PLANT not in output.out + output.err
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs",
+                        lambda directory=None: (_ for _ in ()).throw(PermissionError(13, "denied", f"/x/{PLANT}")))
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 1
+    assert PLANT not in capsys.readouterr().err
+
+
+def test_sidechain_rows_and_rows_after_the_day_do_not_count(tmp_path):
+    t, s, late = "2026-12-08T10:00:00Z", sid(70), sid(71)
+    write(tmp_path, "p", s, [_user(s, sid(701), t, turnOrigin="human"),
+                             {**_user(s, sid(702), t, turnOrigin="human"), "isSidechain": True}])
+    write(tmp_path, "p", late, [_assistant(late, sid(711), t, "m-l", 4),
+                                _user(late, sid(712), "2026-12-09T10:00:00Z", turnOrigin="human"),
+                                {"type": "custom-title", "sessionId": late, "customTitle": "🙋 text"}])
+    result = read(tmp_path)
+    assert [r["prompts"] for r in result.threads] == [1]
+    assert result.counted["scheduled"] == {"threads": 1, "out_tokens": 4}
+
+
+def test_the_workspace_comes_from_the_folder_origin(tmp_path):
+    write(tmp_path, "p", SID, ROWS)
+    listed = Settings(timezone="UTC", open_repositories=("github.com/owner/name",))
+    record = read(tmp_path, listed, git=lambda folder: "github.com/owner/name").threads[0]
+    assert record["workspace"] == {"class": "open", "repo": "github.com/owner/name"}
+    unlisted = read(tmp_path, git=lambda folder: "github.com/owner/name").threads[0]
+    assert unlisted["workspace"] == {"class": "private", "digest": digest("github.com/owner/name")}
+
+
+def test_git_origin_reads_the_folders_remote(tmp_path):
+    import subprocess
+    from src.daymap.transcripts import _git_origin
+    try:
+        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+        subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "git@github.com:Owner/Name.git"],
+                       check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git is not available")
+    assert _git_origin(str(tmp_path)) == "github.com/owner/name"
+    assert _git_origin(str(tmp_path / "missing")) is None
+
+
+def test_a_subagent_file_in_two_project_directories_counts_once(tmp_path):
+    for project in ("one", "two"):
+        write(tmp_path, project, SID, ROWS)
+        sub = tmp_path / "projects" / project / SID / "subagents" / "agent-a1.jsonl"
+        sub.parent.mkdir(parents=True)
+        sub.write_text(json.dumps({**_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100),
+                                   "isSidechain": True}) + "\n")
+    assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
+
+
+def test_validate_and_settings_refuse_odd_values(tmp_path):
+    write(tmp_path, "p", SID, ROWS)
+    record = read(tmp_path).threads[0]
+    for odd in ("2026-19-99T99:99:99Z", "٢٠٢٦-12-08T09:00:00Z"):
+        with pytest.raises(records.InvalidRecord):
+            records.validate({**record, "first": odd})
+    folder = tmp_path / "state" / "daymap"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps({"open_repositories": [None]}))
+    with pytest.raises(SettingsError):
+        settings_module.load(tmp_path / "state")
