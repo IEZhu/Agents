@@ -10,7 +10,7 @@ import yaml
 from src.engine import rules, subagent
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import contract_fingerprint, validate_result
-from src.schemas.subagent import MAX_RESULT_CHARS, PreparedPackage, RESULT_MODELS
+from src.schemas.subagent import MAX_RESULT_CHARS, Budgets, PreparedPackage, RESULT_MODELS
 from src.utils import prompt_loader
 
 
@@ -90,7 +90,7 @@ def test_default_policy_is_ranked_compiled_and_stateless(worker_tree, monkeypatc
     assert "agent-cooperation instructions" not in package.worker_context
     assert "worker-cooperation instructions" in package.worker_context
     assert next(item for item in package.selection if item.id == "agent-cooperation").reason == "worker_equivalent"
-    assert package.context_chars == len(package.worker_context) <= 16000
+    assert package.context_chars == len(package.worker_context) <= 24000
     assert package.worker_context.count("Compact engineering judgment.") == 1
     assert rules._cache is cache
     next_package = prepared()
@@ -295,7 +295,9 @@ def test_the_budget_reason_has_one_name_for_the_preparer_and_the_receipt(worker_
 
 def test_cooperation_rule_cannot_be_dropped_to_fit_budget(worker_tree):
     path = worker_tree / "rules/subagents/rule-worker-cooperation.mdc"
-    path.write_text(path.read_text() + "\n" + "Mandatory cooperation instruction. " * 500)
+    padding = "Mandatory cooperation instruction. "
+    # The padding alone outgrows the default budget, which request() leaves in place.
+    path.write_text(path.read_text() + "\n" + padding * (Budgets().max_context_chars // len(padding) + 1))
     response = prepare_subagent(request())
     assert response.status == "error"
     assert "context_budget_exceeded" in codes(response)
