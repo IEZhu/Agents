@@ -7224,3 +7224,33 @@ def test_b3_v2_decision_view_answers_from_the_fold_its_head_warning_was_checked_
     assert view["chain_head"] == {"seq": replaced["seq"], "hash": now} and view["integrity"] == {"ok": True}
     assert sorted(item["key"] for item in view["items"]) == ["one", "three"]
     assert memory.read_bytes() == remembered  # read-only still
+
+
+def test_b3_v5_another_directory_registered_where_a_checkout_was_keeps_none_of_the_ids_it_brought(setup, capsys):
+    """V5 of the third bot review of PR 935, its architecture finding: a checkout moved to a second path kept its first
+    id there; once it moved on and another directory was registered at the second path, the path's id kept that first
+    id although the directory mark of its entry changed, so a copy of the log the owner signed at the first path
+    verified there as this workspace's, which the same-directory rule of the lineage refuses to a copy. An entry keeps
+    its earlier ids only for the directory it was noted for now: the other directory takes the path's id and none of
+    the ids the checkout brought, and the checkout keeps all of them at its third path."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed at the first path")
+    first, second, third = setup.project, setup.tmp / "second", setup.tmp / "third"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    assert setup.registry.earlier(second_id) == (setup.workspace,)
+    second.rename(third)  # the checkout moves on
+    third_id = setup.registry.register(third)
+    assert set(setup.registry.earlier(third_id)) == {setup.workspace, second_id}
+    (second / "data" / "decisions").mkdir(parents=True)  # another directory at the second path, with a copy of the log
+    shutil.copyfile(third / "data" / "decisions" / "decisions.jsonl", second / "data" / "decisions" / "decisions.jsonl")
+    assert setup.registry.register(second) == second_id
+    assert setup.registry.earlier(second_id) == ()
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == second_id)
+    assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
+    code, said = cli_run(capsys, "verify", "--workspace", str(second))
+    assert code == 1 and "statement_mismatch" in said
+    code, said = cli_run(capsys, "verify", "--workspace", str(third))  # the checkout itself
+    assert code == 0 and "integrity: ok" in said

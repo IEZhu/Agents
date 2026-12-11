@@ -141,13 +141,16 @@ class WorkspaceRegistry:
         a new id, an id that has no lineage entry yet, whose first registration saved it but could not write
         the lineage, and an id registered again at its own path after the directory came back from another,
         whose statements name the id it had there. Each is tied with the same directory mark and the same check
-        that the earlier id no longer resolves, at every registration."""
+        that the earlier id no longer resolves, at every registration. The earlier ids an entry holds belong to the
+        directory it was noted for: another directory registered at the same path, a copy or a new checkout, takes
+        the path's id and none of them."""
         lineage = self._lineage()
         if not isinstance(lineage, dict):
             raise ValueError("lineage")
         mark = self._directory_mark(root)
         entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
-        earlier = [item for item in entry.get("earlier", []) if is_registry_id(item)]
+        kept = entry.get("earlier", []) if entry.get("dir") == mark else []
+        earlier = [item for item in kept if is_registry_id(item)]
         for other, saved in lineage.items():
             if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
                     or saved.get("dir") != mark or records.get(other) in (None, str(root))):
