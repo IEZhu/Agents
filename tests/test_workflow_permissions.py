@@ -157,9 +157,14 @@ def _node(**changes):
     (_node(baseRefName="main"), False),
     (_node(baseRefName="claude/autodev-797-retry-contract"), True),
     (_node(baseRefName="agent/claude-autodev-797"), False),
+    (_node(baseRefName="claude/autodev-"), False),
+    (_node(baseRefName="claude/autodev-797"), False),
+    (_node(baseRefName="claude/autodev-not-an-issue"), False),
+    (_node(baseRefName="claude/autodev-797-Retry"), False),
     (_node(labels={"nodes": [{"name": "bug"}]}), False),
     (_node(state="CLOSED"), False),
-], ids=["eligible", "draft", "other-base", "stacked", "not-an-autodev-base", "no-autodev-label", "closed"])
+], ids=["eligible", "draft", "other-base", "stacked", "not-an-autodev-base", "bare-prefix", "no-slug",
+        "no-issue", "upper-case-slug", "no-autodev-label", "closed"])
 def test_the_sweep_rechecks_eligibility_before_each_request(tmp_path, node, requested):
     # CodeRabbit on #836: a pull request listed as eligible can turn draft, lose the autodev label,
     # close or change base before its turn; the lookup right before the request skips it then. The
@@ -201,7 +206,8 @@ def test_the_sweep_lists_autodev_pull_requests_into_dev_and_stacked_on_autodev_b
     # only base=dev, so a stacked pull request (#930, #934) never got a Copilot request.
     pulls = [_pull(1), _pull(2, base="claude/autodev-797-retry-contract"), _pull(3, base="main"),
              _pull(4, labels=("bug",)), _pull(5, draft=True), _pull(6, repo="fork/repo"),
-             _pull(7, base="agent/claude-autodev-797")]
+             _pull(7, base="agent/claude-autodev-797"), _pull(8, base="claude/autodev-"),
+             _pull(9, base="claude/autodev-797"), _pull(10, base="claude/autodev-0-zero-issue")]
     gh = tmp_path / "gh"
     gh.write_text(
         "#!/bin/sh\n"
