@@ -1880,9 +1880,13 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
             keep += [state / name for state in states if _within(state, [installation])
                      for name in KEEP_IN_STATE if (state / name).exists()]
         # A registered workspace inside the installation (the checkout itself used as a project): its project files
-        # are reported as kept above, so the removal keeps them, with or without --keep-data.
-        keep += [root / name for root in workspace_roots(states) if _within(root, [installation])
-                 for name in PROJECT_FILES if (root / name).exists()]
+        # are reported as kept above, so the removal keeps them, with or without --keep-data, and so is the CLAUDE.md of
+        # a project inside it, which holds its Repository Memory section. The installation's own CLAUDE.md is the
+        # checkout's, into which no repository summary is written (src/memory/describer.py).
+        inside = [root for root in workspace_roots(states) if _within(root, [installation])]
+        keep += [root / name for root in inside for name in PROJECT_FILES if (root / name).exists()]
+        keep += [root / "CLAUDE.md" for root in inside
+                 if _real(root) != _real(installation) and (root / "CLAUDE.md").exists()]
         def remove_installation():
             """Recheck selected-checkout work after confirmation, immediately before removal."""
             check_removable(ctx, installation, owned=owned)

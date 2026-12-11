@@ -1445,3 +1445,21 @@ def test_a_workspace_registered_inside_the_installation_keeps_its_decisions(home
     assert (installation / "data/decisions/decisions.jsonl").read_text(encoding="utf-8") == "{}\n"
     assert (installation / "data/claims/claims.jsonl").exists()
     assert not (installation / "data/other").exists() and not (installation / "src").exists()
+
+
+def test_a_project_registered_inside_the_installation_keeps_its_claude_md(home, capsys):
+    """T2 of the second bot review of PR 935: a project registered inside the installation kept its stores through the
+    installation's removal, but not its CLAUDE.md, whose Repository Memory section the guide said is kept too. The
+    removal keeps that file now; the installation's own CLAUDE.md, into which no repository summary is written, goes
+    with it."""
+    state = darwin_home(home)
+    installation = home / ".agents-core"
+    project = installation / "projects/example"
+    write(state / "workspaces.json", json.dumps({"p": str(project)}))
+    write(project / "CLAUDE.md", "# Example\n\nRepository Memory\n")
+    write(project / "data/decisions/decisions.jsonl", "{}\n")
+    write(installation / "CLAUDE.md", "the installation's own\n")
+    assert main(["--yes"], ctx=context(home, "darwin", keychain_runner()), interactive=False) == 0
+    assert (project / "CLAUDE.md").read_text(encoding="utf-8") == "# Example\n\nRepository Memory\n"
+    assert (project / "data/decisions/decisions.jsonl").exists()
+    assert not (installation / "CLAUDE.md").exists() and not (installation / "src").exists()
