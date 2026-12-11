@@ -583,7 +583,9 @@ larger than that bound is not written: the file stays as it was, the workspace w
 does not fit is told that the memory cannot be used, and the others go on as before. `verify` and `export` of a registered workspace read the same memory without changing
 it, under the id the registry holds for the directory even when `--workspace-id` names
 another: verify prints a warning that stands, and export refuses while one does unless
-`--despite-head-warning` is given. A process that rewrites both the log and that file is
+`--despite-head-warning` is given; before either says that the log lost a head, it reads the
+log once more, so an import that landed after its first read is not taken for a cut, and it
+prints or writes the log as it read it then. A process that rewrites both the log and that file is
 beyond what it catches, as one that writes both the log and the signer file is.
 
 ## Extending the format

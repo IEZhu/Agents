@@ -51,7 +51,8 @@ work on ``<workspace>/data/decisions/`` directly; no daemon is needed. When this
 registry knows the workspace, verify and export also read the daemon's memory of the newest head it
 saw of the log (``heads.py``) without changing it, under the id that registry holds for the directory
 even when ``--workspace-id`` names another: verify prints a warning that stands, and export refuses
-while one does unless ``--despite-head-warning`` is given.
+while one does unless ``--despite-head-warning`` is given; before either says that the log lost a head, it
+reads the log once more, so an import that landed after its first read is not taken for a cut.
 """
 from __future__ import annotations
 
@@ -610,12 +611,20 @@ def newer_lines(state: fold.Folded) -> list[str]:
 
 def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | None = None,
                      source: str = "", lineage: str | None = None) -> tuple[int, list[str]]:
-    """Verify's status (0 or 1) and lines for a workspace's log."""
+    """Verify's status (0 or 1) and lines for a workspace's log. When the daemon's memory remembers a head the fold
+    does not hold, the log is read and folded once more before that is said: a write that landed after the first
+    read, an import of this command line that noted its head, is in the second, and what is printed is the fold the
+    warning was checked against."""
     trust = trust or Trust()
-    state = fold.fold(DecisionStore(workspace, cache=None).read(), keep_events=True, trust=trust)
+    store = DecisionStore(workspace, cache=None)
     memory = head_memory(registered_id(workspace))
-    return (0 if state.ok else 1), report(state, shared=False, events=events, source=source,
-                                          head_warning=memory(state) if memory is not None else None, lineage=lineage)
+    state = fold.fold(store.read(), keep_events=True, trust=trust)
+    warning = memory(state) if memory is not None else None
+    if warning is not None and warning["reason"] == heads.LOST:
+        state = fold.fold(store.read(), keep_events=True, trust=trust)
+        warning = memory(state)
+    return (0 if state.ok else 1), report(state, shared=False, events=events, source=source, head_warning=warning,
+                                          lineage=lineage)
 
 
 def read_shared(path: Path) -> bytes:
@@ -641,6 +650,10 @@ def verify_shared(path: Path, *, events: bool = False, trust: Trust | None = Non
     """Verify's status and lines for an export file, opened without following a link or waiting (``read_shared``)."""
     return shared_status(read_shared(path), events=events, trust=trust, source=source,
                          accepted_unshown=accepted_unshown)
+
+
+class _ReadAgain(Exception):
+    """The fold an export's guard looked at no longer holds a head the daemon's memory remembers: read it again."""
 
 
 class SharedCheckFailed(StoreError):
@@ -736,17 +749,27 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     (``SharedCheckFailed``), and NEEDS_NEWER_STATUS keeps it, since only a newer reader can check what it names. So a
     log that verifies never gives an export that does not, unnoticed. Last, it holds ``out`` to the file it wrote once
     more: when that path no longer names it (another process moved or replaced it), it refuses (output_replaced)
-    rather than answer that the path holds the export."""
+    rather than answer that the path holds the export. A head the daemon's memory remembers that the fold does not
+    hold sends the export back to read and fold the log once more, as verify does, before it refuses: what it then
+    writes is that second fold, the one the warning was checked against."""
     trust = trust or Trust.of({})
     memory = head_memory(registered_id(workspace))
+    first = {"read": True}
 
     def guard(state: fold.Folded) -> None:
         warning = memory(state) if memory is not None else None
+        if warning is not None and warning["reason"] == heads.LOST and first["read"]:
+            first["read"] = False
+            raise _ReadAgain()
         if warning is not None and not despite_head_warning:
             raise StoreError("head_warning", f"{heads.words(warning)}; pass --despite-head-warning to export it "
                                              "anyway")
 
-    lines = DecisionStore(workspace, cache=None, trust=trust).export(include_unvouched=include_unvouched, guard=guard)
+    store = DecisionStore(workspace, cache=None, trust=trust)
+    try:
+        lines = store.export(include_unvouched=include_unvouched, guard=guard)
+    except _ReadAgain:  # a write that landed after the read noted a newer head: the export is of the log as it is now
+        lines = store.export(include_unvouched=include_unvouched, guard=guard)
     data = b"".join(canonical(line) + b"\n" for line in lines)
     descriptor = os.open(out, os.O_RDWR | os.O_CREAT | os.O_EXCL | _NO_FOLLOW, 0o600)
     # Unbuffered: a byte is in the file or its write failed, so no byte waits in a buffer that closing the handle

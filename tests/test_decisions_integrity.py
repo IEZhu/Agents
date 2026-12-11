@@ -6840,3 +6840,43 @@ def test_b2_t3_a_log_moved_aside_while_the_head_memory_cannot_be_read_is_listed_
     entries = {item["workspace"]: item for item in setup.ui.listing("all")["workspaces"]}
     assert entries[setup.workspace]["head_warning"]["reason"] == "head_lost" and unused not in entries
     assert unused not in json.loads(memory.read_text(encoding="utf-8"))["heads"]
+
+
+def test_b2_t4_verify_and_export_read_the_log_again_before_they_say_a_head_was_lost(setup, capsys, monkeypatch):
+    """T4 of the second bot review of PR 935: verify and export folded the log, then read the daemon's memory of heads;
+    an import of the command line that landed in between noted its newer head, which the earlier fold did not hold, so
+    verify printed a rewritten end that was not there and export refused and wrote nothing. Both read the log again now
+    before they say that, and print or write the fold the warning was checked against; a log that really lost the
+    head is still refused, and its warning still stands."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the daemon remembers the log's head
+    asks = setup.tmp / "asks.json"
+    real_read = DecisionStore.read
+
+    def overtaken(name: str):
+        """The first read of the log returns what it held, and an import lands right after it."""
+        state = {"landed": False}
+
+        def read(self):
+            found = real_read(self)
+            if not state["landed"]:
+                state["landed"] = True
+                asks.write_text(json.dumps([ask(name)]), encoding="utf-8")
+                assert cli.import_file(asks, setup.project)[1] is None  # it notes the head it produced
+            return found
+        return read
+
+    monkeypatch.setattr(DecisionStore, "read", overtaken("two"))
+    code, said = cli_run(capsys, "verify", "--workspace", str(setup.project))
+    assert code == 0 and "head warning" not in said and said.startswith("log: 3 events")
+    monkeypatch.setattr(DecisionStore, "read", overtaken("three"))
+    out = setup.tmp / "shared.jsonl"
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out))
+    assert code == 0 and said.startswith("exported 4 events"), said
+    monkeypatch.setattr(DecisionStore, "read", real_read)
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    path.write_bytes(b"".join(line + b"\n" for line in path.read_bytes().split(b"\n")[:2]))  # a real cut
+    code, said = cli_run(capsys, "verify", "--workspace", str(setup.project))
+    assert code == 0 and "head warning: the daemon saw event 4 of this log" in said
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(setup.tmp / "cut.jsonl"))
+    assert code == 1 and "error: head_warning:" in said
