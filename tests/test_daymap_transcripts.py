@@ -312,14 +312,17 @@ def test_a_project_that_cannot_be_examined_is_skipped_without_its_name(tmp_path,
     config, state = tmp_path / "config", tmp_path / "state"
     write(config, "-work-ok", SID, ROWS)
     write(config, f"-work-{PLANT}", sid(60), rows(sid(60)))
-    real_lstat = os.lstat
+    real_lstat, real_stat = os.lstat, os.stat
 
-    def lstat(path, *args, **kwargs):
-        if PLANT in os.fspath(path):
-            raise PermissionError(13, "Permission denied", os.fspath(path))
-        return real_lstat(path, *args, **kwargs)
+    def refusing(real):
+        def examine(path, *args, **kwargs):
+            if os.fspath(path).endswith(PLANT):  # the project directory itself, as with EACCES on it
+                raise PermissionError(13, "Permission denied", os.fspath(path))
+            return real(path, *args, **kwargs)
+        return examine
 
-    monkeypatch.setattr("src.daymap.transcripts.os.lstat", lstat)
+    monkeypatch.setattr("os.lstat", refusing(real_lstat))
+    monkeypatch.setattr("os.stat", refusing(real_stat))
     monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
     assert cli.main(["--state", str(state), "enable", "--timezone", "UTC"]) == 0
     capsys.readouterr()
