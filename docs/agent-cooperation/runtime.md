@@ -76,8 +76,9 @@ stored no receipt and refreshed no liveness: the retry may reuse its
 claim holder keeps its own `heartbeat` going meanwhile; the revision check's
 refusal says the same in its `message`. A `checkpoint` or `release` can also
 be refused with `stale_revision` by its own checks (a reused checkpoint
-identifier, a changed claim set or claim revision), whose own message names
-what to rebuild before the retry.
+identifier; a listed claim repeated, no longer held or at another revision),
+which do not carry that contract: read again and rebuild the action from the
+read before the retry.
 A `stale_generation` for a participant that is not
 live names it in `participant_id`, and its message says why it was suspected,
 such as `heartbeat_overdue`; `recover` restores it. A participant whose last
