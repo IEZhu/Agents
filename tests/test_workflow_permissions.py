@@ -155,9 +155,11 @@ def _node(**changes):
     (_node(), True),
     (_node(isDraft=True), False),
     (_node(baseRefName="main"), False),
+    (_node(baseRefName="claude/autodev-797-retry-contract"), True),
+    (_node(baseRefName="agent/claude-autodev-797"), False),
     (_node(labels={"nodes": [{"name": "bug"}]}), False),
     (_node(state="CLOSED"), False),
-], ids=["eligible", "draft", "other-base", "no-autodev-label", "closed"])
+], ids=["eligible", "draft", "other-base", "stacked", "not-an-autodev-base", "no-autodev-label", "closed"])
 def test_the_sweep_rechecks_eligibility_before_each_request(tmp_path, node, requested):
     # CodeRabbit on #836: a pull request listed as eligible can turn draft, lose the autodev label,
     # close or change base before its turn; the lookup right before the request skips it then. The
@@ -186,6 +188,43 @@ def test_the_sweep_rechecks_eligibility_before_each_request(tmp_path, node, requ
     assert ("Copilot requested" in done.stdout) is requested
     assert ("no longer an open, non-draft autodev pull request" in done.stdout) is not requested
 
+
+
+def _pull(number, base="dev", labels=("autodev",), draft=False, repo="owner/repo"):
+    return {"number": number, "node_id": f"N{number}", "head": {"sha": f"s{number}", "repo": {"full_name": repo}},
+            "base": {"ref": base}, "draft": draft, "labels": [{"name": name} for name in labels]}
+
+
+@pytest.mark.skipif(os.name != "posix" or shutil.which("jq") is None, reason="runs the sweep's bash and jq")
+def test_the_sweep_lists_autodev_pull_requests_into_dev_and_stacked_on_autodev_branches(tmp_path):
+    # A cloud stack's pull requests target each other's branches, not dev; the sweep used to list
+    # only base=dev, so a stacked pull request (#930, #934) never got a Copilot request.
+    pulls = [_pull(1), _pull(2, base="claude/autodev-797-retry-contract"), _pull(3, base="main"),
+             _pull(4, labels=("bug",)), _pull(5, draft=True), _pull(6, repo="fork/repo"),
+             _pull(7, base="agent/claude-autodev-797")]
+    gh = tmp_path / "gh"
+    gh.write_text(
+        "#!/bin/sh\n"
+        'echo "$*" >> "$GH_LOG"\n'
+        'filter=""; previous=""\n'
+        'for arg in "$@"; do [ "$previous" = "--jq" ] && filter=$arg; previous=$arg; done\n'
+        'printf \'%s\' "$PULLS_JSON" | jq -r "$filter"\n', encoding="utf-8")
+    gh.chmod(0o755)
+    steps = load(COPILOT_SWEEP)["jobs"]["request"]["steps"]
+    run = next(step["run"] for step in steps if "request()" in step.get("run", ""))
+    lines = run.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith("pulls=$(gh api"))
+    end = next(index for index in range(start, len(lines)) if ".head.sha" in lines[index])
+    listing = "\n".join(lines[start:end + 1]) + "\n"
+    script = f"set -euo pipefail\nREPO=owner/repo\n{listing}printf '%s\\n' \"$pulls\"\n"
+    log = tmp_path / "gh.log"
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30,
+                          env={**os.environ, "PATH": f"{tmp_path}{os.pathsep}{os.environ['PATH']}",
+                               "GH_LOG": str(log), "PULLS_JSON": json.dumps(pulls)})
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip().splitlines() == ["1 N1 s1", "2 N2 s2"]
+    # The listing no longer asks GitHub for base=dev only.
+    assert "base=dev" not in log.read_text(encoding="utf-8")
 
 def test_the_copilot_sweep_runs_after_each_documentation_run_of_a_pull_request():
     workflow = load(COPILOT_SWEEP)
