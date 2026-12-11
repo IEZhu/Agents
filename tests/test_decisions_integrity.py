@@ -3987,11 +3987,11 @@ def test_v6_a_spec_event_of_a_write_that_did_not_apply_comes_without_its_body(se
 
 
 # The other process of the review's s04: a process of the same user that only reads and locks files. It polls the log's
-# own lock; when a writer holds it, it takes the lock of the daemon's memory of heads and keeps it until the writer has
-# left the log, then cuts the log back to the size it had before that write and lets both locks go.
+# own lock; when a writer holds it, it takes the lock of the daemon's memory of heads, says so, and keeps it until the
+# writer has left the log, then cuts the log back to the size it had before that write and lets both locks go.
 HEAD_NOTE_RACER = r"""
 import fcntl, json, os, sys, time
-log_path, heads_lock_path, ready_path, done_path = sys.argv[1:5]
+log_path, heads_lock_path, ready_path, holding_path, done_path = sys.argv[1:6]
 log = os.open(log_path, os.O_RDWR)
 heads = os.open(heads_lock_path, os.O_CREAT | os.O_RDWR, 0o600)
 size_before = os.fstat(log).st_size
@@ -4008,6 +4008,7 @@ else:
     open(done_path, "w").write(json.dumps({"saw_a_writer": False}))
     sys.exit(0)
 fcntl.flock(heads, fcntl.LOCK_EX)
+open(holding_path, "w").write("holding")  # it saw the writer's lock and holds the memory's: the writer may go on
 fcntl.flock(log, fcntl.LOCK_EX)
 size_after = os.fstat(log).st_size
 os.ftruncate(log, size_before)
@@ -4025,6 +4026,23 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
     through the note, so each round is refused (memory_unavailable, nothing appended) or the cut is warned."""
     import subprocess
     import sys
+    pause: dict = {"holding": None, "racer": None, "failed": None}
+    real_locked = DecisionStore._locked
+
+    @contextlib.contextmanager
+    def paused(self, handle):
+        with real_locked(self, handle):
+            holding, racer = pause["holding"], pause["racer"]
+            pause["holding"] = None
+            started = time.monotonic()
+            while holding is not None and not holding.exists():  # the writer holds the log's lock and waits
+                if racer.poll() is not None or time.monotonic() - started > 30:
+                    pause["failed"] = "the racer exited" if racer.poll() is not None else "the racer did not hold the lock"
+                    break
+                time.sleep(0.001)
+            yield
+
+    monkeypatch.setattr(DecisionStore, "_locked", paused)
     store_of(setup).apply([ask(f"one{index}") for index in range(5)], origin="agent")
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
@@ -4037,8 +4055,9 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
         card = card_of(setup.ui.listing("all"), f"one{index}")
         body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "b", **shown(card)}
         given = setup.ui.sign_challenge(dict(body), SESSION)
-        ready, done = setup.tmp / f"ready{index}", setup.tmp / f"done{index}"
-        racer = subprocess.Popen([sys.executable, "-c", HEAD_NOTE_RACER, str(log), str(heads_lock), str(ready), str(done)])
+        ready, holding, done = setup.tmp / f"ready{index}", setup.tmp / f"holding{index}", setup.tmp / f"done{index}"
+        racer = subprocess.Popen([sys.executable, "-c", HEAD_NOTE_RACER, str(log), str(heads_lock), str(ready),
+                                  str(holding), str(done)])
         started = time.monotonic()
         while not ready.exists():  # the racer writes ready once it holds both locks
             exited = racer.poll() is not None
@@ -4050,6 +4069,7 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
                             else "the racer did not hold the locks within 30 seconds")
             time.sleep(0.001)
         before = log.read_bytes()
+        pause.update(holding=holding, racer=racer)
         try:
             answered = setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
         except StoreError as error:
@@ -4067,7 +4087,7 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
             if warning is not None and warning["reason"] == "head_lost":
                 setup.ui.heads.accept(setup.workspace, {"seq": warning["seq"], "hash": warning["hash"]},
                                       store_of(setup).state())
-    assert outcomes.count("silent") == 0 and len(outcomes) == 5, outcomes
+    assert outcomes == ["refused"] * 5, outcomes
 
 
 def test_v7_a_write_refused_while_the_memorys_lock_is_held_appends_nothing(setup):
