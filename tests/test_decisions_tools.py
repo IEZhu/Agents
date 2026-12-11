@@ -379,3 +379,33 @@ def test_a_decision_keeps_every_comment_that_fits_beside_the_counts_it_sends():
     assert payload["status"] == "ok" and size(payload) <= server.DECISION_RESULT_BUDGET and "cut" not in payload
     assert len(payload["decision"]["comments"]) == fitting and payload["omitted"] == {"comments": total - fitting}
     assert payload["decision"]["comments"][-1]["text"].startswith(f"{total - 1:04d}")  # the newest are kept
+
+
+# --- the fourth bot review of PR 935 ------------------------------------------------------------------------------
+
+
+def test_a_list_that_takes_less_room_than_its_count_stays_while_the_texts_are_cut():
+    """W2 of the fourth bot review of PR 935: where a decision did not fit even with a list left out whole, the fitter
+    left it out and counted it, although a list of one short key, led_to's x here, takes less room than the count sent
+    in its place: the answer grew by ten characters and lost a relationship that fit once its texts were cut. Such a
+    list is left out now only where that makes the answer smaller, so x stays, as does an ext member as short, and a
+    long key or ext member still goes, counted."""
+    size = lambda payload: shown_size(server.to_json(payload))  # noqa: E731
+
+    def heavy(led_to: list, ext: dict, history: int) -> dict:
+        record = tight_decision(0, 0)
+        record["decision"].update(led_to=led_to, ext=ext, question="Q" * 60_000,
+                                  history=[{"at": "2026-12-09T12:00:00Z", "kind": "ask", "by": "agent"}] * history)
+        return record
+
+    payload = server._fit_decision(heavy(["x"], {}, 1))
+    assert payload["status"] == "ok" and size(payload) <= server.DECISION_RESULT_BUDGET
+    assert payload["decision"]["led_to"] == ["x"] and payload["omitted"] == {"history": 1}
+    assert payload["cut"] == ["question"]
+    payload = server._fit_decision(heavy([], {"0001/a": 1}, 0))
+    assert payload["status"] == "ok" and payload["decision"]["ext"] == {"0001/a": 1} and "omitted" not in payload
+    payload = server._fit_decision(heavy(["k" * 120], {}, 1))  # leaving it out takes less room: it goes, counted
+    assert payload["status"] == "ok" and payload["decision"]["led_to"] == []
+    assert payload["omitted"] == {"history": 1, "led_to": 1}
+    payload = server._fit_decision(heavy([], {"0001/m": "v" * 200}, 0))
+    assert payload["status"] == "ok" and payload["decision"]["ext"] == {} and payload["omitted"] == {"ext": 1}

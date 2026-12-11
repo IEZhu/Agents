@@ -491,7 +491,10 @@ counts of the signers with the most answers and say how many others they left ou
 (`omitted: {signers}`); what still does not fit answers `result_too_large` instead of a
 result over that limit. What an answer says of its fit, `omitted` and `cut`, is counted in
 it while it is fitted, as it would be sent, so a list gives up one more entry where they take
-the room before that answer is given, and keeps every entry that fits beside them.
+the room before that answer is given, and keeps every entry that fits beside them. A list that
+does not fit even when it is left out whole, which the cut texts may still mend, is left out
+only where that makes the answer smaller: one short key of `led_to` takes less room than the
+count sent in its place, and stays.
 
 Both tools resolve the workspace exactly as the work-map tools do: over HTTP the workspace
 registered for the connection decides, and over stdio the client's MCP roots. A `workspace`

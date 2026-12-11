@@ -3086,15 +3086,21 @@ DECISION_FILTERS = (*decisions_validation.STATUSES, "review_due", "all")
 DECISION_CUT_FLOOR = 40
 
 
+def _decision_size(payload: dict) -> int:
+    return shown_size(to_json(payload))
+
+
 def _decision_fits(payload: dict) -> bool:
-    return shown_size(to_json(payload)) <= DECISION_RESULT_BUDGET
+    return _decision_size(payload) <= DECISION_RESULT_BUDGET
 
 
 def _keep_fitting(payload: dict, items: list, *, newest: bool, counted=None) -> int:
     """Shorten ``items`` in place to the most that keep ``payload`` within the budget: its head, or
     with ``newest`` its tail. Returns how many were dropped; a binary search, so a long list is
     serialized a few times rather than once per entry. ``counted``, when given, is told how many each
-    try drops before it is measured, so what the answer says of them is measured with it."""
+    try drops before it is measured, so what the answer says of them is measured with it. When not even
+    dropping them all fits, which the texts cut after it may still mend, they are all dropped only where
+    that makes the payload smaller: a short entry can take less room than the count sent in its place."""
     full = list(items)
 
     def fits(count: int) -> bool:
@@ -3105,6 +3111,7 @@ def _keep_fitting(payload: dict, items: list, *, newest: bool, counted=None) -> 
 
     if fits(len(full)):
         return 0
+    whole = _decision_size(payload)
     low, high = 0, len(full) - 1
     while low < high:
         middle = (low + high + 1) // 2
@@ -3112,7 +3119,9 @@ def _keep_fitting(payload: dict, items: list, *, newest: bool, counted=None) -> 
             low = middle
         else:
             high = middle - 1
-    fits(low)
+    if not fits(low) and _decision_size(payload) >= whole:  # nothing fits, and dropping them saves no room
+        fits(len(full))
+        return 0
     return len(full) - low
 
 
@@ -3139,7 +3148,7 @@ def _decision_texts(record: dict):
 def _keep_fitting_members(payload: dict, members: dict, names: list | None = None, counted=None) -> int:
     """Shorten the mapping ``members`` in place to the most of its members that keep ``payload`` within the budget,
     the first ``names`` kept (by default the members by name); returns how many were dropped. A binary search, as
-    ``_keep_fitting``, which ``counted`` is for too."""
+    ``_keep_fitting``, which ``counted`` and keeping members that take less room than their count are for too."""
     names, full = (sorted(members) if names is None else list(names)), dict(members)
 
     def fits(count: int) -> bool:
@@ -3151,6 +3160,7 @@ def _keep_fitting_members(payload: dict, members: dict, names: list | None = Non
 
     if fits(len(names)):
         return 0
+    whole = _decision_size(payload)
     low, high = 0, len(names) - 1
     while low < high:
         middle = (low + high + 1) // 2
@@ -3158,7 +3168,9 @@ def _keep_fitting_members(payload: dict, members: dict, names: list | None = Non
             low = middle
         else:
             high = middle - 1
-    fits(low)
+    if not fits(low) and _decision_size(payload) >= whole:  # nothing fits, and dropping them saves no room
+        fits(len(names))
+        return 0
     return len(names) - low
 
 
