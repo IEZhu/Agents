@@ -1,4 +1,4 @@
-"""Real worker instructions must fit when cooperation and artifacts coexist."""
+"""Real worker instructions must fit when cooperation and artifacts coexist, and reach the worker."""
 from pathlib import Path
 
 import pytest
@@ -9,6 +9,7 @@ from src.schemas.subagent import PreparedPackage, RESULT_MODELS
 from src.utils import prompt_loader
 from tests.test_subagent import report
 from tests.test_subagent_artifacts import manifest
+from tests.test_subagent_mcp import call
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,3 +61,29 @@ def test_real_cooperation_and_artifact_context_fits_default_budget(
         'offset=0, max_bytes=16384)'
     )
     assert expected_call in package.worker_context
+
+
+@pytest.mark.asyncio
+async def test_get_subagent_context_delivers_the_completion_rule(real_worker_sources):
+    """#938: both deliveries carry the authored completion rule, its case and limit checks included."""
+    _, body = prompt_loader.read_mdc(str(ROOT / "rules/subagents/rule-worker-completion.mdc"))
+    arguments = {"agent_name": "software_engineer", "task": "Review the assigned change.",
+                 "acceptance_criteria": ["Report evidence."], "task_id": "task-1"}
+    receipt = await call("get_subagent_context", arguments)
+    assert receipt["status"] == "prepared", receipt
+    inline = await call("get_subagent_context", {**arguments, "delivery": "inline", "result_format": "json"})
+    assert inline["status"] == "prepared", inline
+    for context in (Path(receipt["context_path"]).read_text(encoding="utf-8"), inline["worker_context"]):
+        assert f"## Rule: worker-completion\n{body}" in context
+        for text in ("Check every case of each criterion, even ones that look impossible by construction",
+                     "enumerate what could produce a forbidden condition instead of arguing it cannot arise",
+                     "Check what you deliver, not drafts or intermediate values, against prohibitions and "
+                     "numeric limits", "a value exactly at a limit fails it",
+                     "When minimizing toward a reference or bound, do not stop at the first acceptable candidate",
+                     "your own check has a known gap, return partial",
+                     "the gap as remaining_work, never completed with a caveat in limitations",
+                     "Use failed only when execution cannot produce the result",
+                     "with no remaining_work and question null",
+                     "Missing critical input uses input_required",
+                     "Preserve the selected result payload shape for every status"):
+            assert text in context, text
