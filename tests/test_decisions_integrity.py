@@ -6843,9 +6843,9 @@ def test_b2_t5_an_owner_reveal_this_reader_cannot_show_whole_names_nothing_and_i
         out = setup.tmp / name
         code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
                              "--include-unvouched", listed_tokens(setup), *accepted)
-        assert code in (0, 3) and out.exists(), said
+        assert code == 0 and out.exists(), said
         code, said = verified(capsys, "--shared", str(out), *accepted)
-        assert code in (0, 3), said
+        assert code == 0, said
         return {json.loads(line)["header"]["seq"]: json.loads(line) for line in out.read_text().splitlines()}
 
     shared = export_and_verify("unreadable.jsonl")
@@ -7147,11 +7147,11 @@ def test_b2_r2_an_answer_signed_with_a_reveal_this_reader_cannot_show_whole_is_n
     out = setup.tmp / "answered.jsonl"
     code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
                          "--include-unvouched", listed_tokens(setup))
-    assert code in (0, 3) and out.exists(), said
+    assert code == 0 and out.exists(), said
     lines = {json.loads(line)["header"]["seq"]: json.loads(line) for line in out.read_text().splitlines()}
     assert "body" not in lines[answer] and "body" not in lines[reveal]
     code, said = verified(capsys, "--shared", str(out))
-    assert code in (0, 3), said
+    assert code == 0, said
 
 
 # --- the third bot review of PR 935 -------------------------------------------------------------------------------
