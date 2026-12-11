@@ -353,7 +353,8 @@ writes; describe the client repository or a separately authorized worktree.
 a review. Copilot is requested only through the GraphQL mutation
 `requestCopilotCodeReview` ([pr-review](../flows/pr-review.md)), and on 2026-12-05
 a cloud session's GraphQL call was answered "GitHub GraphQL is not available from
-Claude Code sessions". For pull requests into `dev` labelled `autodev`, the workflow
+Claude Code sessions". For pull requests labelled `autodev` into `dev`, or stacked
+on another autodev branch (a base named `claude/autodev-<issue>-<slug>`), the workflow
 [copilot-review-autodev](../.github/workflows/copilot-review-autodev.yml) asks
 instead, once per head, with the token of a user who has Copilot code review. It
 sweeps the open ones, from the default branch's copy of the workflow, each time a
