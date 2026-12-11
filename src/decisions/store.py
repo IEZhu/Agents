@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections import OrderedDict
 import contextlib
 from dataclasses import dataclass
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -54,6 +55,10 @@ ORIGINS = ("agent", "ui")
 LOCK_SECONDS = 10.0
 # The part of an item's header hash its --include-unvouched token names: 128 bits, as the list prints it.
 _TOKEN_HASH = re.compile(f"[0-9a-f]{{{decisions_fold.ACCEPT_HEX}}}")
+# Whether a file's st_ctime is the time of its last change, which putting its modification time back cannot restore.
+# On Windows it is the time the file was created, which no edit changes, so there the fold cache's stamp also holds
+# the digest of the file's bytes (``FoldCache``).
+_CHANGE_TIME = os.name != "nt"
 
 
 class Unvouched(v.DecisionError):
@@ -141,8 +146,10 @@ class FoldCache:
     """Each store's folded state for each trust it is read with, kept while its file's stamp (device,
     inode, size, modification and change time) stays the same, so a read of an unchanged queue costs
     one stat instead of a fold. The change time is what an in-place edit that puts the modification
-    time back cannot restore. The values are shared between threads and only read; the writers fold
-    their own copy under the lock."""
+    time back cannot restore; where the platform's st_ctime is the creation time instead (``_CHANGE_TIME``,
+    Windows), the stamp holds the SHA-256 of the file's bytes too, read for each read of the queue, and a
+    fold made then is of those bytes. The values are shared between threads and only read; the writers
+    fold their own copy under the lock."""
 
     def __init__(self, limit: int = 32):
         self.limit = limit
@@ -153,13 +160,18 @@ class FoldCache:
         stamp = store.stamp()
         if stamp is None:
             return Folded(trust=store.trust)
+        raw = None
+        if not _CHANGE_TIME:  # an edit in place that puts the times back changes no part of the stat: its bytes change
+            raw = store.raw()
+            stamp = (*stamp, hashlib.sha256(raw).digest())
         key = (str(store.root), store.trust)
         with self._lock:
             entry = self._entries.get(key)
             if entry is not None and entry[0] == stamp:
                 self._entries.move_to_end(key)
                 return entry[1]
-        folded = decisions_fold.fold(store.read(), trust=store.trust)  # a write meanwhile folds again next read
+        records = store.read() if raw is None else parse_lines(raw, tail_complete=False)
+        folded = decisions_fold.fold(records, trust=store.trust)  # a write meanwhile folds again next read
         with self._lock:
             self._entries[key] = (stamp, folded)
             self._entries.move_to_end(key)

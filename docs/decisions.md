@@ -527,7 +527,9 @@ fresh 32-byte salt ([specification](decisions-spec/0000-core.md)). A log opens w
 event of the core specification. The state is folded from the verified events on every read
 and never stored; a fold cache keyed on the file's device, inode, size, modification and
 change time makes a read of an unchanged queue one `stat`. The change time is what an edit
-in place that puts the modification time back cannot restore.
+in place that puts the modification time back cannot restore. On Windows the change time a
+file reports is the time it was created, which no edit changes, so there the key also holds
+the SHA-256 of the file's bytes, which each read of the queue reads and hashes.
 
 The fold checks the whole chain: each header's link to the one before it, each body against
 its commitment, every signer with the origins it signs at, every signature and the reuse of

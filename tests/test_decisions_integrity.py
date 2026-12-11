@@ -7623,3 +7623,28 @@ def test_b5_x5_where_an_open_file_cannot_be_moved_an_export_that_fails_its_check
         code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out))
     assert handles and code == 1 and "error: shared_check_failed:" in said and "so it was removed" in said
     assert not out.exists() and not list(setup.tmp.glob(".shared.jsonl.*"))
+
+
+def test_b5_x5_where_the_change_time_is_the_creation_time_an_in_place_edit_is_seen_by_the_cached_read(
+        tmp_path, monkeypatch):
+    """X5 of the fifth bot review of PR 935, the Windows job: the fold cache's stamp held st_ctime_ns, which on
+    Windows is the file's creation time, so an edit in place that kept the size and put the modification time back
+    left the stamp as it was and the cached fold of the log before the edit was served (F11 failed there). Where the
+    change time is the creation time the stamp holds the digest of the bytes too. Played here by a stamp whose change
+    time never changes."""
+    from src.decisions import store as store_module
+    monkeypatch.setattr(store_module, "_CHANGE_TIME", False, raising=False)
+    real = DecisionStore.stamp
+    monkeypatch.setattr(DecisionStore, "stamp", lambda self: (lambda found: None if found is None else
+                                                              (*found[:4], 0))(real(self)))
+    store = DecisionStore(tmp_path, cache=FoldCache())
+    store.apply([ask("cache.one", question="Original question text")], origin="agent")
+    assert store.state().ok
+    info = os.stat(store.path)
+    raw = store.path.read_bytes()
+    edited = raw.replace(b"Original question text", b"Tampered question text")
+    with open(store.path, "r+b") as handle:  # the same inode, the same size
+        handle.write(edited)
+    os.utime(store.path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    assert store.stamp() == (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, 0)
+    assert store.state().integrity["ok"] is False and store.state().integrity["reason"] == "commitment_mismatch"
