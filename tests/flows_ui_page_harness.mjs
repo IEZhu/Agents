@@ -167,10 +167,14 @@ async function fetchStub(path, init = {}) {
   }
   if (isWorkmap && path.startsWith("/ui/api/workmap")) return respond(...workmapData(path));
   if (isDecisions && path.startsWith("/ui/api/decisions")) {
-    if (scenario === "decisions_b1_conflict_race" && path.startsWith("/ui/api/decisions/one")) {
-      await new Promise((resolve) => { releaseOne = resolve; });  // the older answer comes last, when released
+    const answer = decisionsAnswer(init.method || "GET", path, init.body ? JSON.parse(init.body) : null, init.headers || {});
+    if (scenario === "decisions_b1_conflict_race" && path.startsWith("/ui/api/decisions/list") && dqConflictSeen
+        && releaseList === null) {
+      // The page's listing after the conflict answers as the log was when it was sent (revision 2), and comes last,
+      // when the scenario releases it; every listing after it is of revision 3.
+      await new Promise((resolve) => { releaseList = resolve; });
     }
-    return respond(...decisionsAnswer(init.method || "GET", path, init.body ? JSON.parse(init.body) : null, init.headers || {}));
+    return respond(...answer);
   }
   if (path.startsWith("/ui/api/flows")) return respond(200, { flows: [], repositories: [] });
   return respond(200, { workspaces: [], items: [] });
@@ -556,6 +560,7 @@ const DQ_RELABELLED = dqDecision({ key: "release.rhythm", id: "abababababababab"
 // After a revision conflict: DQ_TIERS as the chat answered it, and as a session revised it twice.
 const DQ_TIERS_CHAT = { ...DQ_TIERS, status: "answered", revision: 2,
   answer: { option: "two", text: "", by: "chat", at: workmapAgo(1), quote: "Two.", recorded_by: "session 9" } };
+const DQ_TIERS_SECOND = { ...DQ_TIERS, revision: 2, title: "Pick the tier model, second wording" };
 const DQ_TIERS_NEWER = { ...DQ_TIERS, revision: 3, title: "Pick the tier model, third wording" };
 // decisions_b1_batch_many (R17): 51 open decisions of one group, each with a recommended option.
 const DQ_MANY = Array.from({ length: 51 }, (_, index) => dqDecision({ key: `many.k${String(index).padStart(2, "0")}`,
@@ -578,7 +583,7 @@ let dqConflict = ["decisions_conflict", "decisions_b1_conflict_race"].includes(s
 let dqBatchRefusals = 0;  // decisions_b1_batch_refused: how many batches the daemon refused
 let dqEnrolled = false;  // a passkey was enrolled through the page
 let dqConflictSeen = false;  // the answer met a newer revision: the listings show the decision as it is now
-let releaseOne = null;  // decisions_b1_conflict_race: answers the held /one request
+let releaseList = null;  // decisions_b1_conflict_race: answers the held listing, once the page sent it
 let dqOriginAdded = false;  // decisions_origin: the passkey added the page's new origin
 const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
 const bytesOf = (values) => new Uint8Array(values).buffer;
@@ -615,7 +620,7 @@ function decisionsAnswer(method, path, body, headers) {
       // decisions_conflict: the chat answered the decision meanwhile, so Open no longer lists it and All lists it
       // answered; decisions_b1_conflict_race: a session revised it twice, and the poll lists its third revision.
       const index = mine.indexOf(DQ_TIERS);
-      if (scenario === "decisions_b1_conflict_race") mine[index] = DQ_TIERS_NEWER;
+      if (scenario === "decisions_b1_conflict_race") mine[index] = releaseList === null ? DQ_TIERS_SECOND : DQ_TIERS_NEWER;
       else if (status === "open") mine.splice(index, 1);
       else mine[index] = DQ_TIERS_CHAT;
     }
@@ -4913,20 +4918,23 @@ if (isDecisions) {
     await finish(out);
   }
   if (scenario === "decisions_b1_conflict_race") {
-    // R39: the answer meets a newer revision; the page asks again, a poll draws a newer listing meanwhile, and an
-    // older answer to the page's own request would come last.
+    // R39: the answer meets a newer revision; the page reads the listing again (held, of revision 2), a poll draws a
+    // newer listing (revision 3) meanwhile, and the older answer to the page's own request comes last.
     const before = cardOf(DQ_TIERS.id);
     fire(tagged(before, "input").find((input) => input.value === "three"), "change");
     fire(button(before, "Answer"), "click");
     await sleep(60);
+    const held = releaseList !== null;
     await fireTimers(15000);
     await sleep(60);
-    if (releaseOne) {
-      releaseOne();
+    const polled = tagged(cardOf(DQ_TIERS.id), "h4")[0].textContent;
+    if (releaseList) {
+      releaseList();
       await sleep(60);
     }
     const after = cardOf(DQ_TIERS.id);
-    out.race = { title: tagged(after, "h4")[0].textContent, note: after.children[after.children.length - 1].textContent };
+    out.race = { held, polled, title: tagged(after, "h4")[0].textContent,
+                 note: after.children[after.children.length - 1].textContent };
     await finish(out);
   }
 }

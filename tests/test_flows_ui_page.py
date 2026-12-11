@@ -2727,8 +2727,11 @@ def test_a_revision_conflict_says_so_and_reloads_the_listing_with_its_filter():
 def test_a_revision_conflict_never_draws_an_answer_older_than_the_listing():
     """R39: after a conflict the page asked for the one decision again, and when a poll drew a newer listing before that
     answer came, the older answer replaced the newer card. The listing is read again through the path a poll takes
-    now, whose generation keeps an older answer from being drawn, and the card shows the decision's newest revision."""
+    now, whose generation keeps an older answer from being drawn, and the card shows the decision's newest revision.
+    The scenario holds the page's own listing, of revision 2, until a poll drew revision 3 (T13 of the second bot
+    review of PR 935: it held a request the page no longer sends, so no older answer came last)."""
     race = run("decisions_b1_conflict_race")["race"]
+    assert race["held"] is True and race["polled"] == "Pick the tier model, third wording"
     assert race["title"] == "Pick the tier model, third wording"
     assert race["note"] == ("This decision changed meanwhile, so nothing was saved. It is shown as it is now: check it "
                             "and try again.")
