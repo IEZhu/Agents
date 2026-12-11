@@ -1201,6 +1201,35 @@ def test_a_read_by_quota_keys_puts_the_live_holder_before_a_lapsed_one(h):
     assert [p["participant_id"] for p in narrow["participants"]] == [live["participant_id"], dead["participant_id"]]
 
 
+def test_a_read_by_quota_keys_puts_a_quarantined_holder_that_still_excludes_first(h):
+    """A restart quarantines every claim, and an allowance claim keeps excluding until its holder lapses."""
+    rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    h.now += 10
+    # Registered later, so without the liveness rule it would come first.
+    lapsed = h.register("lapsed", scope=[copilot])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(lapsed, copilot, checkpoint=short)["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    # The newer claim's holder lapsed 130 seconds after the first acquire; the
+    # older claim's unit window runs until WINDOW after it.
+    h.now += 200
+    narrow = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]])
+    assert all(claim["quarantined"] for claim in narrow["claims"]), narrow["claims"]
+    spender = h.register("spender", scope=[rabbit, copilot])
+    assert h.acquire(spender, rabbit)["error"] == "claim_conflict"
+    assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
+    first = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
+    assert [p["participant_id"] for p in first["participants"]] == [holder["participant_id"]]
+    # An ID filter leaves both holders out of the snapshot, not out of the decision.
+    other = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]],
+                   participant_ids=[spender["participant_id"]])
+    assert [c["participant_id"] for c in other["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
+    assert other["participants"] == []
+
+
 def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):
     rabbit = _allowance("coderabbitai[bot]")
     holder = h.register("holder", scope=[rabbit])
