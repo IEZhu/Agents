@@ -7152,3 +7152,40 @@ def test_b2_r2_an_answer_signed_with_a_reveal_this_reader_cannot_show_whole_is_n
     assert "body" not in lines[answer] and "body" not in lines[reveal]
     code, said = verified(capsys, "--shared", str(out))
     assert code in (0, 3), said
+
+
+# --- the third bot review of PR 935 -------------------------------------------------------------------------------
+
+
+def test_b3_u1_an_acceptance_of_the_current_log_is_signed_only_at_an_origin_the_passkey_recorded(setup):
+    """U1 of the third bot review of PR 935: after the daemon's port moved, every signed action answered
+    origin_unrecorded until the owner added the new address, but accepting the current log took an assertion made
+    there: its challenge was given at the new address, and the route held the assertion to the daemon's origin without
+    asking whether the passkey had recorded it, so a touch at an address the owner never added changed the remembered
+    head. Both refuse it now, a challenge given before the move included, and once the owner adds the address the
+    acceptance is signed there."""
+    store_of(setup).apply([ask("deploy.window")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    before = lines_of(setup.project)
+    page_act(setup, owner, "deploy.window", "answer", option="b")
+    write_lines(setup.project, before)  # the answer is cut off: the log no longer holds the head the daemon saw
+    entry = listed(setup)
+    warning = entry["head_warning"]
+    body = {"workspace": setup.workspace, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
+            "head": entry["chain_head"]}
+    early = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)  # given before the port moved
+    setup.service.port = 8766  # the daemon moved
+    moved = "http://localhost:8766"
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+    assert raised.value.code == "origin_unrecorded"
+    with pytest.raises(StoreError) as raised:  # signed at the new address, which the passkey has not recorded
+        setup.ui.accept_head({**body, "signed": owner.assertion(early, origin=moved)}, SESSION)
+    assert raised.value.code == "origin_unrecorded"
+    assert listed(setup)["head_warning"] == warning  # nothing was accepted
+    given = setup.ui.sign_challenge({"action": "origin"}, SESSION)
+    assert setup.ui.add_origin({"signed": owner.assertion(given, origin=moved)}, SESSION)["status"] == "added"
+    given = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+    done = setup.ui.accept_head({**body, "signed": owner.assertion(given, origin=moved)}, SESSION)
+    assert done["status"] == "accepted" and listed(setup)["head_warning"] is None

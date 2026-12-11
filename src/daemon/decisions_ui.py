@@ -32,7 +32,8 @@ a path from the request, behind the UI session and the page header.
   the daemon's port moved.
 - ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, signed?}``: the owner accepts a log
   that no longer holds the head the daemon remembers, as the page showed both heads; signed, with
-  ``action: accept_head`` at sign-challenge, once a passkey is enrolled. Daemon state, never a log event.
+  ``action: accept_head`` at sign-challenge, once a passkey is enrolled, and like every signed action only at an
+  origin the passkey recorded (``origin_unrecorded`` otherwise). Daemon state, never a log event.
 
 Every write holds the daemon's memory of heads (``heads.py``) from before its append, while its writer
 holds the log's lock, through the note of the head it produced, and is refused with memory_unavailable,
@@ -589,17 +590,22 @@ class DecisionsUI:
                     "alg": webauthn.ALG_NAME}
         return pending, signer, material
 
+    def _origin_recorded(self, records: list[dict]) -> None:
+        """Refuses a signature at this daemon's origin unless one of ``records``, the enrolled passkeys, recorded it:
+        after the daemon's port moved, the owner adds the new address with one touch, and until then the page signs
+        nothing, the acceptance of a log included."""
+        if not any(self.origin in signer_book.origins(record) for record in records):
+            raise StoreError("origin_unrecorded", f"your passkey has not signed at {self.origin} before; add this "
+                                                  "address in the Decisions tab first")
+
     def _verified(self, signed: object, workspace: object, ops: list[dict], session: str) -> Signed:
         """The assertion checked against the challenge this session was given for exactly these
         operations, and the enrolled signer's key, which must sign at this daemon's origin."""
         pending, signer, material = self._asserted(signed, session, "sign")
         if pending.workspace != workspace or pending.ops != self._parsed(ops):
             raise StoreError("statement_mismatch", "the action is not the one the challenge was given for")
-        entries = {entry["origin"]: entry for entry in signer["origins"]}
-        if self.origin not in entries:
-            raise StoreError("origin_unrecorded", f"your passkey has not signed at {self.origin} before; add this "
-                                                  "address in the Decisions tab first")
-        added = entries[self.origin]
+        self._origin_recorded([signer])
+        added = {entry["origin"]: entry for entry in signer["origins"]}[self.origin]
         return Signed(signature=material, statement=pending.statement, items=pending.items,
                       signer={"key_id": signer["key_id"], "public_key": signer["public_key_spki"],
                               "label": signer["label"], "created_at": signer["created_at"],
@@ -678,9 +684,7 @@ class DecisionsUI:
         signers = self.signers.signers()
         if not signers:
             raise StoreError("no_signer", "no passkey is enrolled; answer without signing, or enroll one first")
-        if not any(self.origin in signer_book.origins(record) for record in signers):
-            raise StoreError("origin_unrecorded", f"your passkey has not signed at {self.origin} before; add this "
-                                                  "address in the Decisions tab first")
+        self._origin_recorded(signers)
         parsed = self._parsed(ops)
         store = self._store(body.get("workspace"))
         state = store.state()
@@ -815,6 +819,7 @@ class DecisionsUI:
         signers = self.signers.signers()
         if not signers:
             raise StoreError("no_signer", "no passkey is enrolled; accept the log without signing")
+        self._origin_recorded(signers)  # as for every other signed action, before the log is read
         workspace, seen, head, _ = self._head_lost(body)
         statement = statements.build_accept(workspace, seen, head, v.iso(self.clock()))
         challenge = statements.challenge(statement)
@@ -836,10 +841,11 @@ class DecisionsUI:
                 if body.get("signed") is None:
                     raise StoreError("signature_required", "a passkey is enrolled, so accepting the log is signed with "
                                                            "it")
-                pending, _, _ = self._asserted(body["signed"], session, ACCEPT_ACTION)
+                pending, signer, _ = self._asserted(body["signed"], session, ACCEPT_ACTION)
                 if (pending.workspace != workspace or pending.statement["seen"] != seen
                         or pending.statement["head"] != head):
                     raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
+                self._origin_recorded([signer])  # a challenge given before the port moved is no way around it
             elif "signed" in body:
                 raise StoreError("no_signer", "no passkey is enrolled to sign this")
             # The log is read again under its own lock, which a write takes before the memory's, and the memory changed
