@@ -462,8 +462,8 @@ when answered, `opening {at, signer, signer_enrolled}` and `published` when open
 `outcomes` (how many), `updated_at` and `blocks` (the number of items it blocks). Both tools
 read as the daemon does: with the passkey enrolled in this installation, so
 `signer_enrolled` says whether it signed, and with the registry id this installation's
-registry holds for the workspace's root (and the ids it kept from earlier registrations),
-which every statement must name; `decision_view` answers that id as `workspace_id`, or null
+registry holds for the workspace's root (and the ids it keeps for the directory that stands
+there now), which every statement must name; `decision_view` answers that id as `workspace_id`, or null
 with `workspace_id_note` for a directory the registry does not know, whose statements are
 then held to no workspace, and `lineage_note` when the registry's lineage cannot be read, so
 that no earlier id was taken. They come
@@ -562,15 +562,19 @@ event when nothing after it is to be kept.
 
 The daemon keeps, in `decision_heads.json` of its private state directory (0600, replaced
 atomically, never in a workspace), the newest head `{seq, hash, at, n}` it has seen of each
-registered workspace's log, keyed by the workspace's registry id, `n` numbering the notes in
-the order they were written (a checkout registered again under another path gets an entry of
-its own at that registration, a copy of the most recently noted entry, by `n`, of the earlier
-ids the registry's lineage ties to the same directory then, so the first read at its new path
-is never a new start, and an acceptance or a note under its old path's id, which another
-directory at that path may make, changes nothing it is held to; while it has none, because
-the memory could not be used at that registration, it is held to the newest entry of its
-earlier ids, and its first read that finds the log still holding that head gives it its own;
-a copy has no such ids): the Decisions tab notes it on
+directory a registered workspace's log was read in, under the directory's mark (its device,
+inode and, where the platform keeps one, birth time), and of each workspace's registry id,
+that is of its path, with the mark of the directory it was seen in, `n` numbering the notes
+in the order they were written. A read takes the mark of the directory at the workspace's
+path when it reads, and the log is held to that directory's own entry, and to its path's
+when that was seen of the same directory: a checkout moved to another path, registered there
+or not, and moved back is held to the newest head seen of it at any of them, and what
+another directory at a path it left is accepted at or writes changes nothing it is held to.
+A directory with no entry of its own, a new one or the same one with another mark (restored
+from a backup, copied in place, moved across file systems), is held to its path's entry,
+whatever directory was seen there, since the daemon cannot tell a log put back from an older
+copy from another directory's: such a log is warned of until the owner accepts it, once. The
+Decisions tab notes the head on
 every read (`decision_view`, a read-only tool, reads it without changing it), and every write of the routes, of `decision_update` and of `import` takes the
 memory's lock before its append, while its writer holds the log's lock, and holds it through
 the append and the note of the head it produced, so a tail cut between a write and the next
@@ -589,10 +593,11 @@ came before the loss is refused at its write too, under the log's lock and befor
 it by hand raises the same warning; once you have checked the log, **Accept the current
 log** in the banner shows the head the daemon remembers and what the log holds now, and,
 signed with one touch once a passkey is enrolled, makes the daemon remember the log as it is
-now (its own state, never an event of the log); removing the workspace's entry from
-`decision_heads.json` by hand does the same only together with the entries of its earlier
-ids, for a checkout registered again under another path (the ids the tab shows), since a
-workspace with no entry of its own is held to theirs. The memory's lock is waited for a quarter of a
+now (its own state, never an event of the log); removing an entry from
+`decision_heads.json` by hand does the same only when it removes both the directory's
+entry under its mark and its path's entry under the workspace's id. A file of the
+version before the directories' entries, keyed by registry id alone, is read as the paths'
+entries and written in the current form at the next note. The memory's lock is waited for a quarter of a
 second at most, and its file is opened without following a link and without waiting, as a
 regular file of at most 1 MiB, and parsed only within a bound of nesting: a lock another
 process holds, a lock file that is a link, or a file that is a link, a FIFO, too large, nested
@@ -871,25 +876,28 @@ refuse 500, and any other refusal 400 with its code. The routes read on two thre
 their own and write on two others, fold each queue once per change, and name no path in an
 answer.
 
-The daemon's registry gives a workspace an id per path. When a checkout moves (the same
-directory, by its device and inode and, where the platform keeps one, its birth time) and is
-registered again under its new path, the new id keeps the earlier ones
-(`workspace-lineage.json` beside `workspaces.json`), and a statement that names any of them
-is accepted; so does an id registered again at its own path once the checkout comes back to
-it, which keeps the id it had in between. A copy of a checkout is another directory and keeps
-none, and so is a directory registered at a path a moved checkout left: it takes that path's
-id and none of the ids the checkout brought there. Register a moved checkout at its new path
-before another directory takes its old one. A directory that stands at the old path when the
-checkout is registered, created there or registered there, keeps that path's id, and the new
-id is not tied to it: a statement the owner signed under the old id is refused at the new
-path as another workspace's (`statement_mismatch`), and the head memory holds the checkout to
-nothing it saw before the move, so a tail its log lost meanwhile is not seen. Once that
-directory is gone, registering the checkout again ties the old id, unless that directory was
-registered at the old path. Registered in that order, the checkout holds its own head memory
-from that registration on: accepting or writing the log of the directory at its old path
-changes nothing the checkout is held to. An earlier id counts
+The daemon's registry gives a workspace an id per path, and keeps, for each directory
+registered (by its mark: its device and inode and, where the platform keeps one, its birth
+time), the ids of every path it was registered at (`workspace-lineage.json` beside
+`workspaces.json`). A reader takes the mark of the directory at the workspace's path when it
+reads, and accepts a statement that names the path's id or any id recorded for that
+directory: a checkout moved and registered at its new path keeps the ids it had, and so does
+one that comes back to a path it left, whatever was registered meanwhile and in whatever
+order. Another directory at a path a checkout left, registered there or not, takes that
+path's id and none of the other ids recorded for the checkout, and a copy of a checkout is
+another directory and keeps none. The mark is what tells one directory from another, so a
+mark change is a new directory, never the old one: a checkout moved to another file system,
+restored from a backup or copied in place is read under its path's id alone, a statement the
+owner signed under another of its ids is refused there as another workspace's
+(`statement_mismatch`), and the head memory holds it to its path's head. On a platform or a
+file system that reports no birth time the mark is the device and inode alone: the same
+directory read with and without one has two marks, and a directory created after another was
+deleted can take over its inode and is then taken for it (held to the head seen of it, a
+warning the owner accepts, and read under its ids). An earlier id counts
 only in the registry's own form, the 36 characters of a UUID, and any other entry is
-dropped, so no reader meets an id it cannot encode. The tab shows each workspace's earlier
+dropped, so no reader meets an id it cannot encode. A file of the form before this one,
+keyed by registry id, ties no id to any directory, and a registration writes the current
+form. The tab shows each workspace's earlier
 ids. A process of the same user that writes the registry or `workspace-lineage.json` is
 beyond what the workspace id catches, as one that writes the signer file is: adding an id
 there makes a log copied from that workspace read as this one's, which is why the tab shows
