@@ -6969,3 +6969,32 @@ def test_b2_t9_an_acceptance_of_a_missing_log_refuses_a_write_that_created_it_me
     assert entry["head_warning"]["reason"] == "head_lost" and entry["chain_head"]["seq"] == 2
     done = setup.ui.accept_head({**body, "head": entry["chain_head"]}, SESSION)  # the log as it is now: accepted
     assert done["head"]["seq"] == 2 and listed(setup)["head_warning"] is None
+
+
+def test_b2_t14_a_checkout_moved_back_to_its_first_path_keeps_the_id_it_had_between(setup, capsys):
+    """T14 of the second bot review of PR 935, its architecture finding: a checkout moved to a second path got a new id
+    tied to its first, and the owner's statements there named that id; moved back, it was registered again under its
+    first id, whose lineage entry stood, so the registry looked for no earlier id and the log's reader refused the
+    statement as one for another workspace: writes and the export failed, and registering again did not mend it. Every
+    registration looks for the directory's ids that no longer resolve now, so the first id keeps the second."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    first, second = setup.project, setup.tmp / "second"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    assert setup.registry.earlier(second_id) == (setup.workspace,)
+    card = card_of(setup.ui.listing("all"), "one")
+    body = {"workspace": second_id, "id": card["id"], "action": "comment", "text": "signed at the second path",
+            **shown(card)}
+    setup.ui.act({**body, "signed": owner.assertion(setup.ui.sign_challenge(dict(body), SESSION))}, SESSION)
+    assert lines_of(second)[-1]["body"]["statement"]["workspace"] == statements.workspace_digest(second_id)
+    second.rename(first)  # the checkout comes back to its first path
+    assert setup.registry.register(first) == setup.workspace
+    assert second_id in setup.registry.earlier(setup.workspace)
+    state = daemon_state_of(setup)
+    assert state.ok, state.integrity
+    code, said = cli_run(capsys, "verify", "--workspace", str(first))
+    assert code == 0 and "integrity: ok" in said
+    page_act(setup, owner, "one", "comment", text="signed at the first path again")
+    assert daemon_state_of(setup).ok

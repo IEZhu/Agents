@@ -856,7 +856,9 @@ The daemon's registry gives a workspace an id per path. When a checkout moves (t
 directory, by its device and inode and, where the platform keeps one, its birth time) and is
 registered again under its new path, the new id keeps the earlier ones
 (`workspace-lineage.json` beside `workspaces.json`), and a statement that names any of them
-is accepted; a copy of a checkout is another directory and keeps none. An earlier id counts
+is accepted; so does an id registered again at its own path once the checkout comes back to
+it, which keeps the id it had in between. A copy of a checkout is another directory and keeps
+none. An earlier id counts
 only in the registry's own form, the 36 characters of a UUID, and any other entry is
 dropped, so no reader meets an id it cannot encode. The tab shows each workspace's earlier
 ids. A process of the same user that writes the registry or `workspace-lineage.json` is

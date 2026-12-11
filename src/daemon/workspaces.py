@@ -103,7 +103,6 @@ class WorkspaceRegistry:
         private_dir(self.directory)
         with file_lock(self.directory / "workspaces.lock"):
             records = read_json(self.path, {})
-            created = False
             for identity, saved in records.items():
                 if saved == str(root):
                     self.resolve(identity)
@@ -114,9 +113,8 @@ class WorkspaceRegistry:
                     raise WorkspaceError("workspace_invalid")
                 records[identity] = str(root)
                 write_json(self.path, records)
-                created = True
             try:
-                self._note_lineage(identity, root, records, created)
+                self._note_lineage(identity, root, records)
             except (ValueError, OSError, TypeError) as error:
                 # Earlier ids only widen what a decision log's reader accepts; registration never fails on them.
                 logger.warning("Workspace lineage unavailable: %s", type(error).__name__)
@@ -137,30 +135,29 @@ class WorkspaceRegistry:
         return [info.st_dev, info.st_ino, getattr(info, "st_birthtime_ns", None)
                 or int(getattr(info, "st_birthtime", 0) * 1_000_000_000) or None]
 
-    def _note_lineage(self, identity, root, records, created):
-        """Called only under the registration lock. A new id for a directory that was registered before
-        under another path, which the registry no longer resolves, keeps that earlier id and its own
-        earlier ones. So does an id that has no lineage entry yet, whose first registration saved it but
-        could not write the lineage: registering it again once the file can be written ties it as the first
-        registration would have, with the same directory mark and the same check that the earlier id no
-        longer resolves."""
+    def _note_lineage(self, identity, root, records):
+        """Called only under the registration lock. An id for a directory that was registered before under
+        another path, which the registry no longer resolves, keeps that earlier id and its own earlier ones:
+        a new id, an id that has no lineage entry yet, whose first registration saved it but could not write
+        the lineage, and an id registered again at its own path after the directory came back from another,
+        whose statements name the id it had there. Each is tied with the same directory mark and the same check
+        that the earlier id no longer resolves, at every registration."""
         lineage = self._lineage()
         if not isinstance(lineage, dict):
             raise ValueError("lineage")
         mark = self._directory_mark(root)
         entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
         earlier = [item for item in entry.get("earlier", []) if is_registry_id(item)]
-        if created or not isinstance(lineage.get(identity), dict):
-            for other, saved in lineage.items():
-                if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
-                        or saved.get("dir") != mark or records.get(other) in (None, str(root))):
-                    continue
-                try:
-                    self.resolve(other)
-                    continue  # still a live registration of its own
-                except WorkspaceError:
-                    earlier = sorted({*earlier, other, *(item for item in saved.get("earlier", [])
-                                                         if is_registry_id(item))})
+        for other, saved in lineage.items():
+            if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
+                    or saved.get("dir") != mark or records.get(other) in (None, str(root))):
+                continue
+            try:
+                self.resolve(other)
+                continue  # still a live registration of its own
+            except WorkspaceError:
+                earlier = sorted({*earlier, other, *(item for item in saved.get("earlier", [])
+                                                     if is_registry_id(item))} - {identity})
         if entry.get("dir") == mark and entry.get("earlier", []) == earlier:
             return
         lineage[identity] = {"dir": mark, "earlier": earlier}
