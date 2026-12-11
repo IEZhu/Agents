@@ -114,10 +114,12 @@ class WorkspaceRegistry:
                 records[identity] = str(root)
                 write_json(self.path, records)
             try:
-                self._note_lineage(identity, root, records)
+                tied = self._note_lineage(identity, root, records)
             except (ValueError, OSError, TypeError) as error:
                 # Earlier ids only widen what a decision log's reader accepts; registration never fails on them.
                 logger.warning("Workspace lineage unavailable: %s", type(error).__name__)
+            else:
+                self._own_head(identity, tied)
             try:
                 self._grant_checkout(identity, physical)
             except (ValueError, OSError) as error:
@@ -143,7 +145,9 @@ class WorkspaceRegistry:
         whose statements name the id it had there. Each is tied with the same directory mark and the same check
         that the earlier id no longer resolves, at every registration. The earlier ids an entry holds belong to the
         directory it was noted for: another directory registered at the same path, a copy or a new checkout, takes
-        the path's id and none of them."""
+        the path's id and none of them. Returns the ids it tied that way at this registration, those of the paths
+        this directory left that no other directory holds now; the earlier ids their entries bring are not among
+        them."""
         lineage = self._lineage()
         if not isinstance(lineage, dict):
             raise ValueError("lineage")
@@ -151,6 +155,7 @@ class WorkspaceRegistry:
         entry = lineage.get(identity) if isinstance(lineage.get(identity), dict) else {}
         kept = entry.get("earlier", []) if entry.get("dir") == mark else []
         earlier = [item for item in kept if is_registry_id(item)]
+        tied = []
         for other, saved in lineage.items():
             if (other == identity or not is_registry_id(other) or not isinstance(saved, dict)
                     or saved.get("dir") != mark or records.get(other) in (None, str(root))):
@@ -159,12 +164,29 @@ class WorkspaceRegistry:
                 self.resolve(other)
                 continue  # still a live registration of its own
             except WorkspaceError:
+                tied.append(other)
                 earlier = sorted({*earlier, other, *(item for item in saved.get("earlier", [])
                                                      if is_registry_id(item))} - {identity})
-        if entry.get("dir") == mark and entry.get("earlier", []) == earlier:
+        if entry.get("dir") != mark or entry.get("earlier", []) != earlier:
+            lineage[identity] = {"dir": mark, "earlier": earlier}
+            write_json(self.lineage_path, lineage)
+        return tuple(tied)
+
+    def _own_head(self, identity, tied):
+        """Called only under the registration lock, after the lineage tied ``tied`` to ``identity``. The daemon's
+        memory of heads (``src/decisions/heads.py``) gives ``identity``, while it has no entry of its own, a copy of
+        the most recently noted entry of those ids, so a moved checkout is held from its registration on to the head
+        its log was seen at before the move, and an acceptance or a note under its old path's id, which another
+        directory at that path may make, changes nothing it is held to. Only the ids tied now count: an earlier id
+        their entries bring may be the id of a path another directory holds. Registration never fails on it; while
+        the memory cannot be used, the checkout's reads go on to its earlier ids' entries, as before."""
+        if not tied:
             return
-        lineage[identity] = {"dir": mark, "earlier": earlier}
-        write_json(self.lineage_path, lineage)
+        from src.decisions.heads import HeadBook, Unavailable
+        try:
+            HeadBook(self.directory).adopt(identity, tied)
+        except Unavailable as error:  # its sentence names no path
+            logger.warning("Decision head memory unavailable at registration: %s", error)
 
     def identity_of(self, root):
         """The registry id of the workspace at ``root``, or None when it is not registered."""

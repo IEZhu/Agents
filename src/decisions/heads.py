@@ -12,9 +12,13 @@ the remembered head moves it forward to the log's head now; a read of a log that
 (another hash at that seq, or fewer events) keeps it and answers a warning instead (``head_lost``),
 until the log holds it again or the owner accepts the log as it is now (``accept``, the tab's
 **Accept the current log**, which a touch of the passkey signs once one is enrolled). A workspace
-registered again under another path keeps its earlier ids in the registry's lineage; while its new id
-has no entry, it is held to the most recently noted entry of those ids, by ``n``, so a tail its log lost
-before the move is seen at the first read at the new path.
+registered again under another path keeps its earlier ids in the registry's lineage, and that
+registration gives its new id an entry of its own (``adopt``): a copy of the most recently noted entry,
+by ``n``, of the ids the lineage ties to its directory then, so a tail its log lost before the move is
+seen at the first read at the new path, and an acceptance or a note under its old path's id, which
+another directory at that path may make, changes nothing it is held to. While it has no entry (the
+memory could not be used at that registration), it is held to the newest entry of its earlier ids, and
+its first read that finds its log still holding that head gives it its own.
 
 A memory that cannot be used is never silent: when its lock cannot be taken within ``LOCK_SECONDS``
 (another process holds it, or it is a link), or the file cannot be read or written (a link, a FIFO,
@@ -191,7 +195,8 @@ class HeadBook:
         """The head remembered for the workspace: its own entry, or, while it has none, the most recently noted of
         the entries of its earlier registry ids, which the registry's lineage ties to the same directory registered
         again under another path. So a moved checkout's first read at its new path is held to the head its log was
-        seen at before the move, never taken as a new start; an unrelated checkout, a copy, has no such ids."""
+        seen at before the move, never taken as a new start; an unrelated checkout, a copy, has no such ids. Its
+        registration gives it an entry of its own (``adopt``), so this fallback holds only while that could not."""
         for identity in (workspace, *earlier):
             entry = heads.get(identity)
             if entry is not None and not _valid(entry):
@@ -205,9 +210,10 @@ class HeadBook:
               earlier: tuple[str, ...] = ()) -> dict | None:
         """The warning for the workspace's log as ``state`` holds it (a fold, or the head a write produced):
         the head this installation saw before when the log no longer holds it, or why the memory cannot be
-        used; else None, after keeping the log's head when it is newer (unless ``note`` is false, as for the
-        command line, which only reads). ``reread`` folds the log again: a reader whose fold a write overtook
-        checks once more before it warns. ``earlier`` are the workspace's earlier registry ids (``_seen``)."""
+        used; else None, after keeping the log's head when it is newer, or when the workspace has no entry of its
+        own yet (unless ``note`` is false, as for the command line, which only reads). ``reread`` folds the log
+        again: a reader whose fold a write overtook checks once more before it warns. ``earlier`` are the
+        workspace's earlier registry ids (``_seen``)."""
         if not workspace:
             return None
         found = self._check(workspace, state, note, earlier)
@@ -225,13 +231,30 @@ class HeadBook:
                 if seen is not None and not state.holds(seen):
                     return lost(seen, state)
                 head = state.head
-                if not note or (seen is not None and seen["seq"] >= head["seq"]):
+                # A head held by a workspace's earlier ids is noted as its own even when the log has not moved past it.
+                if not note or (heads.get(workspace) is not None and seen["seq"] >= head["seq"]):
                     return None
                 heads[workspace] = _entry(head, v.iso(self.clock()), heads)
                 self._write(heads)
                 return None
         except Unavailable as error:
             return unavailable(str(error))
+
+    def adopt(self, workspace: str, earlier: tuple[str, ...]) -> dict | None:
+        """The entry a checkout registered again under another path takes at that registration (the registry's
+        ``register``): while the workspace has no entry of its own, a copy of the most recently noted entry of
+        ``earlier``, the ids the lineage ties to its directory then, with its time and an ``n`` of its own, under the
+        memory's lock. From then on what it is held to no longer follows theirs, which another directory at such a
+        path may note or accept. Returns the entry written, or None when there is nothing to copy or it has an entry
+        already; Unavailable when the memory cannot be used."""
+        with self._locked():
+            heads = self._read()
+            seen = self._seen(heads, workspace, tuple(earlier))
+            if seen is None or heads.get(workspace) is not None:
+                return None
+            heads[workspace] = _entry(seen, seen["at"], heads)
+            self._write(heads)
+            return dict(heads[workspace])
 
     @contextlib.contextmanager
     def held(self, workspace: str | None, earlier: tuple[str, ...] = ()):

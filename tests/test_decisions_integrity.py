@@ -7254,3 +7254,131 @@ def test_b3_v5_another_directory_registered_where_a_checkout_was_keeps_none_of_t
     assert code == 1 and "statement_mismatch" in said
     code, said = cli_run(capsys, "verify", "--workspace", str(third))  # the checkout itself
     assert code == 0 and "integrity: ok" in said
+
+
+# --- the fourth bot review of PR 935 ------------------------------------------------------------------------------
+
+
+def b4_accept_at_the_old_path(setup) -> None:
+    """The owner accepts, as it is, the log of the directory that now stands at the path the checkout left, which the
+    listing shows with its warning: the head the daemon saw there before the move."""
+    old = listed(setup)
+    lost = old["head_warning"]
+    assert lost["reason"] == "head_lost"
+    setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
+                          "head": old["chain_head"]}, SESSION)
+
+
+def b4_entry(setup, identity: str) -> dict:
+    return next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == identity)
+
+
+def test_b4_w1_an_acceptance_at_the_path_a_checkout_left_keeps_the_head_the_checkout_is_held_to(setup, capsys):
+    """W1 of the fourth bot review of PR 935, its major finding: a checkout registered at a second path had no entry of
+    its own in the daemon's memory of heads until a read there moved past the head it inherited, and was held to the
+    newest entry of its earlier ids, its first path's among them. Another directory at the first path, whose log the
+    owner accepted there as it is (empty, so its head is the genesis every log holds), replaced that entry, so a tail
+    the checkout lost at the second path before such a read went unseen, and the next read took the shorter log as its
+    head. The registration at the second path gives the checkout an entry of its own now, a copy of the head its log
+    was seen at with the time it was seen, which the acceptance at the first path does not change."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    setup.ui.clock = lambda: time.time() - 3600  # the tab's read notes the longer head an hour ago
+    seen = listed(setup)["chain_head"]
+    noted = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    second = setup.tmp / "second"
+    setup.project.rename(second)
+    second_id = setup.registry.register(second)
+    (second / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix)  # a tail lost at the second path
+    setup.project.mkdir()  # another directory at the first path, with no log
+    b4_accept_at_the_old_path(setup)
+    entry = b4_entry(setup, second_id)
+    warning = entry["head_warning"]
+    assert warning is not None and warning["reason"] == "head_lost"
+    assert {"seq": warning["seq"], "hash": warning["hash"]} == seen and warning["at"] == noted[setup.workspace]["at"]
+    view = server._decision_read(server._decision_store(second), None, None, None, None, 30)
+    assert view["head_warning"]["reason"] == "head_lost"
+    code, said = cli_run(capsys, "export", "--workspace", str(second), "--out", str(setup.tmp / "out.jsonl"))
+    assert code == 1 and "error: head_warning:" in said
+
+
+def test_b4_w5_a_moved_checkout_is_held_to_its_own_head_whatever_the_directory_at_its_old_path_writes(setup):
+    """W5 of the fourth bot review of PR 935, its architecture finding: a moved checkout whose log had not moved past
+    the head it inherited got no entry of its own from a read, and stayed held to the newest entry of its earlier ids,
+    which the directory now at its old path writes. Once the owner accepted that directory's log and it took writes,
+    the intact checkout was warned of a head its log never held, so nothing was signed there until the owner accepted
+    its log too; moved on to a third path, it was held to that directory's head again, through the old id its second
+    id's lineage brings. Each registration gives the checkout an entry of its own now, copied only from the ids tied to
+    its directory at that registration, so neither path warns."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the tab's read notes the head
+    second = setup.tmp / "second"
+    setup.project.rename(second)
+    second_id = setup.registry.register(second)
+    setup.project.mkdir()  # another directory at the old path
+    b4_accept_at_the_old_path(setup)
+    other = DecisionStore(setup.project, cache=None, trust=setup.ui._trust(setup.workspace))
+    written = other.apply([ask("y1"), ask("y2"), ask("y3")], origin="agent",
+                          memory=lambda: setup.ui.heads.held(setup.workspace))
+    assert "head_warning" not in written and listed(setup)["head_warning"] is None  # noted under the old path's id
+    entry = b4_entry(setup, second_id)
+    assert entry["head_warning"] is None and entry["integrity"] == {"ok": True}
+    assert "head_warning" not in server._decision_read(server._decision_store(second), None, None, None, None, 30)
+    third = setup.tmp / "third"
+    second.rename(third)
+    third_id = setup.registry.register(third)
+    assert set(setup.registry.earlier(third_id)) == {setup.workspace, second_id}  # the old id comes with the second's
+    assert b4_entry(setup, third_id)["head_warning"] is None
+
+
+def test_b4_w5_a_read_gives_a_moved_checkout_its_own_head_when_its_registration_could_not(setup):
+    """W5 of the fourth bot review of PR 935: a read of a moved checkout that found its log still at the head it
+    inherited noted nothing, so while the memory had no entry of the checkout's own, what it was held to went on
+    following its old path's id, whatever the directory there was accepted at later. When the memory cannot be used at
+    the registration (another holder of its lock, here), the first read that finds the log holding the inherited head
+    gives the checkout an entry of its own now, and a tail lost after it is still seen once the old path's log is
+    accepted."""
+    from src.file_lock import file_lock
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    seen = listed(setup)["chain_head"]
+    second = setup.tmp / "second"
+    setup.project.rename(second)
+    with file_lock(setup.service.directory / "decision_heads.json.lock"):
+        second_id = setup.registry.register(second)  # registered all the same, its head memory not taken
+    assert setup.registry.earlier(second_id) == (setup.workspace,)
+    memory = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    assert second_id not in memory
+    assert b4_entry(setup, second_id)["head_warning"] is None  # the log holds the head its first path's id keeps
+    (second / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix)  # then a tail is lost at the second path
+    setup.project.mkdir()
+    b4_accept_at_the_old_path(setup)
+    warning = b4_entry(setup, second_id)["head_warning"]
+    assert warning is not None and {"seq": warning["seq"], "hash": warning["hash"]} == seen
+
+
+def test_b4_w5_a_moved_checkout_registered_again_keeps_the_head_accepted_at_its_new_path(setup):
+    """W5 of the fourth bot review of PR 935: the entry a registration gives a moved checkout is taken only while it
+    has none, so a session that registers it again, as each one does, never puts back the head its earlier id holds
+    over the one the owner accepted at the new path after a cut there."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    assert listed(setup)["head_warning"] is None
+    second = setup.tmp / "second"
+    setup.project.rename(second)
+    second_id = setup.registry.register(second)
+    (second / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix)  # the owner cuts the log
+    entry = b4_entry(setup, second_id)
+    lost = entry["head_warning"]
+    setup.ui.accept_head({"workspace": second_id, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
+                          "head": entry["chain_head"]}, SESSION)  # and accepts it as it is
+    assert setup.registry.register(second) == second_id
+    assert b4_entry(setup, second_id)["head_warning"] is None

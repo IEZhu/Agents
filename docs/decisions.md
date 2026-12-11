@@ -555,10 +555,14 @@ event when nothing after it is to be kept.
 The daemon keeps, in `decision_heads.json` of its private state directory (0600, replaced
 atomically, never in a workspace), the newest head `{seq, hash, at, n}` it has seen of each
 registered workspace's log, keyed by the workspace's registry id, `n` numbering the notes in
-the order they were written (a checkout registered again
-under another path, while its new id has no entry, is held to the most recently noted entry,
-by `n`, of the earlier ids the registry's lineage ties to the same directory, so the first read at
-its new path is never a new start; a copy has no such ids): the Decisions tab notes it on
+the order they were written (a checkout registered again under another path gets an entry of
+its own at that registration, a copy of the most recently noted entry, by `n`, of the earlier
+ids the registry's lineage ties to the same directory then, so the first read at its new path
+is never a new start, and an acceptance or a note under its old path's id, which another
+directory at that path may make, changes nothing it is held to; while it has none, because
+the memory could not be used at that registration, it is held to the newest entry of its
+earlier ids, and its first read that finds the log still holding that head gives it its own;
+a copy has no such ids): the Decisions tab notes it on
 every read (`decision_view`, a read-only tool, reads it without changing it), and every write of the routes, of `decision_update` and of `import` takes the
 memory's lock before its append, while its writer holds the log's lock, and holds it through
 the append and the note of the head it produced, so a tail cut between a write and the next
