@@ -229,6 +229,25 @@ def test_pr_review_enumerates_the_cases_of_a_concurrent_rule():
         assert phrase in review, phrase
 
 
+def test_pr_review_reads_an_allowance_with_quota_keys():
+    """#697: the allowance read is the narrow one, never the whole roster."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("read the published observations for that key from a `cooperation_read` with "
+                   "`quota_keys` naming it",
+                   "follow `next_snapshot_offset` until it is null",
+                   # A later page read at a fresh time can drop an expired publisher and shift a
+                   # live pause onto a page already read (CodeRabbit on #924).
+                   "sending the first page's `snapshot_time` with every later page",
+                   "starting again from the first page when the `revision` or the `service_epoch` changes",
+                   "An answer that shows nobody but you says only that nobody else used that exact key",
+                   "read any published observation from the participants with a `cooperation_read` "
+                   "whose `quota_keys` name the key",
+                   "When a `cooperation_read` with `quota_keys` naming the key shows another participant "
+                   "with a published pause on it",
+                   "read your own record with a `cooperation_read` whose `participant_ids` name only you"):
+        assert phrase in review, phrase
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())

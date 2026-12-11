@@ -1099,6 +1099,186 @@ def test_a_published_pause_outlives_the_work_unit_that_published_it(h):
         ("paused", pause.next_free_at)]
 
 
+def test_a_read_by_quota_keys_holds_only_what_concerns_that_allowance(h):
+    """#697: the check before spending an allowance is one small read, not the roster."""
+    rabbit, other = _allowance("coderabbitai[bot]"), _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[rabbit])
+    observer = h.register("observer", scope=[rabbit, other])
+    elsewhere = h.register("elsewhere", scope=[other])
+    producer, consumer = h.register("producer"), h.register("consumer")
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    assert h.acquire(elsewhere, other)["status"] == "ok"
+    assert h.acquire(producer, resource())["status"] == "ok"
+    assert h.checkpoint(producer, artifacts=[_artifact(h, producer)])["status"] == "ok"
+    assert h.apply(consumer, _intent([resource("consumer.py")], [_dependency(producer, consumer)]))["status"] == "ok"
+    assert h.checkpoint(observer, external_quota=[_pause(h, "coderabbitai[bot]"),
+                                                  _pause(h, UNKNOWN_REVIEWER)])["status"] == "ok"
+    full = h.read()
+    assert (len(full["participants"]), len(full["claims"])) == (5, 3)
+    assert full["events"] and full["artifacts"] and full["dependencies"]
+    # The spelling another platform surface uses names the same allowance.
+    narrow = h.read(quota_keys=["GitHub.com/IEZhu:CodeRabbitAI"])
+    assert [p["participant_id"] for p in narrow["participants"]] == [holder["participant_id"], observer["participant_id"]]
+    assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"]]
+    observed = narrow["participants"][1]
+    assert [(o["resource_key"], o["kind"]) for o in observed["external_quota"]] == [(rabbit["resource_key"], "paused")]
+    # The pause of the other reviewer travelled in the same checkpoint.
+    assert [o["resource_key"] for o in observed["checkpoint"]["external_quota"]] == [rabbit["resource_key"]]
+    assert (narrow["artifacts"], narrow["dependencies"], narrow["events"]) == ([], [], [])
+    assert narrow["snapshot_counts"]["participants"] == 2 and narrow["snapshot_counts"]["claims"] == 1
+    # The stored participant keeps every observation; only the read narrows it.
+    assert len(_participant(h, observer)["external_quota"]) == 2
+
+
+def test_a_read_by_quota_keys_keeps_live_pauses_and_the_reviewers_last_word(h):
+    """Finished publishers never retire, so only those whose observations still matter come back."""
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+
+    def publish(name, observation):
+        actor = h.register(name, scope=[rabbit])
+        assert h.checkpoint(actor, external_quota=[observation])["status"] == "ok"
+        return actor["participant_id"]
+
+    publish("passed", _pause(h, "coderabbitai[bot]", wait=600))
+    h.now = start + 900
+    waiting = publish("waiting", _pause(h, "coderabbitai[bot]", wait=7200))
+    h.now = start + 1000
+    publish("spent-earlier", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
+    h.now = start + 1800
+    newest = publish("newest", _pause(h, "coderabbitai[bot]", wait=60))
+    h.now = start + 1900
+    spender = publish("spender", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
+    h.now = start + 2000
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    # Newest evidence first, so a first page holds the newest publishers.
+    assert [p["participant_id"] for p in narrow["participants"]] == [spender, newest, waiting]
+
+
+def test_a_read_by_quota_keys_orders_by_evidence_not_by_the_last_call(h):
+    """A mail call moves last_seen without a revision, so paging must not depend on it."""
+    rabbit = _allowance("coderabbitai[bot]")
+    early = h.register("early", scope=[rabbit])
+    assert h.checkpoint(early, name="early", external_quota=[_pause(h, "coderabbitai[bot]", wait=3600)])["status"] == "ok"
+    h.now += 10
+    late = h.register("late", scope=[rabbit])
+    assert h.checkpoint(late, name="late", external_quota=[_pause(h, "coderabbitai[bot]", wait=3600)])["status"] == "ok"
+    h.now += 10
+    assert h.apply(early, {"kind": "heartbeat"})["status"] == "ok"
+    assert _participant(h, early)["last_seen"] > _participant(h, late)["last_seen"]
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [p["participant_id"] for p in narrow["participants"]] == [late["participant_id"], early["participant_id"]]
+
+
+def test_a_read_by_quota_keys_at_a_pause_end_and_on_equal_evidence_times(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+    first, second = h.register("first", scope=[rabbit]), h.register("second", scope=[rabbit])
+    assert h.checkpoint(first, external_quota=[_pause(h, "coderabbitai[bot]", wait=600)])["status"] == "ok"
+    assert h.checkpoint(second, external_quota=[_pause(h, "coderabbitai[bot]", wait=60)])["status"] == "ok"
+    # The second pause ends now, so it is not ahead; of two equal evidence times the
+    # pause stored first stays the newest.
+    h.now = start + 60
+    assert [p["participant_id"] for p in h.read(quota_keys=[rabbit["resource_key"]])["participants"]] == [
+        first["participant_id"]]
+    # The first pause has ended as well, and it is still the reviewer's last word.
+    h.now = start + 600
+    assert [p["participant_id"] for p in h.read(quota_keys=[rabbit["resource_key"]])["participants"]] == [
+        first["participant_id"]]
+
+
+def test_a_read_by_quota_keys_puts_the_live_holder_before_a_lapsed_one(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    dead, live = h.register("dead", scope=[rabbit]), h.register("live", scope=[rabbit])
+    assert h.acquire(dead, rabbit)["status"] == "ok"
+    for _ in range(PAST_WINDOW_MINUTES):
+        h.now += 60
+        assert h.apply(live, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.acquire(live, rabbit)["status"] == "ok"
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [(c["participant_id"], c["quarantined"]) for c in narrow["claims"]] == [
+        (live["participant_id"], False), (dead["participant_id"], True)]
+    assert [p["participant_id"] for p in narrow["participants"]] == [live["participant_id"], dead["participant_id"]]
+
+
+def test_a_read_by_quota_keys_puts_a_quarantined_holder_that_still_excludes_first(h):
+    """A restart quarantines every claim, and an allowance claim keeps excluding until its holder lapses."""
+    rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    h.now += 10
+    # Registered later, so without the liveness rule it would come first.
+    lapsed = h.register("lapsed", scope=[copilot])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(lapsed, copilot, checkpoint=short)["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    # The newer claim's holder lapsed 130 seconds after the first acquire; the
+    # older claim's unit window runs until WINDOW after it.
+    h.now += 200
+    narrow = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]])
+    assert all(claim["quarantined"] for claim in narrow["claims"]), narrow["claims"]
+    spender = h.register("spender", scope=[rabbit, copilot])
+    assert h.acquire(spender, rabbit)["error"] == "claim_conflict"
+    assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
+    first = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
+    assert [p["participant_id"] for p in first["participants"]] == [holder["participant_id"]]
+    # An ID filter leaves both holders out of the snapshot, not out of the decision.
+    other = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]],
+                   participant_ids=[spender["participant_id"]])
+    assert [c["participant_id"] for c in other["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
+    assert other["participants"] == []
+
+
+def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    full = h.read()
+    latest = full["snapshot_cursor"]
+    assert latest > 1
+    # The read without the filter is unchanged: it pages events as before.
+    assert (full["next_cursor"], full["has_more_events"]) == (latest, False)
+    assert h.read(limit=1)["has_more_events"] is True
+    fresh = h.read(quota_keys=[rabbit["resource_key"]])
+    assert (fresh["events"], fresh["next_cursor"], fresh["has_more_events"]) == ([], max(0, fresh["minimum_cursor"]), False)
+    behind = h.read(cursor=1, quota_keys=[rabbit["resource_key"]])
+    assert (behind["events"], behind["next_cursor"], behind["has_more_events"]) == ([], 1, False)
+
+
+def test_a_read_by_quota_keys_keeps_the_open_agreements_and_live_waiters_naming_the_allowance(h):
+    rabbit, file = _allowance("coderabbitai[bot]"), resource("src/a.py")
+    owner, peer = h.register("owner", scope=[rabbit, file]), h.register("peer", scope=[rabbit, file])
+    waiting = h.register("waiting", scope=[rabbit])
+    assert h.apply(owner, h.proposal([owner, peer], name="allowance",
+                                     resources=[{**rabbit, "owner": owner["participant_id"]}]))["status"] == "ok"
+    assert h.apply(owner, h.proposal([owner, peer], name="files",
+                                     resources=[{**file, "owner": owner["participant_id"]}]))["status"] == "ok"
+    ended = h.apply(owner, h.proposal([owner, peer], name="ended",
+                                      resources=[{**rabbit, "owner": owner["participant_id"]}]))["agreement"]
+    assert h.apply(peer, {"kind": "reject", "agreement_id": "ended", "reason": "not needed",
+                          "proposal_revision": ended["proposal_revision"]})["status"] == "ok"
+    assert h.apply(waiting, _intent([rabbit]))["status"] == "ok"
+    assert h.apply(peer, _intent([file]))["status"] == "ok"
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [a["agreement_id"] for a in narrow["agreements"]] == ["allowance"]
+    assert [t["participant_id"] for t in narrow["ready"]] == [waiting["participant_id"]]
+    assert [p["participant_id"] for p in narrow["participants"]] == [waiting["participant_id"]]
+    # The other filters still apply, and the queue follows the participants kept.
+    both = h.read(quota_keys=[rabbit["resource_key"]], participant_ids=[owner["participant_id"]])
+    assert (both["participants"], both["ready"]) == ([], [])
+    # A session that went quiet while waiting no longer counts as waiting.
+    h.now += 3600
+    later = h.read(quota_keys=[rabbit["resource_key"]])
+    assert (later["participants"], later["ready"]) == ([], [])
+
+
+def test_a_read_refuses_a_quota_key_that_is_not_an_allowance_key(h):
+    with pytest.raises(ValueError):
+        h.read(quota_keys=["src/a.py"])
+
+
 def test_a_lapsed_allowance_frees_an_agreement_assignment(h):
     allowance, file = _allowance(UNKNOWN_REVIEWER), resource("src/a.py")
     scope = [allowance, file]
