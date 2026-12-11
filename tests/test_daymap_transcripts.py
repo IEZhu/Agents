@@ -408,3 +408,43 @@ def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch
     result = read(tmp_path)
     assert [r["thread"] for r in result.threads] == ["claude:" + SID]
     assert result.skipped_files == 1
+
+
+def test_git_runs_in_the_folder_without_naming_it(tmp_path, monkeypatch):
+    import subprocess
+    from src.daymap import transcripts
+    calls = []
+
+    def run(args, **kwargs):
+        calls.append((args, kwargs))
+        return subprocess.CompletedProcess(args, 0, stdout="git@github.com:Owner/Name.git\n", stderr="")
+
+    monkeypatch.setattr(transcripts.subprocess, "run", run)
+    folder = str(tmp_path / f"work-{PLANT}")
+    assert transcripts._git_origin.__wrapped__(folder) == "github.com/owner/name"
+    (args, kwargs), = calls
+    assert not any(PLANT in str(arg) for arg in args) and kwargs["cwd"] == folder
+
+
+def test_reads_take_a_shared_lock_and_threads_refuses_a_missing_state(tmp_path, monkeypatch, capsys):
+    import contextlib
+    import src.file_lock
+    state = tmp_path / "state"
+    assert settings_module.load(state) == Settings() and not state.exists()
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 2
+    assert not state.exists() and "does not exist" in capsys.readouterr().err
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, True))
+    settings_module.digest_key(state)
+    seen = []
+    real = src.file_lock.file_lock
+
+    @contextlib.contextmanager
+    def recording(path, **kwargs):
+        seen.append(kwargs.get("shared", False))
+        with real(path, **kwargs) as lease:
+            yield lease
+
+    monkeypatch.setattr(src.file_lock, "file_lock", recording)
+    assert settings_module.load(state).enabled
+    settings_module.digest_key(state)
+    assert seen == [True, True]

@@ -458,12 +458,14 @@ class Reader:
 
 @functools.lru_cache(maxsize=256)
 def _git_origin(folder: str) -> str | None:
-    """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds)."""
+    """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds).
+
+    The folder is git's working directory, never an argument, so a process listing does not show it."""
     from src import executables
     from src.user_flows import normalize_origin
     try:
-        result = subprocess.run([executables.path("git"), "-C", folder, "config", "--get", "remote.origin.url"],
-                                capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
+        result = subprocess.run([executables.path("git"), "config", "--local", "--get", "remote.origin.url"],
+                                cwd=folder, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
