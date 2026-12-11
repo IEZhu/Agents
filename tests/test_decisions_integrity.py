@@ -4522,16 +4522,17 @@ def test_v10_g_critical_with_no_addendum_changes_nothing_and_a_url_refuses_only_
               "taken.")
 
 
-def test_x0_the_core_names_the_sixth_review_as_the_last_change_and_is_frozen_after_round_6():
-    """Round 5 froze the core after the fifth review; the sixth review showed three decisions only the core could make
-    (U+FFFC, runs of combining marks, the count rule's sentence), so round 6 changed it in place once more and froze it
-    after round 6: its lines 10 to 12 say so, and spec.py pins the SHA-256 of its bytes."""
+def test_x0_the_core_names_the_review_of_its_pull_request_as_the_last_change_and_is_frozen_after_it():
+    """Round 5 froze the core after the fifth review, round 6 after the sixth, which showed three decisions only the
+    core could make; the bot review of its pull request showed two more (the bytes of the workspace digest, and a reveal
+    this reader cannot show whole naming nothing), so the core changed in place once more, for that review, and is
+    frozen after it: its lines 10 to 12 say so, and spec.py pins the SHA-256 of its bytes."""
     from src.decisions import spec
     lines = CORE.read_text(encoding="utf-8").splitlines()
     head = " ".join(" ".join(lines[9:12]).split())
-    assert "This core is frozen after round 6, the fixes of its sixth security review, the last change to its text" in head
-    assert "through the fixes of its first six security reviews, and it never changes again" in head
-    assert "fifth" not in head and "five" not in head
+    assert "This core is frozen after the review of its pull request, the last change to its text" in head
+    assert "through the fixes of its six security reviews and of that review, and it never changes again" in head
+    assert "round 6" not in head and "fifth" not in head
     assert "sha256:" + hashlib.sha256(CORE.read_bytes()).hexdigest() == spec.ADDENDA["0000"]
 
 

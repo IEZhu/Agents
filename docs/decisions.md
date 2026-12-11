@@ -609,8 +609,8 @@ algorithm it names, so a later addendum can add another one for new events. A he
 member the core does not define is allowed only on an event whose `uses` names an addendum a
 `spec` event introduced, and the bodies of `spec`, `signer` and `origin` events, statements
 and items hold exactly the members the core names, the last two beside `ext`. The core
-specification is frozen after round 6, the fixes of its sixth security review: from here on
-it changes only through addenda.
+specification is frozen after the review of its pull request, the last change to its text:
+from here on it changes only through addenda.
 
 ## Import, list, verify and export from the command line
 
