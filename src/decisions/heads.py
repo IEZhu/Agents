@@ -3,7 +3,8 @@
 A rewritten and re-linked tail verifies on its own: its hashes agree again. What the log no longer
 holds is a head a reader noted earlier. ``decision_heads.json`` in the service directory
 (``src/daemon/state.py``), never in a workspace, keeps for each workspace's registry id the newest
-``{seq, hash, at}`` the daemon has seen or written: the Decisions tab's reads note the head they read
+``{seq, hash, at, n}`` the daemon has seen or written, ``n`` numbering the notes in the order they were
+written: the Decisions tab's reads note the head they read
 (decision_view, a read-only tool, and the command line's verify and export read the memory without
 changing it), and every write notes the head it produced while its writer still holds the log's
 lock, so a tail cut between a write and the next read is seen too. A read of a log that still holds
@@ -12,8 +13,8 @@ the remembered head moves it forward to the log's head now; a read of a log that
 until the log holds it again or the owner accepts the log as it is now (``accept``, the tab's
 **Accept the current log**, which a touch of the passkey signs once one is enrolled). A workspace
 registered again under another path keeps its earlier ids in the registry's lineage; while its new id
-has no entry, it is held to the most recently noted entry of those ids, so a tail its log lost before
-the move is seen at the first read at the new path.
+has no entry, it is held to the most recently noted entry of those ids, by ``n``, so a tail its log lost
+before the move is seen at the first read at the new path.
 
 A memory that cannot be used is never silent: when its lock cannot be taken within ``LOCK_SECONDS``
 (another process holds it, or it is a link), or the file cannot be read or written (a link, a FIFO,
@@ -56,10 +57,27 @@ class Unavailable(Exception):
     """The memory cannot be used now: its sentence says why."""
 
 
+def _whole(value: object, low: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= low
+
+
 def _valid(entry: object) -> bool:
-    return (isinstance(entry, dict) and set(entry) == {"seq", "hash", "at"} and isinstance(entry["seq"], int)
-            and not isinstance(entry["seq"], bool) and entry["seq"] >= 0 and isinstance(entry["hash"], str)
-            and v.is_stamp(entry["at"]))
+    """An entry as this version writes it, ``{seq, hash, at, n}``, or as the versions before ``n`` wrote it."""
+    return (isinstance(entry, dict) and set(entry) - {"n"} == {"seq", "hash", "at"} and _whole(entry["seq"], 0)
+            and isinstance(entry["hash"], str) and v.is_stamp(entry["at"]) and _whole(entry.get("n", 1), 1))
+
+
+def _entry(head: dict, at: str, heads: dict) -> dict:
+    """The entry a note or an acceptance writes: the head, the time, and ``n``, one more than every ``n`` the file
+    holds, which orders the notes and acceptances where their times, whole seconds, are the same."""
+    numbers = [entry["n"] for entry in heads.values() if _valid(entry) and "n" in entry]
+    return {"seq": head["seq"], "hash": head["hash"], "at": at, "n": max(numbers, default=0) + 1}
+
+
+def _order(entry: dict) -> tuple:
+    """The order in which entries were noted: by ``n``, which an entry of a version before it lacks and every later
+    note has; between two such older entries, by their time, then the longer head, the cautious reading."""
+    return (entry.get("n", 0), entry["at"], entry["seq"])
 
 
 def lost(seen: dict, state) -> dict:
@@ -181,7 +199,7 @@ class HeadBook:
         if heads.get(workspace) is not None:
             return heads[workspace]
         found = [heads[identity] for identity in earlier if heads.get(identity) is not None]
-        return max(found, key=lambda entry: (entry["at"], entry["seq"])) if found else None
+        return max(found, key=_order) if found else None
 
     def check(self, workspace: str | None, state, *, note: bool = True, reread=None,
               earlier: tuple[str, ...] = ()) -> dict | None:
@@ -209,7 +227,7 @@ class HeadBook:
                 head = state.head
                 if not note or (seen is not None and seen["seq"] >= head["seq"]):
                     return None
-                heads[workspace] = {"seq": head["seq"], "hash": head["hash"], "at": v.iso(self.clock())}
+                heads[workspace] = _entry(head, v.iso(self.clock()), heads)
                 self._write(heads)
                 return None
         except Unavailable as error:
@@ -247,7 +265,7 @@ class HeadBook:
             return lost(seen, written)
         if seen is not None and seen["seq"] >= written.head["seq"]:
             return None
-        heads[workspace] = {"seq": written.head["seq"], "hash": written.head["hash"], "at": v.iso(self.clock())}
+        heads[workspace] = _entry(written.head, v.iso(self.clock()), heads)
         try:
             self._write(heads)
         except Unavailable as error:
@@ -264,7 +282,7 @@ class HeadBook:
                 if current is None or {name: current[name] for name in ("seq", "hash")} != seen:
                     raise StoreError("content_changed", "the remembered head is not the one the page showed; nothing "
                                                         "was changed")
-                heads[workspace] = {"seq": state.head["seq"], "hash": state.head["hash"], "at": v.iso(self.clock())}
+                heads[workspace] = _entry(state.head, v.iso(self.clock()), heads)
                 self._write(heads)
                 return dict(heads[workspace])
         except Unavailable as error:

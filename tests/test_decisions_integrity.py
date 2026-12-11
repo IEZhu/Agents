@@ -6902,3 +6902,36 @@ def test_b2_t8_a_signer_file_that_holds_null_is_unreadable_never_an_empty_list(s
         setup.ui.sign_challenge({"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
                                  **shown(card)}, SESSION)
     assert raised.value.code == "signers_unreadable"
+
+
+def test_b2_t7_of_two_earlier_entries_noted_in_one_second_the_later_holds_a_checkout_moved_twice(setup):
+    """T7 of the second bot review of PR 935: the entries of a moved checkout's earlier ids were ordered by their noted
+    time, whole seconds, then by the longer head, so when the owner accepted a cut at the second path in the same second
+    the first path's longer head was noted, the third path was held to that longer head again and warned of the cut the
+    owner had accepted. Each note and acceptance carries the order it was written in now, which decides between two
+    entries of one second; the head the owner accepted holds."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    start = time.time()
+    setup.ui.clock = lambda: start  # every note and the acceptance in the same second
+    assert listed(setup)["head_warning"] is None  # the first path's id remembers the longer head
+    second = setup.tmp / "second"
+    setup.project.rename(second)
+    second_id = setup.registry.register(second)
+    (second / "data" / "decisions" / "decisions.jsonl").write_bytes(prefix)  # the owner cuts the log at the second path
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == second_id)
+    warning = entry["head_warning"]
+    assert warning["reason"] == "head_lost"
+    setup.ui.accept_head({"workspace": second_id, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
+                          "head": entry["chain_head"]}, SESSION)  # and accepts it as it is there, in that second
+    memory = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    assert memory[setup.workspace]["at"] == memory[second_id]["at"] and memory[setup.workspace]["seq"] == 3
+    assert memory[second_id]["seq"] == 2  # the later of the two, noted in the same second
+    third = setup.tmp / "third"
+    second.rename(third)
+    third_id = setup.registry.register(third)
+    assert set(setup.registry.earlier(third_id)) == {setup.workspace, second_id}
+    entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == third_id)
+    assert entry["head_warning"] is None
