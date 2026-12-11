@@ -7123,3 +7123,32 @@ def test_b2_t6_events_without_a_body_before_many_signed_items_are_named_once_eac
         assert (failure and (failure["reason"], failure["seq"])) == (reference[0] and reference[0][:2]), seed
         if reference[0] and reference[0][0] == "wording_not_shown":
             assert f"--accept-unshown {','.join(map(str, reference[0][2]))} to" in failure["error"], seed
+
+
+def test_b2_r2_an_answer_signed_with_a_reveal_this_reader_cannot_show_whole_is_not_shared(setup, capsys, one_asked):
+    """The second half of R2 of the first bot review of PR 935, a core decision, for what a reveal signs with its own
+    statement: the owner's answer that opens its decision, signed with reveal: true, beside a reveal written under an
+    addendum this reader lacks. That reveal is no sharing event of the enrolled passkey for this reader, so nothing it
+    signs with its statement is shared, the answer it opened with included: the export holds the answer without its
+    body, as the export's reader, which holds the reveal without its body, reads it, and both checks accept the file."""
+    owner, uid = one_asked
+    decision = daemon_state_of(setup).get("one")
+    named = [hashed for _, hashed in decision.entries]
+    item = statements.item(decision, payload={"answer": {"option": "a", "text": ""}, "reveal": {"entries": named}})
+    written = newer_write(setup, owner, [("answer", uid, {"option": "a", "text": "", "by": "ui"}, item, {}),
+                                         ("reveal", uid, {"by": "ui", "entries": named}, item,
+                                          {"visibility": "open", "uses": ["0001"]})],
+                          kind="answer", items=[item], extra={"reveal": True}, prefix=[ADDENDUM_0001])
+    answer, reveal = (line["header"]["seq"] for line in written[-2:])
+    state = daemon_state_of(setup)
+    decision = state.get("one")
+    assert state.ok and uid in state.opened and reveal in decision.private and answer not in decision.private
+    assert not decision.shared and decision.answer["option"] == "a"
+    out = setup.tmp / "answered.jsonl"
+    code, said = cli_run(capsys, "export", "--workspace", str(setup.project), "--out", str(out),
+                         "--include-unvouched", listed_tokens(setup))
+    assert code in (0, 3) and out.exists(), said
+    lines = {json.loads(line)["header"]["seq"]: json.loads(line) for line in out.read_text().splitlines()}
+    assert "body" not in lines[answer] and "body" not in lines[reveal]
+    code, said = verified(capsys, "--shared", str(out))
+    assert code in (0, 3), said
