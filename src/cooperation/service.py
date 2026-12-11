@@ -32,6 +32,17 @@ OWN_UNIT_KINDS = frozenset({"acquire", "heartbeat", "checkpoint", "release"})
 #: journal. Each event moves the revision by one, so this also bounds the
 #: events one call reads; an older revision is refused as before.
 STALE_REVISION_WINDOW = 256
+#: What the refusal of the revision check tells the caller (#797). A refused
+#: call writes nothing, stores no receipt and refreshes no liveness, so its
+#: retry may reuse the operation_id. The retry needs a read: the refusal
+#: proves the journal moved, not that the action still holds, and its revision
+#: is read after this call's own reconciliation, which the refusal rolls back.
+STALE_REVISION_RETRY = (
+    "Nothing was written and no receipt was stored. Read again, check the action against what the read "
+    "returns, and resend it with that read's revision; the same operation_id may be reused. Do not resend "
+    "the revision field of this refusal: it can count reconciliation that this refused call rolled back. "
+    "A refused call refreshes no liveness, so a participant that holds claims keeps sending its own "
+    "heartbeat while it retries.")
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -879,7 +890,7 @@ class CooperationService:
                             db, repo, data["expected_revision"], revision,
                             {actor["participant_id"], subject["participant_id"]},
                             resources if kind == "acquire" else ())):
-                    raise CooperationError("stale_revision", revision=revision)
+                    raise CooperationError("stale_revision", STALE_REVISION_RETRY, revision=revision)
                 revision += 1
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
                 subject["last_seen"] = now
