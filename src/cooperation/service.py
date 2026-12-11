@@ -180,7 +180,7 @@ def _narrowed(participant, keys):
     return copy
 
 
-def _concerning_allowances(snapshots, keys, now):
+def _concerning_allowances(snapshots, keys, now, holders, windows):
     """Narrow a snapshot to what concerns the requested allowances (#697).
 
     A session about to spend a reviewer's allowance needs who holds the key,
@@ -201,6 +201,16 @@ def _concerning_allowances(snapshots, keys, now):
     only calls that advance the revision change the order, so pages read at one
     revision neither repeat nor skip a participant. A mail call refreshes
     last_seen without a revision, which is why the order does not use it.
+
+    A live claim is one that still excludes other sessions, decided at ``now``,
+    the snapshot time, as conflict detection decides it (``_lapsed_allowance``): a restart or
+    another suspicion quarantines a claim whose holder may still be live, and
+    such a claim keeps refusing an acquire until that holder lapses, so it is
+    the current blocker. That one input is the exception to the rule above: a
+    suspected holder's mail call refreshes its last_seen, so its quarantined
+    claim can exclude again without a revision, as it does for an acquire.
+    ``holders`` are all the repository's participants, since an ID filter can
+    leave a claim's holder out of the snapshot.
     """
     claims = [claim for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
     kept = {claim["participant_id"] for claim in claims}
@@ -215,9 +225,11 @@ def _concerning_allowances(snapshots, keys, now):
             if slot not in newest or observation["observed_at"] > newest[slot][0]:
                 newest[slot] = (observation["observed_at"], participant["participant_id"])
     kept.update(publisher for _, publisher in newest.values())
-    claims.sort(key=lambda claim: (claim["quarantined"], -claim["acquired_at"]))
+    live = {claim["claim_id"] for claim in claims
+            if not _lapsed_allowance(holders[claim["participant_id"]], claim, now, windows)}
+    claims.sort(key=lambda claim: (claim["claim_id"] not in live, -claim["acquired_at"]))
     participants = [participant for participant in snapshots["participants"] if participant["participant_id"] in kept]
-    live_holders = {claim["participant_id"] for claim in claims if not claim["quarantined"]}
+    live_holders = {claim["participant_id"] for claim in claims if claim["claim_id"] in live}
     participants.sort(key=lambda participant: (
         participant["participant_id"] not in live_holders,
         -max((observation["observed_at"] for observation in _observations_of(participant, keys)), default=0.0),
@@ -777,7 +789,9 @@ class CooperationService:
                              "claims": bodies(db, "claims", repo), "artifacts": bodies(db, "artifacts", repo),
                              "dependencies": bodies(db, "dependencies", repo), "ready": self._queue(db, repo, snapshot_time)}
                 if allowances:
-                    snapshots = _concerning_allowances(snapshots, allowances, snapshot_time)
+                    holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
+                    snapshots = _concerning_allowances(snapshots, allowances, snapshot_time, holders,
+                                                       self._windows(db, repo))
                 counts = {name: len(items) for name, items in snapshots.items()}
                 cycles = self._cycles(self._declared_edges(db, repo))
                 offset, limit = data.get("offset", 0), data["limit"]
