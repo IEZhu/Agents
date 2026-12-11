@@ -392,3 +392,19 @@ def test_validate_and_settings_refuse_odd_values(tmp_path):
     (folder / "settings.json").write_text(json.dumps({"open_repositories": [None]}))
     with pytest.raises(SettingsError):
         settings_module.load(tmp_path / "state")
+
+
+def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch):
+    write(tmp_path, "-work-ok", SID, ROWS)
+    write(tmp_path, f"-work-{PLANT}", sid(61), rows(sid(61)))
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if os.fspath(path).endswith(PLANT):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    result = read(tmp_path)
+    assert [r["thread"] for r in result.threads] == ["claude:" + SID]
+    assert result.skipped_files == 1

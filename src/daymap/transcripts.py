@@ -175,13 +175,16 @@ class Reader:
             return False
 
     def _children(self, folder: Path):
-        """Entries of a directory that is not a link, without following links; nothing when unreadable."""
+        """Entries of a directory that is not a link, without following links; an unreadable one counts as skipped."""
         if self.link_check(folder):
             return []
         try:
             with os.scandir(folder) as entries:
                 return sorted((Path(entry.path) for entry in entries), key=lambda p: p.name)
+        except FileNotFoundError:
+            return []
         except OSError:
+            self.skipped += 1
             return []
 
     def _transcripts(self, since: float):
