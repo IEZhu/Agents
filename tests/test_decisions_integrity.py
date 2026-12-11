@@ -4062,27 +4062,27 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
         ready, holding, done = setup.tmp / f"ready{index}", setup.tmp / f"holding{index}", setup.tmp / f"done{index}"
         racer = subprocess.Popen([sys.executable, "-c", HEAD_NOTE_RACER, str(log), str(heads_lock), str(ready),
                                   str(holding), str(done)])
-        started = time.monotonic()
-        while not ready.exists():  # the racer writes ready once it holds both locks
-            exited = racer.poll() is not None
-            if exited or time.monotonic() - started > 30:
-                if not exited:
-                    racer.kill()
-                racer.wait(timeout=10)
-                pytest.fail("the racer exited before it held the locks" if exited
-                            else "the racer did not hold the locks within 30 seconds")
-            time.sleep(0.001)
-        before = log.read_bytes()
-        pause.update(holding=holding, racer=racer)
         try:
-            answered = setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
-        except StoreError as error:
-            answered = {"refused": error.code}
-        if pause["failed"] is not None:
-            racer.kill()
+            started = time.monotonic()
+            while not ready.exists():  # the racer writes ready once it holds both locks
+                exited = racer.poll() is not None
+                if exited or time.monotonic() - started > 30:
+                    pytest.fail("the racer exited before it held the locks" if exited
+                                else "the racer did not hold the locks within 30 seconds")
+                time.sleep(0.001)
+            before = log.read_bytes()
+            pause.update(holding=holding, racer=racer)
+            try:
+                answered = setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
+            except StoreError as error:
+                answered = {"refused": error.code}
+            if pause["failed"] is not None:
+                pytest.fail(pause["failed"])
+            racer.wait(timeout=40)
+        finally:  # every way out of the round reaps the racer: a failure, another error from the act, a time-out
+            if racer.poll() is None:
+                racer.kill()
             racer.wait(timeout=10)
-            pytest.fail(pause["failed"])
-        racer.wait(timeout=40)
         assert json.loads(done.read_text())["saw_a_writer"] is True
         if "refused" in answered:
             assert answered["refused"] == "memory_unavailable" and log.read_bytes() == before
