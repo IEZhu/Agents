@@ -345,9 +345,11 @@ opens the Publish dialog with those entries and the answer, and the one write it
 publishes them together. An agent's outcome, an answer recorded from the chat and an
 unsigned action added after the opening stay private until then, and the card says how many
 entries are not yet published and that an answer given now is not shared until they are. An opening or a publish the enrolled
-passkey did not sign shares nothing; a reader that knows no enrolled passkey (an export of
-an installation where none is enrolled) shares no decision's body. The decision stays open
-throughout. Signer, origin and spec events are always open.
+passkey did not sign shares nothing, and so does one this version cannot show whole (one a
+newer version wrote under an addendum this one lacks): it names nothing for this version,
+which shares the entries it names only once the user publishes them. A reader that knows no
+enrolled passkey (an export of an installation where none is enrolled) shares no decision's
+body. The decision stays open throughout. Signer, origin and spec events are always open.
 
 The **export** writes the shareable projection: every header, and the body and salt only of
 the signer, origin and spec events of writes that applied and of what each open decision
