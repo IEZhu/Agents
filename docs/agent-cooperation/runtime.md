@@ -73,8 +73,11 @@ before retrying, and never send a revision ahead of the one received
 stored no receipt and refreshed no liveness: the retry may reuse its
 `operation_id` and carries the revision of that read, never the refusal's
 `revision`, which can count reconciliation the refused call rolled back, and a
-claim holder keeps its own `heartbeat` going meanwhile; the refusal's
-`message` says the same.
+claim holder keeps its own `heartbeat` going meanwhile; the revision check's
+refusal says the same in its `message`. A `checkpoint` or `release` can also
+be refused with `stale_revision` by its own checks (a reused checkpoint
+identifier, a changed claim set or claim revision), whose own message names
+what to rebuild before the retry.
 A `stale_generation` for a participant that is not
 live names it in `participant_id`, and its message says why it was suspected,
 such as `heartbeat_overdue`; `recover` restores it. A participant whose last
