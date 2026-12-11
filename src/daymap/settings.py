@@ -118,8 +118,28 @@ def _parse(raw: dict) -> Settings:
     )
 
 
+@contextmanager
+def _reading(state: Path):
+    """A shared lock on the day-map directory while it is read, so a writer waits instead of failing.
+
+    Yields False, and creates nothing, while the directory does not exist."""
+    from src.file_lock import file_lock
+    folder = directory(state)
+    _refuse_link(folder)
+    if not folder.is_dir():
+        yield False
+        return
+    with file_lock(folder / LOCK_FILE, shared=True):
+        yield True
+
+
 def load(state: Path) -> Settings:
     """The saved settings, or the defaults when nothing is saved."""
+    with _reading(state) as present:
+        return _load_unlocked(state) if present else Settings()
+
+
+def _load_unlocked(state: Path) -> Settings:
     data = _read_bytes(directory(state) / SETTINGS_FILE)
     if data is None:
         return Settings()
@@ -150,7 +170,7 @@ def update(state: Path, change) -> Settings:
     """Load, apply ``change`` and save under one lock."""
     from src.daemon.state import write_json
     with _locked(state) as folder:
-        current = change(load(state))
+        current = change(_load_unlocked(state))
         _refuse_link(folder / SETTINGS_FILE)
         write_json(folder / SETTINGS_FILE, current.to_json())
         return current
@@ -158,8 +178,8 @@ def update(state: Path, change) -> Settings:
 
 def digest_key(state: Path) -> bytes:
     """The random key of the private digests, created on first use."""
-    path = directory(state) / KEY_FILE
-    existing = _key_from(_read_bytes(path)) if directory(state).exists() else None
+    with _reading(state) as present:
+        existing = _key_from(_read_bytes(directory(state) / KEY_FILE)) if present else None
     if existing is not None:
         return existing
     from src.daemon.state import atomic_private

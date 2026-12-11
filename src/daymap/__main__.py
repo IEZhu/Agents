@@ -43,6 +43,8 @@ def _day(text: str | None, current: settings_module.Settings) -> date:
 def _threads(state: Path, arguments) -> int:
     from src.daemon.client_dirs import claude_config_dirs
     from .transcripts import Reader
+    if not state.is_dir():
+        raise SettingsError("the state directory does not exist; pass --state with an installation's state directory")
     current = settings_module.load(state)
     day = _day(arguments.day, current)
     key_exists = (settings_module.directory(state) / settings_module.KEY_FILE).exists()

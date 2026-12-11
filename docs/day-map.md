@@ -24,8 +24,9 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
   project directories is one thread, and a row's `uuid` counts once.
 - A row without a `timestamp`, or with one that does not parse into a UTC time between the years 1000
   and 9999, takes the time of the nearest earlier row that has one.
-- `git -C <folder> config --get remote.origin.url` for the folder a thread worked in, once per folder
-  and process, with a five-second limit.
+- `git config --local --get remote.origin.url`, run in the folder a thread worked in, once per folder
+  and process, with a five-second limit; the folder is git's working directory, never an argument, so a
+  process listing does not show it.
 
 ## What is kept
 
@@ -77,7 +78,8 @@ hours and the day of 2026-10-24 has 25.
 `open_repositories` ([]), `weekly_cap` (85) and `page_titles` (false); the last two are for later
 parts of the day map. Files in that directory are written only with `private_dir`, `atomic_private`
 and `write_json` (`src/daemon/state.py`) under `file_lock` (`src/file_lock.py`), and read only
-through `open_regular`; a linked `daymap` directory is refused before anything is created in it.
+through `open_regular` under a shared `file_lock`, so a writer waits for a reader instead of failing
+on Windows; a linked `daymap` directory is refused before anything is created in it.
 
 ## Command line
 
@@ -90,7 +92,7 @@ python -m src.daymap open-repo add|remove|list [repository]
 ```
 
 Each takes `--state <dir>`, as `python -m src.daemon` does. `threads` works while the day map is
-disabled. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
+disabled; it refuses a state directory that does not exist, and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
 has no zone database of its own and none is found there, so on Windows run `pip install tzdata` in
 the installation's environment first: without it no zone name, `--timezone` included, can be saved. Commands that write print the state directory and warn when it
