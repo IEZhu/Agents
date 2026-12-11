@@ -573,7 +573,9 @@ it by hand raises the same warning; once you have checked the log, **Accept the 
 log** in the banner shows the head the daemon remembers and what the log holds now, and,
 signed with one touch once a passkey is enrolled, makes the daemon remember the log as it is
 now (its own state, never an event of the log); removing the workspace's entry from
-`decision_heads.json` by hand does the same. The memory's lock is waited for a quarter of a
+`decision_heads.json` by hand does the same only together with the entries of its earlier
+ids, for a checkout registered again under another path (the ids the tab shows), since a
+workspace with no entry of its own is held to theirs. The memory's lock is waited for a quarter of a
 second at most, and its file is opened without following a link and without waiting, as a
 regular file of at most 1 MiB, and parsed only within a bound of nesting: a lock another
 process holds, a lock file that is a link, or a file that is a link, a FIFO, too large, nested
