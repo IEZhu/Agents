@@ -3125,10 +3125,11 @@ def _decision_texts(record: dict):
         yield f"outcomes[{index}].note", outcome, "note"
 
 
-def _keep_fitting_members(payload: dict, members: dict) -> int:
-    """Shorten the mapping ``members`` in place to the most of its members, by name, that keep ``payload`` within
-    the budget; returns how many were dropped. A binary search, as ``_keep_fitting``."""
-    names, full = sorted(members), dict(members)
+def _keep_fitting_members(payload: dict, members: dict, names: list | None = None) -> int:
+    """Shorten the mapping ``members`` in place to the most of its members that keep ``payload`` within the budget,
+    the first ``names`` kept (by default the members by name); returns how many were dropped. A binary search, as
+    ``_keep_fitting``."""
+    names, full = (sorted(members) if names is None else list(names)), dict(members)
 
     def fits(count: int) -> bool:
         members.clear()
@@ -3178,6 +3179,24 @@ def _fit_decision(payload: dict) -> dict:
     return payload
 
 
+def _fit_stats(payload: dict) -> dict:
+    """The answer counts within the budget: a log holds one bucket per signer key, as many as its signer events, so
+    the buckets of the signers with the most answers (then by key) are kept and the others counted in ``omitted``,
+    which stands in the payload at its largest while they are fitted, so the count it then gives fits too. What
+    still does not fit answers result_too_large rather than a result over the budget."""
+    if _decision_fits(payload):
+        return payload
+    signers = payload["signers"]
+    order = sorted(signers, key=lambda name: (-signers[name]["answered"], name))
+    payload["omitted"] = {"signers": len(signers)}
+    payload["omitted"] = {"signers": _keep_fitting_members(payload, signers, order)}
+    payload["signers"] = {name: signers[name] for name in sorted(signers)}
+    if not _decision_fits(payload):
+        return {"status": "error", "code": "result_too_large",
+                "error": "the answer counts do not fit a tool result even with every signer's counts left out"}
+    return payload
+
+
 def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=None) -> dict:
     now = store.clock()
     state = store.state()
@@ -3207,8 +3226,8 @@ def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=
         if any(value is not None for value in (status, group, since)):
             raise StoreError("invalid_request", "mode stats counts every answered decision; leave status, group "
                                                 "and since out")
-        return {"status": "ok", "mode": "stats", "signers": decisions_fold.stats(decisions.values()),
-                "counts": decisions_fold.counts(state, decisions.values(), now), **log}
+        return _fit_stats({"status": "ok", "mode": "stats", "signers": decisions_fold.stats(decisions.values()),
+                           "counts": decisions_fold.counts(state, decisions.values(), now), **log})
     after = None if since is None else decisions_validation.since_time("since", since)
     wanted = status or ("answered" if after is not None else "open")
     if wanted not in DECISION_FILTERS:

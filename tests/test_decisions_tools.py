@@ -278,3 +278,31 @@ async def test_a_decision_many_follow_from_is_cut_to_fit_and_says_what_it_left_o
         "options": [], "blocks": [], "links": [], "source": {}, "answer": None,
         "follows_from": ["k" * 120] * 600}})  # a field no cut reaches
     assert small["status"] == "error" and small["code"] == "result_too_large"
+
+
+# --- the second bot review of PR 935 ------------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_stats_of_many_signers_keep_within_the_budget_and_count_what_they_left_out(served, monkeypatch):
+    """S2 of the second bot review of PR 935: mode stats answered every signer's counts with no budget, and a log holds
+    one bucket per signer key, as many as its signer events, which only its size bounds, so a queue answered by many
+    keys went out over the inline limit. The buckets of the signers with the most answers are kept now, the others
+    counted in omitted, and a bucket that fits is not touched."""
+    store = DecisionStore(served)
+    store.apply([ASK], origin="agent")
+    store.apply([{"op": "answer", "id": store.get(ASK["key"]).id, "option": "two", "revision": 1}], origin="ui")
+    small = json.loads(await server.decision_view(mode="stats"))
+    assert "omitted" not in small and small["signers"]["unsigned"]["answered"] == 1
+    bucket = small["signers"]["unsigned"]
+    many = {f"{index:016x}": {**bucket, "answered": index % 7 + 1} for index in range(400)}
+    monkeypatch.setattr(server.decisions_fold, "stats", lambda decisions: dict(many))
+    answer = await server.decision_view(mode="stats")
+    payload = json.loads(answer)
+    assert budget_ok(answer) and payload["status"] == "ok" and payload["mode"] == "stats"
+    kept = payload["signers"]
+    assert kept and len(kept) + payload["omitted"]["signers"] == 400
+    assert min(item["answered"] for item in kept.values()) >= max(
+        many[name]["answered"] for name in many if name not in kept)  # the most answers first
+    assert list(kept) == sorted(kept) and all(kept[name] == many[name] for name in kept)
+
