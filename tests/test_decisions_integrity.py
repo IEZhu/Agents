@@ -4019,11 +4019,15 @@ open(done_path, "w").write(json.dumps({"saw_a_writer": True, "cut": size_after -
 
 
 @pytest.mark.skipif(os.name == "nt", reason="the racer uses flock")
-def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with_a_second_process(setup):
+def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with_a_second_process(setup, monkeypatch):
     """The review's s04, five rounds: while the owner's signed answer is written, another process takes the memory's
     lock for the moment of the note and cuts the write off once the writer has left. Round 3 let the write stand
     un-noted, and the cut stayed silent in 5 rounds of 5; now the memory's lock is taken before the append and held
-    through the note, so each round is refused (memory_unavailable, nothing appended) or the cut is warned."""
+    through the note, so each round is refused (memory_unavailable, nothing appended) or the cut is warned. The
+    writer waits, holding the log's lock, until the other process says it saw that lock and holds the memory's (T11 of
+    the second bot review of PR 935: a racer that missed a short write between two looks made the round fail), so
+    the round plays the interleaving of s04 every time, and is refused."""
+    import contextlib
     import subprocess
     import sys
     pause: dict = {"holding": None, "racer": None, "failed": None}
@@ -4074,6 +4078,10 @@ def test_v7_a_write_whose_head_cannot_be_noted_is_refused_or_its_cut_warned_with
             answered = setup.ui.act({**body, "signed": owner.assertion(given)}, SESSION)
         except StoreError as error:
             answered = {"refused": error.code}
+        if pause["failed"] is not None:
+            racer.kill()
+            racer.wait(timeout=10)
+            pytest.fail(pause["failed"])
         racer.wait(timeout=40)
         assert json.loads(done.read_text())["saw_a_writer"] is True
         if "refused" in answered:
@@ -6402,13 +6410,22 @@ def test_b1_r11_a_first_enrollment_never_lands_between_an_unsigned_writes_look_a
     """R11: an unsigned answer looked at whether a passkey was enrolled before it waited for the log's lock, so a first
     enrollment that landed meanwhile still let it append unsigned, after the passkey was enrolled. An unsigned write
     holds the enrollment off from its look to its append now: the enrollment waits for it and lands after it, and
-    the unsigned write that comes after the enrollment is refused."""
+    the unsigned write that comes after the enrollment is refused. The enrollment is seen waiting at the gate before
+    the write goes on (T12 of the second bot review of PR 935: a timed join let a late enrollment thread pass for one
+    that waited)."""
     from src.decisions.store import DecisionStore as Store
     store_of(setup).apply([ask("one"), ask("two")], origin="agent")
     owner = Authenticator(counter=False)
     options = setup.ui.enroll_challenge(SESSION)
     looked, go, order = threading.Event(), threading.Event(), []
     real_apply = Store.apply
+    gate, reached = setup.ui._enrollment, threading.Event()
+    real_wait = gate._condition.wait
+
+    def gate_wait(timeout=None):
+        if gate._waiting:  # an enrollment waits at the gate
+            reached.set()
+        return real_wait(timeout)
 
     def waiting(self, ops, **named):
         if named.get("origin") == "ui" and named.get("signed") is None and not looked.is_set():
@@ -6426,6 +6443,7 @@ def test_b1_r11_a_first_enrollment_never_lands_between_an_unsigned_writes_look_a
 
     monkeypatch.setattr(Store, "apply", waiting)
     monkeypatch.setattr(setup.ui.signers, "enroll", enrolled)
+    monkeypatch.setattr(gate._condition, "wait", gate_wait)
     card = card_of(setup.ui.listing("all"), "one")
     answer = threading.Thread(target=lambda: setup.ui.act(
         {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}, SESSION))
@@ -6433,7 +6451,14 @@ def test_b1_r11_a_first_enrollment_never_lands_between_an_unsigned_writes_look_a
     assert looked.wait(10)
     enrolling = threading.Thread(target=lambda: setup.ui.enroll(owner.register(options), SESSION))
     enrolling.start()
-    enrolling.join(0.5)  # the enrollment waits for the unsigned write that looked before it
+    started = time.monotonic()
+    while not reached.is_set():  # the enrollment waits for the unsigned write that looked before it
+        if not enrolling.is_alive() or time.monotonic() - started > 10:
+            go.set()
+            pytest.fail("the enrollment finished without waiting at the gate" if not enrolling.is_alive()
+                        else "the enrollment did not reach the gate within 10 seconds")
+        time.sleep(0.001)
+    assert enrolling.is_alive() and order == []
     go.set()
     answer.join(10)
     enrolling.join(10)
