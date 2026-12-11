@@ -6815,3 +6815,28 @@ def test_b2_t5_an_owner_reveal_this_reader_cannot_show_whole_names_nothing_and_i
     assert code == 1 and f"--accept-unshown {seq} to accept it" in said
     shared = export_and_verify("published.jsonl", "--accept-unshown", str(seq))
     assert all("body" in shared[place] for place in asked) and "body" not in shared[seq]
+
+
+def test_b2_t3_a_log_moved_aside_while_the_head_memory_cannot_be_read_is_listed_with_that_warning(setup):
+    """T3 of the second bot review of PR 935: a workspace with no queue was listed only when the memory of heads said its
+    log lost a head, so with that memory unreadable a log moved aside was left out, and the tab could say that nothing
+    waits without saying that it could not check that log. Such a workspace is listed with the memory's warning now;
+    with the memory readable again, a workspace that never had a queue stays out, as before."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the daemon saw the log
+    never = setup.tmp / "never-used"
+    never.mkdir()
+    unused = setup.registry.register(never)
+    (setup.project / "data" / "decisions" / "decisions.jsonl").rename(setup.tmp / "aside.jsonl")  # moved aside
+    memory = setup.service.directory / "decision_heads.json"
+    kept = memory.read_bytes()
+    memory.write_text("{not json", encoding="utf-8")  # and the memory cannot be read
+    listing = setup.ui.listing("all")
+    entries = {item["workspace"]: item for item in listing["workspaces"]}
+    assert entries[setup.workspace]["head_warning"]["reason"] == "memory_unavailable"
+    assert entries[setup.workspace]["decisions"] == [] and entries[setup.workspace]["chain_head"]["seq"] == 0
+    assert entries[unused]["head_warning"]["reason"] == "memory_unavailable"  # nor can it tell this one was never used
+    memory.write_bytes(kept)
+    entries = {item["workspace"]: item for item in setup.ui.listing("all")["workspaces"]}
+    assert entries[setup.workspace]["head_warning"]["reason"] == "head_lost" and unused not in entries
+    assert unused not in json.loads(memory.read_text(encoding="utf-8"))["heads"]

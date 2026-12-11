@@ -5,7 +5,8 @@ queues of the workspaces in the daemon's registry, addressed by the registry's w
 a path from the request, behind the UI session and the page header.
 
 - ``GET /ui/api/decisions/list?status=``: per registered workspace that has a queue, or whose log lost a head the
-  daemon remembers (one moved aside or cut to nothing, listed with that warning) (its id and display
+  daemon remembers (one moved aside or cut to nothing, listed with that warning), or that has none while the
+  daemon's memory of heads cannot be used to tell (listed with that warning) (its id and display
   name), the decisions the status shows as cards (every field but the history, with the content hash
   of the question as shown) in the queue's order, with counts by status and by group, the answered
   decisions whose review date has come, counts of the answers per signer, the log's signers (which of
@@ -460,16 +461,19 @@ class DecisionsUI:
         return {"status": status, "workspaces": out, "waiting": waiting, "signing": self._signing_state()}
 
     def _queue(self, identity: str, root: Path, status: str, now: float) -> dict | None:
-        """One workspace's entry of the listing; None while it has no queue and the daemon remembers no head of it that
-        it lost: a log moved aside or cut to nothing is listed with its warning, a workspace never used is not."""
+        """One workspace's entry of the listing; None while it has no queue and the daemon's memory of heads says
+        nothing of it: a log moved aside or cut to nothing is listed with its warning, and so is a workspace with no
+        queue while that memory cannot be used, which then cannot tell such a log from one never used; a workspace
+        never used is not listed."""
         earlier, lineage = self._lineage(identity)
         trust = self._trust(identity, earlier)
         store = DecisionStore(root, trust=trust)
         state = store.state()
-        if not (state.decisions or state.head["seq"]):
+        empty = not (state.decisions or state.head["seq"])
+        if empty:
             # Asked without noting, so a workspace with no queue gets no entry in the memory.
             gone = self.heads.check(identity, state, note=False, reread=store.state, earlier=trust.workspaces[1:])
-            if gone is None or gone["reason"] != heads.LOST:
+            if gone is None:
                 return None
         decisions = state.decisions
         unvouched = fold.unvouched(state)
@@ -486,7 +490,8 @@ class DecisionsUI:
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
                 "chain_head": dict(state.head), "integrity": dict(state.integrity),
-                "head_warning": self.heads.check(identity, state, reread=store.state, earlier=trust.workspaces[1:]),
+                "head_warning": gone if empty else self.heads.check(identity, state, reread=store.state,
+                                                                    earlier=trust.workspaces[1:]),
                 # What an export would share that the owner did not open, as the export lists it, and how many
                 # events of writes that did not apply the log holds (the product's own writers write none).
                 "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in unvouched[:UNVOUCHED_MAX]],
