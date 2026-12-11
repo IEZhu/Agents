@@ -870,7 +870,16 @@ registered again under its new path, the new id keeps the earlier ones
 is accepted; so does an id registered again at its own path once the checkout comes back to
 it, which keeps the id it had in between. A copy of a checkout is another directory and keeps
 none, and so is a directory registered at a path a moved checkout left: it takes that path's
-id and none of the ids the checkout brought there. An earlier id counts
+id and none of the ids the checkout brought there. Register a moved checkout at its new path
+before another directory takes its old one. A directory that stands at the old path when the
+checkout is registered, created there or registered there, keeps that path's id, and the new
+id is not tied to it: a statement the owner signed under the old id is refused at the new
+path as another workspace's (`statement_mismatch`), and the head memory holds the checkout to
+nothing it saw before the move, so a tail its log lost meanwhile is not seen. Once that
+directory is gone, registering the checkout again ties the old id, unless that directory was
+registered at the old path. Registered in that order, the checkout holds its own head memory
+from that registration on: accepting or writing the log of the directory at its old path
+changes nothing the checkout is held to. An earlier id counts
 only in the registry's own form, the 36 characters of a UUID, and any other entry is
 dropped, so no reader meets an id it cannot encode. The tab shows each workspace's earlier
 ids. A process of the same user that writes the registry or `workspace-lineage.json` is
