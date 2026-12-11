@@ -13,7 +13,7 @@ import re
 
 CORE = "0000"
 ADDENDA = {
-    "0000": "sha256:8f1cdfe32d71facc30ea41a381e71f09d7ba84e5e09d0c0da421c7932052c60d",
+    "0000": "sha256:c0b47d298ab7afe3c61a85d74e87c2ae4bd311fa27433cad7663b6baf564e0d7",
 }
 ADDENDUM_ID = re.compile(r"[0-9]{4}")
 DIRECTORY = Path(__file__).resolve().parents[2] / "docs" / "decisions-spec"

@@ -6745,3 +6745,21 @@ def test_b2_s1_an_origin_events_time_is_its_statements(setup, capsys):
     assert state.integrity["seq"] == origin["header"]["seq"]
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 1 and "statement_mismatch" in out
+
+
+def test_b2_r30_the_core_names_the_bytes_the_workspace_digest_is_taken_of(setup):
+    """R30 of the first bot review of PR 935, a core decision: the core said a statement's workspace is the digest of the
+    daemon's registry id without naming its bytes, so a verifier written from the core alone could hash the id's
+    canonical JSON, with its quotes, and refuse every workspace. The core names the UTF-8 bytes of the id's text now,
+    which the code hashes."""
+    core_says("`workspace`: the SHA-256 digest of the UTF-8 bytes of the daemon's registry id of the workspace (its "
+              "text, without quotes), written `sha256:<hex>`, never a path.")
+    identity = setup.workspace
+    expected = "sha256:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+    assert statements.workspace_digest(identity) == expected
+    assert expected != "sha256:" + hashlib.sha256(canonical(identity)).hexdigest()  # not the id's JSON, quotes and all
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed")
+    assert lines_of(setup.project)[-1]["body"]["statement"]["workspace"] == expected
