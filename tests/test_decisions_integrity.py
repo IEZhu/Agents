@@ -6935,3 +6935,37 @@ def test_b2_t7_of_two_earlier_entries_noted_in_one_second_the_later_holds_a_chec
     assert set(setup.registry.earlier(third_id)) == {setup.workspace, second_id}
     entry = next(item for item in setup.ui.listing("all")["workspaces"] if item["workspace"] == third_id)
     assert entry["head_warning"] is None
+
+
+def test_b2_t9_an_acceptance_of_a_missing_log_refuses_a_write_that_created_it_meanwhile(setup, monkeypatch):
+    """T9 of the second bot review of PR 935, and the architecture finding beside it: Accept the current log reads the
+    log again under its lock, but a log that is not there has no lock, so a write of decision_update that created it
+    after that read and before the memory changed was taken in silently: the write left the remembered head as it was,
+    since the new log did not hold it, and the acceptance then remembered an empty log the owner was shown while the log
+    held that write. The log is read once more under the memory's lock now, which every write holds through its
+    append, and such a write is refused with content_changed; the log as it is then is accepted."""
+    held = lambda: setup.ui.heads.held(setup.workspace)  # noqa: E731
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the daemon saw the log
+    (setup.project / "data" / "decisions" / "decisions.jsonl").rename(setup.tmp / "aside.jsonl")  # moved aside
+    entry = listed(setup)
+    lost = entry["head_warning"]
+    assert lost["reason"] == "head_lost" and entry["chain_head"]["seq"] == 0
+    body = {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]}, "head": entry["chain_head"]}
+    real = setup.ui.heads.accept
+
+    def raced(*args, **named):
+        assert store_of(setup).apply([ask("two")], origin="agent", memory=held)["head_warning"]["reason"] == "head_lost"
+        return real(*args, **named)  # the write created the log after the acceptance read it as not there
+
+    with monkeypatch.context() as patched:
+        patched.setattr(setup.ui.heads, "accept", raced)
+        with pytest.raises(StoreError) as raised:
+            setup.ui.accept_head(dict(body), SESSION)
+    assert raised.value.code == "content_changed"
+    memory = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
+    assert {name: memory[setup.workspace][name] for name in ("seq", "hash")} == body["seen"]  # nothing was accepted
+    entry = listed(setup)
+    assert entry["head_warning"]["reason"] == "head_lost" and entry["chain_head"]["seq"] == 2
+    done = setup.ui.accept_head({**body, "head": entry["chain_head"]}, SESSION)  # the log as it is now: accepted
+    assert done["head"]["seq"] == 2 and listed(setup)["head_warning"] is None

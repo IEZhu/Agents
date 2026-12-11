@@ -272,9 +272,12 @@ class HeadBook:
             return unavailable(str(error))
         return None
 
-    def accept(self, workspace: str, seen: dict, state, earlier: tuple[str, ...] = ()) -> dict:
+    def accept(self, workspace: str, seen: dict, state, earlier: tuple[str, ...] = (), reread=None) -> dict:
         """The owner accepts the log as it is now: the head remembered for the workspace, which must still be
-        ``seen``, is replaced by the log's head. Refused while the memory cannot be used."""
+        ``seen``, is replaced by the log's head. Refused while the memory cannot be used. ``reread`` folds the log
+        again under the memory's lock, which every write of a registered workspace holds through its append: a log
+        whose head is no longer ``state``'s is refused (content_changed), so an acceptance of a log that was not
+        there, which no log lock can hold, never takes in a write that created it meanwhile."""
         try:
             with self._locked():
                 heads = self._read()
@@ -282,6 +285,9 @@ class HeadBook:
                 if current is None or {name: current[name] for name in ("seq", "hash")} != seen:
                     raise StoreError("content_changed", "the remembered head is not the one the page showed; nothing "
                                                         "was changed")
+                if reread is not None and dict(reread().head) != dict(state.head):
+                    raise StoreError("content_changed", "the log changed after the page showed it; nothing was "
+                                                        "changed")
                 heads[workspace] = _entry(state.head, v.iso(self.clock()), heads)
                 self._write(heads)
                 return dict(heads[workspace])

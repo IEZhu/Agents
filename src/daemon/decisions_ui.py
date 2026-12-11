@@ -844,11 +844,13 @@ class DecisionsUI:
                 raise StoreError("no_signer", "no passkey is enrolled to sign this")
             # The log is read again under its own lock, which a write takes before the memory's, and the memory changed
             # in that order: a write that landed since the page drew the heads is refused, never left out of what is
-            # accepted.
-            with self._store(workspace).holding() as locked:
+            # accepted. A log that is not there has no lock to take: it is read once more under the memory's, which
+            # every write holds through its append, so a write that created it after that first read is refused too.
+            store = self._store(workspace)
+            with store.holding() as locked:
                 if dict(locked.head) != head:
                     raise StoreError("content_changed", "the log changed after the page showed it; nothing was changed")
-                accepted = self.heads.accept(workspace, seen, locked, locked.trust.workspaces[1:])
+                accepted = self.heads.accept(workspace, seen, locked, locked.trust.workspaces[1:], reread=store.state)
         return {"status": "accepted", "workspace": workspace, "head": accepted}
 
     # --- origins ------------------------------------------------------------------------------------
