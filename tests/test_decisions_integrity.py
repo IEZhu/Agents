@@ -1951,7 +1951,7 @@ def test_t1_an_origin_event_copied_with_a_member_of_its_own_breaks_the_log(setup
                              "label": record["label"], "created_at": record["created_at"], "alg": "ES256",
                              "origin": record["origins"][0]["origin"]})
         origin = forge(signer["header"], kind="origin", uid=None, visibility="open", batch=signer["header"]["seq"], of=2,
-                       at="2026-12-09T12:00:00Z", signature=signature,
+                       signature=signature,  # at its statement's time, as a writer copies it
                        body={"key_id": record["key_id"], "origin": proof["origin"], "statement": proof["statement"]})
         write_lines(setup.project, genuine + [signer, origin])
 
@@ -5668,7 +5668,7 @@ def test_x5_h4_an_origin_event_without_its_body_is_not_read_so_its_signature_is_
     last = lines_of(setup.project)[-1]["header"]
     body, signature = comment_signed(setup, owner, decision, origin=other, text="second", at="2026-12-09T12:05:00Z")
     first = forge(last, kind="origin", uid=None, visibility="open", batch=last["seq"] + 1, of=2, body=added,
-                  signature=proof_signature, at="2026-12-09T12:05:00Z")
+                  signature=proof_signature)  # at its statement's time, 11:59, as a writer copies it
     second = forge(first["header"], kind="comment", uid=decision.id, visibility="closed", batch=last["seq"] + 1, of=2,
                    body=body, signature=signature)
     append_lines(setup.project, [first, second])
@@ -6706,3 +6706,42 @@ def test_b1_r2_a_reveal_this_reader_cannot_show_whole_is_not_shared_itself(setup
     decision = state.get("one")
     assert state.ok and seq in decision.private and seq not in decision.shared
     assert {place for place, _ in decision.entries if place not in decision.private} <= decision.shared
+
+
+# --- the second bot review of PR 935 ------------------------------------------------------------------------------
+
+
+def test_b2_s1_an_origin_events_time_is_its_statements(setup, capsys):
+    """S1 of the second bot review of PR 935: the core holds every signed event's header time to its statement's, an
+    origin event's too, but the reader returned from an origin event before that check, so a process that rewrote the
+    time of a copied origin event and chained the tail again kept a log that verified. The time is held to the
+    statement's now, and the writer copies an origin event with the time of the statement that added the origin, which
+    was signed before the write that copies it, where it used to give it that write's time."""
+    store_of(setup).apply([ask("one"), ask("two")], origin="agent")
+    owner = Authenticator(counter=False)
+    start = time.time()
+    setup.ui.clock = lambda: start
+    enroll(setup.ui, owner)
+    page_act(setup, owner, "one", "comment", text="signed at the first port")
+    setup.service.port = 8766  # the daemon moved: the passkey adds its new origin
+    given = setup.ui.sign_challenge({"action": "origin"}, SESSION)
+    setup.ui.add_origin({"signed": owner.assertion(given, origin="http://localhost:8766")}, SESSION)
+    setup.ui.clock = lambda: start + 3600  # an hour later, the first signature there copies the origin event
+    card = card_of(setup.ui.listing("all"), "two")
+    body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    signed = owner.assertion(setup.ui.sign_challenge(dict(body), SESSION), origin="http://localhost:8766")
+    setup.ui.act({**body, "signed": signed}, SESSION)
+    lines = lines_of(setup.project)
+    origin, answer = lines[-2], lines[-1]
+    assert (origin["header"]["kind"], answer["header"]["kind"]) == ("origin", "answer")
+    assert origin["header"]["at"] == origin["body"]["statement"]["at"] == v.iso(start)
+    assert answer["header"]["at"] == answer["body"]["statement"]["at"] == v.iso(start + 3600)
+    assert verified(capsys, "--workspace", str(setup.project))[0] == 0
+    # A process that gives the copied origin event its write's time and chains the tail again: the log fails there.
+    lines[-2]["header"]["at"] = answer["header"]["at"]
+    write_lines(setup.project, rechain(lines, len(lines) - 2))
+    state = store_of(setup).state()
+    assert state.integrity["ok"] is False and state.integrity["reason"] == "statement_mismatch"
+    assert state.integrity["seq"] == origin["header"]["seq"]
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 1 and "statement_mismatch" in out

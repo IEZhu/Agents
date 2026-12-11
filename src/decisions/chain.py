@@ -523,7 +523,11 @@ class Verifier:
         if allowed is not None and statement["kind"] not in allowed:
             raise self.fail("statement_mismatch", f"a {kind} event is not signed with a {statement['kind']} statement")
         if kind == statements.ORIGIN:
-            return  # held to its body with the origin event's fields
+            # Held to its body with the origin event's fields, and to its statement's time as every signed event is:
+            # a writer copies it into a log long after it was signed, with the time of the statement that added it.
+            if header["at"] != statement["at"]:
+                raise self.fail("statement_mismatch", "a signed event's time is not its statement's")
+            return
         if statement["kind"] == statements.ORIGIN:
             raise self.fail("statement_mismatch", "an origin statement signs an origin event only")
         head = statement["chain_head"]

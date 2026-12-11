@@ -632,15 +632,18 @@ class _Writer:
     # --- the lines -----------------------------------------------------------------------------
 
     def lines(self, head: dict) -> list[dict]:
-        """Every event of the call, after its log events, chained to ``head`` as one batch."""
-        events = [({"kind": kind, "uid": None, "visibility": "open", "signature": signature, "uses": []}, body)
+        """Every event of the call, after its log events, chained to ``head`` as one batch. Each signed event takes
+        its statement's time: the origin event the time of the statement that added its origin, which was signed
+        before this write, and the others this write's."""
+        events = [({"kind": kind, "uid": None, "visibility": "open", "signature": signature, "uses": [],
+                    **({"at": body["statement"]["at"]} if signature is not None else {})}, body)
                   for kind, body, signature in self._prefix()]
         events.extend(self.events)
         first, count = head["seq"] + 1, len(events)
         prev, found = head["hash"], []
         for index, (partial, body) in enumerate(events):
             salt = new_salt()
-            header = {"v": chain.HEADER_VERSION, "seq": first + index, "prev": prev, "at": self.at,
+            header = {"v": chain.HEADER_VERSION, "seq": first + index, "prev": prev, "at": partial.get("at", self.at),
                       "kind": partial["kind"], "uid": partial["uid"], "visibility": partial["visibility"],
                       "body_commitment": commitment(salt, body), "signature": partial["signature"],
                       "uses": partial["uses"], "batch": first, "of": count}
