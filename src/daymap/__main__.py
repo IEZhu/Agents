@@ -125,6 +125,10 @@ def main(argv=None) -> int:
     except SettingsError as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    except OSError as error:
+        # The message of an OSError holds a path, which may name a project; only its kind is shown.
+        print(f"error: a file or directory could not be read or written ({type(error).__name__})", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":
