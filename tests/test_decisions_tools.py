@@ -354,3 +354,28 @@ def test_the_names_of_the_texts_a_decision_cuts_are_counted_while_it_cuts():
     cut = [f"options[{index}].label" for index, option in enumerate(payload["decision"]["options"])
            if option["label"].endswith("…")]
     assert cut and sorted(cut) == payload["cut"]
+
+
+# --- the third bot review of PR 935 -------------------------------------------------------------------------------
+
+
+def test_a_decision_keeps_every_comment_that_fits_beside_the_counts_it_sends():
+    """V1 of the third bot review of PR 935: while the lists were fitted, omitted stood in the payload with all five of
+    its keys at their largest, although an answer that leaves out only comments names only those, so a comment that
+    fit beside the count actually sent went too. Each try is measured with the counts it would send now: every comment
+    that fits is kept, and one more still goes where that count takes the room (T10 above)."""
+    size = lambda payload: shown_size(server.to_json(payload))  # noqa: E731
+    total = 60
+
+    def sent(count: int, padding: int) -> dict:  # the answer with the newest ``count`` comments, as it is sent
+        record = tight_decision(total, padding)
+        record["decision"]["comments"] = record["decision"]["comments"][total - count:]
+        return {**record, "omitted": {"comments": total - count}}
+
+    fitting = next(count for count in range(total, 0, -1) if size(sent(count, 0)) <= server.DECISION_RESULT_BUDGET)
+    padding = server.DECISION_RESULT_BUDGET - size(sent(fitting, 0)) - 5  # five to spare beside the count it sends
+    assert size(sent(fitting, padding)) == server.DECISION_RESULT_BUDGET - 5
+    payload = server._fit_decision(tight_decision(total, padding))
+    assert payload["status"] == "ok" and size(payload) <= server.DECISION_RESULT_BUDGET and "cut" not in payload
+    assert len(payload["decision"]["comments"]) == fitting and payload["omitted"] == {"comments": total - fitting}
+    assert payload["decision"]["comments"][-1]["text"].startswith(f"{total - 1:04d}")  # the newest are kept

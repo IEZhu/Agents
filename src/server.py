@@ -3082,14 +3082,17 @@ def _decision_fits(payload: dict) -> bool:
     return shown_size(to_json(payload)) <= DECISION_RESULT_BUDGET
 
 
-def _keep_fitting(payload: dict, items: list, *, newest: bool) -> int:
+def _keep_fitting(payload: dict, items: list, *, newest: bool, counted=None) -> int:
     """Shorten ``items`` in place to the most that keep ``payload`` within the budget: its head, or
     with ``newest`` its tail. Returns how many were dropped; a binary search, so a long list is
-    serialized a few times rather than once per entry."""
+    serialized a few times rather than once per entry. ``counted``, when given, is told how many each
+    try drops before it is measured, so what the answer says of them is measured with it."""
     full = list(items)
 
     def fits(count: int) -> bool:
         items[:] = (full[len(full) - count:] if newest else full[:count]) if count else []
+        if counted is not None:
+            counted(len(full) - count)
         return _decision_fits(payload)
 
     if fits(len(full)):
@@ -3125,15 +3128,17 @@ def _decision_texts(record: dict):
         yield f"outcomes[{index}].note", outcome, "note"
 
 
-def _keep_fitting_members(payload: dict, members: dict, names: list | None = None) -> int:
+def _keep_fitting_members(payload: dict, members: dict, names: list | None = None, counted=None) -> int:
     """Shorten the mapping ``members`` in place to the most of its members that keep ``payload`` within the budget,
     the first ``names`` kept (by default the members by name); returns how many were dropped. A binary search, as
-    ``_keep_fitting``."""
+    ``_keep_fitting``, which ``counted`` is for too."""
     names, full = (sorted(members) if names is None else list(names)), dict(members)
 
     def fits(count: int) -> bool:
         members.clear()
         members.update((name, full[name]) for name in names[:count])
+        if counted is not None:
+            counted(len(names) - count)
         return _decision_fits(payload)
 
     if fits(len(names)):
@@ -3155,21 +3160,31 @@ def _fit_decision(payload: dict) -> dict:
     neither holds a limit of its own (ext gathers what every ask set, led_to names every decision
     that follows this one), then the longest texts are cut in half until it fits. What still does not
     fit answers result_too_large rather than a result over the budget, each cut counted otherwise. What the
-    answer says of the fit stands in the payload while it is fitted, the counts of what was left out
-    (``omitted``) at their largest and the names of the texts cut (``cut``) as they grow, so a list gives up
-    one more entry, and the cutting goes on, rather than leave that room to no one."""
+    answer says of the fit stands in the payload while it is fitted, as it would be sent: each try of a list
+    is measured with the counts of what was left out (``omitted``) that it would send, and the names of the
+    texts cut (``cut``) grow with the cutting, so a list gives up one more entry, and the cutting goes on,
+    where those take the room, and keeps every entry that fits beside them."""
     record = payload["decision"]
     if _decision_fits(payload):
         return payload
-    omitted = dict.fromkeys(("history", "comments", "outcomes", "ext", "led_to"), 0)
-    payload["omitted"] = {name: len(record[name]) for name in omitted}
+    omitted: dict[str, int] = {}
+
+    def counter(name: str):
+        def counted(dropped: int) -> None:
+            if dropped:
+                omitted[name] = dropped
+            else:
+                omitted.pop(name, None)
+            if omitted:
+                payload["omitted"] = omitted
+            else:
+                payload.pop("omitted", None)
+        return counted
+
     for name in ("history", "comments", "outcomes"):
-        omitted[name] = _keep_fitting(payload, record[name], newest=True)
-    omitted["ext"] = _keep_fitting_members(payload, record["ext"])  # extension data before the keys of led_to
-    omitted["led_to"] = _keep_fitting(payload, record["led_to"], newest=False)
-    del payload["omitted"]
-    if any(omitted.values()):
-        payload["omitted"] = {name: count for name, count in omitted.items() if count}
+        _keep_fitting(payload, record[name], newest=True, counted=counter(name))
+    _keep_fitting_members(payload, record["ext"], counted=counter("ext"))  # extension data before the keys of led_to
+    _keep_fitting(payload, record["led_to"], newest=False, counted=counter("led_to"))
     cut = set()
     while not _decision_fits(payload):
         places = [place for place in _decision_texts(record) if len(place[1][place[2]]) > DECISION_CUT_FLOOR]
