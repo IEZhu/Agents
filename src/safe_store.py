@@ -176,7 +176,8 @@ def one_name(name: str) -> None:
 
 
 @contextlib.contextmanager
-def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private: bool):
+def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
+                    check: Callable[[int | Path], None] | None = None):
     """Yield ``root/<parts…>``: a descriptor on POSIX, the path on Windows, None when missing.
 
     On POSIX each component is opened from its parent's descriptor with ``O_NOFOLLOW``; the
@@ -185,11 +186,16 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
     the last component must be this user's and loses group and other permissions, which
     ``mkdir``'s mode does not do for a directory that already exists.
     A part that is empty, ``.``, ``..`` or holds a path separator raises ValueError.
+    ``check`` is called with the root as it was opened (its descriptor on POSIX, so every component
+    after it is of that directory; its path on Windows) before any component is opened or made, and
+    what it raises propagates.
     """
     for name in parts:
         one_name(name)
     last = len(parts) - 1
     if not ANCHORED:
+        if check is not None:
+            check(root)
         path = root
         for index, name in enumerate(parts):
             path = path / name
@@ -211,6 +217,8 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
     try:
         current = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
         opened.append(current)
+        if check is not None:
+            check(current)
         path = root
         for index, name in enumerate(parts):
             path = path / name

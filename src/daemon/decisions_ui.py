@@ -35,6 +35,10 @@ a path from the request, behind the UI session and the page header.
   ``action: accept_head`` at sign-challenge, once a passkey is enrolled, and like every signed action only at an
   origin the passkey recorded (``origin_unrecorded`` otherwise). Daemon state, never a log event.
 
+A read or a write opens a workspace's log through the directory whose mark it read with the workspace's earlier
+ids, or is refused with content_changed (``DecisionStore._bound``), so the queue it folds, the head it notes and
+the ids it holds statements to describe one directory.
+
 Every write holds the daemon's memory of heads (``heads.py``) from before its append, while its writer
 holds the log's lock, through the note of the head it produced, and is refused with memory_unavailable,
 nothing appended, when that memory cannot be held; its answer carries ``head_warning`` when the log no
@@ -800,9 +804,10 @@ class DecisionsUI:
             raise StoreError("invalid_request", f"{where} is {{seq, hash}} as the page showed it")
         return {"seq": value["seq"], "hash": value["hash"]}
 
-    def _head_lost(self, body: dict) -> tuple[str, dict, dict, object]:
+    def _head_lost(self, body: dict) -> tuple[str, dict, dict, DecisionStore]:
         """The workspace, the remembered head and the log's head as the page showed them, after checking that
-        they are still the warning and the log as they are now."""
+        they are still the warning and the log as they are now, and the store that read them: held to the directory
+        whose mark it read (``DecisionStore._bound``), so what accepts the log reads that directory again or nothing."""
         seen, head = self._head_pair(body.get("seen"), "seen"), self._head_pair(body.get("head"), "head")
         store = self._store(body.get("workspace"))
         state = store.state()
@@ -816,7 +821,7 @@ class DecisionsUI:
         if {"seq": warning["seq"], "hash": warning["hash"]} != seen or dict(state.head) != head:
             raise StoreError("content_changed", "the log or the remembered head changed after the page showed them; "
                                                 "nothing was changed")
-        return body["workspace"], seen, head, state
+        return body["workspace"], seen, head, store
 
     def _accept_challenge(self, body: dict, session: str) -> dict:
         """The statement that accepts a workspace's log as it is now, for the passkey to sign."""
@@ -841,7 +846,7 @@ class DecisionsUI:
         passkey is enrolled; daemon state, never a log event."""
         if set(body) - {"workspace", "seen", "head", "signed", "action"} or body.get("action", ACCEPT_ACTION) != ACCEPT_ACTION:
             raise StoreError("invalid_request", "accept-head takes workspace, seen, head and signed")
-        workspace, seen, head, state = self._head_lost(body)
+        workspace, seen, head, store = self._head_lost(body)
         with self._enrollment.unsigned():  # an acceptance taken unsigned is never taken after a first enrollment
             if self.signers.enrolled():
                 if body.get("signed") is None:
@@ -858,7 +863,8 @@ class DecisionsUI:
             # in that order: a write that landed since the page drew the heads is refused, never left out of what is
             # accepted. A log that is not there has no lock to take: it is read once more under the memory's, which
             # every write holds through its append, so a write that created it after that first read is refused too.
-            store = self._store(workspace)
+            # Both through the store that read the heads, held to the directory whose mark it read: another directory
+            # put at the path since is refused (content_changed), never accepted under that mark.
             with store.holding() as locked:
                 if dict(locked.head) != head:
                     raise StoreError("content_changed", "the log changed after the page showed it; nothing was changed")

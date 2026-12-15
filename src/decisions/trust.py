@@ -59,7 +59,9 @@ class Trust:
     passkeys; an empty tuple means none is enrolled. ``workspaces``: the registry id of the workspace
     first, then the earlier ids the registry keeps for the directory at its path; empty when the reader
     knows none. ``directory``: that directory's mark, read when those ids were, under which the daemon's
-    memory keeps the heads it saw of it; None when the reader knows none."""
+    memory keeps the heads it saw of it; None when the reader knows none. A store that reads or writes
+    with it opens that directory or nothing (``store.DecisionStore._bound``), so its fold, the head it
+    notes and these ids describe one directory."""
 
     enrolled: tuple[Enrolled, ...] | None = None
     workspaces: tuple[str, ...] = ()

@@ -7715,3 +7715,102 @@ def test_b6_y3_an_edit_that_leaves_the_whole_stat_as_it_was_is_seen_by_the_cache
         handle.write(raw.replace(b"Original question text", b"Tampered question text"))
     integrity = store.state().integrity
     assert integrity["ok"] is False and integrity["reason"] == "commitment_mismatch"
+
+
+def b6_swap(setup, gone: Path, coming: Path) -> None:
+    """Another directory takes the workspace's path: the checkout moves to ``gone`` and ``coming`` to its path. Both
+    stand at once, so they never share an inode, whether or not the host reports birth times."""
+    setup.project.rename(gone)
+    coming.rename(setup.project)
+
+
+def b6_after_lineage(setup, patched, act) -> None:
+    """``act`` runs once, right after the tab's first read of the workspace's lineage: between the read of the mark of
+    the directory at its path, with that directory's earlier ids, and the read of its log."""
+    real, calls = DecisionsUI._lineage, []
+
+    def lineage(self, identity):
+        found = real(self, identity)
+        if identity == setup.workspace and not calls:
+            calls.append(identity)
+            act()
+        return found
+
+    patched.setattr(DecisionsUI, "_lineage", lineage)
+
+
+def b6_cut(setup) -> dict:
+    """The checkout's log noted at a second event, then cut back to its first; the body the page posts to accept it."""
+    path = setup.project / "data" / "decisions" / "decisions.jsonl"
+    store_of(setup).apply([ask("one")], origin="agent")
+    prefix = path.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the longer head, noted under the checkout's mark
+    path.write_bytes(prefix)
+    entry = listed(setup)
+    lost = entry["head_warning"]
+    assert lost["reason"] == "head_lost"
+    return {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
+            "head": entry["chain_head"]}
+
+
+@pytest.mark.parametrize("by_descriptor", [True, False])
+def test_b6_y8_a_listing_notes_no_head_of_another_directory_under_the_mark_it_read(setup, monkeypatch, by_descriptor):
+    """Y8 of the sixth bot review of PR 935, its first architecture finding, and Y4 for the listing: a listing read the
+    mark of the directory at the workspace's path, then opened the log through the path again, so another directory
+    put there in between had its log folded under the checkout's earlier ids and checked against the checkout's head;
+    when that log held the remembered head and went on, its head was noted under the mark of the checkout that had
+    just moved away, whose intact log was then warned of at its new path and could be neither signed nor exported
+    there. A read opens the directory whose mark it read, or nothing (content_changed): that poll lists the workspace
+    as unreadable and notes nothing, the next lists the directory now there, and the moved checkout is held to its own
+    head. Both ways of opening: by descriptor (POSIX) and by path (Windows)."""
+    from src import safe_store
+    if by_descriptor and not safe_store.ANCHORED:
+        pytest.skip("POSIX descriptor-relative opens")
+    monkeypatch.setattr(safe_store, "ANCHORED", by_descriptor)
+    store_of(setup).apply([ask("one")], origin="agent")
+    assert listed(setup)["head_warning"] is None  # the checkout's head, noted under its mark
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)  # another directory, whose log holds the checkout's head and goes on
+    DecisionStore(other, cache=None).apply([ask("two")], origin="agent")
+    with monkeypatch.context() as patched:
+        b6_after_lineage(setup, patched, lambda: b6_swap(setup, moved, other))
+        swapped = listed(setup)
+    there = listed(setup)  # the directory now at the path, held to the head seen there, which its log holds
+    moved_id = setup.registry.register(moved)
+    assert b4_entry(setup, moved_id)["head_warning"] is None  # held to its own head, which its log holds
+    assert swapped.get("unreadable") is True and "head_warning" not in swapped
+    assert there["head_warning"] is None and sorted(card["key"] for card in there["decisions"]) == ["one", "two"]
+
+
+@pytest.mark.parametrize("when", ["before_its_read", "after_its_check"])
+def test_b6_y4_an_acceptance_reads_the_log_of_the_directory_whose_mark_it_read(setup, monkeypatch, when):
+    """Y4 of the sixth bot review of PR 935 for the owner's acceptance: the route read the warning through one
+    resolution of the workspace's path and the log it accepts, under its lock, through another, each under the mark of
+    the directory it found then, so another directory put at the path in between, holding the cut log the page showed,
+    took the baseline the owner gave, and the checkout the owner had looked at stayed warned of at its new path. The
+    acceptance reads its log, under the lock too, through the directory whose mark it read first, or refuses
+    (content_changed) with nothing changed, whether the other directory came before the warning was read again or
+    after."""
+    body = b6_cut(setup)
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)  # another directory with the same cut log, warned of the same way
+    memory = setup.service.directory / "decision_heads.json"
+    before = memory.read_bytes()
+    with monkeypatch.context() as patched:
+        if when == "before_its_read":
+            b6_after_lineage(setup, patched, lambda: b6_swap(setup, moved, other))
+        else:
+            real = DecisionsUI._head_lost
+
+            def head_lost(self, given):
+                found = real(self, given)
+                b6_swap(setup, moved, other)
+                return found
+
+            patched.setattr(DecisionsUI, "_head_lost", head_lost)
+        with pytest.raises(StoreError) as raised:
+            setup.ui.accept_head(dict(body), SESSION)
+    assert raised.value.code == "content_changed" and memory.read_bytes() == before
+    moved_id = setup.registry.register(moved)
+    assert b4_entry(setup, moved_id)["head_warning"]["reason"] == "head_lost"  # still the owner's to accept

@@ -192,9 +192,27 @@ class DecisionStore:
 
     # --- reading -------------------------------------------------------------------------------
 
+    def _directory(self, *, create: bool, private: bool):
+        """The log's directory, opened from the workspace root this store is held to (``_bound``)."""
+        return safe_store.store_directory(self.root, DIRECTORY, create=create, private=private, check=self._bound)
+
+    def _bound(self, root: int | Path) -> None:
+        """Refuses (content_changed), before anything in it is read or made, a workspace root other than the directory
+        whose mark ``trust`` was read with: ``root`` is the root a read or a write opened, its descriptor on POSIX,
+        from which every file it reads or writes is then opened, so the fold, the head noted of it and the earlier ids
+        its statements are held to describe one directory, whatever stands at the path before or after; on Windows,
+        which opens by path, the directory at the path then. A trust without a mark holds nothing."""
+        if self.trust.directory is None:
+            return
+        from src.daemon import workspaces  # looked up at each call: the registry's own mark, as it reads it
+        if workspaces.directory_mark(root) != self.trust.directory:
+            raise v.refuse("content_changed", "the directory at the workspace's path is not the one its earlier ids "
+                                              "and remembered heads were read for: it was moved or replaced meanwhile; "
+                                              "nothing was read or written, so read the workspace again")
+
     def raw(self) -> bytes:
         """The file's bytes; empty while there is none."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+        with self._directory(create=False, private=False) as directory:
             if directory is None:
                 return b""
             with safe_store.store_file(directory, STORE_FILE, os.O_RDONLY, "rb", private=False) as handle:
@@ -207,7 +225,7 @@ class DecisionStore:
     def stamp(self) -> tuple[int, int, int, int, int] | None:
         """Device, inode, size, modification and change time of the file itself, never what a link
         names; None when there is none. The writers only append, so every write changes the size."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+        with self._directory(create=False, private=False) as directory:
             if directory is None:
                 return None
             try:
@@ -291,7 +309,7 @@ class DecisionStore:
         """The open file under its exclusive lock, the state it held when the lock was taken, the
         verifier that checked it, ready to check what comes next, and whether the file ends with a
         record that lost only its newline."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=True, private=True) as directory, \
+        with self._directory(create=True, private=True) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
                 self._locked(handle):
@@ -306,7 +324,7 @@ class DecisionStore:
         """The log's state, folded as a reader folds it, while the writer's lock is held, so no write lands before the
         caller is done: what a change of the daemon's own state decided on the log as it is (an acceptance of its head)
         runs under. A log that is not there gives its empty state, with nothing locked or created."""
-        with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
+        with self._directory(create=False, private=False) as directory:
             if directory is None:
                 yield Folded(trust=self.trust)
                 return

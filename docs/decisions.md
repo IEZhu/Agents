@@ -571,7 +571,13 @@ inode and, where the platform keeps one, birth time), and of each workspace's re
 that is of its path, with the mark of the directory it was seen in, `n` numbering the notes
 in the order they were written. A read takes the mark of the directory at the workspace's
 path when it reads, and the log is held to that directory's own entry, and to its path's
-when that was seen of the same directory: a checkout moved to another path, registered there
+when that was seen of the same directory. A read or a write of the tab, of `decision_view`
+or of `decision_update` then opens the log through the directory whose mark it took (by its
+descriptor on POSIX; on Windows, which opens by path, the directory at the path is compared
+again as the log is opened), or reads and writes nothing (`content_changed`, 409, and a
+listing shows that workspace as unreadable until its next read): another directory put at
+the path in between is never folded under the mark and the earlier ids read for the one
+that left, nor has its head noted under that mark. A checkout moved to another path, registered there
 or not, and moved back is held to the newest head seen of it at any of them, and what
 another directory at a path it left is accepted at or writes changes nothing it is held to.
 A directory with no entry of its own, a new one or the same one with another mark (restored
@@ -597,9 +603,12 @@ came before the loss is refused at its write too, under the log's lock and befor
 it by hand raises the same warning; once you have checked the log, **Accept the current
 log** in the banner shows the head the daemon remembers and what the log holds now, and,
 signed with one touch once a passkey is enrolled, makes the daemon remember the log as it is
-now (its own state, never an event of the log); removing an entry from
-`decision_heads.json` by hand does the same only when it removes both the directory's
-entry under its mark and its path's entry under the workspace's id. A file of the
+now (its own state, never an event of the log). The acceptance reads the log again, under
+its lock too, through the directory whose warning it read (`content_changed` when another
+stands at the path by then).
+Removing an entry from `decision_heads.json` by hand accepts a log as that button does only
+when it removes both the directory's entry under its mark and its path's entry under the
+workspace's id. A file of the
 version before the directories' entries, keyed by registry id alone, is read as the paths'
 entries and written in the current form at the next note. The memory's lock is waited for a quarter of a
 second at most, and its file is opened without following a link and without waiting, as a
@@ -856,7 +865,7 @@ workspace id and never by a path from the request:
 | `POST /ui/api/decisions/enroll` | `{challenge_id, label, credential_id, public_key, public_key_algorithm, client_data_json, authenticator_data}` from `navigator.credentials.create` |
 | `POST /ui/api/decisions/sign-challenge` | The body the action will send (`act`'s or `batch`'s, without `signed`), for `answer`, `accept_recommended`, `outcome`, `reveal`, `publish`, `comment` or `reopen`, with the `content_hash` of each question and the `entries_hash` of each decision as the page showed them, both required (`content_changed` when one changed since): answers `{challenge_id, challenge, statement, rp_id, allow_credentials, timeout}`, the challenge being the SHA-256 of the statement's canonical bytes; `no_signer` without an enrolled passkey, `origin_unrecorded` at an origin it does not sign at, `origin_conflict` for a log whose signer event for the passkey records another address, `signer_mismatch` for a reopening of an answer another key signed, `head_warning` while the log no longer holds the head the daemon remembers or that memory cannot be used. With `{action: origin}` alone, the origin statement that adds this page's origin to the enrolled passkey; with `{action: accept_head, workspace, seen, head}`, the statement that accepts the log as it is now, `seen` and `head` being the remembered head and the log's head as the page showed them (`content_changed` when either changed) |
 | `POST /ui/api/decisions/origin` | `{signed}`: the assertion over the origin statement, made at this page's origin; the passkey signs there from then on |
-| `POST /ui/api/decisions/accept-head` | `{workspace, seen, head, signed?}`: the daemon remembers the log's head as it is now in place of the head it remembered, which the log no longer holds; signed over the `accept_head` statement once a passkey is enrolled (`signature_required` otherwise), at an origin the passkey signs at, as every signed action is (`origin_unrecorded` at another, its challenge refused too). Daemon state, never a log event; the log is read again under its own lock and the memory changed in the order every write takes the two, and a log that is not there, which has no lock, is read once more under the memory's, so a write that landed since the page drew the heads is refused with `content_changed`; `memory_unavailable` while the head memory cannot be used, `invalid_transition` when no warning stands |
+| `POST /ui/api/decisions/accept-head` | `{workspace, seen, head, signed?}`: the daemon remembers the log's head as it is now in place of the head it remembered, which the log no longer holds; signed over the `accept_head` statement once a passkey is enrolled (`signature_required` otherwise), at an origin the passkey signs at, as every signed action is (`origin_unrecorded` at another, its challenge refused too). Daemon state, never a log event; the log is read again under its own lock and the memory changed in the order every write takes the two, and a log that is not there, which has no lock, is read once more under the memory's, so a write that landed since the page drew the heads is refused with `content_changed`, and so is another directory put at the workspace's path since the warning was read; `memory_unavailable` while the head memory cannot be used, `invalid_transition` when no warning stands |
 
 `signed` is `{challenge_id, credential_id, authenticator_data, client_data_json, signature}`,
 base64url without padding as `navigator.credentials.get` returned them; the action must be
@@ -872,7 +881,8 @@ page's `X-Agents-UI` header, as the History and Work map tabs' do, and are not a
 an open tab never holds back an automatic update. The writes need a matching `Origin` and
 the header, as every mutation of the page does, and count as activity. A revision that is no
 longer the decision's answers 409 with `stale_revision`, and a decision that changed after it
-was signed or shown 409 with `content_changed`; `already_open`, `chain_broken`,
+was signed or shown, or a workspace whose directory was moved or replaced while it was read,
+409 with `content_changed`; `already_open`, `chain_broken`,
 `needs_newer_reader`, `signer_enrolled`, `no_signer`, `origin_unrecorded`, `origin_conflict`
 `signer_mismatch` and `head_warning` answer 409, `signature_required` 403,
 `challenges_busy` 429, `store_busy` and `memory_unavailable` 503, an unknown decision 404, a full queue 507, a store the safe-file helpers

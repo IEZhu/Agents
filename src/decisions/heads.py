@@ -11,7 +11,8 @@ the head they read (decision_view, a read-only tool, and the command line's veri
 memory without changing it), and every write notes the head it produced while its writer still holds
 the log's lock, so a tail cut between a write and the next read is seen too.
 
-A reader is held to the entry of the directory it reads, whose mark it reads at that moment, so a checkout
+A reader is held to the entry of the directory it reads, whose mark it reads at that moment and whose log it
+then reads through that directory or not at all (``DecisionStore._bound``), so a checkout
 moved to another path, registered there or not, and moved back is held to the newest head seen of it at any
 of them, with nothing copied between ids; and to its path's entry when that was noted of the same directory or
 of one the memory cannot name (noted without a mark, or by the version before ``dirs``). A note or an
