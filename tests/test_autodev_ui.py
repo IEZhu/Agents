@@ -900,11 +900,12 @@ async def test_a_left_out_key_keeps_the_choice_and_a_cleared_inactive_block_retu
     for route, body in (("/enable", {"mode": "dry-run"}), ("/disable", {})):
         response = await http.post("/ui/api/autodev" + route, json=body, headers=UI)
         assert response.status_code == 200 and response.json()["revision"] == read_back["revision"]
-    assert (await put(http, read_back["revision"], {"catch_up_minutes": 70})).status_code == 200
+    fourth = await put(http, read_back["revision"], {"catch_up_minutes": 70})
+    assert fourth.status_code == 200, fourth.text
     changed = autodev_config.load(state)
     changed["times"] = ["04:00"]
-    autodev_config.save(changed, state)  # the CLI or an editor, meanwhile
-    stale = await put(http, read_back["revision"], {"catch_up_minutes": 80})
+    autodev_config.save(changed, state)  # the CLI or an editor, meanwhile: the one change that conflicts
+    stale = await put(http, fourth.json()["revision"], {"catch_up_minutes": 80})
     assert stale.status_code == 409 and stale.json()["error"] == "config_changed"
     # The active client's block is never cleared or left without a model.
     current = (await read(http))["revision"]
