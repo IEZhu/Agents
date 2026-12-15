@@ -7814,3 +7814,30 @@ def test_b6_y4_an_acceptance_reads_the_log_of_the_directory_whose_mark_it_read(s
     assert raised.value.code == "content_changed" and memory.read_bytes() == before
     moved_id = setup.registry.register(moved)
     assert b4_entry(setup, moved_id)["head_warning"]["reason"] == "head_lost"  # still the owner's to accept
+
+
+def test_b6_y9_a_signed_acceptance_is_refused_for_another_directory_than_its_challenge_was_given_for(setup):
+    """Y9 of the sixth bot review of PR 935, its second architecture finding: the signed acceptance named the workspace
+    and the two heads but not the directory, so when another directory took the path after the challenge was given,
+    holding the same cut log and so warned of the same head, the owner's touch and every reread passed and that
+    directory got the baseline, while the checkout the owner had looked at stayed warned of at its new path. The
+    challenge keeps the mark of the directory it was given for, and an acceptance of another is refused
+    (statement_mismatch) with nothing changed; a challenge given for the directory there now is taken."""
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    body = b6_cut(setup)
+    given = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)
+    b6_swap(setup, moved, other)
+    lost = listed(setup)["head_warning"]
+    assert {"seq": lost["seq"], "hash": lost["hash"]} == body["seen"]  # the same warning, of the other directory
+    memory = setup.service.directory / "decision_heads.json"
+    before = memory.read_bytes()
+    with pytest.raises(StoreError) as raised:
+        setup.ui.accept_head({**body, "signed": owner.assertion(given)}, SESSION)
+    assert raised.value.code == "statement_mismatch" and memory.read_bytes() == before
+    given = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+    assert setup.ui.accept_head({**body, "signed": owner.assertion(given)}, SESSION)["status"] == "accepted"
+    moved_id = setup.registry.register(moved)
+    assert b4_entry(setup, moved_id)["head_warning"]["reason"] == "head_lost"  # the checkout is still to be accepted

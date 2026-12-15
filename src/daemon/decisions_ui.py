@@ -33,7 +33,8 @@ a path from the request, behind the UI session and the page header.
 - ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, signed?}``: the owner accepts a log
   that no longer holds the head the daemon remembers, as the page showed both heads; signed, with
   ``action: accept_head`` at sign-challenge, once a passkey is enrolled, and like every signed action only at an
-  origin the passkey recorded (``origin_unrecorded`` otherwise). Daemon state, never a log event.
+  origin the passkey recorded (``origin_unrecorded`` otherwise), and only for the directory its challenge was given
+  for (``statement_mismatch`` for another that took the path since). Daemon state, never a log event.
 
 A read or a write opens a workspace's log through the directory whose mark it read with the workspace's earlier
 ids, or is refused with content_changed (``DecisionStore._bound``), so the queue it folds, the head it notes and
@@ -163,7 +164,8 @@ class DecisionsUIError(Exception):
 @dataclass
 class Pending:
     """A challenge handed to one UI session: for an enrollment, or for a statement and the operations
-    it signs."""
+    it signs; for an acceptance of a log, with the mark of the directory whose log and remembered head it
+    was given for (``directory``)."""
 
     kind: str
     session: str
@@ -173,6 +175,7 @@ class Pending:
     ops: list | None = None
     statement: dict | None = None
     items: dict = field(default_factory=dict)
+    directory: str | None = None
 
 
 class Challenges:
@@ -831,11 +834,12 @@ class DecisionsUI:
         if not signers:
             raise StoreError("no_signer", "no passkey is enrolled; accept the log without signing")
         self._origin_recorded(signers)  # as for every other signed action, before the log is read
-        workspace, seen, head, _ = self._head_lost(body)
+        workspace, seen, head, store = self._head_lost(body)
         statement = statements.build_accept(workspace, seen, head, v.iso(self.clock()))
         challenge = statements.challenge(statement)
         identity = self.challenges.issue(Pending(ACCEPT_ACTION, session, challenge, self.clock() + CHALLENGE_SECONDS,
-                                                 workspace=workspace, statement=statement))
+                                                 workspace=workspace, statement=statement,
+                                                 directory=store.trust.directory))
         return {"challenge_id": identity, "challenge": webauthn.b64url_encode(challenge), "statement": statement,
                 "rp_id": webauthn.RP_ID, "allow_credentials": [record["credential_id"] for record in signers],
                 "timeout": CHALLENGE_SECONDS * 1000}
@@ -856,6 +860,9 @@ class DecisionsUI:
                 if (pending.workspace != workspace or pending.statement["seen"] != seen
                         or pending.statement["head"] != head):
                     raise StoreError("statement_mismatch", "the acceptance is not the one the challenge was given for")
+                if pending.directory != store.trust.directory:  # another directory took the path since the challenge
+                    raise StoreError("statement_mismatch", "the directory at the workspace's path is not the one the "
+                                                           "challenge was given for; nothing was changed")
                 self._origin_recorded([signer])  # a challenge given before the port moved is no way around it
             elif "signed" in body:
                 raise StoreError("no_signer", "no passkey is enrolled to sign this")
