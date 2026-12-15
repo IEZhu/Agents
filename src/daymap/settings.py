@@ -108,12 +108,12 @@ def _read_bytes(path: Path) -> bytes | None:
 
 
 def _parse(raw: dict) -> Settings:
-    defaults = Settings()
+    defaults = Settings().to_json()  # in the file's own shapes, so a missing key passes its check
     if not isinstance(raw, dict):
         raise SettingsError("settings.json is not an object")
 
     def pick(name, check):
-        value = raw.get(name, getattr(defaults, name))
+        value = raw.get(name, defaults[name])
         if not check(value):
             raise SettingsError(f"settings.json has an invalid {name}")
         return value
