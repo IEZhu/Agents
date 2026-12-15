@@ -1205,6 +1205,13 @@
         "checkpoint_due": {
           "minimum": 0,
           "type": "number"
+        },
+        "live": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
