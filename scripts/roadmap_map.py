@@ -33,7 +33,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "scripts" / "templates" / "roadmap-map"
 SITE_FILES = ("index.html", "map.css", "map.js", "favicon.svg")
-SCHEMA = 1
+# The shape of data.json. In 2, owner_pulls lists every pull request of the owner's with its ready flag; in 1
+# it listed only those ready to merge. A page draws only the schema it was written for, so a page still open
+# from before the change never takes every listed pull request as ready, nor a newer page the older list as
+# none ready.
+SCHEMA = 2
 
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.

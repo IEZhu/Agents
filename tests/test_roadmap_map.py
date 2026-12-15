@@ -319,7 +319,7 @@ def test_the_offline_build_writes_a_self_contained_site(tmp_path):
     names = sorted(path.name for path in (tmp_path / "site").iterdir())
     assert names == ["data.json", "favicon.svg", "index.html", "map.css", "map.js"]
     data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
-    assert data["schema"] == 1 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
+    assert data["schema"] == 2 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
 
 
 def test_a_broken_roadmap_fails_the_build_without_writing(tmp_path, capsys):
@@ -1479,6 +1479,36 @@ process.stdout.write(JSON.stringify([
         {"tag": "a", "href": "#wave/W0"},
         {"tag": "span"},
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_each_page_draws_only_the_data_schema_it_was_written_for():
+    # In schema 2 owner_pulls lists every pull request of the owner's with its ready flag; schema 1 listed only
+    # the ready ones. A page of schema 1 still open would take every listed one as ready, and this page every one
+    # of a schema 1 build as not ready, so each refuses the other's data and keeps its last view (CodeRabbit on
+    # #960).
+    data = build()
+    assert data["schema"] == rm.SCHEMA == 2 and {pull["ready"] for pull in data["owner_pulls"]} == {True, False}
+    older = copy.deepcopy(data)
+    older["schema"] = 1
+    older["owner_pulls"] = [{key: pull[key] for key in ("number", "title", "head", "why", "url")}
+                            for pull in data["owner_pulls"] if pull["ready"]]
+    page = _page_functions("stageCounts", "usable")
+    # The page of schema 1 that this one replaces read the same shape under the number 1.
+    older_page = page.replace("data.schema === 2", "data.schema === 1")
+    assert older_page != page
+    run = f"""
+const newer = {json.dumps(data)}, older = {json.dumps(older)};
+const results = [];
+{{ {page}
+  results.push(usable(newer), usable(older)); }}
+{{ {older_page}
+  results.push(usable(newer), usable(older)); }}
+process.stdout.write(JSON.stringify(results));"""
+    results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert results == [True, False, False, True]
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    assert 'does not have the shape this page reads (schema 2)' in script
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")

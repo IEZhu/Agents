@@ -1234,9 +1234,11 @@
 
   // --- loading ------------------------------------------------------------------------------------
 
+  // Schema 2: owner_pulls lists every pull request of the owner's with its ready flag, where schema 1 listed only
+  // the ready ones. Each page draws only its own schema, so neither takes the other's list for its own.
   function usable(data) {
     const autodev = data && data.autodev;
-    return Boolean(data && data.schema === 1 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
+    return Boolean(data && data.schema === 2 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
       && Array.isArray(data.unplaced) && data.counts && stageCounts(data.counts.mapped) && stageCounts(data.counts.unplaced)
       && data.roadmap
       && autodev && Array.isArray(autodev.selections) && Array.isArray(autodev.close_reports)
@@ -1263,7 +1265,7 @@
       const response = await fetch("data.json", { cache: "no-store" });
       if (!response.ok) throw new Error(`data.json answered HTTP ${response.status}`);
       const data = await response.json();
-      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 1)");
+      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 2)");
       if (app.data && !newer(data, app.data)) return;
       const previous = app.data, filter = app.filter;
       app.data = data;

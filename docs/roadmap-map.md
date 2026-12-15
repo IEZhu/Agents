@@ -270,8 +270,16 @@ checked, the map's notes say how many were not. The token is sent only to
 
 ## What data.json holds
 
-The page reads `data.json` and nothing else. Besides the roadmap, its waves and issues with their
-stages, the unplaced issues and the autodev view the levels above describe, it holds:
+The page reads `data.json` and nothing else. Its `schema` is 2: in schema 1, `owner_pulls` held
+only the owner's pull requests that were ready to merge, and a page of schema 1 lists each of them
+as ready, while schema 2 lists every one with its `ready`. A page draws only the schema it was
+written for: given another, a page already open keeps its last view and its sync chip says the
+refresh failed, and a page opened afresh says that `data.json` does not have the shape it reads.
+A page of schema 1 still open after a deployment therefore never takes every listed pull request
+as ready, nor a page of schema 2 the list of an older build as none ready.
+
+Besides the roadmap, its waves and issues with their stages, the unplaced issues and the autodev
+view the levels above describe, `data.json` holds:
 
 | Field | What it holds |
 |---|---|
