@@ -4,17 +4,19 @@
 ``pinned``, the runner's commit, the flow revisions read (`run_state`), the ``bundle_revision``
 of every worker package, the gate and selection decisions, for each stage session and each
 delegated step its ``execution.requested`` and ``execution.applied`` (client, model, effort,
-method; the applied ones from the argv actually passed, design 6.5) with the attempts and the
-decisions on its findings, the checks, the PR link, the review status, the risk issues, the
-exports of a control-path refusal, the blockers and the cost the CLIs reported. Security findings
-appear as counts only. Its inputs:
+method; the applied ones from the argv actually passed, design 6.5; for the review's Codex model
+also the policy reference it was requested by and the model's source, or why its choice stopped)
+with the attempts and the decisions on its findings, the models the run chose (``models``), the
+checks, the PR link, the review status, the risk issues, the exports of a control-path refusal,
+the blockers and the cost the CLIs reported. Security findings appear as counts only. Its inputs:
 
 * the run record (`records`): ``mode``, ``status``, ``reason``, ``pinned``, ``runner_commit``,
   ``gate``, ``selection`` (the validated select output, or a note), ``stages``
   (``{kind: {"status", "reason", "execution": {"requested", "applied"}, "cost_usd", ...}}``, as
   `stages.execution_of` gives the execution), ``checks`` (the implement output's), ``pr``,
   ``pr_url``, ``review_status``, ``next_attempt``, ``risk_issues`` (``[{"number", "finding"}]``),
-  ``exports`` (`repos.TrustedRepository.export_commits`), ``blockers``;
+  ``exports`` (`repos.TrustedRepository.export_commits`), ``blockers``, ``models`` (the review's
+  Codex model as the run chose it, `config.ModelChoice`);
 * the run state (``flows``);
 * the run directory: ``workers.json``, ``workers/<handle>/attempt-<n>.json`` (the requested and
   applied profile, the package revisions) and ``worker-decisions.json``, and the pre-mortem
@@ -120,8 +122,12 @@ def _decisions_by_handle(run_dir: Path) -> dict[str, dict[str, int]]:
 def _step_execution(attempt: Mapping) -> dict:
     requested = attempt.get("requested") if isinstance(attempt.get("requested"), dict) else {}
     client = attempt.get("client") if isinstance(attempt.get("client"), dict) else {}
+    # The review's Codex model as the run chose it (`workers.WorkerService.model_choice`): the policy
+    # reference autodev.json holds and the model's source, or why the choice stopped.
+    chosen = {key: requested[key] for key in ("reference", "source", "error") if requested.get(key) is not None}
     return {"requested": {"client": requested.get("client", client.get("client_requested")),
-                          "model": requested.get("model"), "effort": requested.get("effort"), "method": "delegate"},
+                          "model": requested.get("model"), "effort": requested.get("effort"), "method": "delegate",
+                          **chosen},
             "applied": {"client": client.get("client_applied"), "model": attempt.get("model"),
                         "effort": attempt.get("effort"), "method": "delegate",
                         "fallback_reason": client.get("fallback_reason")}}
@@ -198,7 +204,8 @@ def build_report(record: Mapping, state: Mapping | None = None, run_dir: str | o
                        "top_five": [score.get("issue") for score in (selection.get("scores") or [])[:5]
                                     if isinstance(score, dict)]}
                       if isinstance(selection, dict) else selection),
-        "issue": record.get("issue"), "stages": stages, "steps": steps, "checks": checks,
+        "issue": record.get("issue"), "stages": stages, "steps": steps, "models": record.get("models") or {},
+        "checks": checks,
         "pr": record.get("pr"), "pr_url": record.get("pr_url"), "review_status": record.get("review_status"),
         "next_attempt": record.get("next_attempt"),
         "risk_issues": {"created": [item.get("number") for item in risk_issues if item.get("number")],

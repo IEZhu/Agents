@@ -127,14 +127,14 @@ class World:
         return package
 
     def service(self, settings=None, *, criteria=("Workers are validated against the retained contract.",),
-                prepare=None, importer=None, on_known=None, **options) -> WorkerService:
+                prepare=None, importer=None, on_known=None, review_model=None, **options) -> WorkerService:
         binding = Binding(RUN_ID, ISSUE, self.repo.base, self.repo.trusted, self.state, log_copy=self.copy_dir,
                           criteria=criteria)
         options.setdefault("command_runner", keychain)
         launcher = worker_launch.Launcher(claude=self.claude, path=PATH, home=self.home, state_dir=self.state,
                                           run_id=RUN_ID, decoys=self.planted, **options)
         return WorkerService(binding, settings or config(), launcher, prepare=prepare or self.prepare,
-                             importer=importer, on_known=on_known)
+                             importer=importer, on_known=on_known, review_model=review_model)
 
     @property
     def run_dir(self) -> Path:
@@ -815,6 +815,119 @@ def test_a_strict_server_rejects_the_unrelaxed_schema(world, monkeypatch):
     state = finish(service, service.review({"head": head_of(world)}), seconds=180)
     assert state["status"] == "blocked"
     assert "codex ended without a result (exit code 1, no output file)" in state["reason"]
+
+
+# --- the review's model: the policy reference, chosen once per run ------------------------------------
+
+POLICY = "policy:openai.codex.review"
+
+
+def reference_settings(**review) -> dict:
+    """The defaults (the review on Codex with the policy reference) with the Codex login, as a run loads them."""
+    found = copy.deepcopy(autodev_config.DEFAULTS)
+    found["codex"] = {"login": MODE}
+    found["delegates"]["code-review-pass"].update(review)
+    return autodev_config.validate(found)
+
+
+def verify_review(world: World, model: str) -> None:
+    """The review role's record for the run's access (the keychain item of codex.login)."""
+    from src import model_roles
+    check = model_roles.Check(role="openai.codex.review", scope=MODE.removeprefix("keychain:"), model=model,
+                              source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
+                              modes=frozenset({"first", "followup"}), approved=True)
+    assert model_roles.update(world.state, check, base=model_roles.load(world.state)).status == "written"
+
+
+def test_the_review_runs_high_first_and_medium_after_with_the_model_chosen_for_the_run(world):
+    verify_review(world, "gpt-6.3-sol")
+    launch, review = autodev_config.for_launch(reference_settings(), world.state)
+    service = world.service(launch, review_model=review)
+    head = head_of(world)
+    first = service._task(workers.REVIEW, 1, world.repo.base, head)
+    later = service._task(workers.REVIEW, 2, world.repo.base, head, followup=True)
+    verification = service._task(workers.VERIFY, 1, world.repo.base, head, followup=True, restricted="verification")
+    assert service.client(first) == ("codex", "gpt-6.3-sol", "high", {"model": "opus", "effort": "high"})
+    assert service.client(later) == ("codex", "gpt-6.3-sol", "medium", {"model": "opus", "effort": "medium"})
+    assert service.client(verification)[2] == "medium"
+    assert service.model_choice(first, "codex", "gpt-6.3-sol") == (
+        "gpt-6.3-sol", {"reference": POLICY, "source": "models.json"}, None)
+    # The role moves during the run: the run keeps the model it chose when it started.
+    verify_review(world, "gpt-6.4-sol")
+    assert service.client(later)[1] == "gpt-6.3-sol"
+    assert autodev_config.for_launch(reference_settings(), world.state)[0]["delegates"]["code-review-pass"]["codex"][
+        "model"] == "gpt-6.4-sol"  # the next run's
+    # A null follow-up effort keeps the first review's effort, for Codex and its Claude fallback alike.
+    launch, review = autodev_config.for_launch(reference_settings(effort_followup=None), world.state)
+    service = world.service(launch, review_model=review)
+    assert service.client(later) == ("codex", "gpt-6.4-sol", "high", {"model": "opus", "effort": "high"})
+
+
+def test_a_review_model_that_cannot_be_chosen_runs_the_claude_worker_with_the_reason(world):
+    (world.state / "models.json").write_text("{")  # damaged: the reference's choice stops
+    launch, review = autodev_config.for_launch(reference_settings(), world.state)
+    assert review.error and launch["delegates"]["code-review-pass"]["codex"]["model"] == POLICY
+    service = world.service(launch, review_model=review, codex=str(world.base / "no-codex-runs-here"))
+    state = finish(service, service.review({"head": head_of(world)}))
+    assert state["status"] == "accepted" and state["client_applied"] == "claude"
+    [record] = attempt_records(world, "review-1")
+    assert record["requested"]["client"] == "codex" and record["requested"]["model"] is None
+    assert record["requested"]["reference"] == POLICY
+    assert record["requested"]["error"].startswith("models.json is damaged")
+    assert record["client"]["fallback_reason"] == "model_unavailable" and record["model"] == "opus"
+    assert record["client"]["detail"].startswith("models.json is damaged")
+    [client] = records.read_record(RUN_ID, world.state)["clients"]
+    assert (client["step"], client["client_applied"], client["fallback_reason"]) == (
+        "code-review-pass", "claude", "model_unavailable")
+    # An unresolved reference that reached a service without its run's choice stops Codex as well.
+    bare = world.service(reference_settings())
+    task = bare._task(workers.REVIEW, 1, world.repo.base, head_of(world))
+    assert bare.model_choice(task, "codex", POLICY) == (None, {"reference": POLICY},
+                                                        f"{POLICY} was not resolved for this run")
+
+
+def test_the_codex_review_passes_the_chosen_model_and_its_report_agrees(world, monkeypatch):
+    """For one attempt the probe, the launch shape, the argv and the report name the model the run
+    chose for the reference, with the client actually used."""
+    from src.schedules import report as run_report
+    verify_review(world, "gpt-6.3-sol")
+    codex = fake_codex(world.base / "codex", {"seen": str(world.base / "codex-seen.jsonl"), "nested": "ok",
+                                              "worker": {"findings": FINDINGS[:1]}})
+    launch, review = autodev_config.for_launch(reference_settings(), world.state)
+    service = world.service(launch, review_model=review, codex=codex, codex_login=MODE, platform="darwin",
+                            codex_execute=Emulator(codex), codex_resolver=lambda host: TEST_NET)
+    real_popen = subprocess.Popen
+
+    def strip_profile(argv, **kwargs):  # the fake codex cannot run under the real outer profile
+        argv = list(argv)
+        if argv[0] == cs.SANDBOX_EXEC:
+            index = 3
+            while argv[index] == "-D":
+                index += 2
+            argv = argv[index:]
+        return real_popen(argv, **kwargs)
+
+    monkeypatch.setattr(codex_probes.subprocess, "Popen", strip_profile)
+    state = finish(service, service.review({"head": head_of(world)}), seconds=120)
+    assert state["status"] == "accepted" and state["client_applied"] == "codex", state
+    calls = [json.loads(line) for line in (world.base / "codex-seen.jsonl").read_text().splitlines()]
+    [run] = [call for call in calls if call["argv"][:1] == ["exec"] and "--output-schema" in call["argv"]]
+    argv = run["argv"]
+    assert argv[argv.index("-m") + 1] == "gpt-6.3-sol" and "model_reasoning_effort=high" in argv
+    [client] = records.read_record(RUN_ID, world.state)["clients"]
+    flags = client["codex_launch"]["flags"]
+    assert flags[flags.index("-m") + 1] == "gpt-6.3-sol"  # what the probes cleared
+    assert client["codex_launch"]["shape"] == cs.launch_shape(cs.WORKER, codex, model="gpt-6.3-sol", effort="high")
+    [record] = attempt_records(world, "review-1")
+    assert record["requested"] == {"client": "codex", "model": "gpt-6.3-sol", "effort": "high",
+                                   "fallback": {"model": "opus", "effort": "high"}, "reference": POLICY,
+                                   "source": "models.json"}
+    assert (record["model"], record["effort"]) == ("gpt-6.3-sol", "high")
+    [step] = run_report.build_report({"run_id": RUN_ID}, None, world.run_dir)["steps"]
+    assert step["execution"]["requested"] == {"client": "codex", "model": "gpt-6.3-sol", "effort": "high",
+                                              "method": "delegate", "reference": POLICY, "source": "models.json"}
+    assert step["execution"]["applied"] == {"client": "codex", "model": "gpt-6.3-sol", "effort": "high",
+                                            "method": "delegate", "fallback_reason": None}
 
 
 # --- settings --------------------------------------------------------------------------------------

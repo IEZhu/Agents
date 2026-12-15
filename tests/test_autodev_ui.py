@@ -155,9 +155,13 @@ async def test_the_page_reads_the_defaults_and_writes_nothing(daemon):
     assert settings["stages"]["select"] == {"client": "claude", "claude": {"model": "opus", "effort": "high"},
                                             "codex": None}
     assert settings["stages"]["implement"]["claude"] == {"model": "opus", "effort": "xhigh"}
+    # The review's Codex model is the policy reference, kept as written; `models` shows its choice now.
     assert settings["delegates"]["code-review-pass"] == {
-        "client": "codex", "claude": None, "codex": {"model": "gpt-6.1-sol", "effort": "high"},
+        "client": "codex", "claude": None, "codex": {"model": "policy:openai.codex.review", "effort": "high"},
         "effort_followup": "medium"}
+    assert data["models"] == {"delegates.code-review-pass.codex.model": {
+        "field": "delegates.code-review-pass.codex.model", "requested": "policy:openai.codex.review",
+        "model": "gpt-6.2-sol", "source": "built-in", "error": None, "hint": None}}
     assert settings["delegates"]["change-premortem"]["role"] == "sysadmin"
     assert data["choices"]["efforts"] == {"claude": ["low", "medium", "high", "xhigh", "max"],
                                           "codex": list(autodev_config.CODEX_EFFORTS)}
@@ -710,7 +714,9 @@ async def test_codex_is_shown_unavailable_until_a_stored_availability_says_avail
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"stage": entry}))
 
-    shape = codex_probes.stage_shape(codex, autodev_config.load(state), "select")
+    # A select without a Codex block of its own is checked with the review's settings, in the
+    # launch copy, where the policy reference is the chosen model.
+    shape = codex_probes.stage_shape(codex, autodev_config.for_launch(autodev_config.load(state), state)[0], "select")
     store({"available": False, "reason": "nested_sandbox_unavailable", "checked": "2026-10-11T10:00:00+00:00",
            "checked_at": time.time(), "version": "0.162.1", "shape": shape})
     select = (await read(http))["codex"]["stages"]["select"]
@@ -801,6 +807,153 @@ async def test_an_invalid_file_shows_its_problems_and_refuses_every_write(daemon
         assert response.status_code == 409 and response.json()["error"] == "invalid_config", route
         assert response.json()["problems"] == ["times must be a non-empty list of HH:MM"]
     assert json.loads(path.read_text()) == {"times": "02:17"}
+
+
+# --- the review's model: the policy reference through the page ----------------------------------------
+
+POLICY = "policy:openai.codex.review"
+FIELD = "delegates.code-review-pass.codex.model"
+LOGIN = "keychain:autodev-codex-api-key"  # the scope of the review's verified records
+
+
+def verified(state, model, *, when=None):
+    """A record of openai.codex.review for this autodev's access, as the lead agent's trusted writer
+    leaves it after the documentation check (src/model_roles.py)."""
+    from src import model_roles
+    check = model_roles.Check(role="openai.codex.review", scope="autodev-codex-api-key", model=model,
+                              source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
+                              modes=frozenset({"first", "followup"}), approved=True)
+    outcome = model_roles.update(state, check, base=model_roles.load(state), now=when)
+    assert outcome.status == "written", outcome.message
+
+
+def stored_review(state):
+    return json.loads(config_file(state).read_text())["delegates"]["code-review-pass"]
+
+
+def with_login(state, **review):
+    """autodev.json with the Codex login the page never edits, and the review's profile when given."""
+    config = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": LOGIN}}
+    if review:
+        config["delegates"]["code-review-pass"] = review
+    autodev_config.save(config, state)
+
+
+@pytest.mark.asyncio
+async def test_the_reference_survives_get_put_the_revision_and_the_switch_for_either_client(daemon):
+    http, state, _, _ = daemon
+    with_login(state)
+    data = await read(http)
+    assert data["settings"]["delegates"]["code-review-pass"]["codex"] == {"model": POLICY, "effort": "high"}
+    assert data["models"][FIELD] == {"field": FIELD, "requested": POLICY, "model": "gpt-6.2-sol", "source": "built-in",
+                                     "error": None, "hint": None}
+    # The role moves from A to B outside Git: the next read shows B, with the same revision.
+    verified(state, "gpt-6.3-sol")
+    moved = await read(http)
+    assert moved["revision"] == data["revision"] and moved["models"][FIELD]["model"] == "gpt-6.3-sol"
+    assert moved["models"][FIELD]["source"] == "models.json"
+    assert "autodev-codex-api-key" not in json.dumps(moved)  # the record's scope names the Codex login's item
+    saved = (await put(http, moved["revision"], {"catch_up_minutes": 90})).json()
+    assert saved["saved"] and stored_review(state)["codex"] == {"model": POLICY, "effort": "high"}
+    assert saved["revision"] == autodev_ui.revision(autodev_config.load(state))
+    # The review on Claude: the Codex block is inactive and keeps the reference, through the switch too.
+    inactive = {"client": "claude", "claude": {"model": "opus", "effort": "high"}}
+    saved = (await put(http, saved["revision"], {"delegates": {"code-review-pass": inactive}})).json()
+    assert saved["saved"] and stored_review(state)["codex"] == {"model": POLICY, "effort": "high"}
+    for route, body in (("/enable", {"mode": "dry-run"}), ("/disable", {})):
+        answer = (await http.post("/ui/api/autodev" + route, json=body, headers=UI)).json()
+        assert answer["revision"] == saved["revision"]
+        assert stored_review(state)["codex"] == {"model": POLICY, "effort": "high"}
+    assert (await read(http))["settings"]["delegates"]["code-review-pass"]["codex"]["model"] == POLICY
+
+
+@pytest.mark.asyncio
+async def test_a_left_out_key_keeps_the_choice_and_a_cleared_inactive_block_returns_to_the_default(daemon):
+    """An older file names its model explicitly: a key the request leaves out keeps it; an explicit
+    clear of the inactive block shows the default at once, so two saves in a row, then a read and the
+    switch, all agree; a real change elsewhere is still a conflict."""
+    http, state, _, _ = daemon
+    with_login(state, client="claude", claude={"model": "opus", "effort": "high"},
+               codex={"model": "gpt-6-sol", "effort": "high"}, effort_followup="medium")
+    data = await read(http)
+    assert data["models"][FIELD]["hint"].startswith(f"{FIELD} names gpt-6-sol, which stays as written")
+    first = await put(http, data["revision"], {"delegates": {"code-review-pass": {"codex": {"effort": "medium"}}}})
+    assert first.status_code == 200, first.text
+    assert stored_review(state)["codex"] == {"model": "gpt-6-sol", "effort": "medium"}  # the model was left out
+    cleared = await put(http, first.json()["revision"], {"delegates": {"code-review-pass": {"codex": None}}})
+    assert cleared.status_code == 200, cleared.text
+    answer = cleared.json()
+    assert "codex" not in stored_review(state)  # the file holds no block; load merges the default's back
+    assert answer["settings"]["delegates"]["code-review-pass"]["codex"] == {"model": POLICY, "effort": "high"}
+    assert answer["revision"] == autodev_ui.revision(autodev_config.load(state))
+    again = await put(http, answer["revision"], {"catch_up_minutes": 60})  # no read in between
+    assert again.status_code == 200, again.text
+    read_back = await read(http)
+    assert read_back["revision"] == again.json()["revision"] and read_back["settings"] == again.json()["settings"]
+    for route, body in (("/enable", {"mode": "dry-run"}), ("/disable", {})):
+        response = await http.post("/ui/api/autodev" + route, json=body, headers=UI)
+        assert response.status_code == 200 and response.json()["revision"] == read_back["revision"]
+    assert (await put(http, read_back["revision"], {"catch_up_minutes": 70})).status_code == 200
+    changed = autodev_config.load(state)
+    changed["times"] = ["04:00"]
+    autodev_config.save(changed, state)  # the CLI or an editor, meanwhile
+    stale = await put(http, read_back["revision"], {"catch_up_minutes": 80})
+    assert stale.status_code == 409 and stale.json()["error"] == "config_changed"
+    # The active client's block is never cleared or left without a model.
+    current = (await read(http))["revision"]
+    for codex in (None, {"model": None, "effort": "high"}, {"model": "", "effort": "high"}):
+        response = await put(http, current, {"delegates": {"code-review-pass": {"client": "codex", "codex": codex}}})
+        assert response.status_code == 400, codex
+        assert "delegates.code-review-pass.codex needs a model and an effort" in response.json()["problems"]
+
+
+@pytest.mark.asyncio
+async def test_the_page_checks_the_chosen_model_and_refuses_a_reference_elsewhere(daemon):
+    http, state, _, _ = daemon
+    with_login(state)
+    data = await read(http)
+    response = await put(http, data["revision"], {"stages": {"select": {"codex": {"model": POLICY, "effort": "high"}}}})
+    assert response.status_code == 400 and response.json()["problems"] == [
+        f"stages.select.codex.model: a policy reference is allowed only in {FIELD}"]
+    (state / "models.json").write_text("{")  # damaged: the reference is kept, its choice stops
+    saved = await put(http, data["revision"], {"catch_up_minutes": 30})
+    assert saved.status_code == 200, saved.text
+    [warning] = saved.json()["warnings"]
+    assert warning.startswith(f"{FIELD}: {POLICY} cannot be chosen now (models.json is damaged") and \
+        warning.endswith("until that is fixed a run's review uses the Claude worker (model_unavailable)")
+    found = saved.json()["models"][FIELD]
+    assert (found["model"], found["source"]) == (None, None) and found["error"].startswith("models.json is damaged")
+    assert stored_review(state)["codex"]["model"] == POLICY
+
+
+@pytest.mark.asyncio
+async def test_a_stage_check_that_took_the_review_model_is_not_reused_once_the_role_moves(daemon):
+    """The select without a Codex block of its own is checked with the review's settings, the
+    chosen model included: after the role moves from A to B, without any change of revision, the
+    stored check no longer applies (shape_changed). An explicit select of its own is not touched."""
+    http, state, _, codex = daemon
+    with_login(state)
+    verified(state, "gpt-6.3-sol")
+    launch = autodev_config.for_launch(autodev_config.load(state), state)[0]
+    assert codex_probes.codex_settings(launch, "stage", "select") == {"model": "gpt-6.3-sol", "effort": "high"}
+    shape = codex_probes.stage_shape(codex, launch, "select")
+    path = codex_probes.availability_path(state)
+    path.write_text(json.dumps({"stage": {"available": True, "reason": None, "checked": "2026-10-11T11:00:00+00:00",
+                                          "checked_at": time.time(), "version": "0.162.1", "shape": shape}}))
+    before = await read(http)
+    assert before["codex"]["stages"]["select"]["available"] is True
+    verified(state, "gpt-6.4-sol")
+    after = await read(http)
+    assert after["revision"] == before["revision"]
+    assert (after["codex"]["stages"]["select"]["available"], after["codex"]["stages"]["select"]["reason"]) == (
+        False, "shape_changed")
+    # An explicit select with its own block, the model that check ran: available, whatever the role says.
+    select = {"client": "codex", "codex": {"model": "gpt-6.3-sol", "effort": "high"},
+              "claude": {"model": "opus", "effort": "high"}}
+    saved = await put(http, after["revision"], {"stages": {"select": select}})
+    assert saved.status_code == 200 and saved.json()["codex"]["stages"]["select"]["available"] is True
+    verified(state, "gpt-6.5-sol")
+    assert (await read(http))["codex"]["stages"]["select"]["available"] is True
 
 
 def test_the_role_list_is_the_agent_catalog():

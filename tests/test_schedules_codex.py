@@ -1776,8 +1776,10 @@ def test_a_broken_profile_under_the_real_sandbox_falls_back_and_is_recorded(worl
 
 
 def test_the_configured_stage_availability_needs_a_readable_codex(tmp_path):
-    """The run sequence (#347) and the settings page (#348) ask the same way; no codex runs."""
-    config = autodev_config.DEFAULTS
+    """The run sequence (#347) and the settings page (#348) ask the same way, on a launch copy of
+    the configuration (the review's reference chosen); no codex runs."""
+    config, _ = autodev_config.for_launch(autodev_config.DEFAULTS, tmp_path)
+    assert codex_probes.codex_settings(config, cs.STAGE, "select") == {"model": "gpt-6.2-sol", "effort": "high"}
     missing = {"available": False, "reason": "codex_missing", "checked": None}
     assert codex_probes.configured_stage_availability(tmp_path, config, "select", None, version="0.162.1") == missing
     assert codex_probes.configured_stage_availability(tmp_path, config, "select", str(tmp_path / "codex"),
@@ -1799,3 +1801,88 @@ def test_the_configured_stage_availability_needs_a_readable_codex(tmp_path):
     other = {**config, "stages": {**config["stages"], "select": {"client": "codex", "codex": {"model": "m", "effort": "low"}}}}
     assert codex_probes.configured_stage_availability(tmp_path, other, "select", str(codex),
                                                       version="0.162.1")["reason"] == "shape_changed"
+    # A select that takes the review's settings, whose reference no launch copy resolved: unavailable,
+    # never checked with another model. One with its own block does not depend on it.
+    unresolved = autodev_config.DEFAULTS
+    assert codex_probes.configured_stage_availability(tmp_path, unresolved, "select", str(codex),
+                                                      version="0.162.1") == \
+        {"available": False, "reason": "model_unavailable", "checked": None}
+    assert codex_probes.configured_stage_availability(tmp_path, {**unresolved, "stages": other["stages"]}, "select",
+                                                      str(codex), version="0.162.1")["reason"] == "shape_changed"
+
+
+def test_the_review_reference_from_the_settings_page_to_the_probe_and_its_argv(world, capsys):
+    """The page, the configuration, the probe and the argv, end to end with stubs: the page saves the
+    review's settings with the policy reference, the installation verified a model for autodev's
+    access, and the owner's Codex check launches exactly that model and records its source. A role
+    update reaches the next check of the same process with autodev.json unchanged, and an explicit
+    ID wins."""
+    from src import model_roles
+    from src.daemon import autodev_ui
+    policy, field = "policy:openai.codex.review", "delegates.code-review-pass.codex.model"
+
+    def verify(model):
+        check = model_roles.Check(role="openai.codex.review", scope=SERVICE, model=model, available=True,
+                                  source=f"https://developers.openai.com/api/docs/models/{model}",
+                                  modes=frozenset({"first", "followup"}), approved=True)
+        assert model_roles.update(world.state, check, base=model_roles.load(world.state)).status == "written"
+
+    def probe():
+        assert cli.main(["codex-probe", "--kind", "worker", "--confirm-live-probe"], ctx) == 0
+        return json.loads(capsys.readouterr().out)
+
+    autodev_config.save({**autodev_config.DEFAULTS, "codex": {"login": MODE}}, world.state)
+    verify("gpt-6.3-sol")
+    temp_base = real(world.base / "tmpbase")
+    temp_base.mkdir()
+    ctx = _ctx(world, temp_base=temp_base, claude=str(world.base / "no-claude"), agents_dir=world.base / "agents")
+    page = autodev_ui.AutodevUI(None, context=lambda: ctx, agents=lambda: {"sysadmin", "code_reviewer"})
+    data = page.read()
+    assert data["settings"]["delegates"]["code-review-pass"]["codex"] == {"model": policy, "effort": "high"}
+    assert (data["models"][field]["model"], data["models"][field]["source"]) == ("gpt-6.3-sol", "models.json")
+    saved = page.save({"expected_revision": data["revision"], "settings": {"delegates": {"code-review-pass": {
+        "codex": {"model": policy, "effort": "xhigh"}}}}})
+    assert saved["saved"] and saved["warnings"] == []
+    path = autodev_config.config_path(world.state)
+    stored = json.loads(path.read_text())["delegates"]["code-review-pass"]["codex"]
+    assert stored == {"model": policy, "effort": "xhigh"}
+    set_scenario(world.codex, nested="ok")
+    result = probe()
+    assert result["status"] == "completed" and result["client_applied"] == "codex"
+    assert result["codex_model"] == {"stage_kind": None, "requested": policy, "model": "gpt-6.3-sol", "effort": "xhigh",
+                                     "source": "models.json", "note": None, "error": None}
+    flags = result["codex_launch"]["flags"]
+    assert flags[flags.index("-m") + 1] == "gpt-6.3-sol" and "model_reasoning_effort=xhigh" in flags
+    assert result["codex_launch"]["shape"] == cs.launch_shape(cs.WORKER, world.codex, model="gpt-6.3-sol",
+                                                              effort="xhigh")
+    # A stage without a Codex block of its own is shaped with the same chosen model.
+    launch = autodev_config.for_launch(autodev_config.load(world.state), world.state)[0]
+    assert codex_probes.stage_shape(world.codex, launch, "select") == cs.launch_shape(
+        cs.STAGE, world.codex, model="gpt-6.3-sol", effort="xhigh")
+    # The role moves outside Git: the next check launches the new model; autodev.json and its revision stay.
+    before = path.read_bytes()
+    verify("gpt-6.4-sol")
+    result = probe()
+    assert result["codex_model"]["model"] == "gpt-6.4-sol"
+    assert result["codex_launch"]["flags"][result["codex_launch"]["flags"].index("-m") + 1] == "gpt-6.4-sol"
+    assert path.read_bytes() == before and page.read()["revision"] == saved["revision"]
+    # An explicit ID, typed on the page, wins over the role.
+    page.save({"expected_revision": saved["revision"], "settings": {"delegates": {"code-review-pass": {
+        "codex": {"model": "gpt-6.1-sol", "effort": "xhigh"}}}}})
+    result = probe()
+    assert (result["codex_model"]["requested"], result["codex_model"]["model"], result["codex_model"]["source"]) == (
+        "gpt-6.1-sol", "gpt-6.1-sol", "explicit")
+    assert result["codex_launch"]["flags"][result["codex_launch"]["flags"].index("-m") + 1] == "gpt-6.1-sol"
+    assert list(temp_base.iterdir()) == []
+
+
+def test_the_codex_check_refuses_a_review_model_that_cannot_be_chosen(world, capsys):
+    autodev_config.save({**autodev_config.DEFAULTS, "codex": {"login": MODE}}, world.state)
+    (world.state / "models.json").write_text("{")
+    code = cli.main(["codex-probe", "--kind", "worker", "--confirm-live-probe"], _ctx(world))
+    result = json.loads(capsys.readouterr().out)
+    assert code == 1 and result["status"] == "refused"
+    assert result["reason"].startswith("codex: the Codex model cannot be chosen (model_unavailable): models.json is "
+                                       "damaged")
+    assert result["codex_model"]["model"] is None and result["codex_model"]["requested"] == "policy:openai.codex.review"
+    assert not (world.base / "seen.jsonl").exists()  # no codex ran, and no other model was checked

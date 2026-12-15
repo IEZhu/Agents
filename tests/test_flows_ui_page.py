@@ -1474,7 +1474,8 @@ DEFAULT_PROFILES = {
     "select": {"client": "claude", "claude": ["opus", "high"], "codex": ["", ""]},
     "implement": {"client": "claude", "claude": ["opus", "xhigh"], "codex": ["", ""]},
     "submit": {"client": "claude", "claude": ["opus", "high"], "codex": ["", ""]},
-    "code-review-pass": {"client": "codex", "claude": ["", ""], "codex": ["gpt-6.1-sol", "high"], "followup": "medium"},
+    "code-review-pass": {"client": "codex", "claude": ["", ""], "codex": ["policy:openai.codex.review", "high"],
+                         "followup": "medium"},
     "change-premortem": {"client": "claude", "claude": ["opus", "high"], "codex": ["", ""], "role": "sysadmin"},
 }
 DEFAULT_FORM = {"times": "02:17, 13:47", "catch_up": "120", "hours": "08:00-23:00,00:00-06:00", "ac": True,
@@ -1507,6 +1508,9 @@ def test_the_autodev_page_shows_codex_unavailable_with_the_reason(autodev):
     assert codex["implement"].startswith("Codex is unavailable as this stage's client: this stage commits")
     assert codex["clients"] == codex["implement_clients"] == ["Claude", "Codex (unavailable)"]
     assert codex["review"].startswith("Before every step the runner checks Codex with model-free probes")
+    # The review's model as a run would choose it from the saved settings: the role behind the reference.
+    assert codex["review_model"] == ("Codex model policy:openai.codex.review: a run takes the installation's verified "
+                                     "review model, now gpt-6.2-sol (the role's built-in model).")
     available = run_autodev("autodev_codex")["codex"]
     assert available["select"] == "Codex can run this stage: the stage probes passed (2026-10-11 11:00)."
     assert available["clients"] == ["Claude", "Codex"] and available["implement_clients"][1] == "Codex (unavailable)"
@@ -1543,7 +1547,8 @@ def test_the_autodev_page_saves_every_setting_with_the_revision_it_read(autodev)
                                                "codex": {"model": "gpt-6.1-sol", "effort": "ultra"}}
     assert settings["stages"]["select"]["codex"] is None
     assert settings["delegates"]["code-review-pass"] == {"client": "codex", "claude": None,
-                                                         "codex": {"model": "gpt-6.1-sol", "effort": "high"},
+                                                         "codex": {"model": "policy:openai.codex.review",
+                                                                   "effort": "high"},
                                                          "effort_followup": "low"}
     assert settings["delegates"]["change-premortem"]["role"] == "software_engineer"
     assert "enabled" not in settings and "mode" not in settings  # only the switch changes them
@@ -1684,6 +1689,11 @@ def test_autodev_keeps_stored_values_the_lists_lack_and_shows_a_stored_run_mode(
     assert stored["stored"]["select_effort"] == "ultra"
     assert stored["stored"]["select_options"][-1] == ["ultra", "ultra (Claude does not take it)", False]
     assert stored["stored"]["followup"] == "minimal"
+    # A file saved before the reference was the default names its model explicitly: kept, with the way
+    # to let the verified role choose it instead.
+    assert stored["stored"]["review_model"] == ("Codex model gpt-6.1-sol is explicit and stays as written; enter "
+                                                "policy:openai.codex.review to take the installation's verified review "
+                                                "model instead.")
     assert "On, mode run.Every tick checks `autodev ready` before a scheduled run and refuses it while a condition " \
         "is missing; the latest runs say why." in stored["stored"]["status"]
     assert stored["status"]["switch"] == "Turn off"

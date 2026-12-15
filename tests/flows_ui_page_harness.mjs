@@ -629,9 +629,10 @@ if (scenario === "sync_hostkey_github") {
 // records [method, path, body] of every request. A save whose slots are not HH:MM is refused as the
 // daemon refuses it. As the daemon's revision leaves out enabled and mode, the switch keeps it; a
 // scenario changes it, with the settings, for a change made elsewhere. autodev_stored starts with
-// stored values the lists lack and a stored run mode; autodev_invalid with an invalid autodev.json;
+// stored values the lists lack, a stored run mode and the explicit review model a file saved before
+// the policy reference became the default holds; autodev_invalid with an invalid autodev.json;
 // autodev_ready with a recent passing `autodev ready` recorded and a current acceptance (#350), so
-// run is offered.
+// run is offered. `models` answers as the daemon chooses the review's model from the saved settings.
 const AUTODEV_DEFAULTS = isAutodev ? JSON.parse(process.env.AUTODEV_DEFAULTS) : null;
 const CLAUDE_EFFORT_LIST = ["low", "medium", "high", "xhigh", "max"];
 const CODEX_EFFORT_LIST = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
@@ -643,6 +644,15 @@ if (scenario === "autodev_stored") {
   autodevState.mode = "run";
   autodevState.settings.stages.select.claude.effort = "ultra";
   autodevState.settings.delegates["code-review-pass"].effort_followup = "minimal";
+  autodevState.settings.delegates["code-review-pass"].codex.model = "gpt-6.1-sol";
+}
+const REVIEW_FIELD = "delegates.code-review-pass.codex.model";
+function autodevModels() {
+  const requested = autodevState.settings.delegates["code-review-pass"].codex.model;
+  const reference = requested === "policy:openai.codex.review";
+  return { [REVIEW_FIELD]: { field: REVIEW_FIELD, requested, model: reference ? "gpt-6.2-sol" : requested,
+                             source: reference ? "built-in" : "explicit", error: null,
+                             hint: reference ? null : REVIEW_FIELD + " names " + requested + ", which stays as written" } };
 }
 let autodevReady = scenario === "autodev_ready";  // what the daemon's check of the recorded result says now
 const autodevHolds = {};  // "METHOD path" -> { promise, release }: the next such request answers on release
@@ -673,6 +683,7 @@ function autodevValidPayload() {
     capabilities: { claude: { client: "claude", efforts: CLAUDE_EFFORT_LIST, version: "2.1.296", source: "installed" },
                     codex: { client: "codex", efforts: CODEX_EFFORT_LIST, version: "0.162.1", source: "installed" } },
     codex: { installed: true, version: "0.162.1", stages: { select, implement: COMMITS, submit: COMMITS } },
+    models: autodevModels(),
     status: { enabled: autodevState.enabled, mode: autodevState.mode, next_slot: "2026-10-12T13:47:00+00:00",
               scheduler: { installed: false, supported: true },
               runs: [{ run_id: "20261011T134700Z-bbbbbb", mode: "dry-run", trigger: { kind: "slot", at: "x" }, status: "failed: infra",
@@ -2109,7 +2120,8 @@ if (isAutodev) {
                  gets: gets() };
   out.form = form();
   out.codex = { select: textOf(field("ad-select-codex")), implement: textOf(field("ad-implement-codex")),
-                review: textOf(field("ad-code-review-pass-codex")), clients: options("ad-select-client").map((o) => o[1]),
+                review: textOf(field("ad-code-review-pass-codex")), review_model: textOf(field("ad-code-review-pass-model")),
+                clients: options("ad-select-client").map((o) => o[1]),
                 implement_clients: options("ad-implement-client").map((o) => o[1]) };
   out.mode = options("ad-mode");
   out.automatic = { text: textOf(field("ad-automatic")),
@@ -2141,7 +2153,8 @@ if (isAutodev) {
   if (scenario === "autodev_stored") {
     // Stored values the lists lack stay, marked; the review's follow-up list follows its client.
     out.stored = { select_effort: value("ad-select-claude-effort"), select_options: options("ad-select-claude-effort"),
-                   followup: value("ad-code-review-pass-followup"), status: textOf(field("ad-status")) };
+                   followup: value("ad-code-review-pass-followup"), status: textOf(field("ad-status")),
+                   review_model: textOf(field("ad-code-review-pass-model")) };
     await setValue("ad-code-review-pass-client", "claude");
     out.client_changed = { followup: value("ad-code-review-pass-followup"), options: options("ad-code-review-pass-followup") };
     await click("ad-save");
