@@ -1349,6 +1349,22 @@ def test_queued_command_attachments_count_only_when_origin_says_human():
     assert 8 not in [r["number"] for r in inv["github_refs"]]  # an app event is not the user's text
 
 
+def test_a_queued_prompt_behind_system_reminder_blocks_is_counted():
+    """The desktop app puts its reminder blocks before the text the user typed."""
+    human_prompt = {"commandMode": "prompt", "origin": {"kind": "human"}}
+    reminder = "<system-reminder>linked https://github.com/Owner/Repo/pull/8</system-reminder>\n"
+    inv = thread_inventory.inventory([
+        human("start", "t1"),
+        queued([{"type": "text", "text": reminder},
+                {"type": "text", "text": "see https://github.com/Owner/Repo/pull/9"}], "t2", **human_prompt),
+        queued("why this? <system-reminder>https://github.com/Owner/Repo/pull/10</system-reminder>", "t3",
+               **human_prompt),  # quoted by the user, so it is the user's text
+        queued(reminder, "t4", **human_prompt),  # nothing typed
+    ])
+    assert inv["prompts"] == [{"ts": "t1"}, {"ts": "t2", "queued": True}, {"ts": "t3", "queued": True}]
+    assert sorted(r["number"] for r in inv["github_refs"]) == [9, 10]
+
+
 WIN_CWD = "C:\\work\\repo"
 WIN_SCRATCH = "C:\\Users\\u\\AppData\\Local\\Temp\\claude-501\\-proj\\scratchpad"
 WIN_SCRATCH_POSIX = WIN_SCRATCH.replace("\\", "/")
