@@ -71,6 +71,19 @@
 <div class="card" style="margin-bottom: 24px; border-left: 3px solid var(--tie);">
   <strong>Provider note:</strong> {{ provider_notes }}
 </div>
+{% if provenance %}
+<div class="card" style="margin-bottom: 24px;">
+  <strong>Models of this run</strong>
+  {% for role, f in provenance.items() %}
+  <div class="meta">{{ role }}: <code>{{ f.provider }}/{{ f.model }}</code> · channel <code>{{ f.channel }}</code> ·
+    source <code>{{ f.source }}</code>{% if f.profile %} · profile <code>{{ f.profile }}</code>{% endif %}
+    {% if f.effort %} · reasoning effort <code>{{ f.effort }}</code>{% endif %}{% if f.strict %} · strict verdict schema{% endif %}
+    {% if f.note %} · {{ f.note }}{% endif %}</div>
+  {% endfor %}
+  {% if answer_models %}<div class="meta">Model IDs the answers reported:
+    {% for purpose, ids in answer_models.items() %}{{ purpose }} <code>{{ ids | join(", ") }}</code>{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+</div>
+{% endif %}
 
 <h2>Summary</h2>
 
@@ -82,7 +95,7 @@
   </div>
   <div style="text-align: right; color: var(--muted); font-size: 13px;">
     Token overhead: <strong style="color: var(--fg);">{{ summary.token_overhead_pct }}%</strong><br>
-    Cost: <strong style="color: var(--fg);">${{ summary.total_cost_usd }}</strong>
+    Cost: <strong style="color: var(--fg);">{{ summary.total_cost_usd }}</strong>
   </div>
 </div>
 
@@ -103,8 +116,8 @@
   </div>
   <div class="card kpi">
     <span class="label">Total cost (USD)</span>
-    <span class="value">${{ summary.total_cost_usd }}</span>
-    <span class="delta">arms ${{ summary.cost_arms_usd }} · judge ${{ summary.cost_judge_usd }}</span>
+    <span class="value">{{ summary.total_cost_usd }}</span>
+    <span class="delta">arms and picker {{ summary.cost_arms_usd }} · judge {{ summary.cost_judge_usd }}</span>
   </div>
   <div class="card kpi">
     <span class="label">Median latency (ms)</span>
@@ -117,6 +130,13 @@
     <span class="delta">{{ summary.routing_summary }}</span>
     <span class="delta" title="cache_hit / keyword_override_cached / meta_query reflect production routing; keyword_fallback* are bench stand-ins for the LLM-picker step that production would invoke on cache miss.">
       paths: {{ summary.routing_path_summary }}
+    </span>
+  </div>
+  <div class="card kpi">
+    <span class="label">Valid queries</span>
+    <span class="value">{{ summary.valid_n }}/{{ n_total }}</span>
+    <span class="delta">
+      {% if exclusions %}{{ exclusions | length }} excluded: no usable answer, pick or verdict; they count as no win, loss or tie.{% else %}every query has a verdict.{% endif %}
     </span>
   </div>
   <div class="card kpi">
@@ -140,6 +160,7 @@
     <thead>
       <tr>
         <th>Source</th>
+        <th class="num">Answers</th>
         <th class="num">Input tokens (sent)</th>
         <th class="num">Output tokens (received)</th>
         <th class="num">Cache read</th>
@@ -155,32 +176,29 @@
     {% for row in cost_breakdown %}
       <tr{% if row.label == "TOTAL" %} style="font-weight: 600; background: #0b0d12;"{% endif %}>
         <td>{{ row.label }}</td>
+        <td class="num">{{ row.answers }}{% if row.without_usage %} ({{ row.without_usage }} without usage){% endif %}</td>
         <td class="num">{{ "{:,}".format(row.input_tokens) }}</td>
         <td class="num">{{ "{:,}".format(row.output_tokens) }}</td>
         <td class="num">{{ "{:,}".format(row.cache_read_tokens) }}</td>
         <td class="num">{{ "{:,}".format(row.cache_creation_tokens) }}</td>
-        <td class="num">${{ row.input_usd }}</td>
-        <td class="num">${{ row.output_usd }}</td>
-        <td class="num">${{ row.cache_read_usd }}</td>
-        <td class="num">${{ row.cache_creation_usd }}</td>
-        <td class="num">${{ row.total_usd }}</td>
+        <td class="num">{{ row.input_usd }}</td>
+        <td class="num">{{ row.output_usd }}</td>
+        <td class="num">{{ row.cache_read_usd }}</td>
+        <td class="num">{{ row.cache_creation_usd }}</td>
+        <td class="num">{{ row.total_usd }}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
 </div>
 <p class="meta" style="margin-top: 8px;">
-  Arm pricing (per 1M tokens) — input <code>${{ arm_pricing.input }}</code> ·
-  output <code>${{ arm_pricing.output }}</code> ·
-  cache_read <code>${{ arm_pricing.cache_read }}</code> ·
-  cache_creation <code>${{ arm_pricing.cache_creation }}</code>.
+  Every answer the run received is counted: retries, unparseable verdicts and agent picks included.
+  A cost is unknown when the model's price is unknown or an answer reported no usage.<br>
+  Arm and picker pricing: {{ arm_pricing_note }}.
   {% if cross_provider_pricing %}<br>
-  Judge pricing (per 1M tokens) — input <code>${{ judge_pricing.input }}</code> ·
-  output <code>${{ judge_pricing.output }}</code> ·
-  cache_read <code>${{ judge_pricing.cache_read }}</code> ·
-  cache_creation <code>${{ judge_pricing.cache_creation }}</code>.
+  Judge pricing: {{ judge_pricing_note }}.
   {% endif %}<br>
-  Output tokens are typically much more expensive than input — when MCP wins by writing longer answers, look at output $$.
+  Output tokens are typically much more expensive than input, so when MCP wins by writing longer answers, look at output $$.
 </p>
 
 <h2>Charts</h2>
@@ -194,6 +212,7 @@
 <details>
   <summary>
     <span class="badge win-{{ r.final_verdict }}">{{ r.final_verdict | upper }}</span>
+    {% if r.invalid %}<span class="badge contradicted">EXCLUDED</span>{% endif %}
     {% if r.contradicted %}<span class="badge contradicted">SWAP CONTRADICTED</span>{% endif %}
     <strong>#{{ loop.index }}</strong>
     <span class="q-preview">{{ r.query_preview }}</span>
@@ -233,6 +252,12 @@
       </div>
     </div>
 
+    {% if r.invalid %}
+    <div class="judge-block" style="border-left: 3px solid var(--bad);">
+      <strong>Invalid: excluded from every count</strong>
+      <div class="reason">{{ r.invalid }}</div>
+    </div>
+    {% else %}
     <h3>Judge verdicts</h3>
     {% if r.contradicted %}
     <div class="judge-block" style="border-left: 3px solid #6e40c9; background: #1a0d2a;">
@@ -290,6 +315,7 @@
       → <span class="badge win-{{ r.judge_pos2.winner_arm }}">{{ r.judge_pos2.winner_arm | upper }}</span>
       <div class="reason">{{ r.judge_pos2.reasoning }}</div>
     </div>
+    {% endif %}
   </div>
 </details>
 {% endfor %}
@@ -298,13 +324,11 @@
   Dataset sha256: <code>{{ dataset_hash }}</code> ·
   generated: <code>{{ generated_at }}</code> ·
   total wall time: <code>{{ wall_time_s }}s</code><br>
-  arm pricing assumptions (USD per 1M tokens): input ${{ arm_pricing.input }}, output ${{ arm_pricing.output }},
-  cache_read ${{ arm_pricing.cache_read }}, cache_creation ${{ arm_pricing.cache_creation }}.
+  arm pricing: {{ arm_pricing_note }}.
   {% if cross_provider_pricing %}<br>
-  judge pricing assumptions (USD per 1M tokens): input ${{ judge_pricing.input }}, output ${{ judge_pricing.output }},
-  cache_read ${{ judge_pricing.cache_read }}, cache_creation ${{ judge_pricing.cache_creation }}.
+  judge pricing: {{ judge_pricing_note }}.
   {% endif %}<br>
-  If these are stale, costs shown above are an estimate, not a billing fact.
+  Only a price from a verified models.json record is confirmed; the others are estimates, not billing facts.
 </footer>
 
 <script>

@@ -12,7 +12,9 @@ The two provider adapters arrive at the same payload by different routes:
   - Anthropic: tool-use with `tools` + `tool_choice` on the `submit_verdict` tool.
   - OpenAI:    `response_format=json_schema` (structured outputs), since
                function-calling does not pass through reliably via OpenAI-compat
-               proxy layers that relay to Gemini.
+               proxy layers that relay to Gemini. On the direct OpenAI API the
+               judge role sends `strict_schema(...)`, a closed copy of the schema;
+               a gateway gets the plain schema.
 
 `aggregate_with_swap` maps two judge calls (with positions swapped between them)
 back to an arm-level verdict and resolves contradictions to TIE.
@@ -20,7 +22,10 @@ back to an arm-level verdict and resolves contradictions to TIE.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
+import hashlib
+import json
 from typing import Any, Literal
 
 # Scoring scale + criteria — single-sourced so the prompt, schema, validation, and
@@ -95,6 +100,39 @@ VERDICT_SCHEMA: dict[str, Any] = {
 }
 
 
+def strict_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """A copy of ``schema`` that OpenAI's strict structured outputs accept.
+
+    Strict mode needs every object closed (``additionalProperties: false``) and every property
+    listed in ``required`` (developers.openai.com structured outputs guide, read 2026-12-15).
+    The argument, VERDICT_SCHEMA among others, is never changed.
+    """
+    closed = copy.deepcopy(schema)
+
+    def close(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("type") == "object" and isinstance(node.get("properties"), dict):
+                node["additionalProperties"] = False
+                node["required"] = list(node["properties"])
+            for value in node.values():
+                close(value)
+        elif isinstance(node, list):
+            for item in node:
+                close(item)
+
+    close(closed)
+    return closed
+
+
+def rubric_version(user_prompt_template: str) -> str:
+    """A short hash of what the judge is asked: its system prompt, schema and user prompt.
+
+    Two reports compare their verdicts only when this matches (evals/scripts/bench_significance.py).
+    """
+    text = "\x00".join([JUDGE_SYSTEM_PROMPT, json.dumps(VERDICT_SCHEMA, sort_keys=True), user_prompt_template])
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
+
+
 @dataclass(frozen=True)
 class JudgeCall:
     winner: Literal["left", "right", "tie"]
@@ -111,7 +149,7 @@ class SwapVerdict:
     contradicted: bool
     total_usage: dict[str, int]
     # Swap-averaged per-criterion score margin (additive L/R position bias cancels).
-    # All defaulted so existing constructors (e.g. a synthetic empty-tie) keep working.
+    # All defaulted so constructors without scores (a verdict with partial payloads) keep working.
     mcp_avg: float | None = None
     vanilla_avg: float | None = None
     margin: float | None = None              # mcp_avg - vanilla_avg; None if scores absent
@@ -128,8 +166,8 @@ MARGIN_EPSILON = 0.0
 
 def _arm_total(scores: dict[str, int], side: str) -> float | None:
     """Sum a side's per-criterion scores (max = len(_CRITERIA)*_SCORE_MAX). Returns
-    None if any score is missing — e.g. a synthetic empty-tie stub or a legacy/partial
-    payload — so the margin degrades to 'unscored' rather than raising."""
+    None if any score is missing (an older report's synthetic tie, a legacy or partial
+    payload), so the margin degrades to 'unscored' rather than raising."""
     keys = [f"{side}_{c}" for c in _CRITERIA]
     if not scores or any(k not in scores for k in keys):
         return None
@@ -151,7 +189,7 @@ def per_criterion_breakdown(
     pos1 right=mcp/left=vanilla, pos2 left=mcp/right=vanilla), so summing a
     column yields exactly the SwapVerdict `vanilla_avg` / `mcp_avg`. Returns
     None if either payload is missing any of the 10 keys (legacy/partial
-    verdict, synthetic empty-tie) so callers render 'unscored' rather than
+    verdict, an older report's synthetic tie) so callers render 'unscored' rather than
     half a table.
     """
     if not pos1_scores or not pos2_scores:
@@ -230,13 +268,15 @@ def run_judge(
     right: str,
     model: str,
     max_tokens: int = 4096,
+    call,
 ) -> JudgeCall:
     """Provider-agnostic judge call. `provider` is a ProviderImpl from _providers.py.
 
     `max_tokens` defaults to 4096 (vs the legacy 1024) so reasoning models
     (gpt-5.x) have headroom for both hidden reasoning tokens and the
     structured tool_call / json_schema output. Anthropic and non-reasoning
-    models simply use less of the budget.
+    models simply use less of the budget. `call` (a `_providers.Call` for the
+    pairwise purpose) carries the run's effort, schema mode and answer ledger.
     """
     payload, usage = provider.call_judge(
         sync_client,
@@ -247,6 +287,7 @@ def run_judge(
         JUDGE_SYSTEM_PROMPT,
         max_tokens,
         VERDICT_SCHEMA,
+        call=call,
     )
     winner, reasoning, scores = _validate_verdict_payload(payload)
     return JudgeCall(

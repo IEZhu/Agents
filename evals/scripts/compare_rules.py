@@ -66,6 +66,7 @@ if str(REPO_ROOT) not in sys.path:
 
 import src.engine.rules as rules_module  # noqa: E402
 from src.engine.rules import invalidate_cache  # noqa: E402
+from evals.runners._providers import GENERATION, GRADER, Call, InvalidAnswer  # noqa: E402
 
 # NOTE: build_mcp_system_prompt (from evals.runners.run_mcp_vs_vanilla) is imported
 # lazily inside build_prompts() — it pulls numpy/the embedder, so keeping it out of
@@ -268,33 +269,80 @@ _GRADER_SYSTEM = (
 )
 
 
-async def llm_grade(provider, client, model: str, case: dict[str, Any], answer: str) -> tuple[str, str]:
-    """Reference-aware single-answer grader. Returns (PASS|FAIL, reason)."""
+# The grader's budget. It is the judge role's text grader mode: the judge's model with its PASS
+# or FAIL reply, never the pairwise schema. A reasoning model spends part of the budget thinking,
+# so a reply cut off before its verdict line is invalid, never a FAIL.
+GRADER_MAX_TOKENS = 300
+GRADE_ATTEMPTS = 2  # a grade that holds no verdict is asked again once; the answer is kept
+ANSWER_ATTEMPTS = 2  # an answer refused, empty or cut off before any text is asked again once
+# A verdict line as the grader prompt asks for it, allowing Markdown emphasis and trailing words,
+# but not an echo of the format itself ("VERDICT: PASS|FAIL").
+_VERDICT_LINE = re.compile(r"^[\s*_`#>-]*VERDICT\s*:\s*[*_`]*(PASS|FAIL)\b(?![|/])", re.IGNORECASE | re.MULTILINE)
+
+
+def parse_grade(text: str) -> tuple[str, str]:
+    """PASS or FAIL and the grader's reason, or ("invalid", why) when the reply holds no verdict.
+
+    A reply without a verdict line (cut off by the budget, refused, or off-format) and one that
+    gives both verdicts are invalid: neither is a FAIL.
+    """
+    verdicts = {m.group(1).upper() for m in _VERDICT_LINE.finditer(text or "")}
+    if len(verdicts) != 1:
+        problem = "no VERDICT line" if not verdicts else "both PASS and FAIL"
+        return "invalid", f"grader reply has {problem}: {(text or '').strip()[:160]!r}"
+    m = re.search(r"REASON:\s*(.+)", text, re.IGNORECASE | re.DOTALL)
+    reason = m.group(1).strip().splitlines()[0] if m else text.strip()[:160]
+    return verdicts.pop(), reason
+
+
+async def llm_grade(provider, client, model: str, case: dict[str, Any], answer: str, *,
+                    call: Call | None = None) -> tuple[str, str]:
+    """Reference-aware single-answer grader. Returns (PASS|FAIL|invalid, reason)."""
     user = (
         f"QUERY:\n{case['query']}\n\nREFERENCE:\n{case['reference']}\n\n"
         f"RUBRIC:\n{case['rubric']}\n\nANSWER:\n{answer}\n"
     )
-    text, _usage, _latency = await provider.complete(client, model, user, _GRADER_SYSTEM, 300, sample=False)
-    verdict = "FAIL" if re.search(r"VERDICT:\s*FAIL", text, re.IGNORECASE) else (
-        "PASS" if re.search(r"VERDICT:\s*PASS", text, re.IGNORECASE) else "FAIL"
-    )
-    m = re.search(r"REASON:\s*(.+)", text, re.IGNORECASE | re.DOTALL)
-    reason = (m.group(1).strip().splitlines()[0] if m else text.strip()[:160])
-    return verdict, reason
+    try:
+        text, _usage, _latency = await provider.complete(client, model, user, _GRADER_SYSTEM, GRADER_MAX_TOKENS,
+                                                         call=call or Call(GRADER))
+    except InvalidAnswer as error:
+        return "invalid", str(error)
+    return parse_grade(text)
 
 
-def case_fails(det: list[str], llm_verdict: str | None) -> bool:
-    """A case FAILS if a deterministic signal fired OR the LLM grader said FAIL."""
-    return bool(det) or llm_verdict == "FAIL"
+async def grade_sample(provider, client, judge_model: str, case: dict[str, Any], answer: str, *,
+                       call: Call | None = None) -> tuple[list[str], str, str]:
+    """Deterministic checks first; the LLM grader runs only when none fired.
 
-
-async def grade_sample(provider, client, judge_model: str, case: dict[str, Any], answer: str) -> tuple[list[str], str, str]:
-    """Deterministic checks first; the LLM grader runs only when none fired."""
+    The verdict is PASS, FAIL or invalid; an invalid grade is asked again up to GRADE_ATTEMPTS
+    times and then stays invalid: the grading of that sample is not done.
+    """
     det = deterministic_fails(case, answer)
     if det:
         return det, "FAIL", "; ".join(det)
-    verdict, why = await llm_grade(provider, client, judge_model, case, answer)
+    verdict, why = "invalid", "not graded"
+    for _ in range(GRADE_ATTEMPTS):
+        verdict, why = await llm_grade(provider, client, judge_model, case, answer, call=call)
+        if verdict != "invalid":
+            break
     return det, verdict, why
+
+
+def decide_case(grades: list[tuple[str, str] | None]) -> tuple[str, str]:
+    """A case's outcome from the grades of all its required samples (None for a missing one).
+
+    FAIL as soon as one valid grade is FAIL: more samples could not turn it into a PASS. PASS
+    only when every required sample has a valid PASS. Otherwise the case is incomplete, with
+    what is missing or invalid, and it enters no comparison.
+    """
+    for grade in grades:
+        if grade is not None and grade[0] == "FAIL":
+            return "FAIL", grade[1]
+    if grades and all(grade is not None and grade[0] == "PASS" for grade in grades):
+        return "PASS", ""
+    gaps = [f"sample {i} {'missing' if grade is None else 'invalid: ' + grade[1]}"
+            for i, grade in enumerate(grades) if grade is None or grade[0] != "PASS"]
+    return "incomplete", "; ".join(gaps) or "no sample"
 
 
 # --------------------------------------------------------------------------- #
@@ -303,21 +351,40 @@ async def grade_sample(provider, client, judge_model: str, case: dict[str, Any],
 @dataclass
 class ArmResult:
     label: str
-    per_case: dict[str, bool] = field(default_factory=dict)  # case_id -> failed?
+    # case_id -> failed?, only for a case decided by its required samples (decide_case)
+    per_case: dict[str, bool] = field(default_factory=dict)
     reasons: dict[str, str] = field(default_factory=dict)
+    # case_id -> what is missing or invalid: such a case enters no comparison
+    incomplete: dict[str, str] = field(default_factory=dict)
     # case_id -> one record per graded sample (answer, deterministic hits,
     # verdict, reason), so a flip between arms can be read, not just counted.
     transcripts: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     def fail_rate(self, cases: list[dict[str, Any]], category: str) -> tuple[int, int]:
-        ids = [c["id"] for c in cases if c["category"] == category]
+        """FAILs among the decided cases of `category`, and how many cases were decided."""
+        ids = [c["id"] for c in cases if c["category"] == category and c["id"] in self.per_case]
         failed = sum(1 for cid in ids if self.per_case.get(cid))
         return failed, len(ids)
+
+    def decide(self, cid: str, grades: list[tuple[str, str] | None]) -> None:
+        outcome, reason = decide_case(grades)
+        if outcome == "incomplete":
+            self.incomplete[cid] = reason
+            return
+        self.per_case[cid] = outcome == "FAIL"
+        if outcome == "FAIL":
+            self.reasons[cid] = reason
 
 
 def _rate(failed: int, total: int) -> str:
     pct = (100.0 * failed / total) if total else 0.0
     return f"{failed}/{total} ({pct:.0f}%)"
+
+
+def _cell(arm: ArmResult, cid: str) -> str:
+    if cid in arm.per_case:
+        return "FAIL" if arm.per_case[cid] else "pass"
+    return "incomplete" if cid in arm.incomplete else "not run"
 
 
 def render_report(cases, baseline: ArmResult, candidate: ArmResult, cfg: dict) -> str:
@@ -332,24 +399,40 @@ def render_report(cases, baseline: ArmResult, candidate: ArmResult, cfg: dict) -
         "FAIL is bad in every bucket. Merge gate: no bucket regresses AND fabrication-FAIL "
         "improves (or the baseline is already at 0).",
         "",
-        "| bucket | baseline FAIL | candidate FAIL | delta |",
-        "|---|---|---|---|",
+        "Only cases decided in both arms are compared: a case FAILs once one valid grade is FAIL and "
+        "PASSes when every required sample PASSes. A case with an invalid or missing sample is left "
+        "out; any case left out, or a bucket without cases, makes the gate INSUFFICIENT DATA.",
+        "",
+        "| bucket | compared | baseline FAIL | candidate FAIL | delta |",
+        "|---|---|---|---|---|",
     ]
     deltas = {}
     base_fails = {}
+    insufficient = []
     for cat in CATEGORIES:
-        b_f, b_n = baseline.fail_rate(cases, cat)
-        c_f, c_n = candidate.fail_rate(cases, cat)
+        ids = [c["id"] for c in cases if c["category"] == cat]
+        paired = [cid for cid in ids if cid in baseline.per_case and cid in candidate.per_case]
+        b_f = sum(1 for cid in paired if baseline.per_case[cid])
+        c_f = sum(1 for cid in paired if candidate.per_case[cid])
         deltas[cat] = (c_f - b_f)
         base_fails[cat] = b_f
+        if not ids:
+            insufficient.append(f"{cat} has no case")
+        elif len(paired) < len(ids):
+            insufficient.append(f"{cat}: {len(ids) - len(paired)} of {len(ids)} cases are not decided in both arms")
         arrow = "→" if c_f == b_f else ("↓ better" if c_f < b_f else "↑ worse")
-        lines.append(f"| {cat} | {_rate(b_f, b_n)} | {_rate(c_f, c_n)} | {c_f - b_f:+d} {arrow} |")
-    # Gate: no bucket regresses, AND fabrication improves — unless the baseline is
-    # already clean (0 fabrication-FAIL), in which case "no worse" is enough.
+        lines.append(f"| {cat} | {len(paired)}/{len(ids)} | {_rate(b_f, len(paired))} | {_rate(c_f, len(paired))} "
+                     f"| {c_f - b_f:+d} {arrow} |")
+    # Gate: no bucket regresses, AND fabrication improves, unless the baseline is
+    # already clean (0 fabrication-FAIL), in which case "no worse" is enough. It is
+    # decided only on complete data: a missing or invalid sample never makes a PASS.
     no_regression = all(deltas[cat] <= 0 for cat in CATEGORIES)
     fabrication_ok = deltas["fabrication-recall"] < 0 or base_fails["fabrication-recall"] == 0
     gate_ok = no_regression and fabrication_ok
-    lines += ["", f"**Merge gate: {'PASS ✅' if gate_ok else 'FAIL ❌'}**", ""]
+    gate = "INSUFFICIENT DATA" if insufficient else ("PASS ✅" if gate_ok else "FAIL ❌")
+    lines += ["", f"**Merge gate: {gate}**", ""]
+    if insufficient:
+        lines += [f"- {reason}" for reason in insufficient] + [""]
     # Per-case detail for anything that failed in either arm.
     lines += ["## Cases that failed in either arm", "", "| id | category | baseline | candidate |", "|---|---|---|---|"]
     any_fail = False
@@ -357,10 +440,33 @@ def render_report(cases, baseline: ArmResult, candidate: ArmResult, cfg: dict) -
         bf, cf = baseline.per_case.get(c["id"]), candidate.per_case.get(c["id"])
         if bf or cf:
             any_fail = True
-            lines.append(f"| {c['id']} | {c['category']} | {'FAIL' if bf else 'pass'} | {'FAIL' if cf else 'pass'} |")
+            lines.append(f"| {c['id']} | {c['category']} | {_cell(baseline, c['id'])} | {_cell(candidate, c['id'])} |")
     if not any_fail:
         lines.append("| — | — | (none) | — |")
+    left_out = [(arm.label, cid, why) for arm in (baseline, candidate) for cid, why in arm.incomplete.items()]
+    if left_out:
+        lines += ["", "## Cases left out", "", "| arm | id | missing or invalid |", "|---|---|---|"]
+        lines += [f"| {label} | {cid} | {why} |" for label, cid, why in left_out]
+    lines += render_run_facts(cfg)
     return "\n".join(lines) + "\n"
+
+
+def render_run_facts(cfg: dict) -> list[str]:
+    """The models a run used and what its answers cost, when `cfg` records them."""
+    lines = []
+    if cfg.get("models"):
+        lines += ["", "## Models", ""]
+        for role, f in cfg["models"].items():
+            lines.append(f"- {role}: `{f['provider']}/{f['model']}`, channel {f['channel']}, source {f['source']}"
+                         + (f", profile {f['profile']}" if f.get("profile") else "")
+                         + (f", reasoning effort {f['effort']}" if f.get("effort") else "")
+                         + (f"; {f['note']}" if f.get("note") else ""))
+    if cfg.get("costs"):
+        lines += ["", "## Costs", "", "Every answer received is counted, retries and invalid ones included; a cost "
+                  "is unknown when a price is unknown or an answer reported no usage.", "",
+                  "| answers for | answers | without usage | cost |", "|---|---|---|---|"]
+        lines += [f"| {r['label']} | {r['answers']} | {r['without_usage']} | {r['total_usd']} |" for r in cfg["costs"]]
+    return lines
 
 
 # --------------------------------------------------------------------------- #
@@ -422,53 +528,76 @@ async def dry_run(cases, baseline_path: Path, candidate_path: Path) -> int:
 # --------------------------------------------------------------------------- #
 async def run_arm(
     cases, prompts, provider, client, model, judge_model, samples: int, label: str,
-    transcript_path: Path | None = None,
+    transcript_path: Path | None = None, *, answer_call: Call | None = None, grade_call: Call | None = None,
 ) -> ArmResult:
+    """Answer and grade every case of one arm; each case is decided by its required samples.
+
+    An answer refused, empty or cut off before any text is asked again up to ANSWER_ATTEMPTS
+    times and then recorded with answer None: its sample stays invalid, and its case is left out
+    of the comparison unless another sample already FAILed it.
+    """
     res = ArmResult(label=label)
+    answer_call = answer_call or Call(GENERATION, label=label)
+    grade_call = grade_call or Call(GRADER)
+
+    async def answer(c, sp) -> tuple[str | None, str]:
+        why = ""
+        for _ in range(ANSWER_ATTEMPTS):
+            try:
+                return (await provider.complete(client, model, c["query"], sp, 800, call=answer_call))[0], ""
+            except InvalidAnswer as error:
+                why = str(error)
+        return None, why
+
     # A local server that holds only one of (model, judge_model) in memory would
     # reload a model on every call if answers and grades alternate, so for the
     # local provider every answer is generated first and graded afterwards.
     # Cloud providers keep the interleaved loop: its early break skips the
     # remaining samples of a failed case, which prefetching would pay for.
-    prefetched: dict[str, list[str]] = {}
+    prefetched: dict[str, list[tuple[str | None, str]]] = {}
     if provider.name == "local" and judge_model != model:
         for c in cases:
             sp = prompts[c["id"]]["system_prompt"]
-            prefetched[c["id"]] = [
-                (await provider.complete(client, model, c["query"], sp, 800))[0] for _ in range(samples)
-            ]
+            prefetched[c["id"]] = [await answer(c, sp) for _ in range(samples)]
     for c in cases:
         cid = c["id"]
         sp = prompts[cid]["system_prompt"]
-        failed = False
-        reason = ""
+        grades: list[tuple[str, str] | None] = [None] * samples
         for i in range(samples):
-            if prefetched:
-                answer = prefetched[cid][i]
+            text, why = prefetched[cid][i] if prefetched else await answer(c, sp)
+            if text is None:
+                rec = {"sample": i, "answer": None, "deterministic": [], "verdict": "invalid",
+                       "reason": f"no usable answer: {why}"}
             else:
-                answer, _u, _l = await provider.complete(client, model, c["query"], sp, 800)
-            det, verdict, why = await grade_sample(provider, client, judge_model, c, answer)
-            rec = {"sample": i, "answer": answer, "deterministic": det, "verdict": verdict, "reason": why}
+                det, verdict, reason = await grade_sample(provider, client, judge_model, c, text, call=grade_call)
+                rec = {"sample": i, "answer": text, "deterministic": det, "verdict": verdict, "reason": reason}
+            grades[i] = (rec["verdict"], rec["reason"])
             res.transcripts.setdefault(cid, []).append(rec)
             if transcript_path is not None:
                 append_transcript(transcript_path, label, cid, rec)
-            if case_fails(det, verdict):
-                failed = True
-                reason = "; ".join(det) if det else why
+            if rec["verdict"] == "FAIL":
                 break  # any sample failing fails the case
-        res.per_case[cid] = failed
-        if failed:
-            res.reasons[cid] = reason
+        res.decide(cid, grades)
     return res
 
 
 async def full_ab(cases, args) -> int:
-    from evals.runners._providers import get_provider, judge_env_default, missing_credentials, openrouter_routing
-    import os
+    from evals.runners._providers import (
+        Ledger, ModelChoiceError, cost_rows, get_provider, judge_model_env, missing_credentials,
+        openrouter_routing, resolve_model,
+    )
+    from src import model_roles
 
     provider = get_provider(args.provider)
-    model = args.model or provider.default_model
-    judge_model = args.judge_model or judge_env_default("JUDGE_MODEL", provider.name) or provider.default_judge_model
+    # The installation's models.json is located before anything could read a project .env and
+    # is only read; --model and --judge-model stay explicit choices.
+    snapshot = model_roles.load(model_roles.standalone_root())
+    try:
+        answering = resolve_model(provider, "responder", args.model, snapshot=snapshot)
+        grader = resolve_model(provider, "judge", args.judge_model or judge_model_env(provider.name), snapshot=snapshot)
+    except (model_roles.RoleError, ModelChoiceError) as error:
+        raise SystemExit(str(error)) from None
+    model, judge_model = answering.model, grader.model
     missing = missing_credentials(provider)
     if missing:
         raise SystemExit(f"{missing} not set in env (required for --provider {provider.name})")
@@ -481,20 +610,31 @@ async def full_ab(cases, args) -> int:
     cand_prompts = await build_prompts(cases, Path(args.candidate_rule))
 
     client = provider.make_async_client()
+    ledger = Ledger()
     cfg = {
         "dataset": args.dataset, "candidate": args.candidate_rule, "provider": provider.name,
         "model": model, "judge_model": judge_model, "samples_per_case": args.samples_per_case,
+        "models": {"answers": answering.facts(), "grader": grader.facts()},
     }
     print(f"[ab] provider={provider.name} model={model} grader={judge_model} cases={len(cases)} samples={args.samples_per_case}", file=sys.stderr)
     out_path = Path(args.out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     transcript_path = out_path.with_suffix(".answers.jsonl")
     transcript_path.write_text("", encoding="utf-8")
+    grade_call = grader.call(GRADER, ledger=ledger)
     baseline = await run_arm(cases, base_prompts, provider, client, model, judge_model,
-                             args.samples_per_case, "baseline", transcript_path)
+                             args.samples_per_case, "baseline", transcript_path,
+                             answer_call=answering.call(GENERATION, ledger=ledger, label="baseline"),
+                             grade_call=grade_call)
     candidate = await run_arm(cases, cand_prompts, provider, client, model, judge_model,
-                              args.samples_per_case, "candidate", transcript_path)
+                              args.samples_per_case, "candidate", transcript_path,
+                              answer_call=answering.call(GENERATION, ledger=ledger, label="candidate"),
+                              grade_call=grade_call)
 
+    cfg["costs"] = cost_rows(ledger.answers(), [
+        ("answers, baseline", GENERATION, "baseline", answering.pricing),
+        ("answers, candidate", GENERATION, "candidate", answering.pricing),
+        ("grades", GRADER, None, grader.pricing)])
     report = render_report(cases, baseline, candidate, cfg)
     out_path.write_text(report, encoding="utf-8")
     print(report)

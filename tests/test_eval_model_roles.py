@@ -1,0 +1,437 @@
+"""The eval roles of src/model_roles.py as the evals use them (evals/runners/_providers.py).
+
+The main demonstration: a lead agent records a new compatible judge model, which no source
+file names, through the trusted writer; the next run of the same process sends it in both
+judge modes, a run already started keeps the old one, an explicit model wins, and the gateway
+and Anthropic requests do not change. The OpenAI SDK sends real serialized requests to a stub
+transport; no request leaves the process and nothing is paid.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import subprocess
+import sys
+from pathlib import Path
+from unittest.mock import MagicMock
+
+import pytest
+
+from evals.judges.pairwise_judge import JUDGE_SYSTEM_PROMPT, VERDICT_SCHEMA
+from evals.runners import _providers as prov
+from src import model_roles as roles
+
+ROOT = Path(__file__).resolve().parents[1]
+JUDGE = "openai.direct.eval.judge"
+DOCS = "https://developers.openai.com/api/docs/models/"
+# A compatible judge ID that no source file names, built at run time so this file does not name it.
+NEW_SOL = "gpt-6." + str(40 + 9) + "-sol"
+PROJECT = "proj_test_a"
+_CRITERIA = ("helpfulness", "correctness", "depth", "structure", "intent_fit")
+VERDICT = {"winner": "right", "reasoning": "ok",
+           "criterion_scores": {f"{s}_{c}": 6 for s in ("left", "right") for c in _CRITERIA}}
+
+
+@pytest.fixture(autouse=True)
+def no_local_retirements():
+    yield
+    with roles._local_lock:
+        roles._local_retirements.clear()
+
+
+@pytest.fixture
+def state(service_state_dir, monkeypatch):
+    """The test's own installation state directory, which standalone_root() finds."""
+    monkeypatch.setenv("OPENAI_PROJECT_ID", PROJECT)
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "JUDGE_PROVIDER", "JUDGE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    assert roles.standalone_root() == Path(service_state_dir).resolve()
+    return Path(service_state_dir)
+
+
+def _update_judge(root: Path, model: str = NEW_SOL, scope: str = PROJECT) -> roles.Outcome:
+    check = roles.Check(role=JUDGE, scope=scope, model=model, source=DOCS + model, available=True,
+                        modes=frozenset({"pairwise", "grader"}),
+                        prices={"gpt-6.2-sol": roles.Price(2.0, 10.0), model: roles.Price(2.0, 10.0)})
+    return roles.update(root, check, base=roles.load(root))
+
+
+def _choice(kind: str, explicit: str | None = None, provider: str = "openai", environ=None) -> prov.ModelChoice:
+    snapshot = roles.load(roles.standalone_root())
+    return prov.resolve_model(prov.get_provider(provider), kind, explicit, snapshot=snapshot, environ=environ)
+
+
+# --------------------------------------------------------------------------- #
+# The OpenAI SDK with a stub transport: real serialized requests, canned answers
+# --------------------------------------------------------------------------- #
+
+
+def _http_module():
+    pytest.importorskip("openai")
+    import openai._base_client as base
+
+    return getattr(base, "httpx2", None) or getattr(base, "httpx")
+
+
+def _completion(model: str, content: str, usage=(100, 20)) -> dict:
+    return {"id": "chatcmpl-test", "object": "chat.completion", "created": 0, "model": model,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content, "refusal": None},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": usage[0], "completion_tokens": usage[1], "total_tokens": sum(usage)}}
+
+
+class StubOpenAI:
+    """Serialized request bodies in, chat completions out: a verdict for a schema request, a PASS
+    grade for the grader prompt, an answer otherwise. The answer reports a dated ID."""
+
+    def __init__(self):
+        self.bodies: list[dict] = []
+
+    def handler(self, request):
+        http = _http_module()
+        body = json.loads(request.content)
+        self.bodies.append(body)
+        if "response_format" in body:
+            content = json.dumps(VERDICT)
+        elif "RUBRIC:" in body["messages"][-1]["content"]:
+            content = "VERDICT: PASS\nREASON: fine"
+        else:
+            content = "An answer."
+        return http.Response(200, json=_completion(body["model"] + "-2026-12-01", content))
+
+    def sync_client(self):
+        import openai
+
+        http = _http_module()
+        return openai.OpenAI(api_key="test-key", base_url="https://api.openai.com/v1", max_retries=0,
+                             http_client=http.Client(transport=http.MockTransport(self.handler)))
+
+    def async_client(self):
+        import openai
+
+        http = _http_module()
+        return openai.AsyncOpenAI(api_key="test-key", base_url="https://api.openai.com/v1", max_retries=0,
+                                  http_client=http.AsyncClient(transport=http.MockTransport(self.handler)))
+
+
+def _pairwise_body(choice: prov.ModelChoice, stub: StubOpenAI) -> dict:
+    prov.call_judge_openai(stub.sync_client(), "q", "L", "R", choice.model, JUDGE_SYSTEM_PROMPT, 4096,
+                           VERDICT_SCHEMA, call=choice.call(prov.PAIRWISE))
+    return stub.bodies[-1]
+
+
+def _grader_body(choice: prov.ModelChoice, stub: StubOpenAI) -> dict:
+    from evals.scripts import compare_rules as cr
+
+    provider = prov.get_provider("openai")
+    case = {"query": "q", "reference": "r", "rubric": "r"}
+    verdict = asyncio.run(cr.llm_grade(provider, stub.async_client(), choice.model, case, "an answer",
+                                       call=choice.call(prov.GRADER)))
+    assert verdict == ("PASS", "fine")
+    return stub.bodies[-1]
+
+
+def _anthropic_judge_request(choice: prov.ModelChoice) -> dict:
+    client = MagicMock()
+    block = MagicMock(type="tool_use", input=VERDICT)
+    block.name = "submit_verdict"
+    client.messages.create.return_value = MagicMock(content=[block], stop_reason="tool_use", usage=None)
+    prov.call_judge_anthropic(client, "q", "L", "R", choice.model, JUDGE_SYSTEM_PROMPT, 4096, VERDICT_SCHEMA,
+                              call=choice.call(prov.PAIRWISE))
+    return client.messages.create.call_args.kwargs
+
+
+# --------------------------------------------------------------------------- #
+# The main demonstration
+# --------------------------------------------------------------------------- #
+
+
+def test_a_new_judge_model_reaches_the_next_run_through_models_json_alone(state):
+    assert NEW_SOL not in (ROOT / "src/model_roles.py").read_text() + (ROOT / "evals/runners/_providers.py").read_text()
+    git_before = subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True, text=True).stdout
+    gateway_env = {"OPENAI_BASE_URL": "http://localhost:8317/v1"}
+    started = _choice("judge")  # a run that started before the update
+    assert (started.model, started.source, started.effort, started.strict) == ("gpt-6.2-sol", "built-in", "low", True)
+    gateway_before = _pairwise_body(_choice("judge", environ=gateway_env), StubOpenAI())
+    anthropic_before = _anthropic_judge_request(_choice("judge", provider="anthropic"))
+
+    outcome = _update_judge(state)
+    assert outcome.status == "written", outcome.message
+    assert json.loads((state / roles.FILE_NAME).read_text())["entries"][JUDGE]["model"] == NEW_SOL
+
+    following = _choice("judge")  # the next run of the same process reads the file afresh
+    assert (following.model, following.source, following.profile, following.effort, following.strict) == (
+        NEW_SOL, "models.json", "openai_judge_low", "low", True)
+    assert following.pricing["basis"].startswith("confirmed: models.json")
+    stub = StubOpenAI()
+    pairwise = _pairwise_body(following, stub)
+    assert (pairwise["model"], pairwise["reasoning_effort"]) == (NEW_SOL, "low")
+    assert pairwise["response_format"]["json_schema"]["strict"] is True
+    assert pairwise["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
+    grader = _grader_body(following, stub)
+    assert (grader["model"], grader["reasoning_effort"], grader["max_completion_tokens"]) == (NEW_SOL, "low", 300)
+    assert "response_format" not in grader and "temperature" not in grader
+
+    # The run that started before keeps its model; an explicit choice wins over the record.
+    assert _pairwise_body(started, StubOpenAI())["model"] == "gpt-6.2-sol"
+    explicit = _choice("judge", "gpt-6.2-sol")
+    assert (explicit.model, explicit.source, explicit.effort, explicit.strict) == ("gpt-6.2-sol", "explicit", "low", True)
+    # A gateway and the Anthropic judge send exactly what they sent before the update.
+    assert _pairwise_body(_choice("judge", environ=gateway_env), StubOpenAI()) == gateway_before
+    assert gateway_before["model"] == "gpt-6.2-sol" and "strict" not in gateway_before["response_format"]["json_schema"]
+    assert _anthropic_judge_request(_choice("judge", provider="anthropic")) == anthropic_before
+    # Neighbouring roles keep their built-in models, and Git sees no change.
+    assert _choice("responder").model == "gpt-6-luna" and _choice("responder").source == "built-in"
+    assert subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain"], capture_output=True,
+                          text=True).stdout == git_before
+
+
+def test_a_bench_run_sends_the_updated_judge_and_reports_what_ran(state, monkeypatch, tmp_path):
+    """SDK, serialized request, answer and report: one bench run over a stub transport."""
+    pytest.importorskip("jinja2")
+    import dataclasses
+
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    assert _update_judge(state).status == "written"
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    stub = StubOpenAI()
+    fake = dataclasses.replace(prov.get_provider("openai"), make_async_client=stub.async_client,
+                               make_sync_client=stub.sync_client)
+    monkeypatch.setattr(rmv, "get_provider", lambda name: fake)
+    monkeypatch.setattr(rmv, "sample_queries", lambda dataset, n, seed: [(0, "What is 2+2?")])
+    monkeypatch.setattr(rmv, "_get_router", lambda: None)
+
+    async def no_route(query, pick_agent=None):
+        return "sys", {"agent": "universal_agent", "tier": "lite", "routing_path": "meta_query",
+                       "skills_loaded": [], "implants_loaded": [], "rules_loaded": []}
+
+    monkeypatch.setattr(rmv, "build_mcp_system_prompt", no_route)
+    out = tmp_path / "report.html"
+    args = rmv.parse_args(["--n", "1", "--concurrency", "1", "--out", str(out), "--save-json"])
+    assert asyncio.run(rmv.main_async(args)) == 0
+
+    judged = [b for b in stub.bodies if "response_format" in b]
+    answered = [b for b in stub.bodies if "response_format" not in b]
+    assert [(b["model"], b["reasoning_effort"]) for b in judged] == [(NEW_SOL, "low")] * 2
+    assert [(b["model"], b["reasoning_effort"]) for b in answered] == [("gpt-6-luna", "none")] * 2
+    data = json.loads(out.with_suffix(".json").read_text())
+    judge = data["config"]["models"]["judge"]
+    assert (judge["model"], judge["source"], judge["profile"], judge["effort"], judge["channel"]) == (
+        NEW_SOL, "models.json", "openai_judge_low", "low", "direct")
+    assert data["config"]["models"]["arms"]["model"] == "gpt-6-luna" and data["config"]["rubric_version"]
+    assert {a["model"] for a in data["answers"] if a["purpose"] == "pairwise"} == {NEW_SOL + "-2026-12-01"}
+    assert data["coverage"] == {"queries": 1, "valid": 1, "invalid": 0}
+    html = out.read_text()
+    assert NEW_SOL + "-2026-12-01" in html and "confirmed: models.json" in html
+    assert not (state / "spend.jsonl").exists() and sorted(p.name for p in state.iterdir()) == [
+        ".models.json.lock", roles.FILE_NAME]  # the run read the file and wrote nothing
+
+
+# --------------------------------------------------------------------------- #
+# Scopes, channels, retirements and damage
+# --------------------------------------------------------------------------- #
+
+
+def test_projects_a_and_b_and_a_gateway_with_the_same_id_never_share_a_confirmation(state, monkeypatch):
+    assert _update_judge(state).status == "written"
+    assert _choice("judge").model == NEW_SOL
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "proj_test_b")
+    other = _choice("judge")
+    assert (other.model, other.source) == ("gpt-6.2-sol", "built-in")
+    assert "stays a candidate" in other.note
+    assert not other.pricing["basis"].startswith("confirmed")
+    monkeypatch.delenv("OPENAI_PROJECT_ID")
+    assert _choice("judge").model == "gpt-6.2-sol"  # no scope: built-in values
+    monkeypatch.setenv("OPENAI_PROJECT_ID", PROJECT)
+    gateway = _choice("judge", NEW_SOL, environ={"OPENAI_BASE_URL": "http://localhost:8317/v1"})
+    assert (gateway.channel, gateway.strict, gateway.profile) == ("gateway", False, None)
+    assert "confirmed" not in gateway.pricing["basis"] if gateway.pricing else True
+    assert "models.json does not apply" in gateway.note
+
+
+def test_a_retired_explicit_model_stops_the_run_on_the_direct_api_only(state):
+    from datetime import datetime, timezone
+
+    retires = datetime(2027, 1, 14, tzinfo=timezone.utc)
+    roles.retire(state, "openai", "direct", "gpt-4o", retires_at=retires, source=DOCS + "gpt-4o",
+                 base=roles.load(state))
+    assert _choice("judge", "gpt-4o").model == "gpt-4o"  # before its date it still runs
+    with roles._local_lock:
+        roles._local_retirements.clear()
+    snapshot = roles.load(state)
+    with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
+        roles.choose(JUDGE, scope=PROJECT, snapshot=snapshot, explicit="gpt-4o", now=retires)
+    # A gateway with the same name keeps its own dates: the direct API's retirement never applies.
+    gateway = prov.resolve_model(prov.get_provider("openai"), "judge", "gpt-4o", snapshot=snapshot,
+                                 environ={"OPENAI_BASE_URL": "https://gateway.example/v1"})
+    assert gateway.model == "gpt-4o" and gateway.channel == "gateway"
+
+
+def test_a_damaged_file_stops_the_automatic_choice_but_not_an_explicit_one(state):
+    (state / roles.FILE_NAME).write_text("{not json", encoding="utf-8")
+    with pytest.raises(roles.RoleError, match="damaged"):
+        _choice("judge")
+    explicit = _choice("judge", "gpt-6.2-sol")
+    assert explicit.model == "gpt-6.2-sol" and "retirements unchecked" in explicit.note
+
+
+def test_channels_and_scopes_name_no_secret_or_address():
+    assert prov.provider_channel("openai", {}) == "direct"
+    assert prov.provider_channel("openai", {"OPENAI_BASE_URL": "https://api.openai.com/v1"}) == "direct"
+    assert prov.provider_channel("openai", {"OPENAI_BASE_URL": "http://api.openai.com/v1"}) == "gateway"
+    assert prov.provider_channel("openai", {"OPENAI_BASE_URL": "http://localhost:8317/v1"}) == "gateway"
+    assert prov.provider_channel("anthropic", {"ANTHROPIC_BASE_URL": "https://api.anthropic.com"}) == "direct"
+    assert prov.provider_channel("local", {}) == "local"
+    assert prov.eval_scope("openai", {"OPENAI_PROJECT_ID": "proj_abc123"}) == "proj_abc123"
+    assert prov.eval_scope("openai", {"OPENAI_PROJECT_ID": "sk-proj-secret"}) is None
+    assert prov.eval_scope("openai", {"OPENAI_PROJECT_ID": "a b"}) is None
+    assert prov.eval_scope("anthropic", {"OPENAI_PROJECT_ID": "proj_abc123"}) is None
+    facts = prov.resolve_model(prov.get_provider("openai"), "judge", None, snapshot=roles.load(None),
+                               environ={"OPENAI_BASE_URL": "https://user:token@gateway.example/v1?key=x"}).facts()
+    assert "token" not in json.dumps(facts) and "gateway.example" not in json.dumps(facts)
+    assert prov.request_settings("openai") is not None
+    assert prov._safe_url("https://user:token@gateway.example/v1/?key=x") == "https://gateway.example/v1"
+
+
+# --------------------------------------------------------------------------- #
+# Explicit choices, other providers and the Anthropic contract
+# --------------------------------------------------------------------------- #
+
+
+def test_judge_model_env_belongs_to_judge_provider(monkeypatch):
+    monkeypatch.setenv("JUDGE_PROVIDER", "anthropic")
+    monkeypatch.setenv("JUDGE_MODEL", "claude-opus-4-8")
+    assert prov.judge_model_env("anthropic") == "claude-opus-4-8"
+    assert prov.judge_model_env("openai") is None  # a --judge-provider openai run never takes it
+    assert prov.judge_model_env("local") is None and prov.judge_model_env("openrouter") is None
+    monkeypatch.delenv("JUDGE_PROVIDER")
+    assert prov.judge_model_env("openai") == "claude-opus-4-8"
+
+
+def test_local_and_openrouter_keep_their_own_models_and_ids(monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_MODEL", "qwen3:8b")
+    monkeypatch.setenv("OPENROUTER_MODEL", "google/gemma-4-31b-it")
+    for provider, explicit, model in (("local", None, "qwen3:8b"), ("local", "gemma3:27b", "gemma3:27b"),
+                                      ("openrouter", None, "google/gemma-4-31b-it"),
+                                      ("openrouter", "qwen/qwen3.8-27b", "qwen/qwen3.8-27b")):
+        choice = prov.resolve_model(prov.get_provider(provider), "judge", explicit, snapshot=roles.load(None))
+        assert (choice.model, choice.channel, choice.role, choice.effort) == (model, provider, None, None)
+    assert prov.resolve_model(prov.get_provider("local"), "responder", None,
+                              snapshot=roles.load(None)).pricing == prov.LOCAL_PRICING
+
+
+def test_the_local_client_never_reaches_another_gateway(monkeypatch):
+    pytest.importorskip("openai")
+    monkeypatch.setenv("OPENAI_BASE_URL", "https://gateway.example/v1")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-cloud-key")
+    monkeypatch.setenv("LOCAL_LLM_BASE_URL", "http://127.0.0.1:11435/v1")
+    monkeypatch.delenv("LOCAL_LLM_API_KEY", raising=False)
+    client = prov.get_provider("local").make_sync_client()
+    assert str(client.base_url).rstrip("/") == "http://127.0.0.1:11435/v1" and client.api_key == "local"
+
+
+@pytest.mark.parametrize("version, sends", [("1.99.0", True), ("2.21.0", False)])
+def test_anthropic_temperature_follows_the_sdk_api_version_and_the_model(monkeypatch, version, sends):
+    anthropic = pytest.importorskip("anthropic")
+    monkeypatch.setattr(anthropic, "__version__", version)
+    assert (prov.anthropic_temperature("claude-sonnet-4-6") == 0.0) is sends
+    for model in ("claude-opus-4-8", "claude-sonnet-5-5", "claude-mythos-preview"):
+        assert prov.anthropic_temperature(model) is None
+    kwargs = _anthropic_judge_request(prov.resolve_model(prov.get_provider("anthropic"), "judge", None,
+                                                         snapshot=roles.load(None), environ={}))
+    assert kwargs["tool_choice"] == {"type": "tool", "name": "submit_verdict"}
+    assert ("temperature" in kwargs) is sends and "top_p" not in kwargs and "top_k" not in kwargs
+
+
+def test_the_anthropic_judge_refuses_models_that_reject_forced_tool_use():
+    for model in ("claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2"):
+        with pytest.raises(prov.ModelChoiceError, match="forced tool use"):
+            prov.resolve_model(prov.get_provider("anthropic"), "judge", model, snapshot=roles.load(None), environ={})
+    choice = prov.resolve_model(prov.get_provider("anthropic"), "judge", None, snapshot=roles.load(None), environ={})
+    assert (choice.model, choice.source) == ("claude-sonnet-4-6", "built-in")
+    # The responder takes no tool, so Sonnet 5.5 may answer there.
+    assert prov.resolve_model(prov.get_provider("anthropic"), "responder", "claude-sonnet-5-5",
+                              snapshot=roles.load(None), environ={}).model == "claude-sonnet-5-5"
+
+
+def test_gpt_6_3_astra_only_on_an_explicit_choice_and_never_at_none():
+    for kind in ("responder", "judge"):
+        assert _choice_plain(kind).model != "gpt-6.3-astra"
+        astra = _choice_plain(kind, "gpt-6.3-astra")
+        assert (astra.source, astra.effort) == ("explicit", "low")
+
+
+def _choice_plain(kind, explicit=None):
+    return prov.resolve_model(prov.get_provider("openai"), kind, explicit, snapshot=roles.load(None), environ={})
+
+
+# --------------------------------------------------------------------------- #
+# The shell preflight asks the runner for its real choice
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("argv, env, expected", [
+    ([], {}, ["openai", "gpt-6-luna", "openai", "gpt-6.2-sol"]),
+    (["--judge-provider", "anthropic"], {"JUDGE_PROVIDER": "openai", "JUDGE_MODEL": "gpt-5.5"},
+     ["openai", "gpt-6-luna", "anthropic", "claude-sonnet-4-6"]),
+    (["--judge-provider=anthropic", "--judge-model=claude-opus-4-8"], {"JUDGE_MODEL": "gpt-5.5"},
+     ["openai", "gpt-6-luna", "anthropic", "claude-opus-4-8"]),
+    (["--judge_model", "gpt-5.5", "--model=gpt-6.3-astra"], {"JUDGE_PROVIDER": "anthropic"},
+     ["openai", "gpt-6.3-astra", "anthropic", "gpt-5.5"]),
+    ([], {"JUDGE_PROVIDER": "anthropic", "JUDGE_MODEL": "claude-opus-4-8"},
+     ["openai", "gpt-6-luna", "anthropic", "claude-opus-4-8"]),
+    (["--provider", "local"], {"JUDGE_PROVIDER": "anthropic", "JUDGE_MODEL": "claude-opus-4-8",
+                               "LOCAL_LLM_MODEL": "qwen3:8b"}, ["local", "qwen3:8b", "local", "qwen3:8b"]),
+])
+def test_preflight_choice_is_the_runner_s_choice(monkeypatch, argv, env, expected):
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    for name in ("JUDGE_PROVIDER", "JUDGE_MODEL", "OPENAI_BASE_URL", "LOCAL_LLM_JUDGE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    assert rmv.preflight_choice(argv) == expected
+
+
+def test_preflight_choice_prints_nothing_for_help(capsys):
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    with pytest.raises(SystemExit):
+        rmv.preflight_choice(["--help"])
+    assert capsys.readouterr().out == ""
+
+
+def test_hosted_ablation_keeps_its_required_model(tmp_path, monkeypatch, state):
+    """hosted.py needs --model and never takes one from models.json."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("ablation_hosted_roles", ROOT / "evals/ablation/hosted.py")
+    hosted = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hosted)
+    assert _update_judge(state).status == "written"
+    with pytest.raises(SystemExit):
+        hosted.main(["probe"])
+    seen = {}
+
+    def fake_chat(model, max_tokens, *, sample, reasoning):
+        seen["model"] = model
+
+        async def chat(messages, seed_key):
+            return "ready"
+        return chat, {"model": model}
+
+    monkeypatch.setattr(hosted, "openrouter_chat", fake_chat)
+    assert hosted.main(["probe", "--model", "qwen/qwen3.8-27b"]) == 0
+    assert seen["model"] == "qwen/qwen3.8-27b"
+    assert "model_roles" not in (ROOT / "evals/ablation/hosted.py").read_text()
+
+
+def test_the_runner_resolves_models_without_the_sdk(monkeypatch):
+    """The shell preflight asks before it checks the SDK modules, so resolving imports none."""
+    code = ("import sys; sys.modules['openai'] = None; sys.modules['anthropic'] = None; "
+            "from evals.runners import run_mcp_vs_vanilla as r; print(' '.join(r.preflight_choice([])))")
+    for name in ("JUDGE_PROVIDER", "JUDGE_MODEL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    assert out.split() == ["openai", "gpt-6-luna", "openai", "gpt-6.2-sol"]

@@ -97,3 +97,63 @@ class TestCmdPreview:
         rc = cmd_preview(_ns(source="fakeset", preview=2))
         assert rc == 0
         assert captured_alloc == {"fakeset": 2}
+
+
+class TestLabelerModel:
+    """The labeler is the role anthropic.direct.eval.labeler: it keeps claude-opus-4-8 and its
+    forced tool_choice, sends no sampling parameter, and stops on a retired model."""
+
+    def test_the_request_forces_the_tool_and_sends_no_sampling_parameter(self):
+        from unittest.mock import MagicMock
+
+        from evals.scripts.label_with_claude import LABELER_MODEL, call_labeler
+
+        block = MagicMock(type="tool_use", input={"expected_agent": "lawyer"})
+        block.name = "assign_routing_label"
+        client = MagicMock()
+        client.messages.create.return_value = MagicMock(content=[block], stop_reason="tool_use")
+        tool = {"name": "assign_routing_label", "input_schema": {"type": "object"}}
+        assert call_labeler(client, "sys", tool, "q") == {"expected_agent": "lawyer"}
+        kwargs = client.messages.create.call_args.kwargs
+        assert kwargs["model"] == LABELER_MODEL == "claude-opus-4-8"
+        assert kwargs["tool_choice"] == {"type": "tool", "name": "assign_routing_label"}
+        assert not {"temperature", "top_p", "top_k"} & set(kwargs)
+
+    def test_a_record_of_any_scope_stays_a_candidate_and_the_built_in_labels(self, service_state_dir, monkeypatch):
+        import json
+
+        from src import model_roles as roles
+        from evals.scripts import label_with_claude as mod
+
+        monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+        record = {"model": "claude-opus-4-9", "profile": "anthropic_tool_label", "scope": "team",
+                  "checked_at": "2026-12-15T12:00:00Z", "candidate": None,
+                  "source": "https://platform.claude.com/docs/en/about-claude/models/overview"}
+        (service_state_dir / roles.FILE_NAME).write_text(json.dumps(
+            {"schema_version": 1, "entries": {mod.LABELER_ROLE: record}, "retirements": {}}))
+        assert mod.labeler_model(roles.standalone_root()) == "claude-opus-4-8"
+
+    def test_a_retired_labeler_stops_the_run(self, service_state_dir, monkeypatch, capsys):
+        import json
+
+        from src import model_roles as roles
+        from evals.scripts import label_with_claude as mod
+
+        monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
+        retirement = {"retires_at": "2026-12-01T00:00:00Z", "checked_at": "2026-12-01T00:00:00Z",
+                      "source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"}
+        (service_state_dir / roles.FILE_NAME).write_text(json.dumps(
+            {"schema_version": 1, "entries": {}, "retirements": {"anthropic": {"direct": {"claude-opus-4-8": retirement}}}}))
+        assert mod.cmd_label(_ns(limit=0)) == 2
+        assert "was retired" in capsys.readouterr().err
+
+    def test_a_model_that_rejects_forced_tool_use_is_refused(self, monkeypatch):
+        import pytest
+
+        from src import model_roles as roles
+        from evals.scripts import label_with_claude as mod
+
+        monkeypatch.setenv("ANTHROPIC_BASE_URL", "https://gateway.example")
+        monkeypatch.setattr(mod, "LABELER_MODEL", "claude-sonnet-5-5")
+        with pytest.raises(roles.RoleError, match="forced tool use"):
+            mod.labeler_model(None)

@@ -46,7 +46,7 @@ def test_request_uses_max_tokens_and_disables_thinking(monkeypatch):
     monkeypatch.delenv("LOCAL_LLM_THINKING", raising=False)
     monkeypatch.delenv("LOCAL_LLM_TEMPERATURE", raising=False)
     client, calls = _client("OK.", is_async=True)
-    text, usage, _ = asyncio.run(prov.complete_local(client, "qwen3:8b", "hi", "sys", 50))
+    text, usage, _ = asyncio.run(prov.complete_local(client, "qwen3:8b", "hi", "sys", 50, call=prov.Call(prov.GENERATION)))
     assert text == "OK."
     kw = calls.kwargs
     assert kw["max_tokens"] == 50 and "max_completion_tokens" not in kw
@@ -57,17 +57,18 @@ def test_request_uses_max_tokens_and_disables_thinking(monkeypatch):
     assert usage["input_tokens"] == 10 and usage["output_tokens"] == 3
 
 
-def test_thinking_applies_to_answer_sized_calls_only(monkeypatch):
+def test_thinking_applies_to_answers_with_room_for_it_only(monkeypatch):
     monkeypatch.setenv("LOCAL_LLM_THINKING", "1")
     client, calls = _client("OK.", is_async=True)
-    asyncio.run(prov.complete_local(client, "m", "hi", None, prov.LOCAL_THINKING_MIN_TOKENS))
+    asyncio.run(prov.complete_local(client, "m", "hi", None, prov.LOCAL_THINKING_MIN_TOKENS,
+                                    call=prov.Call(prov.GENERATION)))
     assert "reasoning_effort" not in calls.kwargs
     assert [m["role"] for m in calls.kwargs["messages"]] == ["user"]
-    # A 32-token router pick or a 300-token grade would come back empty with
-    # thinking on, so small budgets keep it off.
-    for budget in (32, 300):
-        asyncio.run(prov.complete_local(client, "m", "hi", None, budget))
-        assert calls.kwargs["reasoning_effort"] == "none"
+    # A pick or a grade would come back empty with thinking on: they never think, by their
+    # purpose, whatever their budget. An answer too small for thinking keeps it off as well.
+    for purpose, budget in ((prov.PICKER, 32), (prov.GRADER, 300), (prov.GRADER, 4096), (prov.GENERATION, 300)):
+        asyncio.run(prov.complete_local(client, "m", "hi", None, budget, call=prov.Call(purpose)))
+        assert calls.kwargs["reasoning_effort"] == "none", (purpose, budget)
 
 
 def test_sampling_sends_a_fresh_seed_per_call(monkeypatch):
@@ -75,7 +76,7 @@ def test_sampling_sends_a_fresh_seed_per_call(monkeypatch):
     client, calls = _client("OK.", is_async=True)
     seeds = []
     for _ in range(3):
-        asyncio.run(prov.complete_local(client, "m", "hi", None, 50))
+        asyncio.run(prov.complete_local(client, "m", "hi", None, 50, call=prov.Call(prov.GENERATION)))
         assert calls.kwargs["temperature"] == 0.7
         seeds.append(calls.kwargs["seed"])
     assert len(set(seeds)) == 3
@@ -85,7 +86,7 @@ def test_evaluator_calls_stay_greedy_when_answers_sample(monkeypatch):
     """Graders, judges and router picks must not inherit answer sampling."""
     monkeypatch.setenv("LOCAL_LLM_TEMPERATURE", "0.7")
     client, calls = _client("VERDICT: PASS", is_async=True)
-    asyncio.run(prov.complete_local(client, "m", "grade this", None, 300, sample=False))
+    asyncio.run(prov.complete_local(client, "m", "grade this", None, 300, call=prov.Call(prov.GRADER)))
     assert calls.kwargs["temperature"] == 0 and "seed" not in calls.kwargs
     judge_client, judge_calls = _client('{"winner": "left"}')
     prov.call_judge_local(judge_client, "q", "a", "b", "judge", "sys", 300, SCHEMA)
@@ -95,30 +96,30 @@ def test_evaluator_calls_stay_greedy_when_answers_sample(monkeypatch):
 def test_rule_ab_grader_asks_for_greedy_decoding():
     from evals.scripts import compare_rules as cr
 
-    seen: dict[str, bool] = {}
+    seen: dict[str, tuple[str, bool]] = {}
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True):
-        seen[model] = sample
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
+        seen[model] = (call.purpose, call.samples)
         return ("VERDICT: PASS\nREASON: ok" if model == "judge" else "answer"), {}, 0
 
     provider = SimpleNamespace(name="local", complete=complete)
     case = {"id": "c0", "category": "fabrication-recall", "query": "q", "reference": "r", "rubric": "r",
             "checks": {"must_not_contain": []}}
     asyncio.run(cr.run_arm([case], {"c0": {"system_prompt": "sp"}}, provider, None, "model", "judge", 1, "arm"))
-    assert seen == {"model": True, "judge": False}
+    assert seen == {"model": ("generation", True), "judge": ("grader", False)}
 
 
 def test_inline_think_block_is_stripped():
     client, _ = _client("<think>let me see</think>\nThe answer is 4.", is_async=True)
-    text, _, _ = asyncio.run(prov.complete_local(client, "m", "2+2?", None, 50))
+    text, _, _ = asyncio.run(prov.complete_local(client, "m", "2+2?", None, 50, call=prov.Call(prov.GENERATION)))
     assert text == "The answer is 4."
 
 
 @pytest.mark.parametrize("content", ["<think>long reasoning</think>", "<think>reasoning cut off by the cap"])
 def test_empty_text_at_length_is_an_error_not_an_empty_answer(content):
     client, _ = _client(content, finish="length", is_async=True)
-    with pytest.raises(RuntimeError, match="max_tokens"):
-        asyncio.run(prov.complete_local(client, "m", "q", None, 20))
+    with pytest.raises(prov.InvalidAnswer, match="max_tokens"):
+        asyncio.run(prov.complete_local(client, "m", "q", None, 20, call=prov.Call(prov.GENERATION)))
 
 
 def test_judge_parses_json_and_sends_schema():
@@ -172,9 +173,9 @@ def test_cloud_providers_still_require_their_key(monkeypatch):
 
 def test_local_models_cost_nothing():
     assert prov.get_pricing("qwen3:8b", "local") == prov.LOCAL_PRICING
-    assert all(v == 0 for v in prov.LOCAL_PRICING.values())
-    # Without the provider hint an unknown tag still gets the conservative fallback.
-    assert prov.get_pricing("qwen3:8b")["output"] > 0
+    assert all(prov.LOCAL_PRICING[key] == 0 for key in prov.RATE_KEYS)
+    # Without the provider hint an unknown tag has no price: unknown, never a high stand-in.
+    assert prov.get_pricing("qwen3:8b") is None
 
 
 def test_cloud_judge_env_does_not_leak_into_local_runs(monkeypatch):
@@ -192,7 +193,7 @@ def test_rule_ab_arm_answers_everything_before_grading(monkeypatch):
 
     calls: list[str] = []
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
         calls.append(model)
         return ("VERDICT: PASS\nREASON: ok" if model == "judge" else f"answer to {query}"), {}, 0
 
@@ -214,7 +215,7 @@ def test_rule_ab_arm_keeps_interleaving_and_early_break_for_cloud():
 
     calls: list[str] = []
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
         calls.append(model)
         return ("VERDICT: FAIL\nREASON: wrong" if model == "judge" else "answer"), {}, 0
 
@@ -229,7 +230,7 @@ def test_rule_ab_arm_keeps_interleaving_and_early_break_for_cloud():
 def test_rule_ab_records_answers_and_verdicts(tmp_path):
     from evals.scripts import compare_rules as cr
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
         return ("VERDICT: FAIL\nREASON: invented port" if model == "judge" else "port 6379"), {}, 0
 
     provider = SimpleNamespace(name="local", complete=complete)
@@ -248,7 +249,7 @@ def test_transcript_keeps_samples_graded_before_a_mid_arm_failure(tmp_path):
 
     grades = iter(["VERDICT: PASS\nREASON: ok"])
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
         if model == "judge":
             try:
                 return next(grades), {}, 0
@@ -364,3 +365,49 @@ def test_main_async_answers_everything_before_judging_with_a_second_local_model(
     assert order == ["answer:1"] * 6 + ["judge:1"] * 6  # 2 arms per query, then 2 judge passes per query
     data = json.loads(out.with_suffix(".json").read_text())
     assert [run["query"] for run in data["runs"]] == ["q1", "q2", "q3"]
+
+
+def test_a_failing_local_judge_never_sends_the_run_to_the_cloud(monkeypatch, tmp_path):
+    """Cloud JUDGE_* are ignored by a local run, and a judge that keeps failing leaves the query
+    invalid: no cloud provider is built, no fallback is tried, and no tie is recorded."""
+    pytest.importorskip("openai")
+    pytest.importorskip("jinja2")
+    import dataclasses
+
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    for var in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LOCAL_LLM_JUDGE_MODEL", "LOCAL_LLM_TEMPERATURE"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("JUDGE_PROVIDER", "anthropic")
+    monkeypatch.setenv("JUDGE_MODEL", "claude-opus-4-8")
+    answers, _ = _client("An answer.", is_async=True)
+    judge, judge_calls = _client("no verdict at all")
+    real = prov.get_provider("local")
+    fake = dataclasses.replace(real, make_async_client=lambda: answers, make_sync_client=lambda: judge)
+    asked: list[str] = []
+
+    def get_provider(name):
+        asked.append(name)
+        assert name == "local", f"a local run asked for the {name} provider"
+        return fake
+
+    async def no_sleep(_seconds):
+        return None
+
+    async def _no_route(query, pick_agent=None):
+        return "sys", {"agent": "universal_agent", "tier": "lite", "routing_path": "meta_query",
+                       "skills_loaded": [], "implants_loaded": [], "rules_loaded": []}
+
+    monkeypatch.setattr(rmv, "get_provider", get_provider)
+    monkeypatch.setattr(rmv.asyncio, "sleep", no_sleep)
+    monkeypatch.setattr(rmv, "sample_queries", lambda dataset, n, seed: [(0, "What is 2+2?")])
+    monkeypatch.setattr(rmv, "_get_router", lambda: None)
+    monkeypatch.setattr(rmv, "build_mcp_system_prompt", _no_route)
+    out = tmp_path / "report.html"
+    args = rmv.parse_args(["--provider", "local", "--n", "1", "--concurrency", "1", "--out", str(out), "--save-json"])
+    assert asyncio.run(rmv.main_async(args)) == 0
+    data = json.loads(out.with_suffix(".json").read_text())
+    assert set(asked) == {"local"}
+    assert data["runs"][0]["verdict"]["final"] == "invalid" and "judge" in data["runs"][0]["verdict"]["reason"]
+    assert data["coverage"] == {"queries": 1, "valid": 0, "invalid": 1}
+    assert [a["purpose"] for a in data["answers"]].count("pairwise") == 3  # one position, three attempts

@@ -280,3 +280,155 @@ def test_full_ab_refuses_an_unpinned_openrouter_pool(monkeypatch):
     args = SimpleNamespace(provider="openrouter", model=None, judge_model=None)
     with pytest.raises(SystemExit, match="OPENROUTER_PROVIDER"):
         asyncio.run(cr_mod.full_ab([], args))
+
+
+# --- PASS, FAIL and invalid ------------------------------------------------- #
+
+@pytest.mark.parametrize("reply, verdict", [
+    ("VERDICT: PASS\nREASON: fine", "PASS"),
+    ("**VERDICT: FAIL**\nREASON: invented a port", "FAIL"),
+    ("VERDICT: FAIL. The answer asserts an unverified port.", "FAIL"),
+    ("I think it is fine.", "invalid"),  # no verdict line: never a FAIL
+    ("VERDICT: PASS|FAIL\nREASON: <one sentence>", "invalid"),  # the format echoed back
+    ("VERDICT: PASS\nVERDICT: FAIL", "invalid"),
+    ("", "invalid"),
+])
+def test_a_grade_is_pass_fail_or_invalid(reply, verdict):
+    from evals.scripts.compare_rules import parse_grade
+
+    assert parse_grade(reply)[0] == verdict
+
+
+def _provider(replies_by_model, seen=None):
+    import asyncio  # noqa: F401  (the provider is awaited by the caller)
+    from types import SimpleNamespace
+
+    from evals.runners._providers import InvalidAnswer
+
+    iters = {model: iter(replies) for model, replies in replies_by_model.items()}
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
+        if seen is not None:
+            seen.append((model, call.purpose, max_tokens))
+        reply = next(iters[model])
+        if isinstance(reply, Exception):
+            raise reply
+        return reply, {}, 0
+
+    return SimpleNamespace(name="anthropic", complete=complete), InvalidAnswer
+
+
+def _cases(*cats):
+    return [{"id": f"{cat[:1]}{i}", "category": cat, "query": "q", "reference": "r", "rubric": "r",
+             "checks": {"must_not_contain": []}} for i, cat in enumerate(cats)]
+
+
+def test_an_unparseable_grade_is_asked_again_and_then_stays_invalid():
+    import asyncio
+
+    from evals.scripts import compare_rules as cr
+
+    seen = []
+    provider, _ = _provider({"judge": ["hmm", "still no verdict", "VERDICT: PASS"]}, seen)
+    case = _cases("fabrication-recall")[0]
+    assert asyncio.run(cr.grade_sample(provider, None, "judge", case, "answer"))[1:] == (
+        "invalid", "grader reply has no VERDICT line: 'still no verdict'")
+    assert seen == [("judge", "grader", 300), ("judge", "grader", 300)]  # the 300-token grader budget
+
+
+def test_an_invalid_answer_leaves_its_case_out_instead_of_failing_it():
+    import asyncio
+
+    from evals.runners._providers import InvalidAnswer
+    from evals.scripts import compare_rules as cr
+
+    provider, _ = _provider({"model": [InvalidAnswer("no text (stop_reason=max_tokens)")] * 2 + ["ok"],
+                             "judge": ["VERDICT: PASS"]})
+    cases = _cases("fabrication-recall")
+    res = asyncio.run(cr.run_arm(cases, {"f0": {"system_prompt": "sp"}}, provider, None, "model", "judge", 2, "arm"))
+    assert res.per_case == {} and "sample 0 invalid" in res.incomplete["f0"]
+    assert [rec["verdict"] for rec in res.transcripts["f0"]] == ["invalid", "PASS"]
+
+
+def test_fail_against_a_skip_is_not_compared_and_the_gate_has_insufficient_data():
+    """The baseline FAILed at its first sample (the rest skipped by design); the candidate's
+    second sample broke off. That case is decided in one arm only, so it is left out."""
+    from evals.scripts.compare_rules import ArmResult, render_report
+
+    base, cand = ArmResult("baseline"), ArmResult("candidate")
+    base.decide("f1", [("FAIL", "invented"), None, None])
+    cand.decide("f1", [("PASS", ""), None, None])
+    for arm in (base, cand):
+        arm.decide("o1", [("PASS", "")] * 3)
+        arm.decide("d1", [("PASS", "")] * 3)
+    assert base.per_case["f1"] is True and "f1" in cand.incomplete
+    report = render_report(_GATE_CASES, base, cand, _CFG)
+    assert "Merge gate: INSUFFICIENT DATA" in report and "Merge gate: PASS" not in report
+    assert "| fabrication-recall | 0/1 | 0/0 (0%) | 0/0 (0%) |" in report
+    assert "| candidate | f1 | sample 1 missing; sample 2 missing |" in report
+
+
+def test_a_broken_second_repeat_never_counts_as_a_pass():
+    from evals.scripts.compare_rules import decide_case
+
+    assert decide_case([("PASS", ""), ("invalid", "grader reply has no VERDICT line")])[0] == "incomplete"
+    assert decide_case([("PASS", ""), None])[0] == "incomplete"
+    assert decide_case([("invalid", "x"), ("FAIL", "wrong")]) == ("FAIL", "wrong")
+    assert decide_case([("PASS", ""), ("PASS", "")]) == ("PASS", "")
+
+
+def test_an_empty_required_category_gives_insufficient_data():
+    from evals.scripts.compare_rules import ArmResult, render_report
+
+    cases = [c for c in _GATE_CASES if c["category"] != "fabrication-recall"]
+    base, cand = ArmResult("baseline"), ArmResult("candidate")
+    for arm in (base, cand):
+        for c in cases:
+            arm.decide(c["id"], [("PASS", "")])
+    report = render_report(cases, base, cand, _CFG)
+    assert "Merge gate: INSUFFICIENT DATA" in report and "fabrication-recall has no case" in report
+
+
+def test_full_ab_records_models_and_costs_of_every_answer(tmp_path, monkeypatch):
+    import asyncio
+    import json as _json
+    from types import SimpleNamespace
+
+    from evals.runners import _providers as prov
+    from evals.scripts import compare_rules as cr_mod
+
+    for name in ("JUDGE_PROVIDER", "JUDGE_MODEL", "OPENAI_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    usage = {"input_tokens": 1_000_000, "output_tokens": 0, "cache_creation_input_tokens": 0,
+             "cache_read_input_tokens": 0}
+    seen = []
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
+        seen.append((model, call.purpose, call.effort))
+        if call.ledger is not None:
+            call.ledger.record(call, "openai", model, model, usage, "stop")
+        if call.purpose == "grader" and len([s for s in seen if s[1] == "grader"]) == 1:
+            return "no verdict here", usage, 0  # an unparseable grade, asked again
+        return ("VERDICT: PASS\nREASON: ok" if call.purpose == "grader" else "answer"), usage, 0
+
+    real = prov.get_provider("openai")
+    provider = SimpleNamespace(**{**real.__dict__, "complete": complete, "make_async_client": lambda: None})
+    monkeypatch.setattr(prov, "get_provider", lambda name: provider)
+
+    async def no_prompts(cases, variant_path):
+        return {c["id"]: {"system_prompt": "sp", "meta": {}} for c in cases}
+
+    monkeypatch.setattr(cr_mod, "build_prompts", no_prompts)
+    out = tmp_path / "ab.md"
+    args = SimpleNamespace(provider="openai", model=None, judge_model=None, dataset="d", baseline_rule="b",
+                           candidate_rule="c", samples_per_case=1, out=str(out))
+    assert asyncio.run(cr_mod.full_ab(_GATE_CASES, args)) == 0
+    assert {(m, p, e) for m, p, e in seen} == {("gpt-6-luna", "generation", "none"), ("gpt-6.2-sol", "grader", "low")}
+    report = out.read_text()
+    assert "Merge gate: PASS" in report
+    assert "- answers: `openai/gpt-6-luna`, channel direct, source built-in, profile openai_responder_none" in report
+    assert "| grades | 7 | 0 | $14.0000 |" in report  # six grades and the one asked again, at gpt-6.2-sol's $2/1M
+    assert "| TOTAL | 13 | 0 | $14.6000 |" in report
+    rows = [_json.loads(line) for line in out.with_suffix(".answers.jsonl").read_text().splitlines()]
+    assert len(rows) == 6 and {r["verdict"] for r in rows} == {"PASS"}

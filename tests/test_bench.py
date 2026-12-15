@@ -166,38 +166,64 @@ class TestUsageNormalisation:
 # --------------------------------------------------------------------------- #
 
 
-class TestCostSplit:
-    """Verify per-component cost split correctly separates input/output/cache spend."""
+def _answer(purpose, usage, label=None, model="m"):
+    return {"purpose": purpose, "label": label, "provider": "openai", "requested": model, "model": model,
+            "usage": usage, "finish": "stop"}
 
-    def test_split_uses_correct_prices(self):
-        from evals.runners.run_mcp_vs_vanilla import _cost_split
 
-        usage = {
-            "input_tokens": 1_000_000,
-            "output_tokens": 500_000,
-            "cache_read_input_tokens": 200_000,
-            "cache_creation_input_tokens": 0,
-        }
-        pricing = {"input": 5.0, "output": 30.0, "cache_read": 0.5, "cache_creation": 0.0}
-        split = _cost_split(usage, pricing)
-        assert split["input_usd"] == 5.0   # 1M * $5
-        assert split["output_usd"] == 15.0  # 0.5M * $30
-        assert split["cache_read_usd"] == 0.1  # 0.2M * $0.5
+def _usage(inp=0, out=0, cache_read=0, cache_create=0):
+    return {"input_tokens": inp, "output_tokens": out, "cache_read_input_tokens": cache_read,
+            "cache_creation_input_tokens": cache_create}
 
-    def test_split_zero_usage(self):
-        from evals.runners.run_mcp_vs_vanilla import _cost_split
 
-        zero = {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
-        split = _cost_split(zero, {"input": 5.0, "output": 30.0, "cache_read": 0.5, "cache_creation": 0.0})
-        assert all(v == 0.0 for v in split.values())
+class TestCostAccounting:
+    """Costs come from every answer a run received, per purpose. An unknown price or a missing
+    usage shows as unknown, never as a stand-in rate or as zero."""
 
-    def test_sum_usages_merges_correctly(self):
-        from evals.runners.run_mcp_vs_vanilla import _sum_usages
+    PRICE = {"input": 5.0, "output": 30.0, "cache_read": 0.5, "cache_creation": 0.0, "basis": "estimate: test"}
 
-        u1 = {"input_tokens": 100, "output_tokens": 50, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 0}
-        u2 = {"input_tokens": 200, "output_tokens": 80, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 3}
-        out = _sum_usages([u1, u2])
-        assert out == {"input_tokens": 300, "output_tokens": 130, "cache_read_input_tokens": 15, "cache_creation_input_tokens": 3}
+    def test_each_component_uses_its_rate(self):
+        from evals.runners._providers import spend
+
+        out = spend([_answer("generation", _usage(1_000_000, 500_000, 200_000))], self.PRICE)
+        assert out["usd"] == {"input": 5.0, "output": 15.0, "cache_read": 0.1, "cache_creation": 0.0}
+        assert abs(out["total_usd"] - 20.1) < 1e-9
+        assert (out["answers"], out["without_usage"], out["basis"]) == (1, 0, "estimate: test")
+
+    def test_zero_usage_costs_nothing(self):
+        from evals.runners._providers import spend
+
+        out = spend([_answer("generation", _usage())], self.PRICE)
+        assert out["total_usd"] == 0.0 and all(v == 0.0 for v in out["usd"].values())
+
+    def test_an_answer_without_usage_makes_the_cost_unknown_not_zero(self):
+        from evals.runners._providers import spend
+
+        out = spend([_answer("generation", _usage(1000, 10)), _answer("generation", None)], self.PRICE)
+        assert out["without_usage"] == 1 and out["input_tokens"] == 1000
+        assert out["total_usd"] is None and all(v is None for v in out["usd"].values())
+
+    def test_an_unknown_price_is_unknown_and_local_is_free(self):
+        from evals.runners._providers import LOCAL_PRICING, spend
+
+        assert spend([_answer("pairwise", _usage(1000, 10))], None)["total_usd"] is None
+        assert spend([_answer("pairwise", _usage(1000, 10))], LOCAL_PRICING)["total_usd"] == 0.0
+
+    def test_cost_rows_count_purposes_apart_and_total_only_when_every_row_is_known(self):
+        from evals.runners._providers import cost_rows
+
+        answers = [_answer("generation", _usage(1_000_000), "vanilla"), _answer("picker", _usage(1_000_000)),
+                   _answer("pairwise", _usage(0, 1_000_000)), _answer("pairwise", _usage(0, 1_000_000))]
+        rows = {r["label"]: r for r in cost_rows(answers, [
+            ("answers", "generation", None, self.PRICE), ("picks", "picker", None, self.PRICE),
+            ("judge", "pairwise", None, {**self.PRICE, "output": 10.0})])}
+        assert (rows["answers"]["total_usd"], rows["picks"]["total_usd"]) == ("$5.0000", "$5.0000")
+        assert rows["judge"]["answers"] == 2 and rows["judge"]["total_usd"] == "$20.0000"
+        assert rows["TOTAL"]["total_usd"] == "$30.0000" and rows["TOTAL"]["answers"] == 4
+        unknown = {r["label"]: r for r in cost_rows(answers, [
+            ("answers", "generation", None, self.PRICE), ("judge", "pairwise", None, None)])}
+        assert unknown["judge"]["total_usd"] == "unknown" and unknown["TOTAL"]["total_usd"] == "unknown"
+        assert unknown["answers"]["total_usd"] == "$5.0000"
 
 
 class TestProviderDispatch:
@@ -233,30 +259,40 @@ class TestProviderDispatch:
 
 
 # --------------------------------------------------------------------------- #
-# OpenAI API parameter-name regression
+# OpenAI request parameters
 #
-# gpt-5.5 (and other newer OpenAI models) reject `max_tokens` with HTTP 400.
-# These tests pin the forward-compatible `max_completion_tokens` to prevent
-# the bug from recurring on a careless edit.
+# gpt-5.5 and the GPT-6 models reject `max_tokens` with HTTP 400, so requests send
+# `max_completion_tokens`. reasoning_effort follows the run's choice: a role's own
+# model its profile's effort, an explicit model the lowest effort it takes, a model
+# without reasoning nothing. GPT-6.2 Sol rejects `none`.
 # --------------------------------------------------------------------------- #
 
 
-class TestOpenAIMaxCompletionTokensRegression:
+def _openai_choice(kind, explicit=None, environ=None):
+    from evals.runners._providers import get_provider, resolve_model
+    from src import model_roles
+
+    return resolve_model(get_provider("openai"), kind, explicit, snapshot=model_roles.load(None), environ=environ or {})
+
+
+class TestOpenAIRequestParameters:
     def _fake_chat_response(self, text: str = "ok"):
         from unittest.mock import MagicMock
 
         message = MagicMock()
         message.content = text
         message.tool_calls = None
+        message.refusal = None
         choice = MagicMock()
         choice.message = message
         choice.finish_reason = "stop"
         response = MagicMock()
         response.choices = [choice]
+        response.model = "gpt-6-luna"
         response.usage = FakeOpenAIUsage(prompt_tokens=20, completion_tokens=10)
         return response
 
-    def test_complete_openai_uses_max_completion_tokens(self):
+    def _complete(self, model, call, max_tokens=500):
         import asyncio
         from unittest.mock import AsyncMock, MagicMock
 
@@ -264,132 +300,119 @@ class TestOpenAIMaxCompletionTokensRegression:
 
         client = MagicMock()
         client.chat.completions.create = AsyncMock(return_value=self._fake_chat_response("hi"))
+        asyncio.run(complete_openai(client, model, "hello", None, max_tokens, call=call))
+        return client.chat.completions.create.call_args.kwargs
 
-        asyncio.run(complete_openai(client, "gpt-5.5", "hello", None, max_tokens=500))
+    def test_complete_openai_uses_max_completion_tokens_and_no_temperature(self):
+        from evals.runners._providers import GENERATION
 
-        kwargs = client.chat.completions.create.call_args.kwargs
-        assert "max_completion_tokens" in kwargs
+        kwargs = self._complete("gpt-5.5", _openai_choice("responder", "gpt-5.5").call(GENERATION))
         assert kwargs["max_completion_tokens"] == 500
-        assert "max_tokens" not in kwargs, "max_tokens is rejected by gpt-5.x — must use max_completion_tokens"
+        assert "max_tokens" not in kwargs, "max_tokens is rejected by gpt-5.x: must use max_completion_tokens"
+        assert "temperature" not in kwargs and "top_p" not in kwargs
 
-    def test_complete_openai_omits_temperature(self):
-        """gpt-5.x rejects temperature=0; we omit the param so the model uses its default."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock
+    def test_the_responder_role_runs_gpt_6_luna_at_reasoning_none_in_both_modes(self):
+        from evals.runners._providers import GENERATION, PICKER
 
-        from evals.runners._providers import complete_openai
+        choice = _openai_choice("responder")
+        assert (choice.model, choice.source, choice.profile, choice.effort) == (
+            "gpt-6-luna", "built-in", "openai_responder_none", "none")
+        for purpose in (GENERATION, PICKER):
+            kwargs = self._complete(choice.model, choice.call(purpose), 32)
+            assert (kwargs["model"], kwargs["reasoning_effort"], kwargs["max_completion_tokens"]) == ("gpt-6-luna", "none", 32)
 
-        client = MagicMock()
-        client.chat.completions.create = AsyncMock(return_value=self._fake_chat_response("hi"))
+    def test_explicit_models_send_the_lowest_effort_they_take(self):
+        from evals.runners._providers import GENERATION
 
-        asyncio.run(complete_openai(client, "gpt-5.5", "hello", None, max_tokens=100))
+        expected = {"gpt-5.5": "none", "gpt-6.3-astra": "low", "gpt-6.2-sol": "none", "gpt-5": "minimal",
+                    "gpt-4o": None, "gpt-4o-2024-11-20": None, "gemini-3.1-pro-low": None}
+        for model, effort in expected.items():
+            choice = _openai_choice("responder", model)
+            kwargs = self._complete(model, choice.call(GENERATION))
+            if model == "gpt-6.2-sol":
+                # Sol rejects none: an explicit Sol responder sends low, the lowest it takes.
+                assert choice.effort == "low" and kwargs["reasoning_effort"] == "low"
+            elif effort is None:
+                assert "reasoning_effort" not in kwargs, f"{model} must get no reasoning_effort"
+            else:
+                assert kwargs["reasoning_effort"] == effort, model
+            assert choice.source == "explicit" and choice.strict is False
 
-        kwargs = client.chat.completions.create.call_args.kwargs
-        assert "temperature" not in kwargs, "temperature must be omitted for gpt-5.x compatibility"
+    def test_openai_efforts_by_family(self):
+        from evals.runners._providers import openai_effort, openai_efforts
 
-    def test_complete_openai_disables_reasoning_for_gpt5(self):
-        """Without reasoning_effort='none', gpt-5.x reasoning tokens consume
-        the entire max_completion_tokens budget and visible output is empty."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock
-
-        from evals.runners._providers import complete_openai
-
-        client = MagicMock()
-        client.chat.completions.create = AsyncMock(return_value=self._fake_chat_response("hi"))
-
-        asyncio.run(complete_openai(client, "gpt-5.5", "hello", None, max_tokens=100))
-
-        kwargs = client.chat.completions.create.call_args.kwargs
-        assert kwargs.get("reasoning_effort") == "none", (
-            "reasoning_effort must be 'none' on gpt-5.x or the model burns the token budget on hidden reasoning"
-        )
-
-    def test_complete_openai_no_reasoning_effort_for_gpt4o(self):
-        """gpt-4o is non-reasoning; sending reasoning_effort returns HTTP 400."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock
-
-        from evals.runners._providers import complete_openai
-
-        client = MagicMock()
-        client.chat.completions.create = AsyncMock(return_value=self._fake_chat_response("hi"))
-
-        asyncio.run(complete_openai(client, "gpt-4o", "hello", None, max_tokens=100))
-
-        kwargs = client.chat.completions.create.call_args.kwargs
-        assert "reasoning_effort" not in kwargs, (
-            "gpt-4o rejects reasoning_effort — must only be sent for gpt-5.x/o-series models"
-        )
-
-    def test_is_reasoning_openai_model_classifier(self):
-        from evals.runners._providers import _is_reasoning_openai_model
-
-        assert _is_reasoning_openai_model("gpt-5.5") is True
-        assert _is_reasoning_openai_model("gpt-5.5-pro") is True
-        assert _is_reasoning_openai_model("gpt-5.4-mini") is True
-        assert _is_reasoning_openai_model("o1-preview") is True
-        assert _is_reasoning_openai_model("o3-mini") is True
-        assert _is_reasoning_openai_model("gpt-4o") is False
-        assert _is_reasoning_openai_model("gpt-4o-2024-11-20") is False
-        assert _is_reasoning_openai_model("gpt-4-turbo") is False
+        assert openai_efforts("gpt-6-luna")[0] == "none" and openai_efforts("gpt-6.4-luna")[0] == "none"
+        assert "none" not in openai_efforts("gpt-6.2-sol") and openai_efforts("gpt-6.2-sol")[0] == "low"
+        assert "none" not in openai_efforts("gpt-6.3-astra")
+        assert openai_efforts("gpt-4o") == () and openai_efforts("gpt-4o-mini") == ()
+        assert openai_efforts("some-gateway-alias") is None
+        # A role's own model sends its profile's effort; a documented conflict is refused.
+        assert openai_effort("gpt-6.2-sol", "low") == "low"
+        import pytest as _pytest
+        from evals.runners._providers import ModelChoiceError
+        with _pytest.raises(ModelChoiceError, match="reasoning effort 'none'"):
+            openai_effort("gpt-6.2-sol", "none")
 
     def test_supports_temperature_anthropic_classifier(self):
-        """Opus 4.7 and 4.8 deprecate temperature; other Claude models accept it."""
+        """Claude 4.7 and later reject a non-default temperature; older models accept it."""
         from evals.runners._providers import _supports_temperature_anthropic
 
-        # Deny — Opus 4.7 and 4.8 return HTTP 400 on temperature (sampling params removed).
-        assert _supports_temperature_anthropic("claude-opus-4-7") is False
-        assert _supports_temperature_anthropic("claude-opus-4-8") is False
-        # Allow — verified via N=30 Sonnet 4.6 bench run.
-        assert _supports_temperature_anthropic("claude-sonnet-4-6") is True
-        assert _supports_temperature_anthropic("claude-sonnet-4-5") is True
-        assert _supports_temperature_anthropic("claude-haiku-4-5") is True
-        assert _supports_temperature_anthropic("claude-opus-4-6") is True
+        for model in ("claude-opus-4-7", "claude-opus-4-8", "claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5-5",
+                      "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-preview"):
+            assert _supports_temperature_anthropic(model) is False, model
+        for model in ("claude-sonnet-4-6", "claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-6",
+                      "claude-haiku-4-5-20251001", "claude-3-7-sonnet-20250219"):
+            assert _supports_temperature_anthropic(model) is True, model
 
-    def test_call_judge_openai_uses_json_schema_not_tools(self):
-        """Judge must use response_format=json_schema (works across proxy→Gemini paths).
-        Tool-calling format does not pass-through some proxies and OpenAI's gpt-5.x
-        also bans tools+reasoning_effort, so json_schema is the universal choice."""
+    def test_the_judge_role_runs_gpt_6_2_sol_at_low_with_a_strict_schema_copy(self):
+        import copy as _copy
         from unittest.mock import MagicMock
 
-        from evals.runners._providers import call_judge_openai
-
-        message = MagicMock()
-        message.content = '{"winner": "tie", "reasoning": "x", "criterion_scores": {}}'
-        message.tool_calls = None
-        choice = MagicMock()
-        choice.message = message
-        choice.finish_reason = "stop"
-        response = MagicMock()
-        response.choices = [choice]
-        response.usage = FakeOpenAIUsage(prompt_tokens=30, completion_tokens=15)
-
-        client = MagicMock()
-        client.chat.completions.create = MagicMock(return_value=response)
-
+        from evals.runners._providers import PAIRWISE, call_judge_openai
         from evals.judges.pairwise_judge import JUDGE_SYSTEM_PROMPT, VERDICT_SCHEMA
 
-        payload, _ = call_judge_openai(client, "q", "L", "R", "gpt-5.5", JUDGE_SYSTEM_PROMPT, 700, VERDICT_SCHEMA)
-        assert payload["winner"] == "tie"
-
+        before = _copy.deepcopy(VERDICT_SCHEMA)
+        response = self._fake_chat_response('{"winner": "tie", "reasoning": "x", "criterion_scores": {}}')
+        client = MagicMock()
+        client.chat.completions.create = MagicMock(return_value=response)
+        choice = _openai_choice("judge")
+        assert (choice.model, choice.profile, choice.effort, choice.strict) == ("gpt-6.2-sol", "openai_judge_low", "low", True)
+        call_judge_openai(client, "q", "L", "R", choice.model, JUDGE_SYSTEM_PROMPT, 700, VERDICT_SCHEMA,
+                          call=choice.call(PAIRWISE))
         kwargs = client.chat.completions.create.call_args.kwargs
-        assert "max_completion_tokens" in kwargs and kwargs["max_completion_tokens"] == 700
-        assert "max_tokens" not in kwargs
-        assert "temperature" not in kwargs
-        # gpt-5.x judge: reasoning_effort MUST be "none" so hidden reasoning
-        # tokens don't consume the entire max_completion_tokens budget.
-        assert kwargs.get("reasoning_effort") == "none", (
-            "gpt-5.x judge must pin reasoning_effort='none' — otherwise default 'medium' "
-            "lets hidden reasoning eat max_completion_tokens and message.content is empty"
-        )
-        # Critical regression assertion — never go back to tool_calls for the judge.
-        assert "tools" not in kwargs, "judge must use response_format, not tools (proxy→Gemini paths drop tool_calls)"
-        assert "tool_choice" not in kwargs
-        assert "response_format" in kwargs and kwargs["response_format"]["type"] == "json_schema"
-        # NOTE: `strict` is intentionally NOT set — see _providers.py for the
-        # Gemini-via-OpenAI-compat-proxy compatibility issue with strict nested schemas.
-        assert "strict" not in kwargs["response_format"]["json_schema"]
+        assert kwargs["reasoning_effort"] == "low" and kwargs["max_completion_tokens"] == 700
+        assert "tools" not in kwargs and "tool_choice" not in kwargs and "temperature" not in kwargs
+        schema = kwargs["response_format"]["json_schema"]
+        assert schema["strict"] is True and schema["name"] == "submit_verdict"
+        root = schema["schema"]
+        assert root["additionalProperties"] is False and set(root["required"]) == set(root["properties"])
+        scores = root["properties"]["criterion_scores"]
+        assert scores["additionalProperties"] is False and set(scores["required"]) == set(scores["properties"])
+        assert VERDICT_SCHEMA == before, "the strict copy must not mutate VERDICT_SCHEMA"
+        assert "additionalProperties" not in VERDICT_SCHEMA["input_schema"]
+
+    def test_an_explicit_or_gateway_judge_keeps_the_plain_schema(self):
+        """An explicit gpt-5.5 judge keeps the transport it had: none, no strict. A gateway, where
+        Gemini chokes on strict nested schemas, never gets strict, whatever the model."""
+        from unittest.mock import MagicMock
+
+        from evals.runners._providers import PAIRWISE, call_judge_openai
+        from evals.judges.pairwise_judge import JUDGE_SYSTEM_PROMPT, VERDICT_SCHEMA
+
+        for choice in (_openai_choice("judge", "gpt-5.5"),
+                       _openai_choice("judge", "gemini-3.1-pro-low", {"OPENAI_BASE_URL": "http://localhost:8317/v1"}),
+                       _openai_choice("judge", None, {"OPENAI_BASE_URL": "http://localhost:8317/v1"})):
+            response = self._fake_chat_response('{"winner": "tie", "reasoning": "x", "criterion_scores": {}}')
+            client = MagicMock()
+            client.chat.completions.create = MagicMock(return_value=response)
+            call_judge_openai(client, "q", "L", "R", choice.model, JUDGE_SYSTEM_PROMPT, 700, VERDICT_SCHEMA,
+                              call=choice.call(PAIRWISE))
+            kwargs = client.chat.completions.create.call_args.kwargs
+            assert "strict" not in kwargs["response_format"]["json_schema"], choice
+            assert kwargs["response_format"]["json_schema"]["schema"] is VERDICT_SCHEMA["input_schema"]
+        assert _openai_choice("judge", "gpt-5.5").effort == "none"
+        gateway = _openai_choice("judge", None, {"OPENAI_BASE_URL": "http://localhost:8317/v1"})
+        assert (gateway.channel, gateway.model, gateway.strict) == ("gateway", "gpt-6.2-sol", False)
 
     def test_call_judge_openai_raises_on_empty_content(self):
         from unittest.mock import MagicMock
@@ -397,45 +420,27 @@ class TestOpenAIMaxCompletionTokensRegression:
         from evals.runners._providers import call_judge_openai
         from evals.judges.pairwise_judge import JUDGE_SYSTEM_PROMPT, VERDICT_SCHEMA
 
-        message = MagicMock()
-        message.content = ""
-        choice = MagicMock()
-        choice.message = message
-        choice.finish_reason = "length"
-        response = MagicMock()
-        response.choices = [choice]
-        response.usage = FakeOpenAIUsage(prompt_tokens=10, completion_tokens=0)
+        response = self._fake_chat_response("")
+        response.choices[0].finish_reason = "length"
         client = MagicMock()
         client.chat.completions.create = MagicMock(return_value=response)
-
         with pytest.raises(RuntimeError, match="empty content"):
-            call_judge_openai(client, "q", "L", "R", "gpt-5.5", JUDGE_SYSTEM_PROMPT, 100, VERDICT_SCHEMA)
+            call_judge_openai(client, "q", "L", "R", "gpt-6.2-sol", JUDGE_SYSTEM_PROMPT, 100, VERDICT_SCHEMA)
 
-    def test_call_judge_openai_omits_reasoning_effort_for_gpt4o(self):
-        """gpt-4o rejects `reasoning_effort` with HTTP 400. The judge path must
-        only send it for reasoning models — same contract as `complete_openai`."""
-        from unittest.mock import MagicMock
+    def test_a_refused_or_empty_answer_is_invalid_not_empty_text(self):
+        import asyncio
+        from unittest.mock import AsyncMock, MagicMock
 
-        from evals.runners._providers import call_judge_openai
-        from evals.judges.pairwise_judge import JUDGE_SYSTEM_PROMPT, VERDICT_SCHEMA
+        from evals.runners._providers import GENERATION, Call, InvalidAnswer, complete_openai
 
-        message = MagicMock()
-        message.content = '{"winner": "tie", "reasoning": "x", "criterion_scores": {}}'
-        choice = MagicMock()
-        choice.message = message
-        choice.finish_reason = "stop"
-        response = MagicMock()
-        response.choices = [choice]
-        response.usage = FakeOpenAIUsage(prompt_tokens=30, completion_tokens=15)
-        client = MagicMock()
-        client.chat.completions.create = MagicMock(return_value=response)
-
-        call_judge_openai(client, "q", "L", "R", "gpt-4o", JUDGE_SYSTEM_PROMPT, 500, VERDICT_SCHEMA)
-
-        kwargs = client.chat.completions.create.call_args.kwargs
-        assert "reasoning_effort" not in kwargs, (
-            "gpt-4o rejects reasoning_effort — judge must only send it for gpt-5.x/o-series"
-        )
+        for content, refusal, finish in (("", None, "length"), (None, "I can't help with that.", "stop")):
+            response = self._fake_chat_response(content)
+            response.choices[0].message.refusal = refusal
+            response.choices[0].finish_reason = finish
+            client = MagicMock()
+            client.chat.completions.create = AsyncMock(return_value=response)
+            with pytest.raises(InvalidAnswer):
+                asyncio.run(complete_openai(client, "gpt-6-luna", "q", None, 50, call=Call(GENERATION)))
 
 
 # --------------------------------------------------------------------------- #
@@ -551,22 +556,101 @@ class TestTruncationDetection:
         assert ctx["summary"]["truncation_count"] == 1
 
 
-class TestEmptyArmShortCircuit:
-    """When either arm returns empty text, the judge can't tell quality
-    from length. We short-circuit to a synthetic TIE without burning judge
-    tokens."""
+class TestInvalidMeasurements:
+    """An arm without a usable answer, an unusable pick or a verdict that stays malformed makes
+    the query invalid: it is listed among the exclusions and is never a win, a loss or a tie.
+    The old synthetic TIE for an empty arm is gone."""
 
-    def test_synthetic_empty_tie_returns_tie_no_contradiction(self):
-        from evals.runners.run_mcp_vs_vanilla import _synthetic_empty_tie
+    @staticmethod
+    def _trial(arm, text="answer", error=None):
+        from evals.runners.run_mcp_vs_vanilla import TrialResult
 
-        v = _synthetic_empty_tie("vanilla arm empty")
-        assert v.final == "tie"
-        assert v.contradicted is False
-        assert v.pos1.winner == "tie"
-        assert v.pos2.winner == "tie"
-        assert v.total_usage["input_tokens"] == 0
-        assert v.total_usage["output_tokens"] == 0
-        assert "empty" in v.pos1.reasoning.lower()
+        usage = {"input_tokens": 1, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        return TrialResult(arm=arm, response_text=text, usage=usage, latency_ms=1, error=error,
+                           mcp_meta={"agent": "u", "tier": "lite", "routing_path": "llm_picker", "skills_loaded": [],
+                                     "implants_loaded": [], "rules_loaded": []} if arm == "mcp" else None)
+
+    def test_an_arm_without_an_answer_is_not_judged(self):
+        import asyncio
+        from evals.runners.run_mcp_vs_vanilla import judge_arms
+
+        verdict, reason = asyncio.run(judge_arms(None, "q", self._trial("vanilla", "", "InvalidAnswer: no text"),
+                                                 self._trial("mcp")))
+        assert verdict is None and reason == "vanilla arm: InvalidAnswer: no text"
+
+    def test_an_invalid_answer_becomes_an_arm_error_without_retries(self):
+        import asyncio
+        from types import SimpleNamespace
+
+        from evals.runners._providers import GENERATION, Call, InvalidAnswer
+        from evals.runners.run_mcp_vs_vanilla import run_arm_vanilla
+
+        calls = []
+
+        async def complete(client, model, query, system_prompt, max_tokens, *, call):
+            calls.append(call.purpose)
+            raise InvalidAnswer("OpenAI generation answer has no text (finish_reason=length)")
+
+        trial = asyncio.run(run_arm_vanilla(SimpleNamespace(complete=complete), None, "q", "m", 10,
+                                            call=Call(GENERATION, label="vanilla")))
+        assert calls == ["generation"]
+        assert trial.response_text == "" and "finish_reason=length" in trial.error
+
+    def test_a_verdict_that_stays_malformed_makes_the_query_invalid(self, monkeypatch):
+        import asyncio
+        from types import SimpleNamespace
+
+        import evals.runners.run_mcp_vs_vanilla as mod
+        from evals.judges.pairwise_judge import JudgeValidationError
+        from evals.runners._providers import Call, PAIRWISE
+
+        attempts = []
+
+        def bad_judge(**kwargs):
+            attempts.append(kwargs["call"].purpose)
+            raise JudgeValidationError("Judge returned invalid winner: None")
+
+        async def no_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(mod, "run_judge", bad_judge)
+        monkeypatch.setattr(mod.asyncio, "sleep", no_sleep)
+        plan = SimpleNamespace(judge_provider=None, judge_sync_client=None, judge=SimpleNamespace(model="j"),
+                               judge_max_tokens=100, call=lambda purpose, label=None: Call(purpose))
+        verdict, reason = asyncio.run(mod.judge_arms(plan, "q", self._trial("vanilla"), self._trial("mcp")))
+        assert verdict is None and reason.startswith("judge: JudgeValidationError")
+        assert attempts == [PAIRWISE] * 3
+
+    def test_invalid_queries_enter_no_count_and_are_listed(self):
+        from evals.runners._providers import PRICING
+        from evals.runners.run_mcp_vs_vanilla import BenchmarkResult, QueryRun, build_template_context
+
+        valid = QueryRun(idx=1, query="ok", stream_idx=0, vanilla=self._trial("vanilla"), mcp=self._trial("mcp"),
+                         verdict=aggregate_with_swap(pos1=_jc("right"), pos2=_jc("left"), pos1_left_is="vanilla"))
+        invalid = QueryRun(idx=2, query="broken", stream_idx=1, vanilla=self._trial("vanilla", "", "InvalidAnswer: refused"),
+                           mcp=self._trial("mcp"), verdict=None, invalid="vanilla arm: InvalidAnswer: refused")
+        result = BenchmarkResult(config={"provider": "openai", "provider_notes": "", "model": "m", "judge_model": "j",
+                                         "seed": 0, "dataset": "d", "max_tokens": 100},
+                                 runs=[valid, invalid], dataset_hash="h", wall_time_s=0.0,
+                                 arm_pricing=PRICING["openai"], judge_pricing=PRICING["openai"])
+        ctx = build_template_context(result)
+        summary = ctx["summary"]
+        assert (summary["mcp_wins"], summary["vanilla_wins"], summary["ties"]) == (1, 0, 0)
+        assert (summary["valid_n"], summary["invalid_n"], ctx["n"], ctx["n_total"]) == (1, 1, 1, 2)
+        assert ctx["exclusions"] == [{"idx": 2, "query_preview": "broken", "reason": "vanilla arm: InvalidAnswer: refused"}]
+        assert ctx["per_query"][1]["final_verdict"] == "invalid"
+
+    def test_no_valid_query_is_insufficient_data_not_a_tie(self):
+        from evals.runners._providers import PRICING
+        from evals.runners.run_mcp_vs_vanilla import BenchmarkResult, QueryRun, build_template_context
+
+        invalid = QueryRun(idx=1, query="q", stream_idx=0, vanilla=self._trial("vanilla"), mcp=self._trial("mcp", "", "x"),
+                           verdict=None, invalid="mcp arm: x")
+        ctx = build_template_context(BenchmarkResult(
+            config={"provider": "openai", "provider_notes": "", "model": "m", "judge_model": "j", "seed": 0,
+                    "dataset": "d"}, runs=[invalid], dataset_hash="h", wall_time_s=0.0,
+            arm_pricing=PRICING["openai"], judge_pricing=PRICING["openai"]))
+        assert ctx["summary"]["overall_winner"] == "insufficient" and ctx["summary"]["ties"] == 0
 
 
 class TestJudgeRetry:
@@ -578,6 +662,7 @@ class TestJudgeRetry:
         import asyncio
         from unittest.mock import patch
 
+        from evals.runners._providers import Call, PAIRWISE
         from evals.runners.run_mcp_vs_vanilla import judge_with_swap
         from evals.judges.pairwise_judge import JudgeCall
 
@@ -621,6 +706,7 @@ class TestJudgeRetry:
                 mcp_text="m",
                 judge_model="claude-sonnet-4-6",
                 judge_max_tokens=100,
+                call=Call(PAIRWISE),
             ))
 
         # Each position retried once (4 total: pos1 fail+ok, pos2 fail+ok).
@@ -637,6 +723,7 @@ class TestJudgeRetry:
         import asyncio
         from unittest.mock import patch
 
+        from evals.runners._providers import Call, PAIRWISE
         from evals.runners.run_mcp_vs_vanilla import judge_with_swap
         from evals.judges.pairwise_judge import JudgeCall, JudgeValidationError
 
@@ -671,6 +758,7 @@ class TestJudgeRetry:
                 mcp_text="m",
                 judge_model="claude-opus-4-8",
                 judge_max_tokens=100,
+                call=Call(PAIRWISE),
             ))
 
         assert calls["n"] == 4  # each position: malformed once + ok
@@ -741,13 +829,13 @@ class TestHarnessContamination:
         from unittest.mock import patch
 
         from evals.runners.run_mcp_vs_vanilla import run_arm_vanilla
-        from evals.runners._providers import ContaminatedResponseError
+        from evals.runners._providers import GENERATION, Call, ContaminatedResponseError
 
         usage = {"input_tokens": 1, "output_tokens": 1,
                  "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         calls = {"n": 0}
 
-        async def fake_complete(client, model, query, system_prompt, max_tokens):
+        async def fake_complete(client, model, query, system_prompt, max_tokens, *, call):
             calls["n"] += 1
             if calls["n"] == 1:  # backend leaks harness scaffolding once
                 raise ContaminatedResponseError("leaked <invocation> scaffolding")
@@ -759,7 +847,8 @@ class TestHarnessContamination:
             return None
 
         with patch("evals.runners.run_mcp_vs_vanilla.asyncio.sleep", side_effect=_no_sleep):
-            res = asyncio.run(run_arm_vanilla(provider, None, "q", "claude-opus-4-8", 100))
+            res = asyncio.run(run_arm_vanilla(provider, None, "q", "claude-opus-4-8", 100,
+                                              call=Call(GENERATION, label="vanilla")))
 
         assert calls["n"] == 2  # contaminated once, re-rolled, then clean
         assert res.response_text == "clean essay answer"
@@ -801,13 +890,20 @@ class TestPerModelPricing:
         assert p["input"] == 5.00
         assert p["output"] == 25.00
 
-    def test_unknown_model_returns_conservative_fallback(self):
+    def test_an_unknown_model_has_no_price(self):
+        """No high stand-in rate replaces an unknown price: a report shows the cost as unknown."""
         from evals.runners._providers import get_pricing
 
-        p = get_pricing("some-future-mystery-model")
-        # Should be higher than any real model so we never under-report cost.
-        assert p["input"] >= 5.0
-        assert p["output"] >= 25.0
+        assert get_pricing("some-future-mystery-model") is None
+        assert get_pricing("google/gemma-4-31b-it", "openrouter") is None
+
+    def test_table_and_alias_prices_are_marked_as_estimates(self):
+        from evals.runners._providers import get_pricing
+
+        assert get_pricing("gpt-6.2-sol")["basis"] == "estimate: the code's price table"
+        assert get_pricing("gpt-4o-2024-11-20")["basis"] == "estimate: the code's price of gpt-4o"
+        assert (get_pricing("gpt-6-luna")["input"], get_pricing("gpt-6-luna")["output"]) == (0.10, 0.50)
+        assert (get_pricing("gpt-6.2-sol")["input"], get_pricing("gpt-6.2-sol")["output"]) == (2.00, 10.00)
 
     def test_longest_alias_match_wins_for_overlapping_prefixes(self):
         """A dated snapshot of a more-specific alias must not match the shorter
@@ -958,109 +1054,97 @@ class TestVerdictValidation:
 
 
 class TestPricingSplitBetweenArmAndJudge:
-    """Cross-provider / different-model judge runs must bill arm tokens and
-    judge tokens against their respective per-1M rates. Regression: a single
-    `pricing` field was reused for both, mis-reporting judge spend whenever
-    the judge model differed from the arm model."""
+    """Cross-provider / different-model judge runs bill arm answers and picks against the arm's
+    rates and verdicts against the judge's, from every answer the run received."""
 
-    def _build_ctx(
-        self, *, arm_pricing: dict[str, float], judge_pricing: dict[str, float],
-    ) -> tuple[dict, dict]:
-        from evals.runners._providers import PRICING
+    def _build_ctx(self, *, arm_pricing, judge_pricing, answers=None) -> dict:
         from evals.runners.run_mcp_vs_vanilla import (
             BenchmarkResult, QueryRun, TrialResult, build_template_context,
         )
         from evals.judges.pairwise_judge import aggregate_with_swap, JudgeCall
 
         def usage(out: int, *, cache_create: int = 0) -> dict[str, int]:
-            return {
-                "input_tokens": 1_000_000,
-                "output_tokens": out,
-                "cache_creation_input_tokens": cache_create,
-                "cache_read_input_tokens": 0,
-            }
+            return {"input_tokens": 1_000_000, "output_tokens": out, "cache_creation_input_tokens": cache_create,
+                    "cache_read_input_tokens": 0}
 
         van = TrialResult(arm="vanilla", response_text="x", usage=usage(0), latency_ms=10)
         mcp = TrialResult(arm="mcp", response_text="y", usage=usage(0, cache_create=1_000_000), latency_ms=10,
                           mcp_meta={"agent": "u", "tier": "lite", "skills_loaded": [], "implants_loaded": [], "rules_loaded": []})
-        jc = JudgeCall(winner="tie", reasoning="x", criterion_scores={},
-                       usage=usage(1_000_000))
+        jc = JudgeCall(winner="tie", reasoning="x", criterion_scores={}, usage=usage(1_000_000))
         verdict = aggregate_with_swap(pos1=jc, pos2=jc, pos1_left_is="vanilla")
         run = QueryRun(idx=1, query="q", stream_idx=0, vanilla=van, mcp=mcp, verdict=verdict)
+        if answers is None:
+            answers = [_answer("generation", usage(0), "vanilla"),
+                       _answer("generation", usage(0, cache_create=1_000_000), "mcp"),
+                       _answer("pairwise", usage(1_000_000)), _answer("pairwise", usage(1_000_000))]
         result = BenchmarkResult(
             config={"provider": "openai", "provider_notes": "", "model": "gpt-4o",
                     "judge_provider": "anthropic", "judge_model": "claude-opus-4-7",
                     "seed": 0, "dataset": "wildbench", "commit_sha": "x", "max_tokens": 2048,
                     "judge_max_tokens": 4096, "concurrency": 1},
             runs=[run], dataset_hash="h", wall_time_s=0.0,
-            arm_pricing=arm_pricing, judge_pricing=judge_pricing,
+            arm_pricing=arm_pricing, judge_pricing=judge_pricing, answers=answers,
         )
-        return build_template_context(result), PRICING
+        return build_template_context(result)
 
     def test_judge_row_uses_judge_pricing_not_arm_pricing(self):
         # Arm: gpt-4o ($2.50 / $10.00). Judge: claude-opus-4-7 ($5.00 / $25.00).
-        # The judge ran twice (positional swap), so judge usage doubles.
+        # The judge answered twice (positional swap): 2M output tokens.
         from evals.runners._providers import get_pricing
 
-        arm = get_pricing("gpt-4o")
-        judge = get_pricing("claude-opus-4-7")
-        ctx, _ = self._build_ctx(arm_pricing=arm, judge_pricing=judge)
+        ctx = self._build_ctx(arm_pricing=get_pricing("gpt-4o"), judge_pricing=get_pricing("claude-opus-4-7"))
         rows = {row["label"]: row for row in ctx["cost_breakdown"]}
-        # Judge row's output billing: 2M output tokens × $25/1M = $50.0000.
         # If arm pricing leaked in here, the result would be $20.0000.
-        assert rows["Judge (×2 swap)"]["output_usd"] == "50.0000"
-        # Vanilla row: 1M input tokens at arm $2.50/1M.
-        assert rows["Vanilla (arm)"]["input_usd"] == "2.5000"
+        assert rows["Judge, both orders"]["output_usd"] == "$50.0000"
+        assert rows["Judge, both orders"]["answers"] == 2
+        assert rows["Answers, vanilla arm"]["input_usd"] == "$2.5000"
 
     def test_cache_creation_column_present_in_every_row(self):
         from evals.runners._providers import get_pricing
 
         arm = get_pricing("claude-sonnet-4-6")
-        ctx, _ = self._build_ctx(arm_pricing=arm, judge_pricing=arm)
+        ctx = self._build_ctx(arm_pricing=arm, judge_pricing=arm)
         for row in ctx["cost_breakdown"]:
             assert "cache_creation_tokens" in row
             assert "cache_creation_usd" in row
         rows = {row["label"]: row for row in ctx["cost_breakdown"]}
-        # MCP row sourced 1M cache_creation tokens; at sonnet $3.75/1M → $3.7500.
-        assert rows["MCP (arm)"]["cache_creation_usd"] == "3.7500"
+        # The MCP arm's answer created 1M cache tokens; at sonnet $3.75/1M → $3.7500.
+        assert rows["Answers, MCP arm"]["cache_creation_usd"] == "$3.7500"
 
     def test_total_row_sums_dollars_from_per_role_rows(self):
-        """TOTAL must aggregate the per-role-priced row dollars, not re-cost
-        the summed tokens at a single arbitrary rate."""
         from evals.runners._providers import get_pricing
 
-        arm = get_pricing("gpt-4o")
-        judge = get_pricing("claude-opus-4-7")
-        ctx, _ = self._build_ctx(arm_pricing=arm, judge_pricing=judge)
+        ctx = self._build_ctx(arm_pricing=get_pricing("gpt-4o"), judge_pricing=get_pricing("claude-opus-4-7"))
         rows = {row["label"]: row for row in ctx["cost_breakdown"]}
-        total = float(rows["TOTAL"]["total_usd"])
-        expected = (
-            float(rows["Vanilla (arm)"]["total_usd"])
-            + float(rows["MCP (arm)"]["total_usd"])
-            + float(rows["Judge (×2 swap)"]["total_usd"])
-        )
+        total = float(rows["TOTAL"]["total_usd"].lstrip("$"))
+        expected = sum(float(rows[label]["total_usd"].lstrip("$")) for label in
+                       ("Answers, vanilla arm", "Answers, MCP arm", "Agent picker", "Judge, both orders"))
         assert abs(total - expected) < 1e-4
 
     def test_total_row_components_consistent_with_total(self):
-        """TOTAL.input + TOTAL.output + TOTAL.cache_read + TOTAL.cache_creation
-        must equal TOTAL.total_usd to 4 decimal places. Regression: components
-        were previously computed by summing already-formatted 4dp strings while
-        total_usd came from raw float, so sub-cent drift could make the visible
-        TOTAL row not add up."""
         from evals.runners._providers import get_pricing
 
-        arm = get_pricing("gpt-4o")
-        judge = get_pricing("claude-opus-4-7")
-        ctx, _ = self._build_ctx(arm_pricing=arm, judge_pricing=judge)
+        ctx = self._build_ctx(arm_pricing=get_pricing("gpt-4o"), judge_pricing=get_pricing("claude-opus-4-7"))
+        t = {row["label"]: row for row in ctx["cost_breakdown"]}["TOTAL"]
+        components = sum(float(t[key].lstrip("$")) for key in ("input_usd", "output_usd", "cache_read_usd",
+                                                               "cache_creation_usd"))
+        assert abs(components - float(t["total_usd"].lstrip("$"))) < 1e-4
+
+    def test_retries_and_picks_count_and_unknown_stays_unknown(self):
+        from evals.runners._providers import get_pricing
+
+        usage = {"input_tokens": 1_000_000, "output_tokens": 0, "cache_creation_input_tokens": 0,
+                 "cache_read_input_tokens": 0}
+        answers = [_answer("generation", usage, "vanilla"), _answer("generation", usage, "mcp"),
+                   _answer("picker", usage), _answer("picker", usage),
+                   _answer("pairwise", usage), _answer("pairwise", None), _answer("pairwise", usage)]
+        ctx = self._build_ctx(arm_pricing=get_pricing("gpt-4o"), judge_pricing=None, answers=answers)
         rows = {row["label"]: row for row in ctx["cost_breakdown"]}
-        t = rows["TOTAL"]
-        components = (
-            float(t["input_usd"]) + float(t["output_usd"])
-            + float(t["cache_read_usd"]) + float(t["cache_creation_usd"])
-        )
-        assert abs(components - float(t["total_usd"])) < 1e-4, (
-            f"TOTAL row inconsistent: components={components} vs total={t['total_usd']}"
-        )
+        assert rows["Agent picker"]["answers"] == 2 and rows["Agent picker"]["total_usd"] == "$5.0000"
+        assert rows["Judge, both orders"]["answers"] == 3 and rows["Judge, both orders"]["without_usage"] == 1
+        assert rows["Judge, both orders"]["total_usd"] == "unknown" and rows["TOTAL"]["total_usd"] == "unknown"
+        assert ctx["summary"]["total_cost_usd"] == "unknown"
+        assert ctx["summary"]["cost_arms_usd"] == "$10.0000"  # two answers and two picks at $2.50
 
 
 class TestStreamIdxIsNotSourceIdx:
@@ -1238,42 +1322,124 @@ class TestBuildMcpSystemPromptRoutingFidelity:
         assert meta["routing_path"] == "meta_query"
 
 
-class TestLlmPickAgent:
-    """`_llm_pick_agent` maps the arm model's reply to a catalog agent name,
-    falls back to universal_agent on an unrecognized/empty reply, and caches
-    per query so the order-swap and multi-N re-runs don't repay the call."""
+class TestAgentPicker:
+    """The picker of one run maps the arm model's answer to a catalog agent. universal_agent is a
+    pick only when the answer names it: an empty, refused, cut-off or unknown answer is an error,
+    retried and then raised, never cached and never turned into universal_agent."""
 
-    def _pick(self, reply_text, catalog_names, *, query="q-unique"):
+    CATALOG = [{"name": n, "role": f"{n} role"} for n in ("system_architect", "data_analyst", "universal_agent")]
+
+    @staticmethod
+    def _provider(replies, seen=None):
+        from types import SimpleNamespace
+
+        from evals.runners._providers import InvalidAnswer
+
+        replies = iter(replies)
+
+        async def complete(client, model, query, system_prompt, max_tokens, *, call):
+            if seen is not None:
+                seen.append({"model": model, "query": query, "max_tokens": max_tokens, "call": call,
+                             "system": system_prompt})
+            reply = next(replies)
+            if isinstance(reply, Exception):
+                raise reply
+            if reply == "":
+                raise InvalidAnswer("OpenAI picker answer has no text (finish_reason=length)")
+            return reply, {}, 1
+
+        return SimpleNamespace(name="openai", complete=complete)
+
+    def _picker(self, replies, catalog=None, seen=None, ledger=None):
+        from evals.runners._providers import PICKER, Call
+        from evals.runners.run_mcp_vs_vanilla import AgentPicker
+
+        return AgentPicker(self._provider(replies, seen), None, "m", catalog or self.CATALOG,
+                           call=Call(PICKER, effort="none", ledger=ledger))
+
+    @staticmethod
+    def _run(coro, monkeypatch):
         import asyncio
-        from unittest.mock import patch, MagicMock
+
         import evals.runners.run_mcp_vs_vanilla as mod
 
-        fake_router = MagicMock()
-        fake_router.get_agent_catalog = MagicMock(
-            return_value=[{"name": n, "role": f"{n} role"} for n in catalog_names]
-        )
+        async def no_sleep(_seconds):
+            return None
 
-        async def _complete(_client, _model, _query, _system, _max_tokens, sample=True):
-            return reply_text, {}, 1.0
+        monkeypatch.setattr(mod.asyncio, "sleep", no_sleep)
+        return asyncio.run(coro)
 
-        provider = MagicMock()
-        provider.complete = _complete  # real async fn; _with_retries awaits it
+    def test_exact_name_and_a_name_in_a_sentence(self, monkeypatch):
+        assert self._run(self._picker(["system_architect"]).pick("q"), monkeypatch) == "system_architect"
+        assert self._run(self._picker(["The best fit is data_analyst."]).pick("q"), monkeypatch) == "data_analyst"
 
-        with patch.object(mod, "_get_router", MagicMock(return_value=fake_router)):
-            mod._PICKER_CACHE.clear()
-            return asyncio.run(mod._llm_pick_agent(provider, None, "m", query))
+    def test_naming_universal_agent_is_a_regular_pick(self, monkeypatch):
+        assert self._run(self._picker(["universal_agent"]).pick("q"), monkeypatch) == "universal_agent"
 
-    def test_exact_name_reply(self):
-        assert self._pick("system_architect", ["system_architect", "data_analyst"]) == "system_architect"
+    def test_the_request_is_a_32_token_picker_call_of_the_arm_model(self, monkeypatch):
+        seen = []
+        self._run(self._picker(["data_analyst"], seen=seen).pick("q"), monkeypatch)
+        assert seen[0]["max_tokens"] == 32 and seen[0]["model"] == "m"
+        assert seen[0]["call"].purpose == "picker" and seen[0]["call"].effort == "none"
+        assert "- data_analyst: data_analyst role" in seen[0]["system"]
 
-    def test_name_embedded_in_sentence(self):
-        assert self._pick("The best fit is data_analyst.", ["system_architect", "data_analyst"]) == "data_analyst"
+    @pytest.mark.parametrize("replies, message", [
+        (["none of the above"] * 3, "names no agent"),
+        (["", "", ""], "no text"),
+        (["Either system_architect or data_analyst"] * 3, "names 2 agents"),
+    ])
+    def test_unusable_answers_are_errors_after_retries(self, monkeypatch, replies, message):
+        from evals.runners.run_mcp_vs_vanilla import PickerError
 
-    def test_unrecognized_reply_falls_back_to_universal_agent(self):
-        assert self._pick("none of the above", ["system_architect", "data_analyst"]) == "universal_agent"
+        with pytest.raises(PickerError, match=message):
+            self._run(self._picker(replies).pick("q"), monkeypatch)
 
-    def test_empty_reply_falls_back_to_universal_agent(self):
-        assert self._pick("   ", ["system_architect"]) == "universal_agent"
+    def test_a_refusal_is_retried_and_a_later_valid_pick_is_kept(self, monkeypatch):
+        from evals.runners._providers import InvalidAnswer
+
+        picker = self._picker([InvalidAnswer("OpenAI picker answer refused: 'no'"), "data_analyst"])
+        assert self._run(picker.pick("q"), monkeypatch) == "data_analyst"
+
+    def test_an_error_is_never_cached_but_a_valid_pick_is(self, monkeypatch):
+        from evals.runners.run_mcp_vs_vanilla import PickerError
+
+        seen = []
+        picker = self._picker(["", "", "", "data_analyst"], seen=seen)
+        with pytest.raises(PickerError):
+            self._run(picker.pick("q"), monkeypatch)
+        assert self._run(picker.pick("q"), monkeypatch) == "data_analyst"
+        assert self._run(picker.pick("q"), monkeypatch) == "data_analyst"
+        assert len(seen) == 4  # three failed attempts, one valid pick, then the cache
+
+    def test_two_runs_with_the_same_model_and_query_keep_their_own_catalogs(self, monkeypatch):
+        first = self._picker(["data_analyst"], catalog=[{"name": "data_analyst"}, {"name": "universal_agent"}])
+        second = self._picker(["data_analyst"] * 3, catalog=[{"name": "lawyer"}, {"name": "universal_agent"}])
+        assert self._run(first.pick("same query"), monkeypatch) == "data_analyst"
+        from evals.runners.run_mcp_vs_vanilla import PickerError
+        with pytest.raises(PickerError):
+            # The second run's catalog has no data_analyst; the first run's pick does not leak in.
+            self._run(second.pick("same query"), monkeypatch)
+
+    def test_picks_are_counted_as_picker_answers(self, monkeypatch):
+        from unittest.mock import AsyncMock, MagicMock
+
+        from evals.runners._providers import Ledger, PICKER, Call, complete_openai
+        from evals.runners.run_mcp_vs_vanilla import AgentPicker
+        from types import SimpleNamespace
+
+        message = MagicMock(content="data_analyst", refusal=None)
+        response = MagicMock(choices=[MagicMock(message=message, finish_reason="stop")], model="gpt-6-luna",
+                             usage=FakeOpenAIUsage(prompt_tokens=300, completion_tokens=3))
+        client = MagicMock()
+        client.chat.completions.create = AsyncMock(return_value=response)
+        ledger = Ledger()
+        picker = AgentPicker(SimpleNamespace(complete=complete_openai), client, "gpt-6-luna", self.CATALOG,
+                             call=Call(PICKER, effort="none", ledger=ledger))
+        assert self._run(picker.pick("q"), monkeypatch) == "data_analyst"
+        kwargs = client.chat.completions.create.call_args.kwargs
+        assert kwargs["max_completion_tokens"] == 32 and kwargs["reasoning_effort"] == "none"
+        assert [(a["purpose"], a["model"], a["usage"]["input_tokens"]) for a in ledger.answers()] == [
+            ("picker", "gpt-6-luna", 300)]
 
 
 class TestTransientHfErrorClassification:
@@ -1656,3 +1822,73 @@ class TestPerCategoryScoresInReport:
         result, _ctx = self._build(scored=False)
         html = render_html(result, REPO_ROOT / "evals" / "templates" / "report.html.j2")
         assert "Per-category scores" not in html
+
+
+class TestEveryAnswerIsCounted:
+    """An unparseable verdict with usage, its successful retry and the second position are three
+    answers for one verdict: all three are in the ledger, before any of them is parsed."""
+
+    def test_three_answers_for_one_verdict(self, monkeypatch):
+        import asyncio
+        import json as _json
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        import evals.runners.run_mcp_vs_vanilla as mod
+        from evals.judges.pairwise_judge import _CRITERIA
+        from evals.runners._providers import PAIRWISE, Call, Ledger, call_judge_openai, cost_rows, get_pricing
+
+        verdict = _json.dumps({"winner": "left", "reasoning": "r",
+                               "criterion_scores": {f"{s}_{c}": 5 for s in ("left", "right") for c in _CRITERIA}})
+
+        def response(content, prompt, completion):
+            message = MagicMock(content=content, refusal=None)
+            return MagicMock(choices=[MagicMock(message=message, finish_reason="stop")], model="gpt-6.2-sol",
+                             usage=FakeOpenAIUsage(prompt_tokens=prompt, completion_tokens=completion))
+
+        client = MagicMock()
+        client.chat.completions.create = MagicMock(side_effect=[
+            response("{not json", 1000, 50), response(verdict, 1000, 60), response(verdict, 1000, 70)])
+
+        async def no_sleep(_seconds):
+            return None
+
+        monkeypatch.setattr(mod.asyncio, "sleep", no_sleep)
+        ledger = Ledger()
+        result = asyncio.run(mod.judge_with_swap(
+            judge_provider=SimpleNamespace(call_judge=call_judge_openai), judge_sync_client=client, query="q",
+            vanilla_text="v", mcp_text="m", judge_model="gpt-6.2-sol", judge_max_tokens=4096,
+            call=Call(PAIRWISE, effort="low", strict=True, ledger=ledger)))
+        assert result.final in {"vanilla", "mcp", "tie"}
+        answers = ledger.answers()
+        assert [(a["purpose"], a["usage"]["output_tokens"]) for a in answers] == [
+            ("pairwise", 50), ("pairwise", 60), ("pairwise", 70)]
+        judge = {r["label"]: r for r in cost_rows(answers, [("judge", "pairwise", None, get_pricing("gpt-6.2-sol"))])}
+        assert judge["judge"]["answers"] == 3 and judge["judge"]["output_tokens"] == 180
+        # The verdict's own usage holds only the two accepted positions: the report bills the ledger.
+        assert result.total_usage["output_tokens"] == 130
+
+    def test_the_report_marks_an_invalid_query_and_an_unknown_cost(self):
+        pytest.importorskip("jinja2")
+        from evals.runners.run_mcp_vs_vanilla import BenchmarkResult, QueryRun, TrialResult, render_html
+
+        usage = {"input_tokens": 5, "output_tokens": 5, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+        vanilla = TrialResult(arm="vanilla", response_text="", usage=usage, latency_ms=1, error="InvalidAnswer: refused")
+        mcp = TrialResult(arm="mcp", response_text="fine", usage=usage, latency_ms=1,
+                          mcp_meta={"agent": "lawyer", "tier": "lite", "routing_path": "llm_picker",
+                                    "skills_loaded": [], "implants_loaded": [], "rules_loaded": []})
+        run = QueryRun(idx=1, query="q", stream_idx=0, vanilla=vanilla, mcp=mcp, verdict=None,
+                       invalid="vanilla arm: InvalidAnswer: refused")
+        result = BenchmarkResult(
+            config={"provider": "openai", "provider_notes": "", "model": "gpt-6-luna", "judge_model": "gpt-6.2-sol",
+                    "seed": 0, "dataset": "d", "max_tokens": 100,
+                    "models": {"judge": {"provider": "openai", "model": "gpt-6.2-sol", "channel": "direct",
+                                         "source": "built-in", "profile": "openai_judge_low", "effort": "low",
+                                         "strict": True, "note": None}}},
+            runs=[run], dataset_hash="h", wall_time_s=0.0, arm_pricing=None, judge_pricing=None,
+            answers=[_answer("generation", usage, "vanilla"), _answer("generation", None, "mcp")])
+        html = render_html(result, REPO_ROOT / "evals" / "templates" / "report.html.j2")
+        assert "EXCLUDED" in html and "Invalid: excluded from every count" in html
+        assert "vanilla arm: InvalidAnswer: refused" in html and "Insufficient data" in html
+        assert "unknown: no price is known for this model" in html and "(1 without usage)" in html
+        assert "profile <code>openai_judge_low</code>" in html and "Round 1" not in html
