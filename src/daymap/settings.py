@@ -48,9 +48,22 @@ class Settings:
         return local_zone()
 
     def day_of(self, now: datetime) -> date:
-        """The day ``now`` belongs to: before ``day_start_hour`` it is still the previous date."""
-        local = now.astimezone(self.zone())
-        return local.date() - timedelta(days=1) if local.hour < self.day_start_hour else local.date()
+        """The day whose ``bounds`` hold ``now``: before ``day_start_hour`` it is still the previous date.
+
+        The bounds decide, not the local hour: when a clock change skips the start hour, its UTC start
+        can lie after the change, and ``now`` between the two still belongs to the day before. A date
+        the zone skipped altogether (Pacific/Apia, 2011-12-30) has empty bounds and is passed over."""
+        day = now.astimezone(self.zone()).date()
+        moment = now.astimezone(timezone.utc)
+        for _ in range(4):  # each end is the next day's start, so this only moves one way
+            begin, end = self.bounds(day)
+            if moment < begin:
+                day -= timedelta(days=1)
+            elif moment >= end:
+                day += timedelta(days=1)
+            else:
+                return day
+        raise AssertionError("no day's bounds hold the moment")
 
     def bounds(self, day: date) -> tuple[datetime, datetime]:
         """The day's start and end in UTC; the end is the next day's start, so a day can have 23 or 25 hours."""

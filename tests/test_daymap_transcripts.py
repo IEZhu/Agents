@@ -448,3 +448,93 @@ def test_reads_take_a_shared_lock_and_threads_refuses_a_missing_state(tmp_path, 
     assert settings_module.load(state).enabled
     settings_module.digest_key(state)
     assert seen == [True, True]
+
+
+def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
+    troll = Settings(timezone="Antarctica/Troll", day_start_hour=2)
+    jump = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)  # local 03:30: the clock went from 01:00 to 03:00
+    assert troll.day_of(jump) == date(2026, 3, 28)
+    cases = ((troll, datetime(2026, 3, 27, tzinfo=timezone.utc)), (troll, datetime(2026, 10, 23, tzinfo=timezone.utc)),
+             (Settings(timezone="Europe/Madrid", day_start_hour=2), datetime(2027, 3, 26, tzinfo=timezone.utc)),
+             (Settings(timezone="Pacific/Apia", day_start_hour=4), datetime(2011, 12, 28, tzinfo=timezone.utc)))
+    for settings, start in cases:
+        for step in range(6 * 24 * 4):
+            moment = start + timedelta(minutes=15 * step)
+            begin, end = settings.bounds(settings.day_of(moment))
+            assert begin <= moment < end, (settings.timezone, moment)
+
+
+def test_a_subagent_beside_an_old_transcript_counts_when_another_is_from_the_day(tmp_path):
+    old = write(tmp_path, "one", SID, ROWS)
+    stamp = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
+    os.utime(old, (stamp, stamp))
+    write(tmp_path, "two", SID, ROWS)
+    sub = tmp_path / "projects" / "one" / SID / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
+    os.utime(tmp_path / "projects" / "two" / (SID + ".jsonl"), (stamp, stamp))
+    assert read(tmp_path).threads == []
+
+
+def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch):
+    write(tmp_path, "p", SID, ROWS)
+    nested = tmp_path / "projects" / "p" / SID / "subagents"
+    nested.mkdir(parents=True)
+    (nested / "agent-a1.jsonl").write_text(
+        json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if Path(os.fspath(path)) == nested:
+            raise PermissionError(13, "Permission denied", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    result = read(tmp_path)
+    assert result.skipped_files == 1 and result.threads[0]["out_tokens"] == 120
+
+
+def test_a_response_whose_content_is_not_a_list_still_counts(tmp_path):
+    s = sid(70)
+    reply = _assistant(s, sid(702), "2026-12-08T10:01:00Z", "m-odd", 33)
+    reply["message"]["content"] = 7
+    write(tmp_path, "p", s, [_user(s, sid(701), "2026-12-07T23:00:00Z", turnOrigin="human"), reply])
+    record = read(tmp_path).threads[0]
+    assert (record["responses"], record["out_tokens"], record["first"]) == (1, 33, "2026-12-08T10:01:00Z")
+
+
+def test_the_app_id_does_not_depend_on_the_order_of_project_directories(tmp_path):
+    write(tmp_path, "a", SID, [ROWS[3]])  # the result row alone, read before the call that asked for it
+    write(tmp_path, "z", SID, ROWS)
+    assert read(tmp_path).threads[0]["app"] == "local_22222222-2222-4222-8222-222222222222"
+    other = copy.deepcopy(ROWS)
+    other[2]["message"]["content"][0]["name"] = "mcp__other__get_session"
+    write(tmp_path / "other", "a", SID, other)
+    assert read(tmp_path / "other").threads[0]["app"] is None
+
+
+def test_a_message_id_in_the_session_and_a_subagent_counts_once_with_its_largest_count(tmp_path):
+    write(tmp_path, "p", SID, ROWS)  # msg_1 with 120 output tokens
+    sub = tmp_path / "projects" / "p" / SID / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text("".join(json.dumps(row) + "\n" for row in (
+        _assistant(SID, sid(801), "2026-12-08T09:30:00Z", "msg_1", 50),
+        _assistant(SID, sid(802), "2026-12-08T09:31:00Z", "m-sub", 7))))
+    record = read(tmp_path).threads[0]
+    assert (record["responses"], record["out_tokens"]) == (1, 120 + 7)
+
+
+def test_git_ignores_inherited_variables_that_select_another_repository(tmp_path, monkeypatch):
+    import subprocess
+    from src.daymap.transcripts import _git_origin
+    mine, other = tmp_path / "mine", tmp_path / "other"
+    try:
+        for folder, url in ((mine, "git@github.com:Owner/Mine.git"), (other, "git@github.com:Owner/Other.git")):
+            subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+            subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", url], check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        pytest.skip("git is not available")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    assert _git_origin.__wrapped__(str(mine)) == "github.com/owner/mine"
