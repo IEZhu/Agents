@@ -10,7 +10,7 @@ import pytest
 from src.cooperation import mailbox
 from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
 from src.cooperation.models import parse_send, parse_receive, parse_ack
-from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance
+from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
 
 
 @pytest.fixture
@@ -471,3 +471,41 @@ def test_v3_upgrade_preserves_legacy_send_receipt_and_backfills_request(h):
         assert tuple(db.execute("SELECT * FROM message_receipts").fetchone()) == receipt
         assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM mailbox_notifications").fetchone()[0] == 0
+
+
+def test_a_mail_call_between_pages_of_an_allowance_read_neither_skips_nor_repeats(h):
+    """#697, round 3 of #924: a send revives a suspected holder at an unchanged revision.
+
+    Before, the read ordered holders of a live claim first, so a holder whose
+    quarantined claim had lapsed came after the live one; its send between two
+    pages made the claim exclude again and moved it ahead, and the second page,
+    read with the first page's snapshot_time at the same revision, repeated the
+    live holder and skipped the one with the pause. Now the claims come whole on
+    every page with ``live``, and the participants are ordered without liveness.
+    """
+    rabbit = _allowance("coderabbitai[bot]")
+    lapsed = h.register("lapsed", scope=[rabbit])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(lapsed, rabbit, checkpoint=short)["status"] == "ok"
+    assert h.checkpoint(lapsed, external_quota=[_pause(h, "coderabbitai[bot]", wait=7200)])["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    h.now += 200
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    keys = [rabbit["resource_key"]]
+    first = h.read(quota_keys=keys, limit=1)
+    assert [(c["participant_id"], c["live"]) for c in first["claims"]] == [
+        (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    assert send(h, lapsed, holder)["status"] == "ok"
+    second = h.read(quota_keys=keys, limit=1, offset=first["next_snapshot_offset"],
+                    snapshot_time=first["snapshot_time"])
+    # The documented restart signals do not see the send.
+    assert (second["revision"], second["service_epoch"]) == (first["revision"], first["service_epoch"])
+    assert second["next_snapshot_offset"] is None
+    paged = [p["participant_id"] for p in first["participants"] + second["participants"]]
+    assert paged == [lapsed["participant_id"], holder["participant_id"]]
+    # Each page carries every claim; the send made the quarantined one exclude again.
+    assert {(c["participant_id"], c["live"]) for c in second["claims"]} == {
+        (holder["participant_id"], True), (lapsed["participant_id"], True)}
+    assert first["snapshot_counts"]["claims"] == second["snapshot_counts"]["claims"] == 2
