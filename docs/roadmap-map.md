@@ -71,7 +71,7 @@ later push that head has not been reviewed, so the issue is in_review again.
 Rule 4 also takes a self-development pull request that the pipeline holds for the owner's
 decision. A self-development pull request has the label `autodev` and a branch
 `claude/autodev-N-…` of this repository, as [the autodev gate](../flows/autodev-gate.md#rules)
-defines it. Its newest trusted state comment holds it when:
+defines it. The newest state comment that its pipeline wrote holds it when:
 
 - `review_status` is `blocked` for the pull request's current head. After a later push the gate
   resumes the pull request, so a block recorded for an older head does not count;
@@ -79,6 +79,15 @@ defines it. Its newest trusted state comment holds it when:
   cannot read and takes at its default of 3. The gate never resumes the pull request after it, so
   there `review_status` `blocked`, or `findings` that list or count any while `review_status` is
   not `complete` or `complete_with_followups`, holds it at any head.
+
+The pipeline opens a self-development pull request and writes its state comments with one account,
+so on such a pull request a trusted state comment counts only when the account that opened the
+pull request wrote it. The gate counts a state comment only when its run records name it and
+ignores any other marked comment, however well formed; those records are not public, and the
+pull request's author is the closest sign of them the map can read. A marked state comment of
+another member therefore neither holds such a pull request nor lifts its hold, and rule 4's
+completion reads the same state there. The account is compared by its numeric id, which never
+reaches `data.json`.
 
 A hold counts on a stacked pull request too: a completed review there waits for the one below it,
 but a decision is the owner's wherever the pull request sits. The rule's text names the reason, the
@@ -155,6 +164,10 @@ Once every checked pull request is read, the build therefore reads the open pull
 one page with the most recently updated first, where a pull request pushed since comes first. One
 whose head there is not the head read for, or that the page does not hold, is not ready, and its
 reason says so.
+
+A self-development pull request is ready only when the map read a state comment of its pipeline
+and could parse it: a hold older than the comments read, or one in a state that does not parse,
+cannot be told from no hold.
 
 ## The autodev stack
 

@@ -1050,15 +1050,16 @@ def test_findings_are_open_when_the_state_lists_or_counts_any(findings, found):
     assert rm.findings_open(findings) is found
 
 
-def with_state(source, number, **state):
-    """source with a newer trusted state comment on pull request #number, for its current head."""
+def with_state(source, number, user=None, comment_id=9900, when="2026-12-06T11:50:00Z", **state):
+    """source with a newer trusted state comment on pull request #number, for its current head, written by user:
+    by default the account that opened the pull request, as its pipeline writes them."""
     pull = next(pull for pull in source["open_pulls"] if pull["number"] == number)
     fields = {"head": pull["head"]["sha"], "next_attempt": None, "rounds": 1, "review_status": "waiting_bots",
               "findings": []} | state
     source["comments"].insert(0, {
-        "id": 9900, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
-        "html_url": f"https://github.com/{REPO}/pull/{number}#issuecomment-9900", "author_association": "MEMBER",
-        "created_at": "2026-12-06T11:50:00Z", "updated_at": "2026-12-06T11:50:00Z",
+        "id": comment_id, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
+        "html_url": f"https://github.com/{REPO}/pull/{number}#issuecomment-{comment_id}",
+        "author_association": "MEMBER", "created_at": when, "updated_at": when, "user": user or pull.get("user"),
         "body": f"<!-- autodev -->\n<!-- autodev:state {json.dumps(fields)} -->\nState of this pull request.\n"})
     return source
 
@@ -1073,6 +1074,62 @@ def test_a_block_holds_a_stacked_self_development_pull_request_but_no_other_one(
     # The same state on a pull request that is not a self-development one decides nothing.
     source = with_state(rm.read_fixture(FIXTURE), 822, review_status="blocked", rounds=3, findings=["review:1"])
     assert build(source)["issues"]["797"]["stage"] == "in_review"
+
+
+# The fixture's pipeline account, which opens the self-development pull requests and writes their state comments,
+# and another member's; by numeric id only, as GitHub gives them.
+PIPELINE, ANOTHER_MEMBER = {"id": 4000}, {"id": 4001}
+
+
+def self_development_pull(source):
+    """source plus #840, a self-development pull request into dev that the pipeline's account opened, with green
+    checks, both review bots on its head and no review thread."""
+    return with_ready_pull(source, 840, SHA840, labels=[{"name": "autodev"}], user=PIPELINE,
+                           head={"ref": "claude/autodev-539-slice", "repo": {"full_name": REPO}, "sha": SHA840})
+
+
+def decided_and_ready(source):
+    owner = build(source)["owner"]
+    return (840 in [item["number"] for item in owner["decisions"] if item["kind"] == "pull"],
+            840 in [pull["number"] for pull in owner["ready"]])
+
+
+def test_a_marked_state_comment_of_another_member_neither_lifts_nor_sets_a_hold():
+    # The autodev gate counts only the state comments its run records name, so a newer marked one of another
+    # member never changes what it holds, and the map follows the pipeline's own (CodeRabbit on #960).
+    def newer(source, user, **state):
+        return with_state(source, 840, user=user, comment_id=9901, when="2026-12-06T11:55:00Z", **state)
+
+    held = with_state(self_development_pull(rm.read_fixture(FIXTURE)), 840, review_status="blocked", rounds=3,
+                      findings=["review:1"])
+    assert decided_and_ready(copy.deepcopy(held)) == (True, False)
+    assert decided_and_ready(newer(copy.deepcopy(held), ANOTHER_MEMBER, review_status="complete", rounds=3)) == (
+        True, False)
+    # The pipeline's own newer state lifts the hold: the review is complete for this head.
+    assert decided_and_ready(newer(copy.deepcopy(held), PIPELINE, review_status="complete", rounds=3)) == (False, True)
+    # Nor does another member's block hold a pull request whose pipeline completed its review.
+    complete = with_state(self_development_pull(rm.read_fixture(FIXTURE)), 840, review_status="complete")
+    assert decided_and_ready(newer(copy.deepcopy(complete), ANOTHER_MEMBER, review_status="blocked")) == (False, True)
+    assert rm.pipeline_wrote({"user": PIPELINE}, {"user": PIPELINE})
+    assert not rm.pipeline_wrote({"user": None}, {"user": None}) and not rm.pipeline_wrote({}, {"user": PIPELINE})
+
+
+def test_a_self_development_pull_request_is_ready_only_after_a_readable_state_of_its_pipeline():
+    # Without one the map cannot tell a hold, which may be older than the comments it reads, from none.
+    why = "no readable state comment of its pipeline was read, so a hold cannot be ruled out"
+    source = self_development_pull(rm.read_fixture(FIXTURE))
+    unreadable = copy.deepcopy(source)
+    unreadable["comments"].insert(0, {
+        "id": 9902, "issue_url": f"https://api.github.com/repos/{REPO}/issues/840", "user": PIPELINE,
+        "html_url": f"https://github.com/{REPO}/pull/840#issuecomment-9902", "author_association": "MEMBER",
+        "created_at": "2026-12-06T11:50:00Z", "updated_at": "2026-12-06T11:50:00Z",
+        "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": -->\nState of this pull request.\n"})
+    for case in (copy.deepcopy(source), with_state(copy.deepcopy(source), 840, user=ANOTHER_MEMBER), unreadable):
+        data = build(case)
+        pull = next(pull for pull in data["stack"] if pull["number"] == 840)
+        assert (pull["ready"], pull["why"]) == (False, why)
+        assert 840 not in [item["number"] for item in data["owner"]["ready"]]
+    assert decided_and_ready(with_state(copy.deepcopy(source), 840)) == (False, True)
 
 
 def test_the_for_you_level_lists_decisions_ready_pull_requests_waiting_close_reports_and_new_risks():

@@ -883,6 +883,24 @@ def owner_hold(state: dict | None, head: str | None) -> str:
     return ""
 
 
+def _account(item: dict) -> int | None:
+    """The numeric id of the account that wrote a comment or opened a pull request; it is never published."""
+    user = item.get("user")
+    account = user.get("id") if isinstance(user, dict) else None
+    return account if _is_int(account) else None
+
+
+def pipeline_wrote(comment: dict, pull: dict) -> bool:
+    """Whether the account that opened a self-development pull request wrote this comment on it, as its
+    pipeline does: the pipeline opens the pull request and writes its state comments with one account.
+
+    The autodev gate counts a state comment only when its run records name it, and ignores any other marked
+    comment, however well formed (flows/autodev-gate.md). The records are private, so the map takes the
+    pull request's author as the pipeline: a marked comment of another member never sets or lifts a hold."""
+    author = _account(pull)
+    return author is not None and _account(comment) == author
+
+
 def issues_read(source: dict) -> dict[int, dict]:
     """Each issue read, by number, in its most recently updated copy; the issues endpoint lists pull
     requests too, and those are skipped."""
@@ -1112,21 +1130,24 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             promotion = {"number": pull["number"], "url": _url(pull.get("html_url"), repo),
                          "merged_at": pull["merged_at"], "title": _text(pull.get("title"), 120)}
 
-    # Each trusted pipeline comment as the page shows it, with the comment it was read from, whose whole GATE
-    # line the page never gets.
+    # Each trusted pipeline comment as the page shows it, with the comment it was read from, whose author and
+    # whole GATE line the page never gets.
     pipeline = [(classify_comment(comment, repo), comment) for comment in source["comments"] if trusted(comment)]
     events = [event for event, _ in pipeline]
     by_number: dict[int, dict[str, list]] = {}
-    for event in events:
+    for event, comment in pipeline:
         if event["number"] is not None:
-            by_number.setdefault(event["number"], {}).setdefault(event["kind"], []).append(event)
+            by_number.setdefault(event["number"], {}).setdefault(event["kind"], []).append((event, comment))
 
     pull_records: dict[int, dict] = {}
     for number, pull in pulls.items():
         kinds = by_number.get(number, {})
-        state = _newest(kinds.get("state", []))
-        note = _newest([event for event in kinds.get("note", []) if event.get("headline")])
-        newest = _newest([event for found in kinds.values() for event in found])
+        is_self = self_development(pull, repo)
+        # A self-development pull request's state is the newest one its pipeline wrote (pipeline_wrote).
+        state = _newest([event for event, comment in kinds.get("state", [])
+                         if not is_self or pipeline_wrote(comment, pull)])
+        note = _newest([event for event, _ in kinds.get("note", []) if event.get("headline")])
+        newest = _newest([event for found in kinds.values() for event, _ in found])
         state_view = None
         if state is not None:
             state_view = dict(state["state"], url=state["url"], when=state["updated_at"], gate=state["gate"],
@@ -1135,7 +1156,6 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         is_open = pull.get("state") == "open"
         stacked_on = toward_dev.get(number) if is_open else None
         head = (pull.get("head") or {}).get("sha")
-        is_self = self_development(pull, repo)
         # A decision the pipeline left to the owner holds a stacked pull request too; a completed review
         # does not, since a stacked pull request waits for the one below it, not for the owner's merge.
         hold = owner_hold(state, head) if is_self and is_open else ""
@@ -1281,6 +1301,9 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         elif after != head:
             ready, why = False, (f"its head moved to {after[:7]} while the map read it" if after
                                  else "its head was not confirmed after its reads")
+        elif known["self_development"] and (known["autodev"] is None or known["autodev"].get("unreadable")):
+            # Without a readable state comment of its pipeline the map cannot tell a hold from none.
+            ready, why = False, "no readable state comment of its pipeline was read, so a hold cannot be ruled out"
         else:
             ready, why = merge_ready(head, runs, reviews, comments, cut)
         url = _url(pull.get("html_url"), repo)
