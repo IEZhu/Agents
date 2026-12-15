@@ -358,15 +358,23 @@ def test_the_workspace_comes_from_the_folder_origin(tmp_path):
     assert unlisted["workspace"] == {"class": "private", "digest": digest("github.com/owner/name")}
 
 
-def test_git_origin_reads_the_folders_remote(tmp_path):
+def _git_repository(monkeypatch, folder: Path, url: str) -> None:
+    """A repository at ``folder`` with ``url`` as origin, made without an inherited variable such as a
+    hook's ``GIT_DIR`` that would make git change another repository; skipped only without git."""
     import subprocess
-    from src.daymap.transcripts import _git_origin
+    from src.daymap.transcripts import GIT_REPOSITORY_VARIABLES
+    for name in GIT_REPOSITORY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
     try:
-        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "git@github.com:Owner/Name.git"],
-                       check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError):
+        subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+    except OSError:
         pytest.skip("git is not available")
+    subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", url], check=True, capture_output=True)
+
+
+def test_git_origin_reads_the_folders_remote(tmp_path, monkeypatch):
+    from src.daymap.transcripts import _git_origin
+    _git_repository(monkeypatch, tmp_path, "git@github.com:Owner/Name.git")
     assert _git_origin(str(tmp_path)) == "github.com/owner/name"
     assert _git_origin(str(tmp_path / "missing")) is None
 
@@ -456,7 +464,9 @@ def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
     assert troll.day_of(jump) == date(2026, 3, 28)
     cases = ((troll, datetime(2026, 3, 27, tzinfo=timezone.utc)), (troll, datetime(2026, 10, 23, tzinfo=timezone.utc)),
              (Settings(timezone="Europe/Madrid", day_start_hour=2), datetime(2027, 3, 26, tzinfo=timezone.utc)),
-             (Settings(timezone="Pacific/Apia", day_start_hour=4), datetime(2011, 12, 28, tzinfo=timezone.utc)))
+             (Settings(timezone="Pacific/Apia", day_start_hour=4), datetime(2011, 12, 28, tzinfo=timezone.utc)),
+             # 2010-11-07 03:15Z to 03:45Z in Goose_Bay with a start at midnight belong to the next date
+             (Settings(timezone="America/Goose_Bay", day_start_hour=0), datetime(2010, 11, 5, tzinfo=timezone.utc)))
     for settings, start in cases:
         for step in range(6 * 24 * 4):
             moment = start + timedelta(minutes=15 * step)
@@ -477,7 +487,8 @@ def test_a_subagent_beside_an_old_transcript_counts_when_another_is_from_the_day
     assert read(tmp_path).threads == []
 
 
-def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch):
+@pytest.mark.parametrize("error, skipped", [(PermissionError, 1), (FileNotFoundError, 0)])
+def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch, error, skipped):
     write(tmp_path, "p", SID, ROWS)
     nested = tmp_path / "projects" / "p" / SID / "subagents"
     nested.mkdir(parents=True)
@@ -487,12 +498,12 @@ def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, 
 
     def scandir(path):
         if Path(os.fspath(path)) == nested:
-            raise PermissionError(13, "Permission denied", os.fspath(path))
+            raise error(13 if error is PermissionError else 2, "cannot list", os.fspath(path))
         return real_scandir(path)
 
     monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
     result = read(tmp_path)
-    assert result.skipped_files == 1 and result.threads[0]["out_tokens"] == 120
+    assert result.skipped_files == skipped and result.threads[0]["out_tokens"] == 120
 
 
 def test_a_response_whose_content_is_not_a_list_still_counts(tmp_path):
@@ -508,33 +519,33 @@ def test_the_app_id_does_not_depend_on_the_order_of_project_directories(tmp_path
     write(tmp_path, "a", SID, [ROWS[3]])  # the result row alone, read before the call that asked for it
     write(tmp_path, "z", SID, ROWS)
     assert read(tmp_path).threads[0]["app"] == "local_22222222-2222-4222-8222-222222222222"
-    other = copy.deepcopy(ROWS)
-    other[2]["message"]["content"][0]["name"] = "mcp__other__get_session"
-    write(tmp_path / "other", "a", SID, other)
-    assert read(tmp_path / "other").threads[0]["app"] is None
+    for config, change in (("other-tool", {"name": "mcp__other__get_session"}),
+                           ("other-session", {"input": {"session_id": "local_55555555-5555-4555-8555-555555555555"}})):
+        other = copy.deepcopy(ROWS)
+        other[2]["message"]["content"][0].update(change)
+        write(tmp_path / config, "a", SID, other)
+        assert read(tmp_path / config).threads[0]["app"] is None, config
 
 
-def test_a_message_id_in_the_session_and_a_subagent_counts_once_with_its_largest_count(tmp_path):
+@pytest.mark.parametrize("in_subagent, largest", [(50, 120), (500, 500)])
+def test_a_message_id_in_the_session_and_a_subagent_counts_once_with_its_largest_count(tmp_path, in_subagent, largest):
     write(tmp_path, "p", SID, ROWS)  # msg_1 with 120 output tokens
     sub = tmp_path / "projects" / "p" / SID / "subagents" / "agent-a1.jsonl"
     sub.parent.mkdir(parents=True)
     sub.write_text("".join(json.dumps(row) + "\n" for row in (
-        _assistant(SID, sid(801), "2026-12-08T09:30:00Z", "msg_1", 50),
+        _assistant(SID, sid(801), "2026-12-08T09:30:00Z", "msg_1", in_subagent),
         _assistant(SID, sid(802), "2026-12-08T09:31:00Z", "m-sub", 7))))
     record = read(tmp_path).threads[0]
-    assert (record["responses"], record["out_tokens"]) == (1, 120 + 7)
+    assert (record["responses"], record["out_tokens"]) == (1, largest + 7)
 
 
-def test_git_ignores_inherited_variables_that_select_another_repository(tmp_path, monkeypatch):
-    import subprocess
+@pytest.mark.parametrize("inherited", [("GIT_DIR", "GIT_WORK_TREE"), ("GIT_COMMON_DIR",)])
+def test_git_ignores_inherited_variables_that_select_another_repository(tmp_path, monkeypatch, inherited):
     from src.daymap.transcripts import _git_origin
     mine, other = tmp_path / "mine", tmp_path / "other"
-    try:
-        for folder, url in ((mine, "git@github.com:Owner/Mine.git"), (other, "git@github.com:Owner/Other.git")):
-            subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
-            subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", url], check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError):
-        pytest.skip("git is not available")
-    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
-    monkeypatch.setenv("GIT_WORK_TREE", str(other))
+    _git_repository(monkeypatch, mine, "git@github.com:Owner/Mine.git")
+    _git_repository(monkeypatch, other, "git@github.com:Owner/Other.git")
+    values = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "GIT_COMMON_DIR": str(other / ".git")}
+    for name in inherited:
+        monkeypatch.setenv(name, values[name])
     assert _git_origin.__wrapped__(str(mine)) == "github.com/owner/mine"
