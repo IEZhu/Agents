@@ -340,14 +340,17 @@ class DecisionsUI:
 
     @staticmethod
     async def _body(request: Request) -> dict:
-        """The body as a JSON object of UTF-8, its arrays and objects counted outside its strings before it is parsed
-        and refused deeper than a line of the log may go, so a deep body is the same typed refusal as any other and
-        never a RecursionError of the parser."""
-        raw = await request.body()
-        if len(raw) > BODY_MAX:
-            raise DecisionsUIError("invalid_request", f"the request is larger than {BODY_MAX} bytes", 413)
+        """The body as a JSON object of UTF-8, read in pieces and refused (413) as soon as it holds more than
+        ``BODY_MAX`` bytes, so no larger body is ever buffered, then its arrays and objects counted outside its strings
+        before it is parsed and refused deeper than a line of the log may go, so a deep body is the same typed refusal
+        as any other and never a RecursionError of the parser."""
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > BODY_MAX:
+                raise DecisionsUIError("invalid_request", f"the request is larger than {BODY_MAX} bytes", 413)
         try:
-            text = (raw or b"{}").decode("utf-8")
+            text = (bytes(raw) or b"{}").decode("utf-8")
         except UnicodeDecodeError:
             raise DecisionsUIError("invalid_request", "the body is JSON in UTF-8") from None
         if nesting(text) > LINE_DEPTH:

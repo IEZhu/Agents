@@ -7667,3 +7667,34 @@ def test_b5_x5_where_the_change_time_is_the_creation_time_an_in_place_edit_is_se
     os.utime(store.path, ns=(info.st_atime_ns, info.st_mtime_ns))
     assert store.stamp() == (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, 0)
     assert store.state().integrity["ok"] is False and store.state().integrity["reason"] == "commitment_mismatch"
+
+
+# --- the sixth bot review of PR 935 ------------------------------------------------------------------------------
+
+
+def test_b6_y2_a_body_larger_than_the_bound_is_refused_before_it_is_read_whole():
+    """Y2 of the sixth bot review of PR 935: a route read the request's whole body before it compared its length with
+    BODY_MAX, so a large POST to a write route was buffered whole before its 413. The body is read in pieces and
+    refused as soon as it holds more than BODY_MAX bytes: of a body four times that size, no piece after the one that
+    crosses the bound is read. A body within the bound that comes in pieces is read whole."""
+    import asyncio
+    from starlette.requests import Request
+    from src.daemon.decisions_ui import BODY_MAX, DecisionsUIError
+
+    def request(pieces: list[bytes]):
+        taken: list[bytes] = []
+
+        async def receive():
+            taken.append(pieces[len(taken)])
+            return {"type": "http.request", "body": taken[-1], "more_body": len(taken) < len(pieces)}
+
+        return Request({"type": "http", "method": "POST", "path": "/", "headers": []}, receive), taken
+
+    piece = b" " * 4096
+    large, taken = request([piece] * (4 * BODY_MAX // len(piece)))
+    with pytest.raises(DecisionsUIError) as raised:
+        asyncio.run(DecisionsUI._body(large))
+    assert raised.value.code == "invalid_request" and raised.value.status == 413
+    assert len(taken) == BODY_MAX // len(piece) + 1
+    small, taken = request([b'{"workspace": ', b'"w"}'])
+    assert asyncio.run(DecisionsUI._body(small)) == {"workspace": "w"} and len(taken) == 2
