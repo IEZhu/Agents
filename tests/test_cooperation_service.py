@@ -2468,7 +2468,7 @@ def test_a_revision_ahead_of_the_journal_is_refused(h):
 
 
 def test_a_stale_revision_refusal_says_how_to_retry(h):
-    """#797, option 4: the refusal names the revision to retry with and the rest of the contract."""
+    """#797, option 4: the refusal states the retry contract and names no revision number to resend."""
     holder, other = h.register("holder"), h.register("other")
     seen = h.read()["revision"]
     assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
