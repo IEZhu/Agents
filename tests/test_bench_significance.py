@@ -5,6 +5,8 @@ if the statistics are correct, so these pin known closed-form values.
 """
 from __future__ import annotations
 
+import pytest
+
 from evals.scripts.bench_significance import (
     analyze,
     analyze_margins,
@@ -28,9 +30,10 @@ def _cs(left, right):
     return d
 
 
-def _mrun(query, l1, r1, l2, r2):
+def _mrun(query, l1, r1, l2, r2, final="tie"):
     """A run with pos1 (left=vanilla,right=mcp) and pos2 (left=mcp,right=vanilla)."""
     return {"query": query, "verdict": {
+        "final": final,
         "pos1": {"criterion_scores": _cs(l1, r1)},
         "pos2": {"criterion_scores": _cs(l2, r2)},
     }}
@@ -239,3 +242,86 @@ class TestMarginReports:
         pm = paired_margins(base, other)
         assert pm["paired_n"] == 2      # both occurrences kept, not collapsed to 1
         assert pm["mean_delta"] == 5.0
+
+
+class TestErrorPairs:
+    """An invalid query, or an older report's synthetic TIE for an empty arm, is an error pair:
+    numbered with the others, then left out of every count, the score-based ones included."""
+
+    @staticmethod
+    def _synthetic_tie(query):
+        stub = {"winner": "tie", "reasoning": "Skipped judge: vanilla arm returned empty text.", "criterion_scores": {}}
+        return {"query": query, "verdict": {"final": "tie", "pos1": stub, "pos2": stub}}
+
+    def test_errors_are_dropped_after_numbering(self):
+        from evals.scripts.bench_significance import is_error_run
+
+        base = {"runs": [_run("dup", "vanilla"), {"query": "dup", "verdict": {"final": "invalid", "reason": "x"}},
+                         _run("dup", "vanilla")]}
+        other = {"runs": [_run("dup", "mcp"), _run("dup", "mcp"), _run("dup", "mcp")]}
+        assert is_error_run(base["runs"][1]) and not is_error_run(base["runs"][0])
+        c = paired_compare(base, other)
+        assert c["paired_n"] == 2 and c["gains"] == 2  # occurrences 1 and 3; the error pair (2) is out
+
+    def test_an_older_synthetic_tie_is_an_error_not_a_tie(self):
+        report = {"runs": [_run("q1", "mcp"), self._synthetic_tie("q2"), _run("q3", "tie")]}
+        s = analyze(report)
+        assert (s["n"], s["errors"], s["ties"], s["mcp"]) == (2, 1, 1, 1)
+
+    def test_scores_of_an_error_pair_are_left_out_too(self):
+        bad = _mrun("q2", (2, 2, 2, 2, 2), (3, 3, 3, 3, 3), (3, 3, 3, 3, 3), (2, 2, 2, 2, 2), final="invalid")
+        report = {"runs": [_mrun("q1", (2, 2, 2, 2, 2), (3, 3, 3, 3, 3), (3, 3, 3, 3, 3), (2, 2, 2, 2, 2)), bad]}
+        assert analyze_margins(report)["n_scored"] == 1
+        assert paired_margins(report, report)["paired_n"] == 1
+
+
+def _report(judge=None, rubric="r1", scale=10, answered=("gpt-6.2-sol-2026-12-01",)):
+    judge = {"provider": "openai", "channel": "direct", "model": "gpt-6.2-sol", "profile": "openai_judge_low",
+             "effort": "low", **(judge or {})}
+    return {"config": {"models": {"judge": judge}, "rubric_version": rubric, "judge_score_max": scale},
+            "answers": [{"purpose": "pairwise", "model": m} for m in answered],
+            "runs": [_run("q1", "vanilla"), _run("q2", "mcp")]}
+
+
+class TestComparability:
+    def test_reports_with_the_same_judge_are_comparable(self):
+        from evals.scripts.bench_significance import comparability
+
+        assert comparability(_report(), _report()) == []
+
+    @pytest.mark.parametrize("change, reason", [
+        ({"judge": {"model": "gpt-6.3-sol"}}, "judge model"),
+        ({"judge": {"effort": "medium"}}, "judge effort"),
+        ({"judge": {"profile": None}}, "judge profile"),
+        ({"judge": {"channel": "gateway"}}, "judge channel"),
+        ({"rubric": "r2"}, "judge rubric version"),
+        ({"scale": 5}, "judge scale"),
+        ({"answered": ("gpt-6.2-sol-2027-01-01",)}, "judge answered as"),
+    ])
+    def test_a_changed_judge_is_not_comparable(self, change, reason):
+        from evals.scripts.bench_significance import comparability
+
+        assert any(r.startswith(reason) for r in comparability(_report(), _report(**change)))
+
+    def test_an_older_report_without_the_facts_is_not_comparable(self):
+        from evals.scripts.bench_significance import comparability
+
+        old = {"config": {"model": "gpt-4o", "judge_model": "gpt-4o"}, "runs": []}
+        assert comparability(old, _report(), "old.json", "new.json") == [
+            "old.json does not record its judge's channel, model, profile, effort, rubric version and scale"]
+
+    def test_main_gives_no_gains_or_p_value_for_reports_that_are_not_comparable(self, tmp_path, capsys):
+        import json as _json
+
+        from evals.scripts.bench_significance import main
+
+        base, other = tmp_path / "base.json", tmp_path / "other.json"
+        base.write_text(_json.dumps(_report()))
+        other.write_text(_json.dumps(_report(judge={"model": "gpt-6.3-sol"})))
+        assert main([str(base), str(other)]) == 0
+        out = capsys.readouterr().out
+        assert "NOT COMPARABLE  other.json  vs  base.json" in out and "judge model" in out
+        assert "McNemar" not in out and "PAIRED MARGIN" not in out
+        other.write_text(_json.dumps(_report()))
+        assert main([str(base), str(other)]) == 0
+        assert "McNemar exact p" in capsys.readouterr().out

@@ -24,6 +24,17 @@ proportion test. This answers:
   - "did rules help?"  → full-rules report  vs  RULES_ENABLED=0 report
   - "did the fix beat baseline?" → new report  vs  archived baseline
 
+A query without a comparable result (a report's `invalid` verdict, or the
+synthetic TIE an older report recorded for an empty arm) is an error pair: it
+is numbered with the others, so the join stays aligned, and then left out of
+every count, the score-based ones included.
+
+Paired results need comparable reports. Before any gain or p-value, both
+reports must record the same judge facts: provider, channel, model (and the
+model IDs its answers reported), profile, reasoning effort, rubric version and
+scale. A report that lacks them, such as one written before they were recorded,
+or one whose judge differs, is read on its own and marked not comparable.
+
 Usage:
     python -m evals.scripts.bench_significance
         Analyze the most recently modified report in evals/reports/.
@@ -97,8 +108,20 @@ def _rules_state(runs: list[dict[str, Any]]) -> str:
     return "ON" if any_loaded else "OFF"
 
 
+def is_error_run(run: dict[str, Any]) -> bool:
+    """A query without a comparable result: no verdict, an `invalid` one, or the synthetic TIE that
+    reports before invalid verdicts recorded for an empty arm (both positions "Skipped judge")."""
+    verdict = run.get("verdict") or {}
+    final = verdict.get("final")
+    if final is None or final == "invalid":
+        return True
+    reasons = [str((verdict.get(pos) or {}).get("reasoning", "")) for pos in ("pos1", "pos2")]
+    return final == "tie" and all(r.startswith("Skipped judge:") for r in reasons)
+
+
 def analyze(report: dict[str, Any]) -> dict[str, Any]:
-    runs = report.get("runs", [])
+    all_runs = report.get("runs", [])
+    runs = [r for r in all_runs if not is_error_run(r)]
     finals = Counter(r.get("verdict", {}).get("final") for r in runs)
     contradicted = sum(1 for r in runs if r.get("verdict", {}).get("contradicted"))
     routing = Counter((r.get("mcp", {}).get("mcp_meta") or {}).get("routing_path") for r in runs)
@@ -114,6 +137,7 @@ def analyze(report: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "n": len(runs),
+        "errors": len(all_runs) - len(runs),
         "mcp": mcp,
         "vanilla": vanilla,
         "ties": ties,
@@ -145,11 +169,10 @@ def _final_by_query(report: dict[str, Any]) -> dict[tuple[str, int], str]:
             continue
         # Advance the occurrence per row, BEFORE the value filter, so a row missing
         # `final` in only one report doesn't shift later occurrence numbers and
-        # misalign the cross-report join.
+        # misalign the cross-report join. An error pair is dropped only after that.
         seen[q] += 1
-        final = r.get("verdict", {}).get("final")
-        if final is not None:
-            out[(q, seen[q])] = final
+        if not is_error_run(r):
+            out[(q, seen[q])] = r["verdict"]["final"]
     return out
 
 
@@ -255,7 +278,7 @@ def wilcoxon_signed_rank(values: list[float], epsilon: float = 0.0) -> tuple[flo
 
 
 def analyze_margins(report: dict[str, Any], epsilon: float = 0.0) -> dict[str, Any]:
-    margins = [m for r in report.get("runs", []) if (m := _query_margin(r)) is not None]
+    margins = [m for r in report.get("runs", []) if not is_error_run(r) and (m := _query_margin(r)) is not None]
     n = len(margins)
     wins = sum(1 for m in margins if m > epsilon)
     losses = sum(1 for m in margins if m < -epsilon)
@@ -283,7 +306,7 @@ def _margins_by_query(report: dict[str, Any]) -> dict[tuple[str, int], float]:
         if q is None:
             continue
         seen[q] += 1  # advance per occurrence before the value filter (see _final_by_query)
-        m = _query_margin(r)
+        m = None if is_error_run(r) else _query_margin(r)
         if m is not None:
             out[(q, seen[q])] = m
     return out
@@ -307,6 +330,32 @@ def paired_margins(baseline: dict[str, Any], other: dict[str, Any], epsilon: flo
     }
 
 
+def judge_facts(report: dict[str, Any]) -> dict[str, Any] | None:
+    """What the judge of a report was, as far as paired results depend on it, or None when the
+    report does not record it (reports written before these facts were recorded)."""
+    cfg = report.get("config", {})
+    judge = (cfg.get("models") or {}).get("judge")
+    if not judge or "rubric_version" not in cfg or "judge_score_max" not in cfg:
+        return None
+    answered = sorted({a["model"] for a in report.get("answers", []) if a.get("purpose") == "pairwise" and a.get("model")})
+    return {"provider": judge.get("provider"), "channel": judge.get("channel"), "model": judge.get("model"),
+            "answered as": answered or None, "profile": judge.get("profile"), "effort": judge.get("effort"),
+            "rubric version": cfg["rubric_version"], "scale": cfg["judge_score_max"]}
+
+
+def comparability(baseline: dict[str, Any], other: dict[str, Any], base_name: str = "baseline",
+                  other_name: str = "variant") -> list[str]:
+    """Why two reports cannot be paired; empty when they can."""
+    facts = {base_name: judge_facts(baseline), other_name: judge_facts(other)}
+    missing = [name for name, found in facts.items() if found is None]
+    if missing:
+        return [f"{name} does not record its judge's channel, model, profile, effort, rubric version and scale"
+                for name in missing]
+    base, oth = facts[base_name], facts[other_name]
+    return [f"judge {key}: {base[key]!r} vs {oth[key]!r}" for key in base
+            if base[key] != oth[key] and not (key == "answered as" and None in (base[key], oth[key]))]
+
+
 def _fmt_report(stats: dict[str, Any], path: Path) -> str:
     lo, hi = stats["wilson95"]
     cfg = stats["config"]
@@ -317,7 +366,8 @@ def _fmt_report(stats: dict[str, Any], path: Path) -> str:
         f"  model={cfg.get('model')}  judge={cfg.get('judge_model')}  "
         f"dataset={cfg.get('dataset')}  seed={cfg.get('seed')}  rules={stats['rules']}",
         "",
-        f"Verdicts (N={stats['n']}):  mcp={stats['mcp']}  vanilla={stats['vanilla']}  ties={stats['ties']}",
+        f"Verdicts (N={stats['n']}):  mcp={stats['mcp']}  vanilla={stats['vanilla']}  ties={stats['ties']}"
+        f"  (error pairs left out: {stats['errors']})",
         f"Decisive (ties excluded): {stats['decisive']}  →  MCP share = {stats['mcp_decisive_share']:.1%}",
         f"  two-sided exact binomial p (vs coin flip) = {stats['binom_p']:.4f}"
         f"  [{'significant' if sig else 'NOT significant'} at α=0.05]",
@@ -397,6 +447,12 @@ def main(argv: list[str] | None = None) -> int:
         print("\n" + "=" * 60 + "\nPAIRED COMPARISONS (vs first report as baseline)\n" + "=" * 60)
         for rep, path in zip(reports[1:], paths[1:]):
             print()
+            reasons = comparability(reports[0], rep, paths[0].name, path.name)
+            if reasons:
+                print(f"NOT COMPARABLE  {path.name}  vs  {paths[0].name}  (baseline)")
+                print("\n".join(f"  {reason}" for reason in reasons))
+                print("  Each report is read on its own above; no paired gains or p-value are given.")
+                continue
             print(_fmt_paired(paired_compare(reports[0], rep), paths[0].name, path.name))
             print()
             print(_fmt_paired_margins(paired_margins(reports[0], rep, args.epsilon), paths[0].name, path.name))
