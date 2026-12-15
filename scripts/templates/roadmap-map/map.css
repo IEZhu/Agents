@@ -771,9 +771,9 @@ button:disabled { opacity: .5; cursor: default; }
 
 /* ==========================================================================================
    ROADMAP MAP — what only this page has, built from the tokens and components above: links
-   drawn as the UI's buttons, the breadcrumb, the wave timeline, the wave board's columns and
-   the server cards. Like the Work map, no style is written by script: the timeline is SVG
-   geometry set through attributes.
+   drawn as the UI's buttons, the breadcrumb, the wave timeline, the wave board's columns, the
+   server cards, and the For you and Stack levels. Like the Work map, no style is written by
+   script: the timeline and the gate's bar are SVG geometry set through attributes.
    ========================================================================================== */
 @media (max-width: 760px) { header > * { margin: 4px 0; } }
 a.wm-node, a.wm-jump, a.wm-close, #autodev-chip { text-decoration: none; }
@@ -867,6 +867,39 @@ a.rm-row:hover { background: var(--chip); }
 .rm-chips { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .rm-chips .chip { margin-left: 0; font-size: var(--f-meta); }
 .rm-chips .chip b { color: var(--text); }
+
+/* 5 and 6. FOR YOU AND STACK: the landing page's cards again. A chip's tone only repeats its words. */
+.rm-cards #landing-grid { margin: 0; }
+.chip[data-tone="ok"] { color: var(--ok); }
+.chip[data-tone="danger"] { color: var(--danger); }
+.chip[data-tone="busy"] { color: var(--accent); }
+.chip[data-tone="warn"] { color: var(--warn); background: var(--warn-bg); }
+a.chip { text-decoration: none; }
+.rm-list .rm-chips { display: inline-flex; }
+.rm-list small.rm-why { overflow-wrap: anywhere; }
+/* The stack, top first: each pull request above the one it merges into, dev at the foot. */
+.rm-stack { display: flex; flex-direction: column; gap: 1px; margin: 0; padding: 0; list-style: none; }
+.rm-stack-pr { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; padding: var(--s3) var(--s4);
+  border: 1px solid var(--line); border-radius: var(--r-step); background: var(--code-bg); }
+.rm-stack-pr[data-who="you"] { border-color: var(--st-attn); box-shadow: 0 0 0 1px var(--st-attn); }
+.rm-stack-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.rm-stack-head a, .rm-stack-pr .wm-quiet a, .rm-stack-pr .notice a, .rm-why a, .rm-gate-line a { color: var(--accent); }
+.rm-stack a:focus-visible, .rm-gate-line a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rm-stack-title { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.rm-stack-pr .chip { white-space: normal; overflow-wrap: anywhere; }
+.rm-stack-pr .notice { font-size: var(--f-meta); overflow-wrap: anywhere; }
+.rm-stack > .arrow { margin-left: 14px; line-height: 1; color: var(--muted); }
+.rm-stack-dev { align-self: flex-start; padding: var(--s1) var(--s5); font-family: var(--font-mono); font-size: var(--f-meta);
+  border: 1px dashed var(--wm-rule); border-radius: var(--r-step); }
+/* The usage gate: the seven-day use as a bar, the line dashed, the cap in the danger colour. */
+.rm-meter { display: block; width: 100%; height: var(--s5); border-radius: var(--r-pill); overflow: hidden; }
+.rm-meter-track { fill: var(--wm-line); }
+.rm-meter-used { fill: var(--st-run); }
+.rm-meter-used[data-level="near"] { fill: var(--st-attn); }
+.rm-meter-used[data-level="over"] { fill: var(--danger); }
+.rm-meter-line { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
+.rm-meter-cap { stroke: var(--danger); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.rm-gate-line code { overflow-wrap: anywhere; }
 
 @media (max-width: 760px) {
   #workmap-page { overflow-y: auto; }

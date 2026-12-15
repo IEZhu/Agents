@@ -5,10 +5,10 @@ script derives from the roadmap document and from read-only GitHub REST calls: t
 issues, the issues closed since the roadmap's snapshot date, the open pull requests into any
 branch (of which it keeps those into ``dev`` and the autodev ones stacked on them), the pull
 requests into ``dev`` closed up to 90 days before it, the last promotion of ``dev`` to ``main``,
-the cloud autodev pipeline's marked comments, and the check runs and reviews of the open pull
-requests into ``dev`` that no issue on the map accounts for. It refuses a repository that is not public, because the
-site is. The page fetches nothing from GitHub itself. Standard library only, so the Pages workflow
-needs no install step.
+the cloud autodev pipeline's marked comments, and the check runs, reviews and review comments of
+the open pull requests toward ``dev`` that members opened. It refuses a repository that is not
+public, because the site is. The page fetches nothing from GitHub itself. Standard library only, so
+the Pages workflow needs no install step.
 
     # Live, as the workflow runs it (GITHUB_TOKEN read from the environment):
     python scripts/roadmap_map.py --repo IEZhu/Agents --out _site
@@ -37,22 +37,30 @@ SCHEMA = 1
 
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
-MAX_REQUESTS = 40
+MAX_REQUESTS = 64
 PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 3, "open_pulls": 2, "closed_pulls": 5, "main_pulls": 1,
                "comments": 5, "close_reports": 1, "risks": 1}
 COMMENT_DAYS = 14
 # Pull requests merged into dev stay the evidence of a delivered issue until the issue is closed, which
 # can be long after the roadmap's snapshot, so closed pull requests are read this far before it.
 PULL_LOOKBACK_DAYS = 90
-# An open pull request into dev that no issue on the map accounts for waits for the owner once its head
-# is green and both review bots finished on it. At most this many, updated most recently, are checked,
-# with two requests each: the check runs on the head and the reviews.
-OWNER_PULL_CANDIDATES = 6
-CHECK_PASSED = frozenset({"success", "neutral", "skipped"})
+# The open pull requests toward dev that members opened, not drafts, are checked: the self-development
+# ones first, then those updated most recently, at most this many, with three requests each: the check
+# runs on the head, the reviews and the review comments.
+CHECKED_PULLS = 12
+# Ready to merge: every check run on the head concluded one of these; neutral, cancelled, queued and
+# running are not green.
+CHECK_PASSED = frozenset({"success", "skipped"})
+CHECK_FAILED = frozenset({"failure", "timed_out", "action_required", "startup_failure", "stale"})
 CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and its GitHub App's slug
 # A bot account's fixed login, matched to recognise Copilot's reviews; no login is ever published.
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
+# max_bot_rounds of the autodev flows, 3 by default: past it the gate never resumes a pull request.
+BOT_ROUND_LIMIT = 3
+# The label the autodev pipeline sets on an issue it stopped on and that needs the owner.
+OWNER_HOLD_LABEL = "autodev:blocked"
+RECENT_RISK_DAYS = 7
 
 MARKER = "<!-- autodev -->"
 SELECTION_MARKER = "<!-- autodev:selection -->"
@@ -87,6 +95,11 @@ PART_OF = re.compile(r"\bpart\s+of:?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b", re.IGNOR
 NOT_CLOSING = re.compile(r"\b(?:part\s+of|refs?|references|related\s+to):?\s+([\w.-]+/[\w.-]+)?#(\d{1,9})\b",
                          re.IGNORECASE)
 BRANCH = re.compile(r"^claude/(?:issue|autodev)-(\d{1,9})(?:-|$)")
+# A self-development pull request: the label autodev and a branch of this form in the repository itself.
+SELF_DEVELOPMENT_BRANCH = re.compile(r"^claude/autodev-\d{1,9}(?:-|$)")
+# The first line of a pipeline comment that says a stack update could not be merged.
+STACK_HELD = re.compile(r"(?:\*\*)?\s*(?:autodev:\s*)?stack update held\b", re.IGNORECASE)
+RESET_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?Z")
 ISSUE_REF = re.compile(r"(?<![\w/])#(\d{1,9})\b")
 CLOSE_REPORT_TITLE = re.compile(r"^Close report:\s*#(\d{1,9})(?!\d)\s*(.*)$")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -363,9 +376,8 @@ def pulls_since(snapshot: str) -> str:
     return _iso(start - dt.timedelta(days=PULL_LOOKBACK_DAYS))
 
 
-def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped=frozenset()) -> dict:
-    """The GitHub reads of one run. mapped: the issue numbers the roadmap places in a wave, which
-    decide, with the open issues read, which pull requests no issue on the map accounts for."""
+def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dict:
+    """The GitHub reads of one run."""
     base = f"/repos/{repo}"
     since_snapshot = f"{snapshot}T00:00:00Z"
     since_pulls = pulls_since(snapshot)
@@ -408,10 +420,11 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped
         "risks": read("risks", f"{base}/issues", {"labels": "autodev:risk", "state": "open", "per_page": 50}),
         "check_runs": {},
         "reviews": {},
+        "review_comments": {},
     }
-    # Two reads for each pull request the cheap filters leave, before the visibility check below like
+    # Three reads for each pull request the cheap filters leave, before the visibility check below like
     # every other read. A page that does not hold everything is named on the map like a cut list.
-    candidates, _ = owner_pull_candidates(data, mapped, repo)
+    candidates, _ = checked_pull_candidates(data, repo)
     for pull in candidates:
         number, head = pull["number"], pull["head"]["sha"]
         runs = github.item(f"{base}/commits/{head}/check-runs?per_page=100")
@@ -423,6 +436,12 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped
         if more:
             truncated.append(f"reviews of #{number}")
         data["reviews"][str(number)] = reviews
+        # The review comments give the threads: REST says nothing about a thread's resolution, only
+        # whether its first comment is outdated (thread_summary).
+        comments, more = github.pages(f"{base}/pulls/{number}/comments", {"per_page": 100}, 1)
+        if more:
+            truncated.append(f"review comments of #{number}")
+        data["review_comments"][str(number)] = comments
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -436,9 +455,11 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime, mapped
 def read_fixture(path: Path) -> dict:
     fixture = json.loads(path.read_text(encoding="utf-8"))
     data = {name: list(fixture.get(name, [])) for name in PAGE_BOUNDS}
-    # The answers of the two reads per checked pull request: check runs by head, reviews by number.
+    # The answers of the three reads per checked pull request: check runs by head, reviews and review
+    # comments by number.
     data["check_runs"] = dict(fixture.get("check_runs", {}))
     data["reviews"] = dict(fixture.get("reviews", {}))
+    data["review_comments"] = dict(fixture.get("review_comments", {}))
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -503,6 +524,20 @@ def summarise_findings(value) -> str:
     return _text(value, 120)
 
 
+def _is_int(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def findings_open(value) -> bool:
+    """Whether a state's findings name any: a list of finding ids, or counts by severity. Text says
+    nothing countable, so it counts as none."""
+    if isinstance(value, list):
+        return bool(value)
+    if isinstance(value, dict):
+        return any(_is_int(count) and count > 0 for count in value.values())
+    return False
+
+
 def parse_state(body: str) -> dict | None:
     """The `<!-- autodev:state {JSON} -->` block: its fields, or why it cannot be read; None without one."""
     lines = body.replace("\r\n", "\n").split("\n")
@@ -523,9 +558,10 @@ def parse_state(body: str) -> dict | None:
         rounds = value.get("rounds")
         return {"unreadable": False, "head": _text(value.get("head"), 40),
                 "next_attempt": _text(value.get("next_attempt"), 40),
-                "rounds": rounds if isinstance(rounds, int) and not isinstance(rounds, bool) else None,
+                "rounds": rounds if _is_int(rounds) else None,
                 "review_status": _text(value.get("review_status"), 60),
-                "findings": summarise_findings(value.get("findings"))}
+                "findings": summarise_findings(value.get("findings")),
+                "findings_open": findings_open(value.get("findings"))}
     return None
 
 
@@ -534,6 +570,84 @@ def _line(lines: list[str], *prefixes: str) -> str:
         if line.startswith(prefixes):
             return _text(line, 300)
     return ""
+
+
+def _gate_line(lines: list[str]) -> str:
+    """The first line starting with `GATE ` or `Gate:`, also when the pipeline set it as code."""
+    for line in lines:
+        line = line.strip()
+        if len(line) > 1 and line.startswith("`") and line.endswith("`"):
+            line = line[1:-1].strip()
+        if line.startswith(("GATE ", "Gate:")):
+            return _text(line, 300)
+    return ""
+
+
+def _fraction(value) -> float | None:
+    """A utilization or limit as a fraction of the allowance; anything else, a bool included, is None."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 10:
+        return round(float(value), 4)
+    return None
+
+
+def parse_gate(text: str) -> dict:
+    """The fields of a GATE line, as far as it states them; None or '' for the rest.
+
+    The cloud pipeline writes `GATE {"five_hour": …, "seven_day": …} line L limit C stage S reset T
+    reported R`, or `GATE unknown: {JSON}` when its usage answer had another shape; older comments
+    wrote `Gate: five_hour 0.05, seven_day 0.07 (max 0.07).`, whose max is the higher utilization,
+    not a cap. limit is the cap a run compares the seven-day utilization with."""
+    gate = {"seven_day": None, "five_hour": None, "line": None, "limit": None, "reset": None, "stage": "",
+            "reported": "", "unknown": False}
+    match = re.match(r"(?:GATE\b|Gate:)\s*(unknown:)?\s*(.*)$", text or "", re.S)
+    if not match:
+        return gate
+    gate["unknown"] = bool(match.group(1))
+    rest = match.group(2)
+    if rest.startswith("{"):
+        try:
+            value, end = json.JSONDecoder().raw_decode(rest)
+        except (ValueError, RecursionError):
+            value, end = None, 0
+        if isinstance(value, dict):
+            for key in ("seven_day", "five_hour"):
+                part = value.get(key)
+                if isinstance(part, dict):
+                    resets = part.get("resetsAt")
+                    if key == "seven_day" and _is_int(resets) and 0 < resets < 10 ** 11:
+                        gate["reset"] = dt.datetime.fromtimestamp(resets, dt.timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
+                    part = part.get("utilization")
+                gate[key] = _fraction(part)
+            rest = rest[end:]
+    for key, word in re.findall(r"\b(line|limit|stage|reset|reported)\s+(\S+)", rest):
+        if key in ("line", "limit"):
+            try:
+                gate[key] = _fraction(float(word))
+            except ValueError:
+                pass
+        elif key == "reset" and RESET_TIME.fullmatch(word):
+            gate["reset"] = word
+        elif key in ("stage", "reported") and re.fullmatch(r"[a-z_]{1,24}", word):
+            gate[key] = word
+    # The older words: `five_hour 0.05, seven_day 0.07`.
+    for key in ("seven_day", "five_hour"):
+        if gate[key] is None:
+            found = re.search(rf"\b{key}\s*[:=]?\s*(\d+(?:\.\d+)?)\b", rest)
+            gate[key] = _fraction(float(found.group(1))) if found else None
+    return gate
+
+
+def comment_notice(lines: list[str]) -> str:
+    """What the first line after the marker (and after a state or selection line) says about the stack:
+    'held' when a stack update could not be merged, 'conflict' when its bold lead, or its first
+    sentence without one, names a conflict; '' otherwise."""
+    lead = next((line.strip() for line in lines[1:] if line.strip() and not line.startswith(STATE_PREFIX)
+                 and line.strip() != SELECTION_MARKER), "")
+    if STACK_HELD.match(lead):
+        return "held"
+    bold = re.match(r"\*\*(.+?)\*\*", lead)
+    first = bold.group(1) if bold else re.split(r"(?<=[.!?])\s", lead, maxsplit=1)[0]
+    return "conflict" if re.search(r"\bconflict", first, re.IGNORECASE) else ""
 
 
 def _selection_table(lines: list[str]) -> list[list[str]]:
@@ -566,8 +680,9 @@ def classify_comment(comment: dict, repo: str) -> dict:
         "id": comment.get("id"), "kind": kind, "number": _number_from_url(comment.get("issue_url")),
         "url": _url(comment.get("html_url"), repo), "created_at": comment.get("created_at"),
         "updated_at": comment.get("updated_at") or comment.get("created_at"), "headline": headline,
-        "gate": _line(lines, "GATE ", "Gate:"), "kit": _line(lines, "kit:"),
+        "gate": _gate_line(lines), "kit": _line(lines, "kit:"),
         "branch": _text(branch.group(1), 120) if branch else "", "head": branch.group(2) if branch and branch.group(2) else "",
+        "notice": comment_notice(lines),
     }
     if kind == "state":
         record["state"] = state
@@ -656,8 +771,10 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     """The first rule that matches decides. issue: state, state_reason, labels; links: pull requests.
 
     A link is {"number", "kind": "closes" | "part_of", "state": "open" | "merged" | "closed",
-    "draft", "owner_review": the reason when its pipeline says the review is complete, else "",
-    "stacked_on": the open pull request it is stacked on, or None}.
+    "draft", "owner_review": the reason when it waits for the owner (its pipeline says the review is
+    complete, or holds it for the owner's decision), else "", "owner_review_url": the comment that
+    says so, or None, "stacked_on": the open pull request it is stacked on, or None}. Rule 4 names
+    that comment as the rule's url.
     """
     labels = set(issue.get("labels") or [])
 
@@ -676,7 +793,10 @@ def derive_stage(issue: dict, links: list[dict]) -> tuple[str, dict]:
     open_links = [link for link in links if link["state"] == "open"]
     for link in open_links:
         if link.get("owner_review"):
-            return rule(4, f"pull request #{link['number']} is open and {link['owner_review']}")
+            stage, decided = rule(4, f"pull request #{link['number']} is open and {link['owner_review']}")
+            if link.get("owner_review_url"):
+                decided["url"] = link["owner_review_url"]
+            return stage, decided
     ready = [link for link in open_links if not link.get("draft")]
     if ready:
         below = ready[0].get("stacked_on")
@@ -720,6 +840,30 @@ def owner_review(state: dict | None, note: dict | None, head: str | None) -> str
     return ""
 
 
+def owner_hold(state: dict | None, head: str | None) -> str:
+    """Why a self-development pull request waits for the owner's decision, from its newest trusted state
+    comment, or ''.
+
+    review_status blocked counts for the head it was recorded for, like a completion: after a later push
+    the gate resumes the pull request. Once rounds reached the bot-round limit the gate never resumes it,
+    so there a blocked state holds it at any head, and so do findings left open while the review is not
+    complete."""
+    if state is None:
+        return ""
+    info = state.get("state") or {}
+    if info.get("unreadable"):
+        return ""
+    status, rounds = info.get("review_status"), info.get("rounds")
+    at_limit = _is_int(rounds) and rounds >= BOT_ROUND_LIMIT
+    if status == "blocked" and (at_limit or same_head(info.get("head"), head)):
+        where = f"at round {rounds}, the bot-round limit," if at_limit else "for the current head"
+        return f"its autodev state {where} says review_status blocked: the pipeline holds it for your decision"
+    if at_limit and status not in REVIEW_COMPLETE and info.get("findings_open"):
+        return (f"its autodev state reached the bot-round limit at round {rounds} with findings open and review_status "
+                f"{status or 'unset'}: the pipeline takes no further round, so it waits for your decision")
+    return ""
+
+
 def issues_read(source: dict) -> dict[int, dict]:
     """Each issue read, by number, in its most recently updated copy; the issues endpoint lists pull
     requests too, and those are skipped."""
@@ -742,36 +886,109 @@ def is_unplaced(number: int, item: dict, mapped) -> bool:
     return number not in mapped and item.get("state") == "open" and close_report_title(item) is None
 
 
-def owner_pull_candidates(source: dict, mapped, repo: str) -> tuple[list[dict], int]:
-    """The open pull requests into dev, not drafts and from this repository's own branches, that link
-    no issue the map shows (one in a wave or in the Unplaced row), updated most recently first and cut
-    at OWNER_PULL_CANDIDATES; and how many the cut left out. Only these get their checks read."""
-    seen = issues_read(source)
-    shown = set(mapped) | {number for number, item in seen.items() if is_unplaced(number, item, mapped)}
-    found = []
+def self_development(pull: dict, repo: str) -> bool:
+    """A self-development pull request: the label autodev and a claude/autodev-N branch of this
+    repository itself (flows/autodev-gate.md)."""
+    head = pull.get("head") or {}
+    name = (head.get("repo") or {}).get("full_name")
+    return ("autodev" in _labels(pull) and isinstance(name, str) and name.lower() == repo.lower()
+            and isinstance(head.get("ref"), str) and bool(SELF_DEVELOPMENT_BRANCH.match(head["ref"])))
+
+
+def own_branch(pull: dict, repo: str) -> bool:
+    """The pull request comes from a branch of this repository, not from a fork or a deleted one."""
+    name = ((pull.get("head") or {}).get("repo") or {}).get("full_name")
+    return isinstance(name, str) and name.lower() == repo.lower()
+
+
+def checked_pull_candidates(source: dict, repo: str) -> tuple[list[dict], int]:
+    """The open pull requests toward dev whose checks, reviews and review comments the map reads: not
+    drafts, from this repository's own branches, opened by a member (author association OWNER, MEMBER
+    or COLLABORATOR), with a well-formed head; the self-development ones first, then those updated most
+    recently, cut at CHECKED_PULLS; and how many the cut left out."""
+    toward = pulls_toward_dev(source["open_pulls"], repo)
+    found, seen = [], set()
     for pull in source["open_pulls"]:
         head = pull.get("head") or {}
-        name = (head.get("repo") or {}).get("full_name")
         # The head is checked before it goes into a request path.
-        if (not isinstance(pull.get("number"), int) or pull.get("state") != "open" or pull.get("draft")
-                or ((pull.get("base") or {}).get("ref")) != "dev"
-                or not isinstance(name, str) or name.lower() != repo.lower()
+        if (not isinstance(pull.get("number"), int) or pull["number"] not in toward or pull["number"] in seen
+                or pull.get("draft") or pull.get("author_association") not in TRUSTED_ASSOCIATIONS
+                or not own_branch(pull, repo)
                 or not isinstance(head.get("sha"), str) or not HEAD_SHA.fullmatch(head["sha"])):
             continue
-        if shown & set(link_pulls([pull], repo)):
-            continue
+        seen.add(pull["number"])
         found.append(pull)
-    found.sort(key=lambda pull: (pull.get("updated_at") or "", pull["number"]), reverse=True)
-    return found[:OWNER_PULL_CANDIDATES], max(0, len(found) - OWNER_PULL_CANDIDATES)
+    found.sort(key=lambda pull: (self_development(pull, repo), pull.get("updated_at") or "", pull["number"]),
+               reverse=True)
+    return found[:CHECKED_PULLS], max(0, len(found) - CHECKED_PULLS)
 
 
-def owner_pull_ready(head: str, check_runs, reviews) -> tuple[bool, str]:
-    """Whether a pull request's current head waits only for the owner's merge, and why or why not.
+def ci_summary(check_runs) -> dict:
+    """The check runs on a head (the answer of commits/{head}/check-runs) counted by outcome, and one
+    word for them: unread, none, failing, pending, cancelled, other (neutral or unknown) or green."""
+    counts = {"success": 0, "skipped": 0, "failed": 0, "cancelled": 0, "running": 0, "queued": 0, "other": 0}
+    runs = check_runs.get("check_runs") if isinstance(check_runs, dict) else None
+    if not isinstance(runs, list):
+        return dict(counts, read=False, total=0, complete=False, state="unread")
+    runs = [run for run in runs if isinstance(run, dict)]
+    for run in runs:
+        status, conclusion = run.get("status"), run.get("conclusion")
+        if status == "in_progress":
+            counts["running"] += 1
+        elif status != "completed":
+            counts["queued"] += 1
+        elif conclusion in ("success", "skipped", "cancelled"):
+            counts[conclusion] += 1
+        elif conclusion in CHECK_FAILED:
+            counts["failed"] += 1
+        else:
+            counts["other"] += 1
+    total = check_runs.get("total_count")
+    complete = not (_is_int(total) and total > len(runs))
+    state = ("none" if not runs else "failing" if counts["failed"] else
+             "pending" if counts["running"] or counts["queued"] else "cancelled" if counts["cancelled"] else
+             "other" if counts["other"] else "green")
+    return dict(counts, read=True, total=max(total, len(runs)) if _is_int(total) else len(runs), complete=complete,
+                state=state)
 
-    check_runs: the answer of commits/{head}/check-runs; reviews: the pull request's reviews. At least
-    one check ran and every one completed as success, neutral or skipped; CodeRabbit's check run
-    succeeded; and Copilot reviewed this head with a body: it leaves an empty COMMENTED review when it
-    only replies in a thread. Commit statuses are not read: every check here is a check run."""
+
+def bot_state(head: str, check_runs, reviews) -> dict:
+    """Whether each trusted review bot finished on the head, or None when its answer was not read:
+    CodeRabbit by its check run's success, Copilot by a review of that head with a body, since it leaves
+    an empty COMMENTED review when it only replies in a thread."""
+    runs = check_runs.get("check_runs") if isinstance(check_runs, dict) else None
+    name, slug = CODERABBIT_CHECK
+    coderabbit = None if not isinstance(runs, list) else any(
+        isinstance(run, dict) and run.get("name") == name and (run.get("app") or {}).get("slug") == slug
+        and run.get("conclusion") == "success" for run in runs)
+    copilot = None if not isinstance(reviews, list) else any(
+        isinstance(review, dict) and (review.get("user") or {}).get("login") == COPILOT_REVIEWER
+        and bool(head) and review.get("commit_id") == head
+        and isinstance(review.get("body"), str) and bool(review["body"].strip()) for review in reviews)
+    return {"coderabbit": coderabbit, "copilot": copilot}
+
+
+def thread_summary(comments, cut: bool = False) -> dict:
+    """The review threads of a pull request, from its review comments (pulls/{number}/comments): a
+    comment that replies to none starts a thread. REST does not say whether a thread is resolved, so a
+    thread counts as open while its first comment is not outdated: GitHub marks a thread outdated once a
+    push changes its lines, and the comment's line is then null. A comment on a whole file has no line
+    and counts as open. cut: the page did not hold every comment."""
+    if not isinstance(comments, list):
+        return {"read": False, "total": 0, "open": 0, "complete": False}
+    roots = [comment for comment in comments if isinstance(comment, dict) and comment.get("in_reply_to_id") is None]
+    current = [comment for comment in roots if comment.get("line") is not None or comment.get("subject_type") == "file"]
+    return {"read": True, "total": len(roots), "open": len(current), "complete": not cut}
+
+
+def merge_ready(head: str, check_runs, reviews, comments, cut: bool = False) -> tuple[bool, str]:
+    """Whether a pull request's current head is ready to merge, and why or why not.
+
+    check_runs: the answer of commits/{head}/check-runs; reviews and comments: the pull request's reviews
+    and review comments; cut: the comments did not fit one page. At least one check ran and every one
+    concluded success or skipped (a cancelled, neutral, queued or running one is not green); both trusted
+    review bots finished on this head (bot_state); and no review thread is open on its current lines
+    (thread_summary). Commit statuses are not read: every check here is a check run."""
     runs = check_runs.get("check_runs") if isinstance(check_runs, dict) else None
     if not isinstance(runs, list):
         return False, "its check runs were not read"
@@ -779,22 +996,48 @@ def owner_pull_ready(head: str, check_runs, reviews) -> tuple[bool, str]:
     if not runs:
         return False, "no check ran on its head"
     total = check_runs.get("total_count")
-    if isinstance(total, int) and total > len(runs):
+    if _is_int(total) and total > len(runs):
         return False, f"its head has {total} check runs, more than the page read"
     for run in runs:
         if run.get("status") != "completed":
             return False, f"check {_text(run.get('name'), 80)} is {_text(run.get('status'), 30)}"
         if run.get("conclusion") not in CHECK_PASSED:
             return False, f"check {_text(run.get('name'), 80)} concluded {_text(run.get('conclusion'), 30)}"
-    name, slug = CODERABBIT_CHECK
-    if not any(run.get("name") == name and (run.get("app") or {}).get("slug") == slug
-               and run.get("conclusion") == "success" for run in runs):
+    bots = bot_state(head, check_runs, reviews)
+    if not bots["coderabbit"]:
         return False, "CodeRabbit's check run did not succeed on its head"
-    if not any(isinstance(review, dict) and (review.get("user") or {}).get("login") == COPILOT_REVIEWER
-               and review.get("commit_id") == head and (review.get("body") or "").strip()
-               for review in reviews or []):
+    if bots["copilot"] is None:
+        return False, "its reviews were not read"
+    if not bots["copilot"]:
         return False, "Copilot has not reviewed its head with a body"
-    return True, f"every check passed or was skipped, and both review bots finished on head {head[:7]}"
+    threads = thread_summary(comments, cut)
+    if not threads["read"]:
+        return False, "its review comments were not read"
+    if not threads["complete"]:
+        return False, "its review comments fill more than the page read"
+    if threads["open"]:
+        return False, f"{threads['open']} review thread{'' if threads['open'] == 1 else 's'} open on its current lines"
+    return True, (f"every check passed or was skipped, both review bots finished on head {head[:7]}, and no "
+                  "review thread is open on its current lines")
+
+
+def stack_order(numbers, below: dict) -> list[tuple[int, int]]:
+    """Pull requests from dev upward, each with its depth: every one stacked on none of them (into dev,
+    or on a pull request outside them) starts a chain, and the ones stacked on it follow depth first,
+    lower numbers first."""
+    above: dict = {}
+    for number in numbers:
+        parent = below.get(number)
+        above.setdefault(parent if parent in numbers else None, []).append(number)
+    order: list[tuple[int, int]] = []
+
+    def walk(parent, depth):
+        for number in sorted(above.get(parent, [])):
+            order.append((number, depth))
+            walk(number, depth + 1)
+
+    walk(None, 0)
+    return order
 
 
 def _newest(records):
@@ -861,21 +1104,33 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         kinds = by_number.get(number, {})
         state = _newest(kinds.get("state", []))
         note = _newest([event for event in kinds.get("note", []) if event.get("headline")])
+        newest = _newest([event for found in kinds.values() for event in found])
         state_view = None
         if state is not None:
             state_view = dict(state["state"], url=state["url"], when=state["updated_at"], gate=state["gate"],
                               kit=state["kit"])
         merged_at = pull.get("merged_at")
-        stacked_on = toward_dev.get(number) if pull.get("state") == "open" else None
+        is_open = pull.get("state") == "open"
+        stacked_on = toward_dev.get(number) if is_open else None
+        head = (pull.get("head") or {}).get("sha")
+        is_self = self_development(pull, repo)
+        # A decision the pipeline left to the owner holds a stacked pull request too; a completed review
+        # does not, since a stacked pull request waits for the one below it, not for the owner's merge.
+        hold = owner_hold(state, head) if is_self and is_open else ""
+        review = "" if hold or stacked_on else owner_review(state, note, head)
+        said_by = state if hold or (review and state is not None) else note if review else None
         pull_records[number] = {
             "number": number, "title": _text(pull.get("title"), 160), "url": _url(pull.get("html_url"), repo),
             "state": pull_state(pull), "draft": bool(pull.get("draft")), "merged_at": merged_at,
             "released": bool(merged_at and promotion and merged_at < promotion["merged_at"]),
             "branch": _text(((pull.get("head") or {}).get("ref")), 120), "autodev": state_view,
-            # A stacked pull request waits for the one below it, not for the owner's merge.
-            "owner_review": "" if stacked_on else owner_review(state, note, (pull.get("head") or {}).get("sha")),
+            "owner_review": hold or review, "owner_review_url": said_by["url"] if said_by else None,
+            "hold": bool(hold), "self_development": is_self,
             "stacked_on": stacked_on,
             "headline": note["headline"] if note else "",
+            # What the newest trusted pipeline comment on it says about the stack, with that comment.
+            "notice": ({"kind": newest["notice"], "url": newest["url"], "when": newest["updated_at"]}
+                       if is_open and newest and newest.get("notice") else None),
         }
 
     links = link_pulls(list(pulls.values()), repo)
@@ -899,7 +1154,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             continue
         named = sorted(set(_numbers(f"{item.get('title') or ''}\n{item.get('body') or ''}")) - {item["number"]})
         risks.append({"number": item["number"], "title": _text(item.get("title"), 160),
-                      "url": _url(item.get("html_url"), repo), "issues": named[:20]})
+                      "url": _url(item.get("html_url"), repo), "issues": named[:20],
+                      "created_at": item.get("created_at")})
     risks_for: dict[int, list] = {}
     for risk in risks:
         for number in risk["issues"]:
@@ -919,7 +1175,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             pull = pull_records[link["pr"]]
             issue_links.append({"number": pull["number"], "kind": link["kind"], "state": pull["state"],
                                 "draft": pull["draft"], "owner_review": pull["owner_review"],
-                                "stacked_on": pull["stacked_on"]})
+                                "owner_review_url": pull["owner_review_url"], "stacked_on": pull["stacked_on"]})
         stage, rule = derive_stage(issue, issue_links)
         title = item.get("title") if item else lead_titles.get(number, f"Issue #{number}")
         return {
@@ -962,21 +1218,93 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     for issue in unplaced:
         unplaced_counts[issue["stage"]] += 1
 
-    # The pull requests that no issue on the map accounts for and that wait only for the owner's merge.
-    candidates, unchecked = owner_pull_candidates(source, places, repo)
-    owner_pulls = []
-    for pull in candidates:
-        number, head = pull["number"], pull["head"]["sha"]
-        ready, why = owner_pull_ready(head, source["check_runs"].get(head), source["reviews"].get(str(number)))
-        if not ready:
-            continue
-        url = _url(pull.get("html_url"), repo)
-        owner_pulls.append({"number": number, "title": _text(pull.get("title"), 160), "head": head, "why": why,
-                            "url": url if url == f"https://github.com/{repo}/pull/{number}" else None})
+    # The open pull requests toward dev, each with its checks, bots and threads when they were read.
+    candidates, unchecked = checked_pull_candidates(source, repo)
+    checked = {pull["number"] for pull in candidates}
     if unchecked:
-        notes.append(f"Waiting for you checks only the {OWNER_PULL_CANDIDATES} most recently updated open pull "
-                     f"requests into dev that no issue on the map names; {unchecked} more "
-                     f"{'was' if unchecked == 1 else 'were'} not checked.")
+        notes.append(f"The map reads the checks, reviews and threads of only {CHECKED_PULLS} open pull requests "
+                     f"toward dev, the self-development ones first, then the most recently updated; {unchecked} "
+                     f"more {'was' if unchecked == 1 else 'were'} not checked.")
+    issues_of: dict[int, list[int]] = {}
+    for issue_number, found in sorted(links.items()):
+        for link in found:
+            issues_of.setdefault(link["pr"], []).append(issue_number)
+
+    def pull_view(pull: dict) -> dict:
+        """An open pull request toward dev as the For you and Stack levels show it."""
+        number = pull["number"]
+        known = pull_records[number]
+        head = (pull.get("head") or {}).get("sha")
+        head = head if isinstance(head, str) and HEAD_SHA.fullmatch(head) else ""
+        stage, decided = derive_stage({"state": "open"}, [{
+            "number": number, "kind": "closes", "state": "open", "draft": known["draft"],
+            "owner_review": known["owner_review"], "owner_review_url": known["owner_review_url"],
+            "stacked_on": known["stacked_on"]}])
+        read = number in checked
+        runs = source["check_runs"].get(head) if read else None
+        reviews = source["reviews"].get(str(number)) if read else None
+        comments = source["review_comments"].get(str(number)) if read else None
+        cut = f"review comments of #{number}" in source["truncated"]
+        if known["stacked_on"]:
+            ready, why = False, f"it is stacked on #{known['stacked_on']}, which merges first"
+        elif known["draft"]:
+            ready, why = False, "it is a draft"
+        elif known["hold"]:
+            ready, why = False, "the pipeline holds it for your decision"
+        elif not read:
+            ready, why = False, "its checks, reviews and threads were not read"
+        else:
+            ready, why = merge_ready(head, runs, reviews, comments, cut)
+        url = _url(pull.get("html_url"), repo)
+        state = known["autodev"]
+        return {
+            "number": number, "title": known["title"],
+            "url": url if url == f"https://github.com/{repo}/pull/{number}" else None, "head": head,
+            "base": _text((pull.get("base") or {}).get("ref"), 120), "stacked_on": known["stacked_on"],
+            "draft": known["draft"], "self_development": known["self_development"], "stage": stage,
+            "rule": decided["text"], "hold": known["hold"], "comment": known["owner_review_url"],
+            "autodev": None if state is None else {"review_status": state.get("review_status") or "",
+                                                   "rounds": state.get("rounds"), "url": state.get("url"),
+                                                   "unreadable": bool(state.get("unreadable"))},
+            "notice": known["notice"], "issues": issues_of.get(number, []), "checked": read,
+            "ci": ci_summary(runs), "bots": bot_state(head, runs, reviews), "threads": thread_summary(comments, cut),
+            "ready": ready, "why": why,
+        }
+
+    open_toward = {number: pull for number, pull in pulls.items() if pull.get("state") == "open"}
+    # The cloud's self-development pull requests as chains from dev upward.
+    stack = [dict(pull_view(open_toward[number]), depth=depth) for number, depth in stack_order(
+        {number for number in open_toward if pull_records[number]["self_development"]}, toward_dev)]
+    # The owner's pull requests: a member's that is not self-development and that no mapped issue names.
+    # The map matches no login but Copilot's, so it cannot tell the owner from another member.
+    owner_pulls = [pull_view(pull) for pull in sorted(
+        (pull for number, pull in open_toward.items()
+         if not pull_records[number]["self_development"] and own_branch(pull, repo)
+         and pull.get("author_association") in TRUSTED_ASSOCIATIONS
+         and not set(issues_of.get(number, [])) & set(places)),
+        key=lambda pull: (pull.get("updated_at") or "", pull["number"]), reverse=True)]
+
+    decisions = [{"kind": "pull", "number": number, "title": known["title"], "url": known["url"],
+                  "why": known["owner_review"], "comment": known["owner_review_url"],
+                  "issues": issues_of.get(number, [])}
+                 for number, known in sorted(pull_records.items()) if known["state"] == "open" and known["hold"]]
+    shown = {int(number): issue for number, issue in issues.items()} | {issue["number"]: issue for issue in unplaced}
+    for number, issue in sorted(shown.items()):
+        if issue["state"] == "open" and OWNER_HOLD_LABEL in _labels(issues_seen.get(number) or {}):
+            decisions.append({"kind": "issue", "number": number, "title": issue["title"], "url": issue["url"],
+                              "why": f"labelled {OWNER_HOLD_LABEL}: autodev stopped on blockers and needs you",
+                              "stage": issue["stage"], "wave": issue["wave"]})
+    risk_since = _iso(now - dt.timedelta(days=RECENT_RISK_DAYS))
+    owner = {
+        "decisions": decisions,
+        "ready": [view for view in (pull_view(pull) for pull in candidates) if view["ready"]],
+        # A close report is written in draft mode: what it proposes waits for the owner until the report
+        # is closed.
+        "close_reports": [report for report in reports if report["state"] == "open"],
+        "risks": [risk for risk in risks if (risk["created_at"] or "") >= risk_since],
+        "risk_days": RECENT_RISK_DAYS,
+    }
+    owner["count"] = sum(len(owner[key]) for key in ("decisions", "ready", "close_reports", "risks"))
 
     label_counts = {label: 0 for label in AUTODEV_LABELS}
     for item in open_items:
@@ -988,6 +1316,10 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     selections = sorted((event for event in events if event["kind"] == "selection"),
                         key=lambda event: event.get("updated_at") or "", reverse=True)[:6]
     newest_report = max(reports, key=lambda report: report["created_at"] or "", default=None)
+    # The usage gate as the newest trusted comment with a GATE line states it.
+    gated = _newest([event for event in events if event["gate"]])
+    gate = None if gated is None else dict(parse_gate(gated["gate"]), text=gated["gate"], url=gated["url"],
+                                           number=gated["number"], when=gated["updated_at"])
     return {
         "schema": SCHEMA,
         "generated_at": _iso(now),
@@ -1000,13 +1332,15 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         "issues": issues,
         "unplaced": unplaced,
         "owner_pulls": owner_pulls,
+        "owner": owner,
+        "stack": stack,
         "counts": {"mapped": totals, "unplaced": unplaced_counts},
         "promotion": promotion,
         "autodev": {
             "latest": latest, "state": _newest(states), "step": pipeline_step(latest, newest_report),
             "selections": selections, "close_reports": reports[:8], "risks": risks, "labels": label_counts,
             "comments_read": len(source["comments"]), "trusted_comments": len(events),
-            "comments_since": source.get("comments_since"),
+            "comments_since": source.get("comments_since"), "gate": gate,
         },
         "source": {"mode": mode, "requests": source["requests"], "truncated": source["truncated"],
                    "missing": missing, "notes": notes},
@@ -1058,7 +1392,7 @@ def main(argv: list[str] | None = None) -> int:
                 parser.error("a live build needs GITHUB_TOKEN in the environment and --repo OWNER/NAME")
             repo = args.repo
             now = _parse_now(args.now)
-            source = read_live(GitHub(token), repo, roadmap["snapshot"], now, mapped=set(issue_places(roadmap)))
+            source = read_live(GitHub(token), repo, roadmap["snapshot"], now)
             mode = "live"
         data = build_data(roadmap, source, repo, now, mode)
         written = write_site(args.out, data)
@@ -1068,7 +1402,8 @@ def main(argv: list[str] | None = None) -> int:
     mapped = data["counts"]["mapped"]
     print(f"roadmap_map: {mode} build, {len(data['issues'])} mapped issues "
           f"({', '.join(f'{count} {stage}' for stage, count in mapped.items() if count)}), "
-          f"{len(data['unplaced'])} unplaced, {len(data['owner_pulls'])} unlinked pull requests waiting for you, "
+          f"{len(data['unplaced'])} unplaced, {data['owner']['count']} items for you, "
+          f"{len(data['owner_pulls'])} of your pull requests, {len(data['stack'])} in the autodev stack, "
           f"{source['requests']} requests, wrote {len(written)} files to {args.out}")
     for note in data["source"]["notes"]:
         print(f"roadmap_map: note: {note}")
