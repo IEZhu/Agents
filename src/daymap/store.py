@@ -27,6 +27,8 @@ RETENTION_DAYS = 400
 CARRY_DAYS = 7
 MAX_DAY_BYTES = 16 << 20
 DAY_NAME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.json")
+#: A temporary file ``atomic_private`` leaves behind when a write is killed before its replace.
+LEFTOVER = re.compile(r"\.[0-9]{4}-[0-9]{2}-[0-9]{2}\.json.+")
 DAY_FIELDS = ("schema", "day", "start", "end", "scanned", "records", "scheduled", "headless", "unreadable")
 BUCKETS = ("scheduled", "headless")
 BUCKET_FIELDS = ("sessions", "out_tokens")
@@ -148,14 +150,22 @@ def newest(state: Path) -> dict | None:
         return _read(folder / f"{saved[-1].isoformat()}.json") if saved else None
 
 
+def _readable(path: Path) -> dict | None:
+    """The saved day, or None when it cannot be read: an earlier day only feeds the carry."""
+    try:
+        return _read(path)
+    except SettingsError:
+        return None
+
+
 def newest_before(state: Path, day: date) -> dict | None:
-    """The newest saved day file of a day before ``day``, or None."""
+    """The newest saved day file of a day before ``day``, or None, also when that file cannot be read."""
     with _reading(state) as present:
         if not present:
             return None
         folder = _folder(state)
         earlier = [d for d in _saved(folder) if d < day]
-        return _read(folder / f"{earlier[-1].isoformat()}.json") if earlier else None
+        return _readable(folder / f"{earlier[-1].isoformat()}.json") if earlier else None
 
 
 def bounds(saved: dict) -> tuple:
@@ -268,7 +278,9 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
         for result, (day, start, end) in zip(results, spans):
             old = _read(days / f"{day.isoformat()}.json")
             earlier = [d for d in _saved(days) if d < day]
-            previous = _read(days / f"{earlier[-1].isoformat()}.json") if earlier else None
+            # An earlier file that cannot be read is left as it is and carries nothing, so it never
+            # stops later days from being saved; the day's own file is still never overwritten.
+            previous = _readable(days / f"{earlier[-1].isoformat()}.json") if earlier else None
             value = merge(day, start, end, old, previous, result, scanned, open_repositories, key)
             _write(days, value)
             written.append(value)
@@ -277,8 +289,19 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
     return written
 
 
+def _remove_leftovers(days: Path) -> None:
+    """Delete temporary files a killed write left; under the lock no write is running."""
+    with os.scandir(days) as entries:
+        leftovers = [Path(e.path) for e in entries if LEFTOVER.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
+    for path in leftovers:
+        if not is_link(path):
+            path.unlink()
+
+
 def _prune(days: Path, newest_day: date) -> None:
-    """Delete saved days more than ``RETENTION_DAYS`` before ``newest_day``; a link is never followed."""
+    """Delete saved days more than ``RETENTION_DAYS`` before ``newest_day``, and a killed write's
+    temporary files; a link is never followed."""
+    _remove_leftovers(days)
     for day in _saved(days):
         if day < newest_day - timedelta(days=RETENTION_DAYS):
             path = days / f"{day.isoformat()}.json"
@@ -296,6 +319,8 @@ def forget_repository(state: Path, key: bytes) -> tuple:
         open_repositories = _load_unlocked(state).open_repositories
         days = folder / DAYS
         _refuse_link(days)
+        if days.is_dir():
+            _remove_leftovers(days)
         for day in _saved(days):
             try:
                 value = _read(days / f"{day.isoformat()}.json")

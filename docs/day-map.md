@@ -55,7 +55,9 @@ field, never the value.
 
 A private digest is an HMAC-SHA256, cut to 16 hexadecimal characters, of the repository's origin or,
 without one, of the folder, keyed with a random key in `<state dir>/daymap/key`. The same repository
-gives the same digest on one installation and nothing that can be reversed elsewhere.
+gives the same digest on one installation and nothing that can be reversed elsewhere. Whoever holds
+both the key and the saved days can still confirm a guessed repository or folder against them, so
+the state directory stays private and out of shared backups.
 
 ## What is never kept
 
@@ -90,7 +92,8 @@ Claude Code deletes old transcripts, so the day map saves each day in
 the `scheduled` and `headless` counts (`sessions`, `out_tokens`) and `unreadable`, the files the
 last scan could not read. `store.validate_day` refuses any other key or value, every record passes
 `records.validate` before a file is written, and a file that does not validate is refused, never
-overwritten. A day that has a file keeps the bounds stored in it when the time zone or the day's
+overwritten; an earlier day's file that cannot be read is left as it is and carries nothing, so it
+never stops a later day from being saved. A day that has a file keeps the bounds stored in it when the time zone or the day's
 start hour changes later.
 
 - **One pass, several days.** `scan` (`src/daymap/scan.py`) reads each transcript modified since the
@@ -115,7 +118,8 @@ start hour changes later.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
   saved file it can read, names the days whose file it could not rewrite and then exits with 1; every save also replaces a repository that is no longer on the open list, read again
   under the lock. `open-repo add` affects later scans only, since a digest cannot be reversed.
-- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved.
+- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved,
+  and, like `open-repo remove`, the temporary files of a write that was killed before it finished.
 - The files stay in the state directory, outside every user-sync group.
 
 `coverage` checks the store against a second, simpler count: per day, the threads with a line of

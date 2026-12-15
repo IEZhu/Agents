@@ -335,3 +335,31 @@ def test_a_day_older_than_the_carry_window_is_not_read_again(tmp_path):
         path.unlink()  # Claude Code deleted the old transcripts
     assert [f["day"] for f in run(state, config)] == [str(DAY)]
     assert saved(state)[f"{old}.json"] == kept
+
+
+def test_an_unreadable_earlier_day_never_stops_today_from_being_saved(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T09"))
+    write(config, "-work-b", sid(2), rows(sid(2)))
+    run(state, config, yesterday)
+    broken = state / "daymap" / "days" / f"{yesterday}.json"
+    broken.write_text("{}", encoding="utf-8")
+    files = run(state, config)
+    assert [f["day"] for f in files] == [str(DAY)]
+    assert [r["thread"] for r in files[0]["records"]] == ["claude:" + sid(2)]
+    assert broken.read_text(encoding="utf-8") == "{}"
+
+
+def test_a_killed_write_leaves_no_temporary_file_behind(tmp_path, capsys):
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    days = state / "daymap" / "days"
+    leftover = days / f".{DAY}.jsonab12cd"
+    leftover.write_text(REPO, encoding="utf-8")
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert not leftover.exists()
+    leftover.write_text(REPO, encoding="utf-8")
+    run(state, config)
+    assert sorted(p.name for p in days.iterdir()) == [f"{DAY}.json"]
