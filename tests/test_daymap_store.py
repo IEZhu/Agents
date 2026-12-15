@@ -156,7 +156,7 @@ def test_scan_refuses_while_disabled_and_an_invalid_day_file(tmp_path):
     path.write_text(json.dumps({**value, "note": PLANT}), encoding="utf-8")
     with pytest.raises(SettingsError) as refused:
         run(state, config)
-    assert PLANT not in str(refused.value)
+    assert PLANT not in str(refused.value) and str(DAY) in str(refused.value)
 
 
 def test_coverage_reports_a_thread_the_store_lacks(tmp_path):
@@ -207,8 +207,11 @@ def test_the_previous_day_is_read_again_when_its_last_scan_ended_before_it(tmp_p
     yesterday = DAY - timedelta(days=1)
     lines = rows(sid(1), at=f"{yesterday}T09")
     lines[5]["customTitle"] = "🔄 text"
-    write(config, "-work-a", sid(1), lines + [titled(sid(1), "🙋 text", f"{yesterday}T23:30:00.000Z")])
-    run(state, config, yesterday, hour=10)  # before the title changed, late that evening
+    path = write(config, "-work-a", sid(1), lines)
+    assert run(state, config, yesterday, hour=10)[-1]["records"][0]["status"] == "working"
+    write(config, "-work-a", sid(1), [titled(sid(1), "🙋 text", f"{yesterday}T23:30:00.000Z")])
+    late = noon(yesterday, 23).timestamp() + 1800
+    os.utime(path, (late, late))  # modified before today's start: only the re-read lists it
     files = run(state, config)
     assert [f["day"] for f in files] == [str(yesterday), str(DAY)]
     assert files[0]["records"][0]["status"] == files[1]["records"][0]["status"] == "needs_user"
@@ -237,6 +240,12 @@ def test_an_overlapping_older_scan_never_replaces_a_newer_one(tmp_path):
     assert after["records"] == [record, other] or after["records"] == [other, record]
     assert {r["thread"]: r for r in after["records"]}["claude:" + sid(1)] == record
     assert (after["scanned"], after["headless"]) == (newer["scanned"], newer["headless"])
+    carried = {**record, "thread": "claude:" + sid(3), "first": None, "prompts": 0, "responses": 0,
+               "out_tokens": 0, "models": [], "messages_from": {}, "status": "needs_user"}
+    store.save(state, [Result(DAY, [carried], older.counted)], spans, noon(DAY, 14), b"k" * 32)
+    stale = Result(DAY, [], older.counted, statuses={carried["thread"]: ("working", f"{DAY}T10:00:00Z")})
+    kept = store.save(state, [stale], spans, noon(DAY), b"k" * 32)[-1]
+    assert {r["thread"]: r for r in kept["records"]}[carried["thread"]]["status"] == "needs_user"
 
 
 def test_unreadable_counts_only_for_days_a_daily_scan_would_list_it(tmp_path):
@@ -277,7 +286,12 @@ def test_linked_or_oversized_saved_days_are_refused(tmp_path, monkeypatch):
     monkeypatch.setattr(store, "MAX_DAY_BYTES", 100)
     with pytest.raises(SettingsError) as refused:
         run(state, config)
-    assert str(DAY) in str(refused.value)
+    assert str(DAY) in str(refused.value) and "too large" in str(refused.value)
+    fresh = enabled(tmp_path / "fresh")
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    with pytest.raises(SettingsError) as refused:
+        run(fresh, config)
+    assert "not written" in str(refused.value) and not list((fresh / "daymap" / "days").iterdir())
 
 
 def test_open_repo_remove_rewrites_every_readable_day_and_names_the_others(tmp_path, capsys):
@@ -310,3 +324,14 @@ def test_coverage_counts_neither_carried_records_nor_waiting_threads_older_than_
     report = coverage(state, 21, noon(DAY), config_dirs=[config])
     assert report["days"][-1]["missing"] == ["claude:" + sid(1)]
     assert report["waiting"]["missing"] == [] and report["waiting"]["transcripts"] == 1
+
+
+def test_a_day_older_than_the_carry_window_is_not_read_again(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    old = DAY - timedelta(days=store.CARRY_DAYS + 2)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{old}T09"))
+    kept = run(state, config, old)[-1]
+    for path in (config / "projects").rglob("*.jsonl"):
+        path.unlink()  # Claude Code deleted the old transcripts
+    assert [f["day"] for f in run(state, config)] == [str(DAY)]
+    assert saved(state)[f"{old}.json"] == kept

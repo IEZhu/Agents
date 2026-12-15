@@ -50,9 +50,12 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
         raise SettingsError("the day map is disabled; run enable first")
     wanted = _days(current, now, days)
     previous = store.newest_before(state, wanted[0])
-    if previous is not None and store.moment(previous["scanned"]) < store.bounds(previous)[1]:
-        # Its last scan ended before the day did: read it again first, so its own records and the
-        # status carried from it include what happened between that scan and the day's end.
+    start = current.bounds(wanted[0])[0]
+    if (previous is not None and store.moment(previous["scanned"]) < store.bounds(previous)[1]
+            and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS)):
+        # Its last scan ended before the day did, and it can still feed the carry: read it again
+        # first, so its records and the status carried from it include the rest of that day. An
+        # older day is never rewritten, since its transcripts may already be gone.
         wanted.insert(0, date.fromisoformat(previous["day"]))
     spans = _spans(state, current, wanted)
     key = settings_module.digest_key(state)

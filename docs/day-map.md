@@ -98,9 +98,10 @@ start hour changes later.
   one scan of three days gives the same files as three daily scans, apart from `scanned`. A file
   that could not be read counts in `unreadable` for each day it would have been listed on.
   Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
-  replace the day files. When the newest earlier day's last scan ended before that day did, `scan`
-  reads that day again first, so its records and the status carried from it include what happened
-  between that scan and the day's end.
+  replace the day files. When the newest earlier day's last scan ended before that day did and the
+  day ended at most 7 days before the scan's first day, `scan` reads that day again first, so its
+  records and the status carried from it include what happened between that scan and the day's end;
+  an older day is not rewritten, since its transcripts may be gone.
 - **Merge.** A thread the scan finds replaces its record of that day; one it does not find stays, so
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be
@@ -122,6 +123,8 @@ their own transcript that has the file's own session id, a time inside the day a
 `turnOrigin` or a human `queued_command`, against how many of them the day's file stores with
 activity in the day (a carried record does not count), naming the missing ones; and the transcripts modified within the newest saved day's carry window whose last
 title is `needs_user` or `review`, against the records of that day that show so, compared by thread.
+The window goes by the transcript's modification time and the carry by the record's `last`, so a
+thread idle for longer whose transcript later gets only a title change is reported as not shown.
 
 ## Command line
 

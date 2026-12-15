@@ -4,7 +4,7 @@ A day file holds the schema version, the day's UTC bounds, the time of the last 
 records, the ``scheduled`` and ``headless`` counts and ``unreadable``, a count of files a scan could
 not read. ``validate_day`` refuses any other key or value, and every record passes
 ``records.validate`` before a file is written. Files are written only with ``private_dir`` and
-``write_json`` (``src/daemon/state.py``) under the day map's ``file_lock`` and read only through
+``atomic_private`` (``src/daemon/state.py``) under the day map's ``file_lock`` and read only through
 ``open_regular``; a linked directory or file is refused.
 """
 
@@ -246,12 +246,14 @@ def _days_folder(folder: Path) -> Path:
 
 
 def _write(days: Path, value: dict) -> None:
-    from src.daemon.state import write_json
+    from src.daemon.state import atomic_private
     path = days / f"{value['day']}.json"
     _refuse_link(path)
-    if len(json.dumps(validate_day(value), ensure_ascii=False, indent=2).encode("utf-8")) + 1 > MAX_DAY_BYTES:
+    # The bytes measured are the bytes written: as text, Windows would turn every newline into two.
+    data = (json.dumps(validate_day(value), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(data) > MAX_DAY_BYTES:
         raise InvalidDay(f"the saved day {value['day']} would be too large to read back; it is not written")
-    write_json(path, value)
+    atomic_private(path, data)
 
 
 def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
