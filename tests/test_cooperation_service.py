@@ -1246,6 +1246,41 @@ def test_a_read_by_quota_keys_flags_a_quarantined_claim_that_still_excludes_on_e
     assert other["participants"] == []
 
 
+def test_a_read_by_quota_keys_pages_by_the_participants_not_by_the_claims(h):
+    """The claims come whole, so they never ask for another page (review of d39fdf8)."""
+    rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
+    holder = h.register("holder", scope=[rabbit, copilot])
+    assert h.acquire(holder, rabbit, copilot)["status"] == "ok"
+    page = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
+    assert [p["participant_id"] for p in page["participants"]] == [holder["participant_id"]]
+    assert len(page["claims"]) == page["snapshot_counts"]["claims"] == 2
+    assert (page["next_snapshot_offset"], page["snapshot_truncated"]) == (None, False)
+
+
+def test_a_read_by_quota_keys_decides_live_at_its_snapshot_time(h):
+    """A later page keeps the first page's time; only a fresh read sees a holder lapse since."""
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+    holder = h.register("holder", scope=[rabbit])
+    publisher = h.register("publisher", scope=[rabbit])
+    assert h.checkpoint(publisher, external_quota=[_pause(h, "coderabbitai[bot]", wait=7200)])["status"] == "ok"
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(holder, rabbit, checkpoint=short)["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    keys = [rabbit["resource_key"]]
+    h.now = start + 30
+    first = h.read(quota_keys=keys, limit=1)
+    assert [(c["participant_id"], c["quarantined"], c["live"]) for c in first["claims"]] == [
+        (holder["participant_id"], True, True)]
+    # The holder's 120 seconds have run out by now, and it made no call.
+    h.now = start + 300
+    second = h.read(quota_keys=keys, limit=1, offset=1, snapshot_time=first["snapshot_time"])
+    assert second["revision"] == first["revision"]
+    assert [c["live"] for c in second["claims"]] == [True]
+    assert [c["live"] for c in h.read(quota_keys=keys)["claims"]] == [False]
+
+
 def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):
     rabbit = _allowance("coderabbitai[bot]")
     holder = h.register("holder", scope=[rabbit])
