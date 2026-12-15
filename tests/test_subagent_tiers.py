@@ -1,5 +1,7 @@
 """Tiered preparation and escalating validation through the worker contract."""
 import copy
+from datetime import datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -8,6 +10,10 @@ from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import assess_result, contract_fingerprint, validate_result
 from src.schemas.subagent import PreparedPackage
 from tests.test_subagent import prepared, report, request, worker_tree  # noqa: F401
+
+
+# The real reader, kept before the fixture below stubs it, for the tests that read a Codex cache file.
+CODEX_CATALOG = model_catalogs.codex_catalog
 
 
 @pytest.fixture(autouse=True)
@@ -121,3 +127,32 @@ def test_a_fresh_catalog_without_a_fitting_model_is_refused_before_spawn(worker_
     assert "AGENTS_SUBAGENT_MODEL_CODEX_LIGHT" in error.message and len(error.message) < 240
     assert prepared(complexity="standard", client="codex").contract.execution.model == "gpt-6.1-sol"
     assert prepared(complexity="high", client="codex").contract.execution.model is None
+
+
+def write_codex_cache(home, fetched_at, models):
+    """A models_cache.json in the form Codex 0.163.0 writes, trimmed to the fields of a few models."""
+    entries = [{"slug": slug, "display_name": slug.upper(), "description": None, "default_reasoning_level": "medium",
+                "supported_reasoning_levels": [{"effort": effort, "description": effort} for effort in efforts],
+                "shell_type": "unified_exec", "visibility": visibility, "supported_in_api": True, "priority": rank,
+                "additional_speed_tiers": [], "availability_nux": None, "upgrade": None}
+               for rank, (slug, visibility, efforts) in enumerate(models)]
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "models_cache.json").write_text(json.dumps({
+        "fetched_at": fetched_at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"), "etag": 'W/"fixture"', "client_version": "0.163.0",
+        "identity": "fixture", "models": entries}), encoding="utf-8")
+
+
+def test_a_real_codex_cache_in_a_temporary_codex_home_reaches_the_contract(worker_tree, monkeypatch, tmp_path):
+    monkeypatch.setattr(model_catalogs, "codex_catalog", CODEX_CATALOG)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    model_catalogs.clear_cache()
+    models = [("gpt-6.3-sol", "list", ["high", "xhigh"]), ("gpt-6.2-sol", "list", ["low", "medium", "high"]),
+              ("gpt-6.1-sol", "list", ["low", "medium"]), ("gpt-6-luna", "hide", ["low", "medium"])]
+    write_codex_cache(tmp_path / "codex", datetime.now(timezone.utc), models)
+    contract = prepared(complexity="standard", client="codex").contract.execution
+    assert (contract.model, contract.reasoning_effort) == ("gpt-6.2-sol", "medium")  # 6.3 takes no medium
+    refused = prepare_subagent(request(complexity="low", client="codex"))  # the fresh list hides Luna
+    assert refused.status == "error" and refused.errors[0].code == "model_unavailable"
+    model_catalogs.clear_cache()
+    write_codex_cache(tmp_path / "codex", datetime.now(timezone.utc) - timedelta(minutes=10), models)
+    assert prepared(complexity="low", client="codex").contract.execution.model == "gpt-6-luna"  # stale: fallback
