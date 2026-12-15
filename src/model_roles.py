@@ -1,0 +1,814 @@
+"""Verified model roles of one installation: ``<state directory>/models.json``.
+
+The code keeps each role's working built-in model and the call profiles its consumer implements
+(``ROLES``); the file keeps only roles that a lead agent verified against official provider
+documentation, a check that found no newer model included, and confirmed retirements. A consumer
+resolves a role once per prepared contract, task, run or document with ``choose``: an explicit
+choice wins, then the role's record when it belongs to the consumer's scope, then the built-in
+model. Programs only read the file. The lead agent of a trusted installation writes it with
+``update``, ``retire`` and ``rollback`` after its documentation check, never during one.
+docs/model-roles.md describes the file, the rule of the routing protocol and recovery.
+
+Standard library only, apart from the state, lock and path helpers that the autodev runner already
+imports, so the runner, the MCP server and standalone evals and OCR can all load it.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+import copy
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import errno
+import json
+import math
+import os
+from pathlib import Path
+import re
+import stat
+import threading
+from urllib.parse import urlsplit
+
+from src.daemon import state
+from src.file_lock import file_lock
+
+FILE_NAME = "models.json"
+LOCK_NAME = ".models.json.lock"
+SCHEMA_VERSION = 1
+MAX_BYTES = 64 * 1024
+MAX_ENTRIES = 64
+MAX_RETIREMENTS = 256
+FRESH_FOR = timedelta(days=30)
+PRICE_UNIT = "usd_per_1m_tokens"
+# The reason a rollback gives the model it rolled back: a later check keeps it a candidate.
+ROLLED_BACK = "rolled back; applying it again needs the owner's decision"
+
+
+@dataclass(frozen=True)
+class Role:
+    """What the code implements for one role.
+
+    ``builtin`` is the working model when no record applies; ``profiles`` maps each call profile
+    the consumer implements to the call modes an update must verify, the built-in's profile first;
+    ``series`` is the stable series an automatic update stays in, a pattern whose group is the
+    version (its first number the generation), or None when every change waits for the owner.
+    """
+    builtin: str
+    profiles: Mapping[str, tuple[str, ...]]
+    series: str | None
+    paid: bool
+
+    @property
+    def profile(self) -> str:
+        return next(iter(self.profiles))
+
+
+_SOL, _LUNA = r"gpt-(\d+(?:\.\d+)*)-sol", r"gpt-(\d+(?:\.\d+)*)-luna"
+_SONNET, _OPUS = r"claude-sonnet-(\d+(?:-\d{1,2})?)", r"claude-opus-(\d+(?:-\d{1,2})?)"
+
+# Keyed provider.channel.purpose. A role names a programmatic default only; a model the user sets
+# (a CLI flag, an environment variable, autodev.json) is an explicit choice and never a role.
+ROLES: dict[str, Role] = {
+    # Delegated workers launched from Codex (src/engine/model_tiers.py). The client's own catalog
+    # comes first; the record replaces the built-in model when no catalog entry fits.
+    "openai.codex.delegate.light": Role("gpt-6-luna", {"codex_medium": ("spawn",)}, _LUNA, paid=False),
+    "openai.codex.delegate.standard": Role("gpt-6.2-sol", {"codex_medium": ("spawn",)}, _SOL, paid=False),
+    # The autodev code review pass, which autodev.json names as policy:openai.codex.review.
+    "openai.codex.review": Role("gpt-6.2-sol", {"codex_review": ("first", "followup")}, _SOL, paid=True),
+    # Evals over the OpenAI API: answers and the agent picker; the pairwise judge and the A/B grader.
+    "openai.direct.eval.responder": Role("gpt-6-luna", {"openai_responder_none": ("generation", "picker")},
+                                         _LUNA, paid=True),
+    "openai.direct.eval.judge": Role("gpt-6.2-sol", {"openai_judge_low": ("pairwise", "grader")}, _SOL, paid=True),
+    # Anthropic: the evals keep their working models with forced tool_choice; OCR reads pages.
+    "anthropic.direct.eval.responder": Role("claude-sonnet-4-6", {"anthropic_messages": ("generation", "picker")},
+                                            _SONNET, paid=True),
+    "anthropic.direct.eval.judge": Role("claude-sonnet-4-6", {"anthropic_tool_judge": ("pairwise", "grader")},
+                                        _SONNET, paid=True),
+    "anthropic.direct.eval.labeler": Role("claude-opus-4-8", {"anthropic_tool_label": ("label",)}, _OPUS, paid=True),
+    "anthropic.direct.ocr": Role("claude-sonnet-5-5", {"anthropic_vision": ("page",)}, _SONNET, paid=True),
+}
+
+# The model IDs each provider channel accepts in a record.
+CHANNEL_IDS: dict[tuple[str, str], re.Pattern] = {
+    ("openai", "direct"): re.compile(r"[a-z0-9][a-z0-9.-]{0,63}"),
+    ("openai", "codex"): re.compile(r"[a-z0-9][a-z0-9.-]{0,63}"),
+    ("anthropic", "direct"): re.compile(r"claude-[a-z0-9-]{1,57}"),
+}
+# The documentation hosts a record's source may name: an audit trail, never a destination.
+DOC_HOSTS: dict[str, frozenset[str]] = {
+    "openai": frozenset({"developers.openai.com", "platform.openai.com", "openai.com", "help.openai.com",
+                         "learn.chatgpt.com"}),
+    "anthropic": frozenset({"platform.claude.com", "docs.claude.com", "docs.anthropic.com", "anthropic.com",
+                            "www.anthropic.com"}),
+}
+# An explicit model as consumers take it: a gateway ID may hold "/", a local tag ":".
+_EXPLICIT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@\[\]-]{0,127}")
+_SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
+_PATH = re.compile(r"/[A-Za-z0-9._~/%#-]{0,250}")
+_REASON = re.compile(r"[^\x00-\x1f\x7f]{1,240}")
+_RECORD_FIELDS = {"model", "profile", "scope", "checked_at", "source", "candidate", "available_at", "price", "previous"}
+_REQUIRED = {"model", "profile", "scope", "checked_at", "source"}
+
+_local_retirements: dict[tuple[str, str, str, str], dict] = {}
+_local_lock = threading.Lock()
+
+
+class RoleError(ValueError):
+    """The choice of a role stops: its constraints cannot be established, or the model it would
+    run is retired. The message says why and what restores the choice."""
+
+
+class UnboundError(ValueError):
+    """No trusted state directory can be named: ``AGENTS_SERVICE_DIR`` is not absolute."""
+
+
+# --- trusted roots -------------------------------------------------------------------------------
+
+def installation_state_dir(environ: Mapping[str, str] | None = None, installation=None) -> Path:
+    """The state directory of this installation, as `src.daemon.state.state_dir` finds it.
+
+    ``AGENTS_SERVICE_DIR`` must be absolute: it is checked while its raw text is still visible,
+    before ``resolve``, so a relative value cannot follow the working directory. Without it the
+    directory derives from the installation (``runtime_paths.installation_root``), never from
+    the working directory or a project. The daemon passes its own verified directory instead.
+    """
+    environ = os.environ if environ is None else environ
+    raw = environ.get("AGENTS_SERVICE_DIR")
+    if raw:
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise UnboundError(f"AGENTS_SERVICE_DIR must be an absolute path, not {raw!r}")
+        return path.resolve()
+    return state.default_state_dir(installation)
+
+
+def standalone_root(environ: Mapping[str, str] | None = None, installation=None) -> Path | None:
+    """The state directory for a standalone eval or OCR run, or None when it is bound to no installation.
+
+    Call it before the run loads a project ``.env``, and keep the result: a path set there later
+    cannot redirect a write. None (a relative ``AGENTS_SERVICE_DIR``, or no state directory of this
+    installation yet) means built-in values and no writes anywhere.
+    """
+    try:
+        root = installation_state_dir(environ, installation)
+    except UnboundError:
+        return None
+    return root if root.is_dir() else None
+
+
+# --- reading -------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Snapshot:
+    """``models.json`` as read once. ``state``: unbound (no trusted root), missing, read or damaged."""
+    root: Path | None
+    state: str
+    entries: Mapping[str, dict] = field(default_factory=dict)  # usable records, by role
+    problems: Mapping[str, str] = field(default_factory=dict)  # why a role's record or retirements are unusable
+    retirements: Mapping[tuple[str, str, str], dict] = field(default_factory=dict)  # (provider, channel, model)
+    document: dict | None = None  # the parsed file, kept as it is by a writer apart from its own change
+    error: str | None = None  # why the whole file is unusable
+
+
+def load(root: Path | str | None) -> Snapshot:
+    """Read ``models.json`` under ``root``; reading creates nothing and changes no permissions.
+
+    A missing file means built-in values. A file that cannot be read or fails the checks of its
+    version, size, keys and types is damaged, never missing; a record or retirement that fails its
+    own checks leaves the other roles usable and is named in ``problems``.
+    """
+    if root is None:
+        return Snapshot(None, "unbound")
+    root = Path(root)
+    try:
+        raw = _read(root / FILE_NAME)
+    except FileNotFoundError:
+        return Snapshot(root, "missing")
+    except (OSError, ValueError) as error:
+        return Snapshot(root, "damaged", error=f"{FILE_NAME} cannot be read: {error}")
+    try:
+        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+        entries, problems, retirements = _validate(document)
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        return Snapshot(root, "damaged", error=f"{FILE_NAME} is damaged: {error}")
+    return Snapshot(root, "read", entries, problems, retirements, document)
+
+
+def _read(path: Path) -> bytes:
+    """The file's bytes, refusing a link, a non-regular file and more than ``MAX_BYTES``."""
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    if not nofollow and path.is_symlink():  # Windows has no O_NOFOLLOW
+        raise ValueError("it is a symbolic link")
+    try:
+        fd = os.open(path, os.O_RDONLY | nofollow | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ValueError("it is a symbolic link") from None
+        raise
+    with os.fdopen(fd, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError("it is not a regular file")
+        data = stream.read(MAX_BYTES + 1)
+    if len(data) > MAX_BYTES:
+        raise ValueError(f"it is larger than {MAX_BYTES} bytes")
+    return data
+
+
+def _unique_keys(pairs: list[tuple[str, object]]) -> dict:
+    seen = set()
+    for key, _ in pairs:
+        if key in seen:
+            raise ValueError(f"the key {key!r} appears twice")
+        seen.add(key)
+    return dict(pairs)
+
+
+def _no_constant(name: str) -> None:
+    raise ValueError(f"{name} is not a JSON number")
+
+
+def _validate(document) -> tuple[dict, dict, dict]:
+    if not isinstance(document, dict):
+        raise ValueError("the top level must be an object")
+    if set(document) != {"schema_version", "entries", "retirements"}:
+        raise ValueError("the top level holds exactly schema_version, entries and retirements")
+    version = document["schema_version"]
+    if type(version) is not int or version != SCHEMA_VERSION:
+        raise ValueError(f"schema_version {version!r} is not supported; this installation reads {SCHEMA_VERSION}")
+    entries, retirements = document["entries"], document["retirements"]
+    if not isinstance(entries, dict) or not isinstance(retirements, dict):
+        raise ValueError("entries and retirements must be objects")
+    if len(entries) > MAX_ENTRIES:
+        raise ValueError(f"more than {MAX_ENTRIES} entries")
+    usable, problems = {}, {}
+    for key, value in entries.items():
+        try:
+            usable[key] = _record(key, value)
+        except ValueError as error:
+            problems[key] = f"the record of {key} is unusable: {error}"
+    retired = {}
+    for provider, channels in retirements.items():
+        if not isinstance(channels, dict):
+            _unusable(problems, f"{provider}.", f"the retirements of {provider} are unusable: it must be an object")
+            continue
+        for channel, models in channels.items():
+            try:
+                retired.update(_retirements(provider, channel, models))
+            except ValueError as error:
+                _unusable(problems, f"{provider}.{channel}.",
+                          f"the retirements of {provider}.{channel} are unusable: {error}")
+    if len(retired) > MAX_RETIREMENTS:
+        raise ValueError(f"more than {MAX_RETIREMENTS} retirements")
+    return usable, problems, retired
+
+
+def _unusable(problems: dict, prefix: str, message: str) -> None:
+    """Retirements that cannot be read leave every role of their provider (channel) without constraints."""
+    problems.update({key: message for key in ROLES if key.startswith(prefix)})
+    problems.setdefault("retirements." + prefix.rstrip("."), message)
+
+
+def _fields(value, required: set[str], allowed: set[str]) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("it must be an object")
+    if missing := required - set(value):
+        raise ValueError(f"it lacks {', '.join(sorted(missing))}")
+    if unknown := set(value) - allowed:
+        raise ValueError(f"it holds fields no code reads: {', '.join(sorted(unknown))}")
+    return value
+
+
+def _record(key: str, value) -> dict:
+    role = ROLES.get(key)
+    if role is None:
+        raise ValueError("this installation's code has no such role")
+    provider, channel = provider_channel(key)
+    _fields(value, _REQUIRED, _RECORD_FIELDS)
+    model_id(value["model"], provider, channel)
+    if value["profile"] not in role.profiles:
+        raise ValueError(f"profile {value['profile']!r} is not one the code implements for it")
+    _scope(value["scope"])
+    parse_time(value["checked_at"])
+    _source(value["source"], provider)
+    if (candidate := value.get("candidate")) is not None:
+        _fields(candidate, {"model", "reason"}, {"model", "reason"})
+        model_id(candidate["model"], provider, channel)
+        _reason(candidate["reason"])
+    if value.get("available_at") is not None:
+        parse_time(value["available_at"])
+    if value.get("price") is not None:
+        price(value["price"])
+    if (previous := value.get("previous")) is not None:
+        _fields(previous, {"model", "profile", "checked_at", "source"}, {"model", "profile", "checked_at", "source"})
+        model_id(previous["model"], provider, channel)
+        if previous["profile"] not in role.profiles:
+            raise ValueError(f"the previous profile {previous['profile']!r} is not one the code implements")
+        parse_time(previous["checked_at"])
+        _source(previous["source"], provider)
+    return value
+
+
+def _retirements(provider, channel, models) -> dict:
+    if (provider, channel) not in CHANNEL_IDS:
+        raise ValueError("no code reads this provider channel")
+    if not isinstance(models, dict):
+        raise ValueError("it must map model IDs to retirements")
+    found = {}
+    for model, value in models.items():
+        model_id(model, provider, channel)
+        _fields(value, {"retires_at", "source", "checked_at"}, {"retires_at", "source", "checked_at"})
+        parse_time(value["retires_at"])
+        parse_time(value["checked_at"])
+        _source(value["source"], provider)
+        found[(provider, channel, model)] = value
+    return found
+
+
+def provider_channel(role: str) -> tuple[str, str]:
+    provider, channel, _ = role.split(".", 2)
+    return provider, channel
+
+
+def model_id(value, provider: str, channel: str) -> str:
+    pattern = CHANNEL_IDS.get((provider, channel))
+    if pattern is None:
+        raise ValueError(f"no code reads the channel {provider}.{channel}")
+    if not isinstance(value, str) or not pattern.fullmatch(value):
+        raise ValueError(f"{value!r} is not a model ID of {provider}.{channel}")
+    return value
+
+
+def _scope(value) -> str:
+    if not isinstance(value, str) or not _SCOPE.fullmatch(value) or value.lower().startswith(("sk-", "sk_")):
+        raise ValueError("scope must be a short identifier of the access, never a secret or an address")
+    return value
+
+
+def _source(value, provider: str) -> str:
+    if not isinstance(value, str) or len(value) > 300:
+        raise ValueError("source must be an https address of the provider's documentation")
+    parts = urlsplit(value)
+    if (parts.scheme != "https" or parts.hostname not in DOC_HOSTS.get(provider, ()) or parts.username
+            or parts.password or parts.port or parts.netloc != parts.hostname or parts.query
+            or not _PATH.fullmatch(parts.path + ("#" + parts.fragment if parts.fragment else ""))):
+        raise ValueError(f"source {value!r} is not a page of {provider}'s official documentation")
+    return value
+
+
+def _reason(value) -> str:
+    if not isinstance(value, str) or not _REASON.fullmatch(value):
+        raise ValueError("a reason is one line of at most 240 characters")
+    return value
+
+
+def parse_time(value) -> datetime:
+    """A UTC time as the file writes it, ``2026-12-15T12:00:00Z``."""
+    if not isinstance(value, str) or not _STAMP.fullmatch(value):
+        raise ValueError(f"{value!r} is not a UTC time such as 2026-12-15T12:00:00Z")
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def stamp(moment: datetime) -> str:
+    return _aware(moment).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _aware(moment: datetime) -> datetime:
+    if moment.tzinfo is None or moment.utcoffset() is None:
+        raise ValueError("a time must carry its time zone")
+    return moment
+
+
+def _now(now: datetime | None) -> datetime:
+    return datetime.now(timezone.utc) if now is None else _aware(now)
+
+
+@dataclass(frozen=True)
+class Price:
+    """A confirmed price in US dollars per million tokens."""
+    input: float
+    output: float
+
+    def rises_over(self, other: Price) -> bool:
+        return self.input > other.input or self.output > other.output
+
+
+def price(value) -> Price:
+    _fields(value, {"input", "output", "unit", "checked_at"}, {"input", "output", "unit", "checked_at"})
+    if value["unit"] != PRICE_UNIT:
+        raise ValueError(f"a price is in {PRICE_UNIT}")
+    parse_time(value["checked_at"])
+    numbers = [value["input"], value["output"]]
+    if not all(type(number) in (int, float) and math.isfinite(number) and number >= 0 for number in numbers):
+        raise ValueError("a price is a finite number at least 0")
+    return Price(float(value["input"]), float(value["output"]))
+
+
+def retired(snapshot: Snapshot, provider: str, channel: str, now: datetime | None = None) -> dict[str, str]:
+    """The exact IDs of ``provider``.``channel`` retired by ``now``, each with its date: the file's
+    retirements and those this process confirmed but may not have written."""
+    now = _now(now)
+    found = {model: value["retires_at"] for (p, c, model), value in snapshot.retirements.items()
+             if (p, c) == (provider, channel) and parse_time(value["retires_at"]) <= now}
+    if snapshot.root is not None:
+        with _local_lock:
+            local = [(key[3], value["retires_at"]) for key, value in _local_retirements.items()
+                     if key[:3] == (_root_key(snapshot.root), provider, channel)]
+        found.update((model, date) for model, date in local if parse_time(date) <= now)
+    return found
+
+
+def _root_key(root: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(root))
+
+
+# --- choosing ------------------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Choice:
+    """The model a role runs for one contract, task, run or document: fix it once and keep it.
+
+    ``source``: explicit (the user's choice), models.json (the role's record) or built-in.
+    ``note`` says why a record did not apply, which candidate waits, or how old the record is.
+    """
+    role: str
+    model: str
+    profile: str
+    source: str
+    note: str | None = None
+
+
+def choose(role: str, *, scope: str | None, root: Path | str | None = None, snapshot: Snapshot | None = None,
+           explicit: str | None = None, now: datetime | None = None) -> Choice:
+    """The model of ``role`` for one consumer in ``scope``, read afresh unless ``snapshot`` is given.
+
+    An explicit model wins and is never replaced; a retired one is an error. Otherwise the role's
+    record applies when it belongs to ``scope`` and its model is not retired; a record of another
+    or an unknown scope leaves its model a candidate here. Without one the built-in model applies.
+    A damaged file or record stops the automatic choice (``RoleError``); other roles keep working.
+    """
+    spec = _role(role)
+    snapshot = load(root) if snapshot is None else snapshot
+    now = _now(now)
+    provider, channel = provider_channel(role)
+    gone = retired(snapshot, provider, channel, now)
+    record = snapshot.entries.get(role)
+    if explicit is not None:
+        if not isinstance(explicit, str) or not _EXPLICIT.fullmatch(explicit.strip()):
+            raise RoleError(f"{explicit!r} is not a model name the consumers of {role} take")
+        explicit = explicit.strip()
+        if explicit in gone:
+            raise RoleError(f"{explicit} was retired on {gone[explicit]}: choose another model for {role}")
+        problem = snapshot.error or snapshot.problems.get(role)
+        profile = record["profile"] if record is not None and record["model"] == explicit else spec.profile
+        return Choice(role, explicit, profile, "explicit", f"retirements unchecked: {problem}" if problem else None)
+    if snapshot.state == "damaged":
+        raise RoleError(f"{snapshot.error}. The automatic choice of {role} stops until the file is fixed "
+                        "or moved aside; an explicit model still works")
+    if role in snapshot.problems:
+        raise RoleError(f"{snapshot.problems[role]}. Its automatic choice stops; an explicit model still works")
+    notes = []
+    if record is not None:
+        if scope is None or record["scope"] != scope:
+            notes.append(f"the record verifies {record['model']} for scope {record['scope']}, not "
+                         f"{'an unknown scope' if scope is None else scope}: here it stays a candidate")
+        elif record["model"] in gone:
+            notes.append(f"the record's {record['model']} was retired on {gone[record['model']]}")
+        else:
+            return Choice(role, record["model"], record["profile"], "models.json", _record_note(record, now))
+    if spec.builtin in gone:
+        raise RoleError(f"the built-in {spec.builtin} of {role} was retired on {gone[spec.builtin]}: update the "
+                        "role through the trusted writer or choose a model explicitly")
+    return Choice(role, spec.builtin, spec.profile, "built-in", "; ".join(notes) or None)
+
+
+def _record_note(record: dict, now: datetime) -> str | None:
+    notes = []
+    age = now - parse_time(record["checked_at"])
+    if age >= FRESH_FOR:
+        notes.append(f"checked {age.days} days ago")
+    if record.get("candidate"):
+        notes.append(f"candidate {record['candidate']['model']}: {record['candidate']['reason']}")
+    return "; ".join(notes) or None
+
+
+def needs_check(role: str, *, scope: str | None, root: Path | str | None = None, snapshot: Snapshot | None = None,
+                now: datetime | None = None, incompatible: bool = False) -> str | None:
+    """Why the lead agent must verify ``role`` against the documentation now; None when its record holds.
+
+    A record holds for 30 days (``FRESH_FOR``) from its check. ``incompatible`` reports a model
+    compatibility error that contradicts the record. Age alone never blocks a choice: ``choose``
+    keeps using a stale record until a check replaces it.
+    """
+    _role(role)
+    snapshot = load(root) if snapshot is None else snapshot
+    now = _now(now)
+    if snapshot.state == "unbound":
+        return "no trusted installation here: the record can be neither read nor updated"
+    if snapshot.state == "damaged":
+        return snapshot.error
+    if role in snapshot.problems:
+        return snapshot.problems[role]
+    if incompatible:
+        return "a model compatibility error contradicts the record"
+    record = snapshot.entries.get(role)
+    if record is None:
+        return "missing: no verified record"
+    if scope is None or record["scope"] != scope:
+        return f"missing for this scope: the record belongs to {record['scope']}"
+    checked = parse_time(record["checked_at"])
+    if checked > now:
+        return "the check date lies in the future"
+    if now - checked >= FRESH_FOR:
+        return f"stale: checked {(now - checked).days} days ago"
+    if record["model"] in retired(snapshot, *provider_channel(role), now):
+        return f"{record['model']} is retired"
+    return None
+
+
+def _role(role: str) -> Role:
+    try:
+        return ROLES[role]
+    except KeyError:
+        raise ValueError(f"{role!r} is not a role of this installation's code") from None
+
+
+# --- the trusted writer --------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Check:
+    """What the lead agent established from the provider's official pages for one role."""
+    role: str
+    scope: str
+    model: str  # the model the documentation names for this role now
+    source: str  # the official page that says so
+    profile: str | None = None  # the profile that model needs; None keeps the one in use
+    stable: bool = True  # a stable release, not a preview
+    available: bool = False  # available to this scope by data the agent may already read
+    modes: frozenset[str] = frozenset()  # the call modes verified for the model
+    prices: Mapping[str, Price] = field(default_factory=dict)  # confirmed prices, by model
+    explicit: bool = False  # an explicit choice pins this role where the check was made
+    approved: bool = False  # the owner decided a change of generation, series, profile or price
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What a write did.
+
+    ``status``: written (read back under the lock), not_written (the old record holds),
+    unconfirmed (the new record is visible, its durability unconfirmed; nothing was rolled back)
+    or unknown (the result cannot be determined: stop the dependent choice until the file is
+    checked). ``message`` is what the lead agent reports.
+    """
+    status: str
+    message: str
+    record: dict | None = None
+    reevaluated: bool = False
+
+
+def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | None = None) -> Outcome:
+    """Record ``check`` for its role under the inter-process lock, after the web check.
+
+    ``base`` is the snapshot read before the check. The file is read again under the lock: another
+    role's change since then is kept, and a change of the same role is decided again against what is
+    there now. The model changes only inside the role's stable series and profile, to a stable,
+    available, not retired, not more expensive model verified in every mode of its profile, when no
+    explicit choice pins the role, or after the owner's decision (``approved``); otherwise the role
+    keeps its model and the newer one waits as the candidate. A successful check moves
+    ``checked_at`` even when the model stays. A record of another scope is never replaced.
+    """
+    spec = _check(check)
+    now = _now(now)
+
+    def change(current: Snapshot, document: dict) -> str | Outcome:
+        if problem := current.problems.get(check.role):
+            return _left_alone(problem)
+        record = current.entries.get(check.role)
+        if record is not None and record["scope"] != check.scope:
+            return Outcome("not_written", f"the record of {check.role} belongs to scope {record['scope']} and was "
+                                          f"not replaced: {check.scope} keeps its own value and {check.model} "
+                                          "stays a candidate there")
+        gone = retired(current, *provider_channel(check.role), now)
+        new, message = _decide(spec, record, check, gone, now)
+        document["entries"][check.role] = new
+        return message
+    return _write(root, base, check.role, change)
+
+
+def retire(root: Path | str, provider: str, channel: str, model: str, *, retires_at: datetime, source: str,
+           base: Snapshot, now: datetime | None = None) -> Outcome:
+    """Record the confirmed retirement of one exact model ID on one provider channel.
+
+    It holds in this process at once, whatever the write does; when the write fails the outcome
+    warns that other processes do not know of it yet. Replacing a model never lifts its retirement.
+    """
+    model_id(model, provider, channel)
+    _source(source, provider)
+    now = _now(now)
+    value = {"retires_at": stamp(retires_at), "source": source, "checked_at": stamp(now)}
+    with _local_lock:
+        _local_retirements[(_root_key(root), provider, channel, model)] = value
+
+    def change(current: Snapshot, document: dict) -> str | Outcome:
+        if problem := (current.problems.get(f"retirements.{provider}.{channel}")
+                       or current.problems.get(f"retirements.{provider}")):
+            return _left_alone(problem)
+        if (provider, channel, model) not in current.retirements and len(current.retirements) >= MAX_RETIREMENTS:
+            return Outcome("not_written", f"the file already holds {MAX_RETIREMENTS} retirements")
+        document["retirements"].setdefault(provider, {}).setdefault(channel, {})[model] = value
+        return f"{model} on {provider}.{channel} retires on {value['retires_at']}"
+    outcome = _write(root, base, None, change)
+    if outcome.status != "written":
+        outcome = Outcome(outcome.status, f"{outcome.message}; the retirement holds in this process only: other "
+                                          "processes do not know of it yet", outcome.record, outcome.reevaluated)
+    return outcome
+
+
+def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: datetime | None = None) -> Outcome:
+    """Return one role to its previous allowed model and profile, keeping every retirement.
+
+    The previous model is the record's ``previous``, or the built-in model when the record replaced
+    it; a retired one is refused. The rolled-back model stays a candidate that a later check does
+    not apply again without the owner's decision.
+    """
+    spec = _role(role)
+    now = _now(now)
+
+    def change(current: Snapshot, document: dict) -> str | Outcome:
+        if problem := current.problems.get(role):
+            return _left_alone(problem)
+        record = current.entries.get(role)
+        if record is None or record["scope"] != scope:
+            return Outcome("not_written", f"{role} has no record of scope {scope} to roll back")
+        previous = record.get("previous") or {"model": spec.builtin, "profile": spec.profile,
+                                              "checked_at": record["checked_at"], "source": record["source"]}
+        gone = retired(current, *provider_channel(role), now)
+        if previous["model"] in gone:
+            return Outcome("not_written", f"{previous['model']} was retired on {gone[previous['model']]}: "
+                                          f"{role} cannot roll back to it")
+        document["entries"][role] = {
+            "model": previous["model"], "profile": previous["profile"], "scope": scope,
+            "checked_at": previous["checked_at"], "source": previous["source"],
+            "candidate": {"model": record["model"], "reason": ROLLED_BACK}, "available_at": None,
+            "price": None, "previous": None}
+        return f"{role} rolled back from {record['model']} to {previous['model']}"
+    return _write(root, base, role, change)
+
+
+def _left_alone(problem: str) -> Outcome:
+    """A damaged record or retirement is never overwritten: its owner fixes or removes it by hand."""
+    return Outcome("not_written", f"{problem}; it was left as it is and nothing was written")
+
+
+def _check(check: Check) -> Role:
+    spec = _role(check.role)
+    provider, channel = provider_channel(check.role)
+    _scope(check.scope)
+    model_id(check.model, provider, channel)
+    _source(check.source, provider)
+    if check.profile is not None and check.profile not in spec.profiles:
+        raise ValueError(f"profile {check.profile!r} is not one the code implements for {check.role}")
+    modes = {mode for modes in spec.profiles.values() for mode in modes}
+    if unknown := set(check.modes) - modes:
+        raise ValueError(f"{check.role} has no call modes {', '.join(sorted(unknown))}")
+    for model, value in check.prices.items():
+        model_id(model, provider, channel)
+        if not all(math.isfinite(number) and number >= 0 for number in (value.input, value.output)):
+            raise ValueError("a price is a finite number at least 0")
+    return spec
+
+
+def _version(series: str | None, model: str) -> tuple[int, ...] | None:
+    match = re.fullmatch(series, model) if series else None
+    return None if match is None else tuple(int(part) for part in re.split(r"[.-]", match.group(1)))
+
+
+def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, str],
+            now: datetime) -> tuple[dict, str]:
+    """The role's next record for ``check`` and a sentence saying what changed."""
+    in_use = record["model"] if record else spec.builtin
+    in_use_profile = record["profile"] if record else spec.profile
+    profile = check.profile or in_use_profile
+    candidate = record.get("candidate") if record else None
+    if candidate is not None and candidate["model"] in gone:
+        candidate = None
+    held: list[str] = []
+    if check.model in gone:
+        message = f"{check.model} was retired on {gone[check.model]}; {check.role} keeps {in_use}"
+    elif check.model == in_use and profile == in_use_profile:
+        message = f"{check.role} checked without a change of model: {in_use}"
+    else:
+        held = _held(spec, record, check, in_use, in_use_profile, profile)
+        if held:
+            candidate = {"model": check.model, "reason": "; ".join(held)[:240]}
+            message = f"{check.role} keeps {in_use}; {check.model} waits as the candidate: {candidate['reason']}"
+        else:
+            previous = ({key: record[key] for key in ("model", "profile", "checked_at", "source")}
+                        if record else None)
+            return ({"model": check.model, "profile": profile, "scope": check.scope, "checked_at": stamp(now),
+                     "source": check.source, "candidate": None, "available_at": stamp(now),
+                     "price": _price_record(check.prices.get(check.model), now), "previous": previous},
+                    f"{check.role} now runs {check.model} instead of {in_use}")
+    known = check.prices.get(in_use)
+    return ({"model": in_use, "profile": in_use_profile, "scope": check.scope, "checked_at": stamp(now),
+             "source": check.source, "candidate": candidate,
+             "available_at": stamp(now) if check.available and check.model == in_use
+             else (record or {}).get("available_at"),
+             "price": _price_record(known, now) if known else (record or {}).get("price"),
+             "previous": (record or {}).get("previous")}, message)
+
+
+def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_profile: str,
+          profile: str) -> list[str]:
+    """Why ``check.model`` cannot replace the model in use without the owner; empty when it can."""
+    held = []
+    if check.explicit:
+        held.append("an explicit choice pins this role")
+    if not check.approved:
+        old, new = _version(spec.series, in_use), _version(spec.series, check.model)
+        if old is None or new is None or old[0] != new[0]:
+            held.append("another generation or series")
+        elif new <= old:
+            held.append("not newer than the model in use")
+        if profile != in_use_profile:
+            held.append(f"needs the profile {profile}")
+        if not check.stable:
+            held.append("not a stable release")
+        candidate = record.get("candidate") if record else None
+        if candidate == {"model": check.model, "reason": ROLLED_BACK}:
+            held.append("rolled back earlier")
+        if spec.paid:
+            current = check.prices.get(in_use) or (price(record["price"]) if record and record.get("price") else None)
+            offered = check.prices.get(check.model)
+            if current is None or offered is None:
+                held.append("price unconfirmed")
+            elif offered.rises_over(current):
+                held.append("price rises")
+    if not check.available:
+        held.append("availability for this scope unconfirmed")
+    if missing := sorted(set(spec.profiles[profile]) - set(check.modes)):
+        held.append(f"modes not verified: {', '.join(missing)}")
+    return held
+
+
+def _price_record(value: Price | None, now: datetime) -> dict | None:
+    if value is None:
+        return None
+    return {"input": value.input, "output": value.output, "unit": PRICE_UNIT, "checked_at": stamp(now)}
+
+
+def _empty() -> dict:
+    return {"schema_version": SCHEMA_VERSION, "entries": {}, "retirements": {}}
+
+
+def _write(root: Path | str, base: Snapshot, role: str | None,
+           change: Callable[[Snapshot, dict], str | Outcome]) -> Outcome:
+    """Apply ``change`` to the file under its inter-process lock, read back before the lock ends."""
+    try:
+        root = Path(root)
+        if not root.is_absolute():
+            raise ValueError("the state directory must be an absolute path")
+        root = state.private_dir(root)
+    except (OSError, ValueError) as error:
+        return Outcome("not_written", f"no trusted state directory ({error}): the record was not updated")
+    path = root / FILE_NAME
+    try:
+        with file_lock(root / LOCK_NAME) as lease:
+            if lease is None:
+                return Outcome("not_written", "this file system offers no inter-process lock, so the record "
+                                              "was not updated")
+            current = load(root)
+            if current.state == "damaged":
+                return Outcome("not_written", f"{current.error}; the file was left as it is and the record "
+                                              "was not updated")
+            document = copy.deepcopy(current.document) if current.document is not None else _empty()
+            result = change(current, document)
+            if isinstance(result, Outcome):
+                return result
+            reevaluated = role is not None and base.entries.get(role) != current.entries.get(role)
+            if reevaluated:
+                result += " (another writer changed this role during the check; decided again against its record)"
+            try:
+                state.write_json(path, document)
+            except (OSError, ValueError) as error:
+                return _after_failure(root, current.document, document, error, role)
+            readback = load(root)
+            if readback.document != document:
+                return Outcome("unknown", f"{FILE_NAME} reads back differently after the write: stop the "
+                                          "dependent choice until the file is checked")
+            return Outcome("written", result, readback.entries.get(role) if role else None, reevaluated)
+    except OSError as error:
+        return Outcome("not_written", f"the lock could not be taken ({error}): the record was not updated")
+
+
+def _after_failure(root: Path, old: dict | None, new: dict, error: Exception, role: str | None) -> Outcome:
+    """A failed write: before ``os.replace`` the old file stands, after it the new one may."""
+    found = load(root)
+    if found.state != "damaged" and found.document == old:
+        return Outcome("not_written", f"the write failed before the file was replaced ({error}): the old "
+                                      "record is kept")
+    if found.document == new:
+        return Outcome("unconfirmed", f"the new record is in place but its durability is not confirmed "
+                                      f"({error}); nothing was rolled back",
+                       found.entries.get(role) if role else None)
+    return Outcome("unknown", f"the write failed ({error}) and its result cannot be determined: stop the "
+                              "dependent choice until the file is checked")

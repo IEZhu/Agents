@@ -1,0 +1,161 @@
+# Verified model roles
+
+The code of Agents-Core keeps a working built-in model for every model it chooses on its own,
+and one data file per installation keeps what a lead agent verified about those choices against
+official provider documentation. When a compatible model appears, the lead agent checks the
+documentation and updates one record outside Git; the next run takes the new model without a
+commit or a daemon restart. A new API protocol, response format or way of authenticating still
+needs a change of code. This page is the maintained reference for the file and the module behind
+it, [`src/model_roles.py`](../src/model_roles.py).
+
+## The file
+
+`models.json` lies in the installation's state directory: `AGENTS_SERVICE_DIR` when it is set,
+otherwise the daemon's own per-installation directory, as
+[`src/daemon/state.py`](../src/daemon/state.py) finds it. It holds only verified roles, also
+when a check found no newer model, and confirmed retirements; never a copy of a provider's
+catalog.
+
+```json
+{
+  "schema_version": 1,
+  "entries": {
+    "openai.direct.eval.judge": {
+      "model": "gpt-6.2-sol",
+      "profile": "openai_judge_low",
+      "scope": "example-project-alias",
+      "checked_at": "2026-12-15T12:00:00Z",
+      "source": "https://developers.openai.com/api/docs/models/gpt-6.2-sol",
+      "candidate": null,
+      "available_at": "2026-12-15T12:00:00Z",
+      "price": {"input": 2.0, "output": 10.0, "unit": "usd_per_1m_tokens", "checked_at": "2026-12-15T12:00:00Z"},
+      "previous": null
+    }
+  },
+  "retirements": {
+    "openai": {"direct": {"gpt-4o": {"retires_at": "2027-01-14T00:00:00Z",
+                                     "source": "https://developers.openai.com/api/docs/deprecations",
+                                     "checked_at": "2026-12-15T12:00:00Z"}}}
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| key | `provider.channel.purpose`; a role the code knows (`ROLES`) |
+| `model` | the model the role runs, an ID the channel accepts |
+| `profile` | the group of compatible calls the consumer implements for the role |
+| `scope` | a non-secret identifier of the access the check covered, such as a project alias |
+| `checked_at` | when the documentation was checked, UTC |
+| `source` | the official page read, for audit; it must be a page of that provider's documentation |
+| `candidate` | `null`, or a newer model and why it waits: it is never run |
+| `available_at` | when availability for `scope` was last confirmed, apart from the documentation date |
+| `price` | the confirmed price of a paid role, with its unit and date |
+| `previous` | the model, profile, date and source the record replaced, for a rollback |
+
+`retirements` are kept per provider, channel and exact ID: replacing A with B never lifts A's
+retirement, and a date of the direct API never applies to a gateway or a CLI with the same ID.
+
+Reading checks the version, the size (64 KiB), duplicate keys, types, UTC dates, the role, its
+profile and the IDs its channel allows, and refuses any field no code reads, so the file cannot
+carry a command, a secret, a parameter or a destination address. Reading creates nothing and
+changes no permissions. A missing file means built-in values. A damaged file is not a missing
+one: it is never overwritten, and the automatic choice of every managed role stops with its
+reason, while explicit choices, unmanaged roles and the main chat keep working. A damaged record
+or retirement stops only the roles it concerns.
+
+## Roles
+
+| Role | Consumer | Built-in | Profile: modes | Stable series |
+|---|---|---|---|---|
+| `openai.codex.delegate.light` | a delegated worker launched from Codex, tier `light` | `gpt-6-luna` | `codex_medium`: spawn | `gpt-<version>-luna` |
+| `openai.codex.delegate.standard` | the same, tier `standard` | `gpt-6.2-sol` | `codex_medium`: spawn | `gpt-<version>-sol` |
+| `openai.codex.review` | the autodev code review pass (`policy:openai.codex.review`) | `gpt-6.2-sol` | `codex_review`: first, followup | `gpt-<version>-sol` |
+| `openai.direct.eval.responder` | eval answers and the agent picker over the OpenAI API | `gpt-6-luna` | `openai_responder_none`: generation, picker | `gpt-<version>-luna` |
+| `openai.direct.eval.judge` | the pairwise judge and the A/B grader over the OpenAI API | `gpt-6.2-sol` | `openai_judge_low`: pairwise, grader | `gpt-<version>-sol` |
+| `anthropic.direct.eval.responder` | eval answers over the Anthropic API | `claude-sonnet-4-6` | `anthropic_messages`: generation, picker | `claude-sonnet-<version>` |
+| `anthropic.direct.eval.judge` | the Anthropic judge, with forced `tool_choice` | `claude-sonnet-4-6` | `anthropic_tool_judge`: pairwise, grader | `claude-sonnet-<version>` |
+| `anthropic.direct.eval.labeler` | `evals/scripts/label_with_claude.py`, with forced `tool_choice` | `claude-opus-4-8` | `anthropic_tool_label`: label | `claude-opus-<version>` |
+| `anthropic.direct.ocr` | the document OCR server | `claude-sonnet-5-5` | `anthropic_vision`: page | `claude-sonnet-<version>` |
+
+A role names a programmatic default only. Claude Code's aliases, Cursor's list, local models,
+embeddings and persona routing are not roles; neither is a model the user sets on a command
+line, in the environment or in `autodev.json`, which stays an explicit choice. Supporting the
+next compatible ID of a role needs no new line of Python: only a new profile does.
+
+## How a program chooses
+
+A consumer calls `choose(role, scope=..., explicit=...)` once per prepared contract, task, run or
+document and keeps the result. An explicit model wins and is never replaced; a retired one is an
+error, not a silent substitute. Then the role's record applies when it belongs to the consumer's
+scope and its model is not retired; a record of another or an unknown scope leaves its model a
+candidate there and the built-in model runs. The file is read afresh on every choice, so the next
+run of the same process takes an update and a run already started keeps its model.
+
+A record holds for 30 days from `checked_at`. Age alone never blocks a choice: a stale record is
+used until a check replaces it.
+
+## The trusted writer
+
+`update`, `retire` and `rollback` run in the trusted installation, after the documentation check
+and never during it. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
+without one refuses the write), reads the file again and compares it with the snapshot taken
+before the check: changes of other roles are kept, and a change of the same role is decided
+again against what is there now. The update goes through `write_json` of `src/daemon/state.py`
+(a private temporary file, `fsync`, `os.replace`, `fsync` of the directory) and is read back
+before the lock is released. A failure before the replace keeps the old record. A failure after
+it, a failed `fsync` of the directory included, leaves the new file possibly visible: the outcome
+says its durability is not confirmed and nothing is rolled back blindly; when the result cannot
+be told at all, the outcome says to stop the dependent choice until the file is checked. A
+confirmed retirement holds in the writing process at once and the outcome warns when other
+processes could not learn of it. A record of one scope is never replaced from another: projects
+A and B and a gateway with the same ID never share a confirmation, a price or a replacement.
+
+## Trusted roots
+
+- The daemon and the autodev runner use their own, already verified state directory.
+- A process of the installation finds it with `installation_state_dir`: an `AGENTS_SERVICE_DIR`
+  that is not absolute is refused while its raw text is still visible, before it is resolved, so
+  it can never follow the working directory.
+- A standalone eval or OCR run calls `standalone_root` before it loads a project `.env` and keeps
+  the result; it never searches the working directory or the user's repository. A run bound to
+  no installation (no state directory yet, or a relative `AGENTS_SERVICE_DIR`) keeps the
+  built-in values and writes nowhere. A path in a project `.env`, a symbolic link or another
+  working directory cannot redirect a write: the writer also refuses a linked state directory or
+  file.
+
+## Recovery
+
+- A damaged file: fix it, or move it aside so that the built-in values return. Until then each
+  managed role's automatic choice stops with the reason, and explicit choices keep working.
+- A model the lead agent needs to start: an agent cannot repair the model it cannot start on.
+  Recover from a client that works, or through the manual settings: the
+  `AGENTS_SUBAGENT_MODEL_*` and `AGENTS_SUBAGENT_EFFORT_*` variables for delegated workers, the
+  command-line flags and `JUDGE_*` settings of the evals, an explicit ID in `autodev.json`.
+- One role misbehaves after an update: roll that role back; the others keep their records.
+
+## Facts the built-in values rest on
+
+Read on 2026-12-15 in the providers' official documentation; no model was called for this page.
+
+| Fact | Source |
+|---|---|
+| `gpt-6.2-sol`: Chat Completions and Responses, rejects reasoning effort `none`, $2 input and $10 output per 1M tokens | [model page](https://developers.openai.com/api/docs/models/gpt-6.2-sol) |
+| `gpt-6-luna`: reasoning effort `none` to `max`, `medium` by default, $0.1 input and $0.5 output per 1M tokens | [model page](https://developers.openai.com/api/docs/models/gpt-6-luna) |
+| `gpt-6.1-sol`: reasoning effort `low` to `max`, no retirement date | [model page](https://developers.openai.com/api/docs/models/gpt-6.1-sol) |
+| Codex lists `gpt-6.2-sol`, `gpt-6.1-sol` and `gpt-6-luna` among its models | [Codex models](https://learn.chatgpt.com/docs/models) |
+| `gpt-4o` shuts down on 2027-01-14, replacement `gpt-6-luna` | [deprecations](https://developers.openai.com/api/docs/deprecations) |
+| `claude-sonnet-4-20250514` retired on 2026-06-15, replacement `claude-sonnet-5-5`; `claude-sonnet-4-6` and `claude-opus-4-8` active | [model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations) |
+| Codex uses `models_cache.json` for 300 seconds before it fetches the list again | `DEFAULT_MODEL_CACHE_TTL` in `codex-rs/models-manager/src/manager.rs` of openai/codex |
+
+## Tests
+
+[`tests/test_model_roles.py`](../tests/test_model_roles.py) covers, on temporary state and with
+stubbed documentation: a missing file, a fresh record, exactly 30 days, a check without a change
+of ID, offline, a refused write, a candidate, damage of the file and of one record, a retirement
+of A after A to B, another working directory, two processes writing the same and different
+roles, no inter-process lock, failures before and after `os.replace`, the read back, a concurrent
+retirement, a rollback to a retired ID, two checkouts of one installation, a path set by a
+project `.env` and the main demonstration (a new compatible ID that no source names, applied
+through the trusted function to the file alone, the next call taking it while a started run keeps
+its model, an explicit choice winning, neighbours and Git unchanged, one record rolled back).
