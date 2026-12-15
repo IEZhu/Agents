@@ -73,7 +73,7 @@ later push that head has not been reviewed, so the issue is in_review again.
 Rule 4 also takes a self-development pull request that the pipeline holds for the owner's
 decision. A self-development pull request has the label `autodev` and a branch
 `claude/autodev-N-…` of this repository, as [the autodev gate](../flows/autodev-gate.md#rules)
-defines it. Its newest trusted state comment holds it when:
+defines it. The newest state comment that its pipeline wrote holds it when:
 
 - `review_status` is `blocked` for the pull request's current head. After a later push the gate
   resumes the pull request, so a block recorded for an older head does not count;
@@ -81,6 +81,15 @@ defines it. Its newest trusted state comment holds it when:
   cannot read and takes at its default of 3. The gate never resumes the pull request after it, so
   there `review_status` `blocked`, or `findings` that list or count any while `review_status` is
   not `complete` or `complete_with_followups`, holds it at any head.
+
+The pipeline opens a self-development pull request and writes its state comments with one account,
+so on such a pull request a trusted state comment counts only when the account that opened the
+pull request wrote it. The gate counts a state comment only when its run records name it and
+ignores any other marked comment, however well formed; those records are not public, and the
+pull request's author is the closest sign of them the map can read. A marked state comment of
+another member therefore neither holds such a pull request nor lifts its hold, and rule 4's
+completion reads the same state there. The account is compared by its numeric id, which never
+reaches `data.json`.
 
 A hold counts on a stacked pull request too: a completed review there waits for the one below it,
 but a decision is the owner's wherever the pull request sits. The rule's text names the reason, the
@@ -128,8 +137,8 @@ issues, as `PR #N` links to the pull requests on GitHub.
 ### Ready to merge
 
 A checked pull request is ready to merge when it is not a draft, goes into `dev` itself (a stacked
-one waits for the one below it), the pipeline does not hold it for a decision, and on its current
-head:
+one waits for the one below it), the pipeline does not hold it for a decision, its head did not
+move while the map read it, and on that head:
 
 - at least one check run ran, and every check run concluded `success` or `skipped`. A `cancelled`,
   `neutral`, `failure`, `queued` or `in_progress` one is not green, and a head with more check runs
@@ -149,6 +158,18 @@ thread on lines that no push changed therefore still holds a pull request back, 
 one that a push outdated does not. On 2026-12-15 the null `line` matched GraphQL's `isOutdated` for
 all 55 threads of four open pull requests, one of which had six resolved threads on current lines.
 Review comments that do not fit one page make a pull request not ready.
+
+The check runs and reviews read are those of the head the open pull requests listed, but the
+review comments place each thread on the lines of whatever head the pull request has when they are
+read, so a push during the reads would put one head's checks and reviews next to another's threads.
+Once every checked pull request is read, the build therefore reads the open pull requests again,
+one page with the most recently updated first, where a pull request pushed since comes first. One
+whose head there is not the head read for, or that the page does not hold, is not ready, and its
+reason says so.
+
+A self-development pull request is ready only when the map read a state comment of its pipeline
+and could parse it: a hold older than the comments read, or one in a state that does not parse,
+cannot be told from no hold.
 
 ## The autodev stack
 
@@ -187,8 +208,8 @@ utilization, `limit` as the cap and `reset` as the reset time, and keeps `five_h
 A `GATE unknown: {JSON}` line, written when the pipeline met another shape of usage answer, gives
 the utilization and the reset time of its `seven_day` object (`utilization`, `resetsAt`) and no
 cap. An older `Gate: five_hour 0.05, seven_day 0.07 (max 0.07).` line gives the two utilizations
-only, since its `max` is the higher of them. A value that does not parse is left out, and the line
-itself is kept as `text`.
+only, since its `max` is the higher of them. A value that does not parse is left out. The values
+are read from the whole line, and `text` keeps the line cut to 300 characters for display.
 
 ## Changes
 
@@ -319,11 +340,13 @@ Commit statuses are not read: every check this repository runs is a check run, a
 status of a head reads `total_count` 0, `state` `pending`.
 
 Every list has a page bound, and a run stays within a budget of 64 requests: at every bound it
-makes 62, 26 for the repository and the lists and 36 for twelve checked pull requests, three reads
-for each. The [Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are
-built from these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for
-the eleven pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve,
-far below the token's 1,000 requests an hour. A list cut at its bound is named on the
+makes 63: 26 for the repository and the lists, 36 for twelve checked pull requests, three reads
+for each, and one that reads the open pull requests again, before the second visibility check, to
+confirm that each checked pull request still has the head its three reads were made for. The
+[Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are built from
+these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven
+pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve, before the
+read again was added, far below the token's 1,000 requests an hour. A list cut at its bound is named on the
 map, and so are a checked pull request's check runs, reviews or review comments when one page does
 not hold them all; a head with more check runs or review comments than the page holds is not ready
 to merge, since what lies past it is not seen. When more than twelve pull requests could be
@@ -332,8 +355,16 @@ checked, the map's notes say how many were not. The token is sent only to
 
 ## What data.json holds
 
-The page reads `data.json` and nothing else. Besides the roadmap, its waves and issues with their
-stages, the unplaced issues and the autodev view the levels above describe, it holds:
+The page reads `data.json` and nothing else. Its `schema` is 2: in schema 1, `owner_pulls` held
+only the owner's pull requests that were ready to merge, and a page of schema 1 lists each of them
+as ready, while schema 2 lists every one with its `ready`. A page draws only the schema it was
+written for: given another, a page already open keeps its last view and its sync chip says the
+refresh failed, and a page opened afresh says that `data.json` does not have the shape it reads.
+A page of schema 1 still open after a deployment therefore never takes every listed pull request
+as ready, nor a page of schema 2 the list of an older build as none ready.
+
+Besides the roadmap, its waves and issues with their stages, the unplaced issues and the autodev
+view the levels above describe, `data.json` holds:
 
 | Field | What it holds |
 |---|---|

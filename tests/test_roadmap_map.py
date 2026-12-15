@@ -319,7 +319,7 @@ def test_the_offline_build_writes_a_self_contained_site(tmp_path):
     names = sorted(path.name for path in (tmp_path / "site").iterdir())
     assert names == ["data.json", "favicon.svg", "index.html", "map.css", "map.js"]
     data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
-    assert data["schema"] == 1 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
+    assert data["schema"] == 2 and data["mode"] == "fixture" and data["generated_at"] == "2026-12-06T12:00:00Z"
 
 
 def test_a_broken_roadmap_fails_the_build_without_writing(tmp_path, capsys):
@@ -408,8 +408,9 @@ def endless(request, timeout):
 def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
-    # The repository twice, every list at its bound, and three reads for each pull request checked.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS <= rm.MAX_REQUESTS == 64
+    # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
+    # the open pull requests read again to confirm their heads.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 <= rm.MAX_REQUESTS == 64
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
     assert sorted(data["reviews"], key=int, reverse=True) == [str(number) for number in checked]
@@ -868,7 +869,52 @@ def test_a_live_build_reads_three_answers_for_each_candidate_before_the_last_vis
         f"commits/{SHA840}/check-runs", "pulls/840/reviews", "pulls/840/comments")]
     assert [url for url in calls if re.search(r"/(?:check-runs|reviews|comments)\?", url)
             and "/issues/" not in url] == reads
-    assert calls[-7:] == reads + [f"{rm.API}/repos/{REPO}"] and data["source"]["requests"] == len(calls)
+    # Then the open pull requests again, whose heads confirm the ones read for, and the visibility check.
+    again = f"{rm.API}/repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=100"
+    assert calls[-8:] == reads + [again, f"{rm.API}/repos/{REPO}"] and data["source"]["requests"] == len(calls)
+
+
+def test_a_pull_request_whose_head_moves_while_the_map_reads_it_is_not_ready():
+    # The list gives head SHA840, whose checks and Copilot review pass, and its one thread is open on SHA840's
+    # lines. A push of SHA841 that lands after the reviews are read outdates the thread before the review
+    # comments are read: SHA840's answers next to SHA841's threads, which neither head has (CodeRabbit on #960).
+    def opener(push):
+        pushed = []
+
+        def answer(request, timeout):
+            url = request.full_url
+            if url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            if "/pulls?" in url and "state=open" in url:
+                return FakeResponse([open_pull(840, SHA841 if pushed else SHA840)])
+            if "/check-runs?" in url:
+                return FakeResponse(green_runs(SHA840))
+            if "/reviews?" in url:
+                pushed.extend([True] if push else [])
+                return FakeResponse([copilot_review(SHA840)])
+            if "/pulls/840/comments?" in url:
+                # Without the push, an earlier one outdated the thread before the list was read.
+                return FakeResponse([thread(1, None), thread(2, None, reply_to=1)])
+            return FakeResponse([])
+        return answer
+
+    def read(push):
+        source = rm.read_live(rm.GitHub("token", opener=opener(push)), REPO, "2026-12-04", NOW)
+        data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+        return source, data, next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+
+    source, data, pull = read(push=True)
+    assert (pull["ready"], pull["head"], pull["why"]) == (
+        False, SHA840, "its head moved to 4141414 while the map read it")
+    assert data["owner"]["ready"] == [] and source["heads_after"] == {"840": SHA841}
+    source, data, pull = read(push=False)
+    assert pull["ready"] and [pull["number"] for pull in data["owner"]["ready"]] == [840]
+    assert source["heads_after"] == {"840": SHA840}
+    # A pull request the page read again does not hold, closed since or past the page, is not confirmed either.
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    source["heads_after"] = {"840": None}
+    pull = next(pull for pull in build(source)["owner_pulls"] if pull["number"] == 840)
+    assert (pull["ready"], pull["why"]) == (False, "its head was not confirmed after its reads")
 
 
 def _page_constants(*names):
@@ -1004,15 +1050,16 @@ def test_findings_are_open_when_the_state_lists_or_counts_any(findings, found):
     assert rm.findings_open(findings) is found
 
 
-def with_state(source, number, **state):
-    """source with a newer trusted state comment on pull request #number, for its current head."""
+def with_state(source, number, user=None, comment_id=9900, when="2026-12-06T11:50:00Z", **state):
+    """source with a newer trusted state comment on pull request #number, for its current head, written by user:
+    by default the account that opened the pull request, as its pipeline writes them."""
     pull = next(pull for pull in source["open_pulls"] if pull["number"] == number)
     fields = {"head": pull["head"]["sha"], "next_attempt": None, "rounds": 1, "review_status": "waiting_bots",
               "findings": []} | state
     source["comments"].insert(0, {
-        "id": 9900, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
-        "html_url": f"https://github.com/{REPO}/pull/{number}#issuecomment-9900", "author_association": "MEMBER",
-        "created_at": "2026-12-06T11:50:00Z", "updated_at": "2026-12-06T11:50:00Z",
+        "id": comment_id, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
+        "html_url": f"https://github.com/{REPO}/pull/{number}#issuecomment-{comment_id}",
+        "author_association": "MEMBER", "created_at": when, "updated_at": when, "user": user or pull.get("user"),
         "body": f"<!-- autodev -->\n<!-- autodev:state {json.dumps(fields)} -->\nState of this pull request.\n"})
     return source
 
@@ -1027,6 +1074,62 @@ def test_a_block_holds_a_stacked_self_development_pull_request_but_no_other_one(
     # The same state on a pull request that is not a self-development one decides nothing.
     source = with_state(rm.read_fixture(FIXTURE), 822, review_status="blocked", rounds=3, findings=["review:1"])
     assert build(source)["issues"]["797"]["stage"] == "in_review"
+
+
+# The fixture's pipeline account, which opens the self-development pull requests and writes their state comments,
+# and another member's; by numeric id only, as GitHub gives them.
+PIPELINE, ANOTHER_MEMBER = {"id": 4000}, {"id": 4001}
+
+
+def self_development_pull(source):
+    """source plus #840, a self-development pull request into dev that the pipeline's account opened, with green
+    checks, both review bots on its head and no review thread."""
+    return with_ready_pull(source, 840, SHA840, labels=[{"name": "autodev"}], user=PIPELINE,
+                           head={"ref": "claude/autodev-539-slice", "repo": {"full_name": REPO}, "sha": SHA840})
+
+
+def decided_and_ready(source):
+    owner = build(source)["owner"]
+    return (840 in [item["number"] for item in owner["decisions"] if item["kind"] == "pull"],
+            840 in [pull["number"] for pull in owner["ready"]])
+
+
+def test_a_marked_state_comment_of_another_member_neither_lifts_nor_sets_a_hold():
+    # The autodev gate counts only the state comments its run records name, so a newer marked one of another
+    # member never changes what it holds, and the map follows the pipeline's own (CodeRabbit on #960).
+    def newer(source, user, **state):
+        return with_state(source, 840, user=user, comment_id=9901, when="2026-12-06T11:55:00Z", **state)
+
+    held = with_state(self_development_pull(rm.read_fixture(FIXTURE)), 840, review_status="blocked", rounds=3,
+                      findings=["review:1"])
+    assert decided_and_ready(copy.deepcopy(held)) == (True, False)
+    assert decided_and_ready(newer(copy.deepcopy(held), ANOTHER_MEMBER, review_status="complete", rounds=3)) == (
+        True, False)
+    # The pipeline's own newer state lifts the hold: the review is complete for this head.
+    assert decided_and_ready(newer(copy.deepcopy(held), PIPELINE, review_status="complete", rounds=3)) == (False, True)
+    # Nor does another member's block hold a pull request whose pipeline completed its review.
+    complete = with_state(self_development_pull(rm.read_fixture(FIXTURE)), 840, review_status="complete")
+    assert decided_and_ready(newer(copy.deepcopy(complete), ANOTHER_MEMBER, review_status="blocked")) == (False, True)
+    assert rm.pipeline_wrote({"user": PIPELINE}, {"user": PIPELINE})
+    assert not rm.pipeline_wrote({"user": None}, {"user": None}) and not rm.pipeline_wrote({}, {"user": PIPELINE})
+
+
+def test_a_self_development_pull_request_is_ready_only_after_a_readable_state_of_its_pipeline():
+    # Without one the map cannot tell a hold, which may be older than the comments it reads, from none.
+    why = "no readable state comment of its pipeline was read, so a hold cannot be ruled out"
+    source = self_development_pull(rm.read_fixture(FIXTURE))
+    unreadable = copy.deepcopy(source)
+    unreadable["comments"].insert(0, {
+        "id": 9902, "issue_url": f"https://api.github.com/repos/{REPO}/issues/840", "user": PIPELINE,
+        "html_url": f"https://github.com/{REPO}/pull/840#issuecomment-9902", "author_association": "MEMBER",
+        "created_at": "2026-12-06T11:50:00Z", "updated_at": "2026-12-06T11:50:00Z",
+        "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": -->\nState of this pull request.\n"})
+    for case in (copy.deepcopy(source), with_state(copy.deepcopy(source), 840, user=ANOTHER_MEMBER), unreadable):
+        data = build(case)
+        pull = next(pull for pull in data["stack"] if pull["number"] == 840)
+        assert (pull["ready"], pull["why"]) == (False, why)
+        assert 840 not in [item["number"] for item in data["owner"]["ready"]]
+    assert decided_and_ready(with_state(copy.deepcopy(source), 840)) == (False, True)
 
 
 def test_the_for_you_level_lists_decisions_ready_pull_requests_waiting_close_reports_and_new_risks():
@@ -1119,6 +1222,25 @@ GATE_NONE = {"seven_day": None, "five_hour": None, "line": None, "limit": None, 
 ], ids=["state-comment", "pace-line-below-the-cap", "unknown-shape", "older-words", "malformed-values", "malformed-json"])
 def test_a_gate_line_gives_its_seven_day_use_cap_and_reset(line, expected):
     assert rm.parse_gate(line) == expected
+
+
+def test_a_gate_line_longer_than_its_display_text_is_parsed_whole():
+    # A long five_hour status puts seven_day past the 300 characters kept for display; only that text is cut
+    # (CodeRabbit on #960).
+    usage = {"five_hour": {"utilization": 0.12, "status": "allowed_warning " * 20},
+             "seven_day": {"utilization": 0.76, "resetsAt": 1797350400, "status": "allowed"}}
+    line = f"GATE unknown: {json.dumps(usage)}"
+    assert line.index('"seven_day"') > 300
+    source = rm.read_fixture(FIXTURE)
+    source["comments"].insert(0, {
+        "id": 9960, "issue_url": f"https://api.github.com/repos/{REPO}/issues/640",
+        "html_url": f"https://github.com/{REPO}/issues/640#issuecomment-9960", "author_association": "MEMBER",
+        "created_at": "2026-12-06T11:55:00Z", "updated_at": "2026-12-06T11:55:00Z",
+        "body": f"<!-- autodev -->\nThe usage gate before this run.\n\n`{line}`\n"})
+    gate = build(source)["autodev"]["gate"]
+    assert (gate["seven_day"], gate["five_hour"], gate["reset"], gate["unknown"], gate["number"]) == (
+        0.76, 0.12, "2026-12-15T16:00Z", True, 640)
+    assert len(gate["text"]) == 300 and gate["text"].endswith("…") and line.startswith(gate["text"][:-1])
 
 
 def test_a_gate_line_set_as_code_is_read_and_the_map_shows_the_newest():
@@ -1359,6 +1481,36 @@ process.stdout.write(JSON.stringify([
         {"tag": "a", "href": "#wave/W0"},
         {"tag": "span"},
     ]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_each_page_draws_only_the_data_schema_it_was_written_for():
+    # In schema 2 owner_pulls lists every pull request of the owner's with its ready flag; schema 1 listed only
+    # the ready ones. A page of schema 1 still open would take every listed one as ready, and this page every one
+    # of a schema 1 build as not ready, so each refuses the other's data and keeps its last view (CodeRabbit on
+    # #960).
+    data = build()
+    assert data["schema"] == rm.SCHEMA == 2 and {pull["ready"] for pull in data["owner_pulls"]} == {True, False}
+    older = copy.deepcopy(data)
+    older["schema"] = 1
+    older["owner_pulls"] = [{key: pull[key] for key in ("number", "title", "head", "why", "url")}
+                            for pull in data["owner_pulls"] if pull["ready"]]
+    page = _page_functions("stageCounts", "usable")
+    # The page of schema 1 that this one replaces read the same shape under the number 1.
+    older_page = page.replace("data.schema === 2", "data.schema === 1")
+    assert older_page != page
+    run = f"""
+const newer = {json.dumps(data)}, older = {json.dumps(older)};
+const results = [];
+{{ {page}
+  results.push(usable(newer), usable(older)); }}
+{{ {older_page}
+  results.push(usable(newer), usable(older)); }}
+process.stdout.write(JSON.stringify(results));"""
+    results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert results == [True, False, False, True]
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    assert 'does not have the shape this page reads (schema 2)' in script
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
@@ -1704,9 +1856,10 @@ def test_each_bots_severity_is_read_from_its_own_words():
 def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
     from src.schedules import gate
     assert set(rm.REVIEW_BOTS) == set(gate.TRUSTED_BOTS.values())
-    # The fixture names a review bot by its id, and no login but Copilot's.
+    # The fixture names a review bot by its id, and no login but Copilot's; the only other account it names is
+    # the pipeline's, which opens the self-development pull requests and writes their state comments.
     ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
-    assert ids == set(rm.REVIEW_BOTS)
+    assert ids == set(rm.REVIEW_BOTS) | {PIPELINE["id"]}
 
 
 def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():

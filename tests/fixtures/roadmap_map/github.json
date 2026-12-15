@@ -664,7 +664,10 @@
      "name": "autodev"
     }
    ],
-   "author_association": "MEMBER"
+   "author_association": "MEMBER",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "number": 871,
@@ -692,7 +695,10 @@
      "name": "autodev"
     }
    ],
-   "author_association": "MEMBER"
+   "author_association": "MEMBER",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "number": 872,
@@ -720,7 +726,10 @@
      "name": "autodev"
     }
    ],
-   "author_association": "MEMBER"
+   "author_association": "MEMBER",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "number": 873,
@@ -953,7 +962,10 @@
    "author_association": "MEMBER",
    "created_at": "2026-12-06T10:40:00Z",
    "updated_at": "2026-12-06T10:40:00Z",
-   "body": "<!-- autodev -->\n**Autodev: stack update held again** (cloud run). The branch below, #871, has a new head; merging it into this branch still conflicts in `src/cooperation/service.py`, so nothing was pushed here.\n"
+   "body": "<!-- autodev -->\n**Autodev: stack update held again** (cloud run). The branch below, #871, has a new head; merging it into this branch still conflicts in `src/cooperation/service.py`, so nothing was pushed here.\n",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "id": 9012,
@@ -962,7 +974,10 @@
    "author_association": "MEMBER",
    "created_at": "2026-12-06T10:00:00Z",
    "updated_at": "2026-12-06T10:00:00Z",
-   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83\", \"next_attempt\": null, \"rounds\": 0, \"review_status\": \"waiting_bots\", \"findings\": []} -->\n**Autodev: stack update held** (cloud run). The new head of #871 does not merge cleanly into this branch, so this branch was not updated.\n\nGATE {\"five_hour\": 0.1, \"seven_day\": 0.3} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: 5 user flows\n"
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83\", \"next_attempt\": null, \"rounds\": 0, \"review_status\": \"waiting_bots\", \"findings\": []} -->\n**Autodev: stack update held** (cloud run). The new head of #871 does not merge cleanly into this branch, so this branch was not updated.\n\nGATE {\"five_hour\": 0.1, \"seven_day\": 0.3} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: 5 user flows\n",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "id": 9010,
@@ -971,7 +986,10 @@
    "author_association": "MEMBER",
    "created_at": "2026-12-06T09:45:00Z",
    "updated_at": "2026-12-06T09:45:00Z",
-   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61\", \"next_attempt\": null, \"rounds\": 3, \"review_status\": \"blocked\", \"findings\": [\"review:7001\", \"comment:7002\", \"comment:7003\"]} -->\n**Autodev: blocked for the owner at the bot-round limit** (cloud run, round 3 of 3).\n\n- The fix of the high finding is a design decision; the options are in the description.\n\n`GATE {\"five_hour\": null, \"seven_day\": 0.29} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open`\nkit: 5 user flows\n"
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61\", \"next_attempt\": null, \"rounds\": 3, \"review_status\": \"blocked\", \"findings\": [\"review:7001\", \"comment:7002\", \"comment:7003\"]} -->\n**Autodev: blocked for the owner at the bot-round limit** (cloud run, round 3 of 3).\n\n- The fix of the high finding is a design decision; the options are in the description.\n\n`GATE {\"five_hour\": null, \"seven_day\": 0.29} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open`\nkit: 5 user flows\n",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "id": 9011,
@@ -980,7 +998,10 @@
    "author_association": "MEMBER",
    "created_at": "2026-12-06T09:35:00Z",
    "updated_at": "2026-12-06T09:35:00Z",
-   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72\", \"next_attempt\": null, \"rounds\": 2, \"review_status\": \"complete\", \"findings\": [\"review:7004\"]} -->\n**Autodev state** (cloud run): the review cycle is complete on this head.\n\nGATE {\"five_hour\": null, \"seven_day\": 0.28} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: 5 user flows\n"
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72\", \"next_attempt\": null, \"rounds\": 2, \"review_status\": \"complete\", \"findings\": [\"review:7004\"]} -->\n**Autodev state** (cloud run): the review cycle is complete on this head.\n\nGATE {\"five_hour\": null, \"seven_day\": 0.28} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: 5 user flows\n",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "id": 9005,

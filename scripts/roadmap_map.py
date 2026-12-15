@@ -33,7 +33,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 TEMPLATES = ROOT / "scripts" / "templates" / "roadmap-map"
 SITE_FILES = ("index.html", "map.css", "map.js", "favicon.svg")
-SCHEMA = 1
+# The shape of data.json. In 2, owner_pulls lists every pull request of the owner's with its ready flag; in 1
+# it listed only those ready to merge. A page draws only the schema it was written for, so a page still open
+# from before the change never takes every listed pull request as ready, nor a newer page the older list as
+# none ready.
+SCHEMA = 2
 
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
@@ -486,6 +490,21 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
         if more:
             truncated.append(f"review comments of #{number}")
         data["review_comments"][str(number)] = comments
+    # A push during these reads would mix two heads: the check runs and reviews are those of the head listed
+    # above, while the review comments say which threads are open on the lines of whatever head the pull
+    # request had when they were read. So the open pull requests are read again, one page, newest update
+    # first, where a pull request pushed since leads; one whose head there is not the head read for, or that
+    # the page does not hold, is not ready to merge (build_data).
+    data["heads_after"] = {}
+    if candidates:
+        listed, _ = github.pages(f"{base}/pulls", {"state": "open", "sort": "updated", "direction": "desc",
+                                                   "per_page": 100}, 1)
+        heads = {}
+        for pull in listed:
+            sha = (pull.get("head") or {}).get("sha") if isinstance(pull, dict) else None
+            if isinstance(sha, str) and HEAD_SHA.fullmatch(sha) and _is_int(pull.get("number")):
+                heads.setdefault(pull["number"], sha)
+        data["heads_after"] = {str(pull["number"]): heads.get(pull["number"]) for pull in candidates}
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -504,6 +523,9 @@ def read_fixture(path: Path) -> dict:
     data["check_runs"] = dict(fixture.get("check_runs", {}))
     data["reviews"] = dict(fixture.get("reviews", {}))
     data["review_comments"] = dict(fixture.get("review_comments", {}))
+    # The heads read again after those reads, by number; without them the fixture is one moment, whose heads
+    # are the ones its answers were given for.
+    data["heads_after"] = fixture.get("heads_after")
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -617,13 +639,14 @@ def _line(lines: list[str], *prefixes: str) -> str:
 
 
 def _gate_line(lines: list[str]) -> str:
-    """The first line starting with `GATE ` or `Gate:`, also when the pipeline set it as code."""
+    """The first line starting with `GATE ` or `Gate:`, whole, also when the pipeline set it as code. Only the
+    text shown is cut to its display length: parse_gate reads the whole line, whose values a cut would lose."""
     for line in lines:
         line = line.strip()
         if len(line) > 1 and line.startswith("`") and line.endswith("`"):
             line = line[1:-1].strip()
         if line.startswith(("GATE ", "Gate:")):
-            return _text(line, 300)
+            return " ".join(line.split())
     return ""
 
 
@@ -724,7 +747,7 @@ def classify_comment(comment: dict, repo: str) -> dict:
         "id": comment.get("id"), "kind": kind, "number": _number_from_url(comment.get("issue_url")),
         "url": _url(comment.get("html_url"), repo), "created_at": comment.get("created_at"),
         "updated_at": comment.get("updated_at") or comment.get("created_at"), "headline": headline,
-        "gate": _gate_line(lines), "kit": _line(lines, "kit:"),
+        "gate": _text(_gate_line(lines), 300), "kit": _line(lines, "kit:"),
         "branch": _text(branch.group(1), 120) if branch else "", "head": branch.group(2) if branch and branch.group(2) else "",
         "notice": comment_notice(lines),
     }
@@ -906,6 +929,24 @@ def owner_hold(state: dict | None, head: str | None) -> str:
         return (f"its autodev state reached the bot-round limit at round {rounds} with findings open and review_status "
                 f"{status or 'unset'}: the pipeline takes no further round, so it waits for your decision")
     return ""
+
+
+def _account(item: dict) -> int | None:
+    """The numeric id of the account that wrote a comment or opened a pull request; it is never published."""
+    user = item.get("user")
+    account = user.get("id") if isinstance(user, dict) else None
+    return account if _is_int(account) else None
+
+
+def pipeline_wrote(comment: dict, pull: dict) -> bool:
+    """Whether the account that opened a self-development pull request wrote this comment on it, as its
+    pipeline does: the pipeline opens the pull request and writes its state comments with one account.
+
+    The autodev gate counts a state comment only when its run records name it, and ignores any other marked
+    comment, however well formed (flows/autodev-gate.md). The records are private, so the map takes the
+    pull request's author as the pipeline: a marked comment of another member never sets or lifts a hold."""
+    author = _account(pull)
+    return author is not None and _account(comment) == author
 
 
 def issues_read(source: dict) -> dict[int, dict]:
@@ -1414,18 +1455,24 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             promotion = {"number": pull["number"], "url": _url(pull.get("html_url"), repo),
                          "merged_at": pull["merged_at"], "title": _text(pull.get("title"), 120)}
 
-    events = [classify_comment(comment, repo) for comment in source["comments"] if trusted(comment)]
+    # Each trusted pipeline comment as the page shows it, with the comment it was read from, whose author and
+    # whole GATE line the page never gets.
+    pipeline = [(classify_comment(comment, repo), comment) for comment in source["comments"] if trusted(comment)]
+    events = [event for event, _ in pipeline]
     by_number: dict[int, dict[str, list]] = {}
-    for event in events:
+    for event, comment in pipeline:
         if event["number"] is not None:
-            by_number.setdefault(event["number"], {}).setdefault(event["kind"], []).append(event)
+            by_number.setdefault(event["number"], {}).setdefault(event["kind"], []).append((event, comment))
 
     pull_records: dict[int, dict] = {}
     for number, pull in pulls.items():
         kinds = by_number.get(number, {})
-        state = _newest(kinds.get("state", []))
-        note = _newest([event for event in kinds.get("note", []) if event.get("headline")])
-        newest = _newest([event for found in kinds.values() for event in found])
+        is_self = self_development(pull, repo)
+        # A self-development pull request's state is the newest one its pipeline wrote (pipeline_wrote).
+        state = _newest([event for event, comment in kinds.get("state", [])
+                         if not is_self or pipeline_wrote(comment, pull)])
+        note = _newest([event for event, _ in kinds.get("note", []) if event.get("headline")])
+        newest = _newest([event for found in kinds.values() for event, _ in found])
         state_view = None
         if state is not None:
             state_view = dict(state["state"], url=state["url"], when=state["updated_at"], gate=state["gate"],
@@ -1434,7 +1481,6 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         is_open = pull.get("state") == "open"
         stacked_on = toward_dev.get(number) if is_open else None
         head = (pull.get("head") or {}).get("sha")
-        is_self = self_development(pull, repo)
         # A decision the pipeline left to the owner holds a stacked pull request too; a completed review
         # does not, since a stacked pull request waits for the one below it, not for the owner's merge.
         hold = owner_hold(state, head) if is_self and is_open else ""
@@ -1542,6 +1588,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     # The open pull requests toward dev, each with its checks, bots and threads when they were read.
     candidates, unchecked = checked_pull_candidates(source, repo)
     checked = {pull["number"] for pull in candidates}
+    # Their heads read again once all of them were read; None for a fixture, which is one moment.
+    heads_after = source.get("heads_after")
     if unchecked:
         notes.append(f"The map reads the checks, reviews and threads of only {CHECKED_PULLS} open pull requests "
                      f"toward dev, the self-development ones first, then the most recently updated; {unchecked} "
@@ -1564,6 +1612,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         known = pull_records[number]
         head = (pull.get("head") or {}).get("sha")
         head = head if isinstance(head, str) and HEAD_SHA.fullmatch(head) else ""
+        after = heads_after.get(str(number)) if isinstance(heads_after, dict) else head
         stage, decided = derive_stage({"state": "open"}, [{
             "number": number, "kind": "closes", "state": "open", "draft": known["draft"],
             "owner_review": known["owner_review"], "owner_review_url": known["owner_review_url"],
@@ -1581,6 +1630,12 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             ready, why = False, "the pipeline holds it for your decision"
         elif not read:
             ready, why = False, "its checks, reviews and threads were not read"
+        elif after != head:
+            ready, why = False, (f"its head moved to {after[:7]} while the map read it" if after
+                                 else "its head was not confirmed after its reads")
+        elif known["self_development"] and (known["autodev"] is None or known["autodev"].get("unreadable")):
+            # Without a readable state comment of its pipeline the map cannot tell a hold from none.
+            ready, why = False, "no readable state comment of its pipeline was read, so a hold cannot be ruled out"
         else:
             ready, why = merge_ready(head, runs, reviews, comments, cut)
         url = _url(pull.get("html_url"), repo)
@@ -1672,10 +1727,15 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     selections = sorted((event for event in events if event["kind"] == "selection"),
                         key=lambda event: event.get("updated_at") or "", reverse=True)[:6]
     newest_report = max(reports, key=lambda report: report["created_at"] or "", default=None)
-    # The usage gate as the newest trusted comment with a GATE line states it.
+    # The usage gate as the newest trusted comment with a GATE line states it, parsed from the whole line: the
+    # event's gate is only the text shown, cut to its display length.
     gated = _newest([event for event in events if event["gate"]])
-    gate = None if gated is None else dict(parse_gate(gated["gate"]), text=gated["gate"], url=gated["url"],
-                                           number=gated["number"], when=gated["updated_at"])
+    gate = None
+    if gated is not None:
+        comment = next(comment for event, comment in pipeline if event is gated)
+        whole = _gate_line((comment.get("body") or "").replace("\r\n", "\n").split("\n"))
+        gate = dict(parse_gate(whole), text=gated["gate"], url=gated["url"], number=gated["number"],
+                    when=gated["updated_at"])
     return {
         "schema": SCHEMA,
         "generated_at": _iso(now),
