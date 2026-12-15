@@ -3,11 +3,15 @@
 A record carries identifiers, counters, times and digests only: no text a user or a model wrote,
 no folder, no file name and no repository the user did not list as open. ``validate`` refuses any
 other key or value, and its errors name the field, never the value.
+
+A record carried into a later day (#916) has ``first`` null and the day's counters at zero.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import hmac
 import re
 
 from src.thread_status import STATUSES
@@ -55,6 +59,15 @@ def repository(value) -> str | None:
     return value if REPOSITORY.fullmatch(value) else None
 
 
+def digest(key: bytes, value: str) -> str:
+    """The private digest: HMAC-SHA256 of ``value`` keyed with the installation's key, 16 hex characters."""
+    return hmac.new(key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
+
+
+def private_place(key: bytes, repo: str) -> dict:
+    return {"class": "private", "digest": digest(key, repo)}
+
+
 def time_text(moment: datetime) -> str:
     """``YYYY-MM-DDTHH:MM:SSZ`` in UTC, the year padded to four digits on every platform."""
     moment = moment.astimezone(timezone.utc)
@@ -72,6 +85,11 @@ def _counter(value) -> bool:
 
 def _text(value, pattern) -> bool:
     return isinstance(value, str) and bool(pattern.fullmatch(value))
+
+
+def is_time(value) -> bool:
+    """A time in the record's form that is also a real date and time."""
+    return _time(value)
 
 
 def _time(value) -> bool:
@@ -119,7 +137,7 @@ def validate(record) -> dict:
         "status_at": record["status_at"] is None or _time(record["status_at"]),
         "started_by": record["started_by"] is None or _text(record["started_by"], THREAD),
         "continues": record["continues"] is None or _text(record["continues"], THREAD),
-        "first": _time(record["first"]),
+        "first": record["first"] is None or _time(record["first"]),
         "last": _time(record["last"]),
         "prompts": _counter(record["prompts"]),
         "responses": _counter(record["responses"]),
@@ -133,6 +151,9 @@ def validate(record) -> dict:
     for field, ok in checks.items():
         if not ok:
             _fail(field)
+    if record["first"] is None and (record["prompts"] or record["responses"] or record["out_tokens"]
+                                    or record["models"] or record["messages_from"]):
+        _fail("first")
     if record["workspace"] is not None:
         _place(record["workspace"], "workspace")
     for pr in record["prs"]:

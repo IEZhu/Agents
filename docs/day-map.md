@@ -1,9 +1,10 @@
 # Day map
 
 The day map lists the Claude Code threads a user worked in on a given day, one closed record per
-thread and day, read from the local Claude Code transcripts. This page describes the reader and its
-command line in `src/daymap/` (#915); storing days, the service loop, the day view and the day
-coordinator are later parts of the day map (#914). The reader saves no thread facts.
+thread and day, read from the local Claude Code transcripts. This page describes the reader (#915),
+the saved days (#916) and their command line in `src/daymap/`; the service loop, the day view and
+the day coordinator are later parts of the day map (#914). The reader itself saves no thread facts:
+only `scan` and `backfill` write them, into the saved days below.
 
 ## What is read
 
@@ -81,17 +82,60 @@ and `write_json` (`src/daemon/state.py`) under `file_lock` (`src/file_lock.py`),
 through `open_regular` under a shared `file_lock`, so a writer waits for a reader instead of failing
 on Windows; a linked `daymap` directory is refused before anything is created in it.
 
+## Saved days
+
+Claude Code deletes old transcripts, so the day map saves each day in
+`<state dir>/daymap/days/<YYYY-MM-DD>.json` (`src/daymap/store.py`). A day file has exactly
+`schema` (1), `day`, the day's UTC bounds `start` and `end`, `scanned` (the last scan), `records`,
+the `scheduled` and `headless` counts (`sessions`, `out_tokens`) and `unreadable`, the files the
+last scan could not read. `store.validate_day` refuses any other key or value, every record passes
+`records.validate` before a file is written, and a file that does not validate is refused, never
+overwritten. A day that has a file keeps the bounds stored in it when the time zone or the day's
+start hour changes later.
+
+- **One pass, several days.** `scan` (`src/daymap/scan.py`) reads each transcript modified since the
+  start of its first day once (`Reader.read_days`) and sorts every row into each day's own state, so
+  one scan of three days gives the same files as three daily scans, apart from `scanned`. A file
+  that could not be read counts in `unreadable` for each day it would have been listed on.
+  Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
+  replace the day files.
+- **Merge.** A thread the scan finds replaces its record of that day; one it does not find stays, so
+  a deleted transcript loses nothing. A record saved with an open repository keeps it while the
+  repository is still on the open list and the scan finds none, as when its folder can no longer be
+  read. The counts and `unreadable` are the last scan's.
+- **Carried threads.** A day's file also holds every record of the newest earlier day file whose
+  status is not `closed` and whose `last` is at most 7 days before the day's start, with `first`
+  null, the day's counters at zero and `last` unchanged. Such a record takes the status that its
+  transcript's title carries by the day's end, so a thread that became `needs_user` overnight shows
+  it the next morning; a thread active in the day replaces it.
+- **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
+  saved file; every save also replaces a repository that is no longer on the open list, read again
+  under the lock. `open-repo add` affects later scans only, since a digest cannot be reversed.
+- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved.
+- The files stay in the state directory, outside every user-sync group.
+
+`coverage` checks the store against a second, simpler count: per day, the threads with a line of
+their own transcript that has the file's own session id, a time inside the day and a human
+`turnOrigin` or a human `queued_command`, against how many of them the day's file stores, naming
+the missing ones; and the transcripts modified within the newest saved day's carry window whose last
+title is `needs_user` or `review`, against the records of that day that show so, compared by thread.
+
 ## Command line
 
 ```bash
 python -m src.daymap threads [--day YYYY-MM-DD] [--json]
+python -m src.daymap scan
+python -m src.daymap backfill --days N
+python -m src.daymap coverage [--days N] [--json]
 python -m src.daymap status
 python -m src.daymap enable [--timezone Europe/Madrid]
 python -m src.daymap disable
 python -m src.daymap open-repo add|remove|list [repository]
 ```
 
-Each takes `--state <dir>`, as `python -m src.daemon` does. `threads` works while the day map is
+Each takes `--state <dir>`, as `python -m src.daemon` does. `scan` saves the current day and
+`backfill` the last N days, the current one included (at most 30); both refuse while the day map is
+disabled. `coverage` reads the last N days (1 by default, at most 30). `threads` works while the day map is
 disabled; it refuses a state directory that does not exist, and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
 has no zone database of its own and none is found there, so on Windows run `pip install tzdata` in
@@ -104,3 +148,7 @@ use another.
 `tests/test_daymap_transcripts.py` builds every field of the record from the committed rows in
 `tests/fixtures/daymap/rows.jsonl`, covers the cases above, plants one string in every text the reader
 must drop and checks that it appears nowhere, and checks the day's length across daylight saving.
+`tests/test_daymap_store.py` covers the saved days: a round trip after a transcript is deleted, one
+scan of three days against three daily scans, the carried status, the carry window, `open-repo
+remove`, the kept bounds and retention, `coverage`, and the planted string in no file under the state
+directory.

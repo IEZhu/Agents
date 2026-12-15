@@ -16,8 +16,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 import functools
-import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -72,6 +70,9 @@ class Result:
     threads: list
     counted: dict
     skipped_files: int = 0
+    #: ``thread -> (status, status_at)`` of every session read whose title carries a status by the day's end,
+    #: with or without activity in the day; a saved day updates its carried records from it (#916).
+    statuses: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {"day": self.day.isoformat(), "threads": self.threads, "counted": self.counted,
@@ -158,7 +159,19 @@ class Reader:
         self.key = key
         self.git = git or _git_origin
         self.link_check = link_check
-        self.skipped = 0
+        self._skipped_at: list = []  # per skipped path its modification time, None when it is not known
+        self._mtimes: dict = {}
+
+    @property
+    def skipped(self) -> int:
+        return len(self._skipped_at)
+
+    def _skip(self, path: Path | None = None) -> None:
+        self._skipped_at.append(self._mtimes.get(path) if path is not None else None)
+
+    def _skipped_since(self, start: float) -> int:
+        """Skips a read of the day alone would have made: a file modified before the day is not listed then."""
+        return sum(1 for moment in self._skipped_at if moment is None or moment >= start)
 
     # -- listing --------------------------------------------------------------------------------
 
@@ -171,7 +184,7 @@ class Reader:
         except FileNotFoundError:
             return False
         except OSError:
-            self.skipped += 1
+            self._skip()
             return False
 
     def _children(self, folder: Path):
@@ -184,7 +197,7 @@ class Reader:
         except FileNotFoundError:
             return []
         except OSError:
-            self.skipped += 1
+            self._skip()
             return []
 
     def _transcripts(self, since: float):
@@ -200,11 +213,13 @@ class Reader:
                     if self.link_check(item):
                         continue
                     try:
-                        if os.lstat(item).st_mtime < since:
-                            continue
+                        modified = os.lstat(item).st_mtime
                     except OSError:
-                        self.skipped += 1
+                        self._skip()
                         continue
+                    if modified < since:
+                        continue
+                    self._mtimes[item] = modified
                     main, sub = sessions.setdefault(item.stem, ([], []))
                     main.append(item)
                     sub.extend(self._subagent_files(project / item.stem, since))
@@ -220,49 +235,74 @@ class Reader:
                 path = Path(root) / name
                 if name.endswith(".jsonl") and not self.link_check(path):
                     try:
-                        if os.lstat(path).st_mtime >= since:
-                            found.append(path)
+                        modified = os.lstat(path).st_mtime
                     except OSError:
-                        self.skipped += 1
+                        self._skip()
+                        continue
+                    if modified >= since:
+                        self._mtimes[path] = modified
+                        found.append(path)
         return found
 
     # -- reading --------------------------------------------------------------------------------
 
     def read(self, day: date) -> Result:
         start, end = self.settings.bounds(day)
-        records_out, counted = [], {"headless": {"threads": 0, "out_tokens": 0},
-                                    "scheduled": {"threads": 0, "out_tokens": 0}}
-        for session_id, (main, sub) in sorted(self._transcripts(start.timestamp()).items()):
-            state = _Session()
+        return self.read_days([(day, start, end)])[0]
+
+    def read_days(self, spans) -> list:
+        """One ``Result`` per ``(day, start, end)``, reading each transcript once (#916).
+
+        ``start`` and ``end`` are the day's UTC bounds; a saved day passes the bounds stored with it.
+        Every row is applied to each day's own state, so each result equals a read of that day alone."""
+        spans = list(spans)
+        if not spans:
+            return []
+        self._skipped_at, self._mtimes = [], {}
+        since = min(start for _, start, _ in spans)
+        outputs = [([], {"headless": {"threads": 0, "out_tokens": 0},
+                         "scheduled": {"threads": 0, "out_tokens": 0}}, {}) for _ in spans]
+        for session_id, (main, sub) in sorted(self._transcripts(since.timestamp()).items()):
+            states = [_Session() for _ in spans]
             for path in main:
-                self._read_main(path, session_id, state, start, end)
+                for row, moment in self._open(path):
+                    for state, (_, start, end) in zip(states, spans):
+                        try:
+                            self._own_row(row, moment, session_id, state, start, end)
+                        except ODD:
+                            continue
             for path in sub:
-                self._read_subagent(path, state, start, end)
-            if not state.day_activity:
-                continue
-            if state.prompted or state.status is not None:
-                records_out.append(records.validate(self._record(session_id, state)))
-            else:
-                bucket = "headless" if state.entrypoints and all(
-                    e.startswith("sdk") for e in state.entrypoints) else "scheduled"
-                counted[bucket]["threads"] += 1
-                counted[bucket]["out_tokens"] += self._tokens(state)
-        records_out.sort(key=lambda r: (r["first"], r["thread"]))
-        return Result(day, records_out, counted, self.skipped)
+                for row, moment in self._open(path):
+                    for state, (_, start, end) in zip(states, spans):
+                        self._subagent_row(row, moment, state, start, end)
+            for state, (records_out, counted, statuses) in zip(states, outputs):
+                self._collect(session_id, state, records_out, counted, statuses)
+        results = []
+        for (day, start, _), (records_out, counted, statuses) in zip(spans, outputs):
+            records_out.sort(key=lambda r: (r["first"], r["thread"]))
+            results.append(Result(day, records_out, counted, self._skipped_since(start.timestamp()), statuses))
+        return results
+
+    def _collect(self, session_id, state: _Session, records_out, counted, statuses):
+        thread = records.thread_id(session_id)
+        if state.status is not None:
+            statuses[thread] = (state.status, records.time_text(state.status_at) if state.status_at else None)
+        if not state.day_activity:
+            return
+        if state.prompted or state.status is not None:
+            records_out.append(records.validate(self._record(session_id, state)))
+        else:
+            bucket = "headless" if state.entrypoints and all(
+                e.startswith("sdk") for e in state.entrypoints) else "scheduled"
+            counted[bucket]["threads"] += 1
+            counted[bucket]["out_tokens"] += self._tokens(state)
 
     def _open(self, path: Path):
         from src.memory.native import Refused
         try:
             yield from _rows(path, self.link_check)
         except (OSError, Refused):
-            self.skipped += 1
-
-    def _read_main(self, path, session_id, state: _Session, start, end):
-        for row, moment in self._open(path):
-            try:
-                self._own_row(row, moment, session_id, state, start, end)
-            except ODD:
-                continue
+            self._skip(path)
 
     def _own_row(self, row, moment, session_id, state: _Session, start, end):
         if row.get("sessionId") != session_id or row.get("isSidechain") is True or row.get("isCompactSummary") is True:
@@ -398,36 +438,32 @@ class Reader:
             elif via in ("clear", "resume"):
                 state.continues = thread
 
-    def _read_subagent(self, path, state: _Session, start, end):
+    def _subagent_row(self, row, moment, state: _Session, start, end):
         """Output tokens only: one response per ``message.id`` with its largest count, in the day."""
-        for row, moment in self._open(path):
-            try:
-                if _kind(row) != "assistant" or moment is None or not start <= moment < end:
-                    continue
-                message = row["message"]
-                usage = message.get("usage")
-                tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
-                if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
-                    key = message["id"]  # the same subagent file in two project directories counts once
-                    state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
-            except ODD:
-                continue
+        try:
+            if _kind(row) != "assistant" or moment is None or not start <= moment < end:
+                return
+            message = row["message"]
+            usage = message.get("usage")
+            tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+            if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+                key = message["id"]  # the same subagent file in two project directories counts once
+                state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
+        except ODD:
+            return
 
     # -- the record -----------------------------------------------------------------------------
-
-    def _digest(self, value: str) -> str:
-        return hmac.new(self.key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
 
     def _place(self, repo: str) -> dict:
         if repo in self.settings.open_repositories:
             return {"class": "open", "repo": repo}
-        return {"class": "private", "digest": self._digest(repo)}
+        return records.private_place(self.key, repo)
 
     def _workspace(self, folder: str | None) -> dict | None:
         if folder is None:
             return None
         repo = records.repository(self.git(folder) or "")
-        return self._place(repo) if repo else {"class": "private", "digest": self._digest(folder)}
+        return self._place(repo) if repo else records.private_place(self.key, folder)
 
     @staticmethod
     def _tokens(state: _Session) -> int:
