@@ -17,13 +17,26 @@ System Requirements:
 
 import os
 import io
+import sys
 import base64
 import logging
 from pathlib import Path
 from typing import Optional, Literal
+from urllib.parse import urlsplit
 
-from mcp.server.fastmcp import FastMCP
-from dotenv import load_dotenv
+# The server runs as a script, so the repository root makes src.model_roles importable.
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from src import model_roles  # noqa: E402
+
+# The installation's models.json is located before the project .env loads, so no path set
+# there can redirect it. OCR only reads it (docs/model-roles.md).
+MODELS_ROOT = model_roles.standalone_root()
+
+from mcp.server.fastmcp import FastMCP  # noqa: E402
+from dotenv import load_dotenv  # noqa: E402
 
 # Load environment variables
 load_dotenv()
@@ -31,7 +44,18 @@ load_dotenv()
 # Configuration
 SERVER_NAME = "document-ocr"
 VISION_PROVIDER = "anthropic"
-MAX_IMAGE_SIZE = 20 * 1024 * 1024  # 20MB max for Vision API
+# The model is the role anthropic.direct.ocr of src/model_roles.py: its built-in
+# claude-sonnet-5-5 is Anthropic's documented replacement of the retired
+# claude-sonnet-4-20250514 (platform.claude.com model deprecations, read 2026-12-15).
+OCR_ROLE = "anthropic.direct.ocr"
+# Room for adaptive thinking, on by default on claude-sonnet-5-5, and a dense page,
+# below the SDK's limit for a request that does not stream (about 21,000 tokens).
+OCR_MAX_TOKENS = 16_000
+# Claude 4.7 and later downscale an image whose long edge exceeds 2,576 px, and the
+# Claude API takes at most 10 MB of base64 per image (platform.claude.com vision, read
+# 2026-12-15); an image is resized here rather than sent larger.
+MAX_IMAGE_EDGE = 2576
+MAX_IMAGE_BASE64 = 10 * 1024 * 1024
 
 # Setup Logging
 logging.basicConfig(level=logging.INFO)
@@ -44,14 +68,21 @@ mcp = FastMCP(SERVER_NAME)
 # Utility Functions
 # ============================================================================
 
+class OCRError(RuntimeError):
+    """A page or image without a usable reading: refused, no text, or no text before the budget ran out."""
+
+
 def image_to_base64(image) -> str:
-    """Convert PIL Image to base64 string."""
+    """Convert PIL Image to base64 JPEG, within the API's size limit for one image."""
     buffer = io.BytesIO()
-    # Convert to RGB if necessary (for PNG with alpha channel)
-    if image.mode in ('RGBA', 'LA', 'P'):
+    # JPEG holds grayscale and RGB; alpha, palette, CMYK and 16-bit images become RGB.
+    if image.mode not in ('RGB', 'L'):
         image = image.convert('RGB')
     image.save(buffer, format='JPEG', quality=95)
-    return base64.b64encode(buffer.getvalue()).decode('utf-8')
+    encoded = base64.b64encode(buffer.getvalue()).decode('utf-8')
+    if len(encoded) > MAX_IMAGE_BASE64:
+        raise ValueError(f"the image is {len(encoded)} bytes in base64, above the API's {MAX_IMAGE_BASE64}")
+    return encoded
 
 def preprocess_image(image, enhance: bool = True):
     """
@@ -63,8 +94,8 @@ def preprocess_image(image, enhance: bool = True):
     """
     from PIL import Image, ImageEnhance
 
-    # Resize if too large (Vision APIs have limits)
-    max_dimension = 4096
+    # Resize if larger than the model reads (see MAX_IMAGE_EDGE), whether or not it is enhanced
+    max_dimension = MAX_IMAGE_EDGE
     if max(image.size) > max_dimension:
         ratio = max_dimension / max(image.size)
         new_size = (int(image.size[0] * ratio), int(image.size[1] * ratio))
@@ -82,21 +113,55 @@ def preprocess_image(image, enhance: bool = True):
 
     return image
 
+def ocr_model() -> str:
+    """The model that reads one image, or every page of one PDF: chosen once per document.
+
+    An Anthropic client names no non-secret scope, so a verified record of the role stays a
+    candidate and the built-in model reads (model_roles.choose); a retired model stops OCR
+    with its reason instead of a silent substitute. Through a gateway (ANTHROPIC_BASE_URL)
+    models.json does not apply.
+    """
+    base_url = (os.getenv("ANTHROPIC_BASE_URL") or "").strip()
+    parts = urlsplit(base_url)
+    if base_url and not (parts.scheme == "https" and parts.hostname == "api.anthropic.com"):
+        return model_roles.ROLES[OCR_ROLE].builtin
+    return model_roles.choose(OCR_ROLE, scope=None, root=MODELS_ROOT).model
+
+
+def page_text(message) -> str:
+    """Every text block of a reply, in order, after any thinking block.
+
+    A refusal, a reply without text and one whose budget ran out before any text raise
+    OCRError; a reply cut off after some text is returned with a marker, never as whole.
+    """
+    if message.stop_reason == "refusal":
+        raise OCRError("the model declined to read this image (stop_reason=refusal)")
+    text = "".join(getattr(block, "text", "") for block in message.content if getattr(block, "type", None) == "text")
+    if not text.strip():
+        if message.stop_reason == "max_tokens":
+            raise OCRError(f"the {OCR_MAX_TOKENS}-token budget ran out before any text")
+        raise OCRError(f"the reply holds no text (stop_reason={message.stop_reason})")
+    if message.stop_reason == "max_tokens":
+        text += f"\n\n[Truncated: the reply reached the {OCR_MAX_TOKENS}-token limit]"
+    return text
+
+
 async def call_vision_api(
     image_base64: str,
     prompt: str,
-    provider: str = "anthropic"
+    provider: str = "anthropic",
+    model: Optional[str] = None,
 ) -> str:
     """
     Call Vision API (Claude Vision) to extract text from image.
     """
     if provider == "anthropic":
-        return await _call_anthropic_vision(image_base64, prompt)
+        return await _call_anthropic_vision(image_base64, prompt, model or ocr_model())
     else:
         raise ValueError(f"Unknown vision provider: {provider}")
 
-async def _call_anthropic_vision(image_base64: str, prompt: str) -> str:
-    """Call Claude Vision API."""
+async def _call_anthropic_vision(image_base64: str, prompt: str, model: str) -> str:
+    """Call Claude Vision API. No sampling parameter is sent: claude-sonnet-5-5 takes none."""
     import anthropic
 
     api_key = os.getenv("ANTHROPIC_API_KEY")
@@ -106,8 +171,8 @@ async def _call_anthropic_vision(image_base64: str, prompt: str) -> str:
     client = anthropic.AsyncAnthropic(api_key=api_key)
 
     message = await client.messages.create(
-        model="claude-sonnet-4-20250514",
-        max_tokens=4096,
+        model=model,
+        max_tokens=OCR_MAX_TOKENS,
         messages=[
             {
                 "role": "user",
@@ -129,7 +194,7 @@ async def _call_anthropic_vision(image_base64: str, prompt: str) -> str:
         ]
     )
 
-    return message.content[0].text
+    return page_text(message)
 
 # ============================================================================
 # OCR Prompts
@@ -209,12 +274,12 @@ async def extract_text_from_image(
         return f"Error: Unsupported image format: {path.suffix}"
 
     try:
-        # Load and preprocess image
+        model = ocr_model()
+        # Load and preprocess image; its size is bounded even when it is not enhanced
         image = Image.open(path)
-        logger.info(f"Loaded image: {path}, size: {image.size}, mode: {image.mode}")
+        logger.info(f"Loaded image: {path}, size: {image.size}, mode: {image.mode}, model: {model}")
 
-        if enhance:
-            image = preprocess_image(image, enhance=True)
+        image = preprocess_image(image, enhance=enhance)
 
         # Convert to base64
         image_b64 = image_to_base64(image)
@@ -228,7 +293,7 @@ async def extract_text_from_image(
         prompt = prompts.get(mode, OCR_PROMPT_STANDARD)
 
         # Call Vision API
-        result = await call_vision_api(image_b64, prompt, VISION_PROVIDER)
+        result = await call_vision_api(image_b64, prompt, VISION_PROVIDER, model)
 
         return result
 
@@ -309,6 +374,9 @@ async def extract_text_from_pdf(
             )
 
         logger.info(f"Converted {len(images)} pages")
+        # One model reads every page of the document, even if models.json changes meanwhile.
+        model = ocr_model()
+        logger.info(f"OCR model: {model}")
 
         # Process each page
         results = []
@@ -331,7 +399,7 @@ async def extract_text_from_pdf(
 
             # Call Vision API
             try:
-                text = await call_vision_api(image_b64, prompt, VISION_PROVIDER)
+                text = await call_vision_api(image_b64, prompt, VISION_PROVIDER, model)
                 results.append(f"## Page {page_num}\n\n{text}")
             except Exception as e:
                 results.append(f"## Page {page_num}\n\n[Error: {str(e)}]")

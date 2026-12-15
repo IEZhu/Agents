@@ -61,6 +61,19 @@ OCR runs on a managed model, the role `anthropic.direct.ocr` of the installation
 Managed models rule of the routing protocol says when a lead agent verifies that role against
 Anthropic's documentation.
 
+Its built-in model is `claude-sonnet-5-5`, Anthropic's replacement for the retired
+`claude-sonnet-4-20250514`. One model reads an image, or every page of a PDF, even if the
+role changes during the document. The server finds the installation's `models.json` before it
+loads `.env` and only reads it; a retired model stops OCR with its reason rather than a
+substitute. Each page:
+
+- is resized to at most 2,576 px on its long edge, whether or not it is enhanced, and sent as
+  JPEG within the API's 10 MB of base64;
+- may take up to 16,000 output tokens, since the model thinks before it writes by default;
+- returns every text block of the reply, after any thinking. A refusal, a reply without text,
+  or a budget spent before any text is an error for that page; a reply cut off after some text
+  ends with a `[Truncated: ...]` line.
+
 ## Usage
 
 ### Tools
@@ -151,8 +164,8 @@ dpi: 300
 ### "API key not set"
 - Check that the root `.env` exists or that the MCP entry's `env` sets the key
 - Verify API key is correct
-- Only Anthropic is supported: `server.py` fixes the provider and the model
-  (`claude-sonnet-4-20250514`), so set `ANTHROPIC_API_KEY`;
+- Only Anthropic is supported: `server.py` fixes the provider, and the model
+  comes from the role described under [Model](#model), so set `ANTHROPIC_API_KEY`;
   `check_dependencies` reports only whether it is non-empty, so the `sk-ant-...`
   placeholder from `env.example` also shows as set until you replace it
 
