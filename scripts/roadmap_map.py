@@ -573,13 +573,14 @@ def _line(lines: list[str], *prefixes: str) -> str:
 
 
 def _gate_line(lines: list[str]) -> str:
-    """The first line starting with `GATE ` or `Gate:`, also when the pipeline set it as code."""
+    """The first line starting with `GATE ` or `Gate:`, whole, also when the pipeline set it as code. Only the
+    text shown is cut to its display length: parse_gate reads the whole line, whose values a cut would lose."""
     for line in lines:
         line = line.strip()
         if len(line) > 1 and line.startswith("`") and line.endswith("`"):
             line = line[1:-1].strip()
         if line.startswith(("GATE ", "Gate:")):
-            return _text(line, 300)
+            return " ".join(line.split())
     return ""
 
 
@@ -680,7 +681,7 @@ def classify_comment(comment: dict, repo: str) -> dict:
         "id": comment.get("id"), "kind": kind, "number": _number_from_url(comment.get("issue_url")),
         "url": _url(comment.get("html_url"), repo), "created_at": comment.get("created_at"),
         "updated_at": comment.get("updated_at") or comment.get("created_at"), "headline": headline,
-        "gate": _gate_line(lines), "kit": _line(lines, "kit:"),
+        "gate": _text(_gate_line(lines), 300), "kit": _line(lines, "kit:"),
         "branch": _text(branch.group(1), 120) if branch else "", "head": branch.group(2) if branch and branch.group(2) else "",
         "notice": comment_notice(lines),
     }
@@ -1093,7 +1094,10 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             promotion = {"number": pull["number"], "url": _url(pull.get("html_url"), repo),
                          "merged_at": pull["merged_at"], "title": _text(pull.get("title"), 120)}
 
-    events = [classify_comment(comment, repo) for comment in source["comments"] if trusted(comment)]
+    # Each trusted pipeline comment as the page shows it, with the comment it was read from, whose whole GATE
+    # line the page never gets.
+    pipeline = [(classify_comment(comment, repo), comment) for comment in source["comments"] if trusted(comment)]
+    events = [event for event, _ in pipeline]
     by_number: dict[int, dict[str, list]] = {}
     for event in events:
         if event["number"] is not None:
@@ -1316,10 +1320,15 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     selections = sorted((event for event in events if event["kind"] == "selection"),
                         key=lambda event: event.get("updated_at") or "", reverse=True)[:6]
     newest_report = max(reports, key=lambda report: report["created_at"] or "", default=None)
-    # The usage gate as the newest trusted comment with a GATE line states it.
+    # The usage gate as the newest trusted comment with a GATE line states it, parsed from the whole line: the
+    # event's gate is only the text shown, cut to its display length.
     gated = _newest([event for event in events if event["gate"]])
-    gate = None if gated is None else dict(parse_gate(gated["gate"]), text=gated["gate"], url=gated["url"],
-                                           number=gated["number"], when=gated["updated_at"])
+    gate = None
+    if gated is not None:
+        comment = next(comment for event, comment in pipeline if event is gated)
+        whole = _gate_line((comment.get("body") or "").replace("\r\n", "\n").split("\n"))
+        gate = dict(parse_gate(whole), text=gated["gate"], url=gated["url"], number=gated["number"],
+                    when=gated["updated_at"])
     return {
         "schema": SCHEMA,
         "generated_at": _iso(now),

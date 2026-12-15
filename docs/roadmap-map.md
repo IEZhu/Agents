@@ -185,8 +185,8 @@ utilization, `limit` as the cap and `reset` as the reset time, and keeps `five_h
 A `GATE unknown: {JSON}` line, written when the pipeline met another shape of usage answer, gives
 the utilization and the reset time of its `seven_day` object (`utilization`, `resetsAt`) and no
 cap. An older `Gate: five_hour 0.05, seven_day 0.07 (max 0.07).` line gives the two utilizations
-only, since its `max` is the higher of them. A value that does not parse is left out, and the line
-itself is kept as `text`.
+only, since its `max` is the higher of them. A value that does not parse is left out. The values
+are read from the whole line, and `text` keeps the line cut to 300 characters for display.
 
 ## What counts as an autodev record
 

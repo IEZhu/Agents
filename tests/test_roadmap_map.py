@@ -1121,6 +1121,25 @@ def test_a_gate_line_gives_its_seven_day_use_cap_and_reset(line, expected):
     assert rm.parse_gate(line) == expected
 
 
+def test_a_gate_line_longer_than_its_display_text_is_parsed_whole():
+    # A long five_hour status puts seven_day past the 300 characters kept for display; only that text is cut
+    # (CodeRabbit on #960).
+    usage = {"five_hour": {"utilization": 0.12, "status": "allowed_warning " * 20},
+             "seven_day": {"utilization": 0.76, "resetsAt": 1797350400, "status": "allowed"}}
+    line = f"GATE unknown: {json.dumps(usage)}"
+    assert line.index('"seven_day"') > 300
+    source = rm.read_fixture(FIXTURE)
+    source["comments"].insert(0, {
+        "id": 9960, "issue_url": f"https://api.github.com/repos/{REPO}/issues/640",
+        "html_url": f"https://github.com/{REPO}/issues/640#issuecomment-9960", "author_association": "MEMBER",
+        "created_at": "2026-12-06T11:55:00Z", "updated_at": "2026-12-06T11:55:00Z",
+        "body": f"<!-- autodev -->\nThe usage gate before this run.\n\n`{line}`\n"})
+    gate = build(source)["autodev"]["gate"]
+    assert (gate["seven_day"], gate["five_hour"], gate["reset"], gate["unknown"], gate["number"]) == (
+        0.76, 0.12, "2026-12-15T16:00Z", True, 640)
+    assert len(gate["text"]) == 300 and gate["text"].endswith("…") and line.startswith(gate["text"][:-1])
+
+
 def test_a_gate_line_set_as_code_is_read_and_the_map_shows_the_newest():
     line = ('GATE {"five_hour": null, "seven_day": 0.61} line 0.85 limit 0.85 stage continue '
             "reset 2026-12-15T16:00Z reported open")
