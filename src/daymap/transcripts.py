@@ -70,8 +70,9 @@ class Result:
     threads: list
     counted: dict
     skipped_files: int = 0
-    #: ``thread -> (status, status_at)`` of every session read whose title carries a status by the day's end,
-    #: with or without activity in the day; a saved day updates its carried records from it (#916).
+    #: ``thread -> (status, status_at)`` of every session read that has a title by the day's end, with or
+    #: without activity in the day (status None when the title has no managed prefix); a saved day
+    #: updates its carried records from it (#916).
     statuses: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
@@ -285,8 +286,9 @@ class Reader:
 
     def _collect(self, session_id, state: _Session, records_out, counted, statuses):
         thread = records.thread_id(session_id)
-        if state.status is not None:
-            statuses[thread] = (state.status, records.time_text(state.status_at) if state.status_at else None)
+        if state.title_key is not None:  # a title was seen: its status, None when it carries none now
+            statuses[thread] = (state.status, records.time_text(state.status_at)
+                                if state.status is not None and state.status_at else None)
         if not state.day_activity:
             return
         if state.prompted or state.status is not None:

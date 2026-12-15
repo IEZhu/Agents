@@ -107,6 +107,8 @@ def _read(path: Path) -> dict | None:
         validated = validate_day(value)
     except records.InvalidRecord as error:
         raise InvalidDay(f"the saved day {path.stem} has an {error}") from None
+    except InvalidDay as error:
+        raise InvalidDay(f"the saved day {path.stem}: {error}") from None
     if validated["day"] != path.stem:
         raise InvalidDay(f"the saved day {path.stem} names another day")
     return validated
@@ -146,6 +148,16 @@ def newest(state: Path) -> dict | None:
         return _read(folder / f"{saved[-1].isoformat()}.json") if saved else None
 
 
+def newest_before(state: Path, day: date) -> dict | None:
+    """The newest saved day file of a day before ``day``, or None."""
+    with _reading(state) as present:
+        if not present:
+            return None
+        folder = _folder(state)
+        earlier = [d for d in _saved(folder) if d < day]
+        return _read(folder / f"{earlier[-1].isoformat()}.json") if earlier else None
+
+
 def bounds(saved: dict) -> tuple:
     """The UTC bounds stored with a saved day: a day that has a file keeps them."""
     return moment(saved["start"]), moment(saved["end"])
@@ -178,7 +190,10 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
     it did not find stays. Records of ``previous`` that are not ``closed`` and were last active at
     most ``CARRY_DAYS`` before the day are carried with their counters at zero, and take the status
     the transcript carries by the day's end. A record saved with an open repository keeps it while
-    the repository is still open and the scan finds none, as when the folder can no longer be read."""
+    the repository is still open and the scan finds none, as when the folder can no longer be read.
+    A scan that read the transcripts before the saved file's last scan (two scans that overlap) only
+    adds the threads the file lacks, so it never replaces newer records, counts or ``scanned``."""
+    stale = old is not None and moment(old["scanned"]) > scanned
     by_thread: dict = {}
     if previous is not None:
         horizon = start - timedelta(days=CARRY_DAYS)
@@ -187,12 +202,14 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
                 by_thread[record["thread"]] = _carried(record)
     if old is not None:
         by_thread.update((record["thread"], record) for record in old["records"])
-    for thread, (status, status_at) in result.statuses.items():
+    for thread, (status, status_at) in ({} if stale else result.statuses).items():
         record = by_thread.get(thread)
         if record is not None and record["first"] is None:
             by_thread[thread] = {**record, "status": status, "status_at": status_at}
     for record in result.threads:
         prior = by_thread.get(record["thread"])
+        if stale and prior is not None:
+            continue
         if (prior is not None and prior["workspace"] is not None and prior["workspace"]["class"] == "open"
                 and prior["workspace"]["repo"] in open_repositories
                 and (record["workspace"] is None or record["workspace"]["class"] != "open")):
@@ -200,6 +217,8 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
         by_thread[record["thread"]] = record
     saved = sorted((records.validate(_privatized(r, open_repositories, key)) for r in by_thread.values()),
                    key=lambda r: (r["first"] is not None, r["first"] or "", r["thread"]))
+    if stale:
+        return validate_day({**old, "records": saved})
     return validate_day({
         "schema": SCHEMA,
         "day": day.isoformat(),
@@ -230,7 +249,9 @@ def _write(days: Path, value: dict) -> None:
     from src.daemon.state import write_json
     path = days / f"{value['day']}.json"
     _refuse_link(path)
-    write_json(path, validate_day(value))
+    if len(json.dumps(validate_day(value), ensure_ascii=False, indent=2).encode("utf-8")) + 1 > MAX_DAY_BYTES:
+        raise InvalidDay(f"the saved day {value['day']} would be too large to read back; it is not written")
+    write_json(path, value)
 
 
 def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
@@ -263,19 +284,23 @@ def _prune(days: Path, newest_day: date) -> None:
                 path.unlink()
 
 
-def forget_repository(state: Path, key: bytes) -> int:
+def forget_repository(state: Path, key: bytes) -> tuple:
     """Replace every repository no longer on the open list by its digest in every saved day.
 
-    Returns the number of files rewritten."""
-    rewritten = 0
+    Returns ``(rewritten, refused)``: the number of files rewritten, and the days whose file could not
+    be read or written, which keep their content; every other file is rewritten all the same."""
+    rewritten, refused = 0, []
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
         days = folder / DAYS
         _refuse_link(days)
         for day in _saved(days):
-            value = _read(days / f"{day.isoformat()}.json")
-            changed = {**value, "records": [_privatized(r, open_repositories, key) for r in value["records"]]}
-            if changed != value:
-                _write(days, changed)
-                rewritten += 1
-    return rewritten
+            try:
+                value = _read(days / f"{day.isoformat()}.json")
+                changed = {**value, "records": [_privatized(r, open_repositories, key) for r in value["records"]]}
+                if changed != value:
+                    _write(days, changed)
+                    rewritten += 1
+            except (SettingsError, records.InvalidRecord, OSError):
+                refused.append(day.isoformat())
+    return rewritten, refused

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -11,14 +12,15 @@ import pytest
 from src.daymap import __main__ as cli, settings as settings_module, store
 from src.daymap.scan import coverage, scan
 from src.daymap.settings import SettingsError
+from src.daymap.transcripts import Result
 from tests.test_daymap_transcripts import PLANT, rows, sid, write
 
 DAY = date(2026, 12, 8)
 REPO = "github.com/owner/name"
 
 
-def noon(day: date) -> datetime:
-    return datetime(day.year, day.month, day.day, 12, tzinfo=timezone.utc)
+def noon(day: date, hour: int = 12) -> datetime:
+    return datetime(day.year, day.month, day.day, hour, tzinfo=timezone.utc)
 
 
 def enabled(state: Path, *repos: str, zone: str = "UTC") -> Path:
@@ -28,8 +30,9 @@ def enabled(state: Path, *repos: str, zone: str = "UTC") -> Path:
     return state
 
 
-def run(state: Path, config: Path, day: date = DAY, days: int = 1, git=lambda folder: None):
-    return scan(state, days, noon(day), config_dirs=[config], git=git)
+def run(state: Path, config: Path, day: date = DAY, days: int = 1, git=lambda folder: None, hour: int = 12):
+    """The saved files of a scan, oldest first; the last one is ``day``'s."""
+    return scan(state, days, noon(day, hour), config_dirs=[config], git=git)
 
 
 def saved(state: Path) -> dict:
@@ -87,7 +90,7 @@ def test_a_thread_waiting_since_last_night_is_carried_with_its_current_status(tm
     run(state, config, DAY - timedelta(days=1))
     yesterday = {r["thread"]: r for r in saved(state)[f"{DAY - timedelta(days=1)}.json"]["records"]}
     assert yesterday["claude:" + sid(3)]["status"] == "working"
-    today = {r["thread"]: r for r in run(state, config)[0]["records"]}
+    today = {r["thread"]: r for r in run(state, config)[-1]["records"]}
     carried = today["claude:" + sid(3)]
     assert carried["status"] == "needs_user" and carried["status_at"] == f"{DAY}T05:00:00Z"
     assert carried["first"] is None and carried["prompts"] == carried["out_tokens"] == 0
@@ -106,7 +109,7 @@ def test_carry_skips_closed_and_week_old_threads(tmp_path):
     run(state, config, last_day)
     assert [r["thread"] for r in saved(state)[f"{last_day}.json"]["records"]] == [
         "claude:" + sid(2), "claude:" + sid(3)]  # the week-old thread is not carried into a day 8 days on
-    assert [r["thread"] for r in run(state, config)[0]["records"]] == ["claude:" + sid(3)]
+    assert [r["thread"] for r in run(state, config)[-1]["records"]] == ["claude:" + sid(3)]
 
 
 def test_open_repo_remove_leaves_the_name_in_no_file_and_the_next_scan_saves(tmp_path, capsys):
@@ -134,10 +137,10 @@ def test_a_saved_day_keeps_its_bounds_and_old_days_are_pruned(tmp_path):
     config.mkdir()
     old = DAY - timedelta(days=store.RETENTION_DAYS + 1)
     run(state, config, old)
-    first = run(state, config)[0]
+    first = run(state, config)[-1]
     assert f"{old}.json" not in saved(state)
     settings_module.update(state, lambda s: settings_module.enable(s, "Europe/Madrid"))
-    again = scan(state, 1, noon(DAY), config_dirs=[config])[0]
+    again = scan(state, 1, noon(DAY), config_dirs=[config])[-1]
     assert (again["start"], again["end"]) == (first["start"], first["end"]) == (f"{DAY}T04:00:00Z", f"{DAY + timedelta(days=1)}T04:00:00Z")
 
 
@@ -197,3 +200,113 @@ def test_privacy_no_planted_text_is_saved_under_the_state_directory(tmp_path, mo
         assert PLANT not in path.read_text(encoding="utf-8", errors="replace")
     day = saved(state)[f"{today}.json"]
     assert day["unreadable"] == 1 and day["records"][0]["status"] == "needs_user"
+
+
+def test_the_previous_day_is_read_again_when_its_last_scan_ended_before_it(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    lines = rows(sid(1), at=f"{yesterday}T09")
+    lines[5]["customTitle"] = "🔄 text"
+    write(config, "-work-a", sid(1), lines + [titled(sid(1), "🙋 text", f"{yesterday}T23:30:00.000Z")])
+    run(state, config, yesterday, hour=10)  # before the title changed, late that evening
+    files = run(state, config)
+    assert [f["day"] for f in files] == [str(yesterday), str(DAY)]
+    assert files[0]["records"][0]["status"] == files[1]["records"][0]["status"] == "needs_user"
+    assert files[0]["scanned"] == f"{DAY}T12:00:00Z"
+
+
+def test_a_cleared_title_clears_a_carried_status(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T09") + [titled(sid(1), "text", f"{DAY}T05:00:00.000Z")])
+    run(state, config, yesterday)
+    carried = run(state, config)[-1]["records"][0]
+    assert carried["first"] is None and carried["status"] is None and carried["status_at"] is None
+
+
+def test_an_overlapping_older_scan_never_replaces_a_newer_one(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    newer = run(state, config, hour=13)[-1]
+    record = newer["records"][0]
+    other = {**record, "thread": "claude:" + sid(2)}
+    older = Result(DAY, [{**record, "prompts": 99}, other], {"headless": {"threads": 5, "out_tokens": 5},
+                                                             "scheduled": {"threads": 0, "out_tokens": 0}})
+    spans = [(DAY, *store.bounds(newer))]
+    after = store.save(state, [older], spans, noon(DAY), b"k" * 32)[-1]
+    assert after["records"] == [record, other] or after["records"] == [other, record]
+    assert {r["thread"]: r for r in after["records"]}["claude:" + sid(1)] == record
+    assert (after["scanned"], after["headless"]) == (newer["scanned"], newer["headless"])
+
+
+def test_unreadable_counts_only_for_days_a_daily_scan_would_list_it(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    broken = config / "projects" / "-work-a" / (sid(1) + ".jsonl")
+    broken.mkdir(parents=True)
+    old = noon(DAY - timedelta(days=2), 10).timestamp()
+    os.utime(broken, (old, old))
+    assert [f["unreadable"] for f in run(state, config, days=3)] == [1, 0, 0]
+
+
+def test_linked_or_oversized_saved_days_are_refused(tmp_path, monkeypatch):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    run(state, config)
+    days = state / "daymap" / "days"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / f"{DAY}.json"
+    target.write_bytes((days / f"{DAY}.json").read_bytes())
+    (days / f"{DAY}.json").unlink()
+    try:
+        (days / f"{DAY}.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    before = target.read_bytes()
+    with pytest.raises(SettingsError):
+        run(state, config)
+    assert target.read_bytes() == before
+    (days / f"{DAY}.json").unlink()
+    days.rmdir()
+    days.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(SettingsError):
+        run(state, config)
+    assert target.read_bytes() == before and sorted(p.name for p in outside.iterdir()) == [f"{DAY}.json"]
+    days.unlink()
+    run(state, config)
+    monkeypatch.setattr(store, "MAX_DAY_BYTES", 100)
+    with pytest.raises(SettingsError) as refused:
+        run(state, config)
+    assert str(DAY) in str(refused.value)
+
+
+def test_open_repo_remove_rewrites_every_readable_day_and_names_the_others(tmp_path, capsys):
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    earlier = DAY - timedelta(days=1)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{earlier}T09") + rows(sid(1), at=f"{DAY}T09", uuid_prefix="c1c1c1c1"))
+    run(state, config, earlier, git=lambda folder: REPO)
+    run(state, config, git=lambda folder: REPO)
+    broken = state / "daymap" / "days" / f"{earlier}.json"
+    broken.write_text(json.dumps({**json.loads(broken.read_text(encoding="utf-8")), "schema": 2}), encoding="utf-8")
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1
+    output = capsys.readouterr()
+    assert "rewritten: 1" in output.out and str(earlier) in output.err
+    assert "owner/name" not in (state / "daymap" / "days" / f"{DAY}.json").read_text(encoding="utf-8")
+
+
+def test_coverage_counts_neither_carried_records_nor_waiting_threads_older_than_the_window(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T09"))
+    run(state, config, yesterday)
+    run(state, config)
+    later = rows(sid(1), at=f"{DAY}T09", uuid_prefix="e1e1e1e1")
+    for row in later:
+        row["isCompactSummary"] = True  # rows the reader leaves out, so the store misses the day's prompt
+    write(config, "-work-a", sid(1), later)
+    stale = write(config, "-work-b", sid(2), rows(sid(2), at=f"{DAY - timedelta(days=20)}T09"))
+    old = noon(DAY - timedelta(days=20)).timestamp()
+    os.utime(stale, (old, old))
+    report = coverage(state, 21, noon(DAY), config_dirs=[config])
+    assert report["days"][-1]["missing"] == ["claude:" + sid(1)]
+    assert report["waiting"]["missing"] == [] and report["waiting"]["transcripts"] == 1

@@ -98,26 +98,29 @@ start hour changes later.
   one scan of three days gives the same files as three daily scans, apart from `scanned`. A file
   that could not be read counts in `unreadable` for each day it would have been listed on.
   Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
-  replace the day files.
+  replace the day files. When the newest earlier day's last scan ended before that day did, `scan`
+  reads that day again first, so its records and the status carried from it include what happened
+  between that scan and the day's end.
 - **Merge.** A thread the scan finds replaces its record of that day; one it does not find stays, so
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be
-  read. The counts and `unreadable` are the last scan's.
+  read. The counts and `unreadable` are the last scan's. A scan that read the transcripts before the
+  saved file's last scan, as when two scans overlap, only adds the threads the file lacks.
 - **Carried threads.** A day's file also holds every record of the newest earlier day file whose
   status is not `closed` and whose `last` is at most 7 days before the day's start, with `first`
   null, the day's counters at zero and `last` unchanged. Such a record takes the status that its
-  transcript's title carries by the day's end, so a thread that became `needs_user` overnight shows
-  it the next morning; a thread active in the day replaces it.
+  transcript's title carries by the day's end, none when the title lost its prefix, so a thread that
+  became `needs_user` overnight shows it the next morning; a thread active in the day replaces it.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
-  saved file; every save also replaces a repository that is no longer on the open list, read again
+  saved file it can read, names the days whose file it could not rewrite and then exits with 1; every save also replaces a repository that is no longer on the open list, read again
   under the lock. `open-repo add` affects later scans only, since a digest cannot be reversed.
 - **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved.
 - The files stay in the state directory, outside every user-sync group.
 
 `coverage` checks the store against a second, simpler count: per day, the threads with a line of
 their own transcript that has the file's own session id, a time inside the day and a human
-`turnOrigin` or a human `queued_command`, against how many of them the day's file stores, naming
-the missing ones; and the transcripts modified within the newest saved day's carry window whose last
+`turnOrigin` or a human `queued_command`, against how many of them the day's file stores with
+activity in the day (a carried record does not count), naming the missing ones; and the transcripts modified within the newest saved day's carry window whose last
 title is `needs_user` or `review`, against the records of that day that show so, compared by thread.
 
 ## Command line

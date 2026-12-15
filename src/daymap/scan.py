@@ -48,7 +48,13 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     current = settings_module.load(state)
     if not current.enabled:
         raise SettingsError("the day map is disabled; run enable first")
-    spans = _spans(state, current, _days(current, now, days))
+    wanted = _days(current, now, days)
+    previous = store.newest_before(state, wanted[0])
+    if previous is not None and store.moment(previous["scanned"]) < store.bounds(previous)[1]:
+        # Its last scan ended before the day did: read it again first, so its own records and the
+        # status carried from it include what happened between that scan and the day's end.
+        wanted.insert(0, date.fromisoformat(previous["day"]))
+    spans = _spans(state, current, wanted)
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
                      link_check=link_check).read_days(spans)
@@ -77,7 +83,7 @@ def _listing(folder: Path, link_check) -> list:
 
 
 def _transcripts(config_dirs, since: float, link_check):
-    """``(thread, path)`` of every main transcript modified since ``since``; links are not followed."""
+    """``(thread, path, mtime)`` of every main transcript modified since ``since``; links are not followed."""
     for config in config_dirs:
         projects = Path(config) / "projects"
         for project in _listing(projects, link_check):
@@ -88,10 +94,11 @@ def _transcripts(config_dirs, since: float, link_check):
                 if thread is None or link_check(path):
                     continue
                 try:
-                    if os.lstat(path).st_mtime >= since:
-                        yield thread, path
+                    modified = os.lstat(path).st_mtime
                 except OSError:
                     continue
+                if modified >= since:
+                    yield thread, path, modified
 
 
 def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None,
@@ -111,7 +118,7 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
     waiting_since = store.bounds(newest)[0] - timedelta(days=store.CARRY_DAYS) if newest else since
     prompted = {day: set() for day, _, _ in spans}
     waiting, unreadable = set(), 0
-    for thread, path in _transcripts(_config_dirs(state, config_dirs), min(since, waiting_since).timestamp(),
+    for thread, path, modified in _transcripts(_config_dirs(state, config_dirs), min(since, waiting_since).timestamp(),
                                      link_check):
         session_id, last_status = path.stem, None
         try:
@@ -129,11 +136,12 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
         except (OSError, Refused):
             unreadable += 1
             continue
-        if last_status in store.WAITING:
+        if last_status in store.WAITING and modified >= waiting_since.timestamp():
             waiting.add(thread)
     days_out = []
     for day, _, _ in spans:
-        stored = {r["thread"] for r in saved[day]["records"]} if day in saved else set()
+        # A carried record (first null) shows no activity in the day, so it does not count as stored.
+        stored = {r["thread"] for r in saved[day]["records"] if r["first"] is not None} if day in saved else set()
         days_out.append({"day": day.isoformat(), "saved": day in saved, "prompted": len(prompted[day]),
                          "stored": len(prompted[day] & stored), "missing": sorted(prompted[day] - stored)})
     shown = {r["thread"] for r in newest["records"] if r["status"] in store.WAITING} if newest else set()
