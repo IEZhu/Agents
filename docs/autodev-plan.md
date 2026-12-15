@@ -877,7 +877,7 @@ The file `<state_dir>/schedules/autodev.json` is kept only on this machine and i
     "submit":    {"client": "claude", "claude": {"model": "opus", "effort": "high"}}
   },
   "delegates": {
-    "code-review-pass": {"client": "codex", "codex": {"model": "gpt-6.1-sol", "effort": "high"}, "effort_followup": "medium"},
+    "code-review-pass": {"client": "codex", "codex": {"model": "policy:openai.codex.review", "effort": "high"}, "effort_followup": "medium"},
     "change-premortem": {"client": "claude", "claude": {"model": "opus", "effort": "high"}}
   },
   "limits": {"max_reviews": 3, "max_bot_rounds": 3, "max_wait_minutes": 120},
@@ -889,6 +889,7 @@ The file `<state_dir>/schedules/autodev.json` is kept only on this machine and i
 ```
 
 - `stages` chooses the AI, model and effort for each stage session, and `delegates` for each delegated step. This is layer 1 of section 6.2.
+- Amended for the verified model roles ([model-roles.md](model-roles.md)): the review's Codex model is the policy reference `policy:openai.codex.review`, allowed in that field only. A run, `codex-probe`, `ready` and the settings page each choose the model once in a copy made for the launch, from the role `openai.codex.review` (its record verified for the keychain item of `codex.login`, else the built-in `gpt-6.2-sol`), before any model check, probe or launch shape; `autodev.json` keeps the reference. An explicit ID stays as written, a file saved before this default names `gpt-6.1-sol` and is never rewritten, and a choice that stopped runs the review with the Claude worker (`model_unavailable`). A model update certifies no codex version: `VERIFIED_VERSIONS` stays 0.162.1 ([autodev.md](autodev.md#codex-optional)).
 - The Codex effort values are checked against the list codex-cli 0.162.1 knows (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, `persistent`; amended by #344); `autodev.json` refuses others for a Codex profile.
 - Codex as the client of a stage session (not only as a reviewer) is allowed after the network and sandbox checks in phase 1a (Q14).
 

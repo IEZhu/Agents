@@ -83,6 +83,12 @@ embeddings and persona routing are not roles; neither is a model the user sets o
 line, in the environment or in `autodev.json`, which stays an explicit choice. Supporting the
 next compatible ID of a role needs no new line of Python: only a new profile does.
 
+`autodev.json` follows `openai.codex.review` only where it holds the reference
+`policy:openai.codex.review`, the default of `delegates.code-review-pass.codex.model`. The
+scope of that role's record is the keychain item `codex.login` names, which holds the API key of
+autodev's own OpenAI project, so a record verified for the interactive Codex sign-in or for
+another project's key stays a candidate there ([autodev guide](autodev.md#codex-optional)).
+
 ## How a program chooses
 
 A consumer calls `choose(role, scope=..., explicit=...)` once per prepared contract, task, run or
