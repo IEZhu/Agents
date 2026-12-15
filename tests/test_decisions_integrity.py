@@ -7648,11 +7648,9 @@ def test_b5_x5_where_the_change_time_is_the_creation_time_an_in_place_edit_is_se
         tmp_path, monkeypatch):
     """X5 of the fifth bot review of PR 935, the Windows job: the fold cache's stamp held st_ctime_ns, which on
     Windows is the file's creation time, so an edit in place that kept the size and put the modification time back
-    left the stamp as it was and the cached fold of the log before the edit was served (F11 failed there). Where the
-    change time is the creation time the stamp holds the digest of the bytes too. Played here by a stamp whose change
-    time never changes."""
-    from src.decisions import store as store_module
-    monkeypatch.setattr(store_module, "_CHANGE_TIME", False, raising=False)
+    left the stamp as it was and the cached fold of the log before the edit was served (F11 failed there). The stamp
+    holds the digest of the bytes too, on every platform since the sixth bot review (Y3). Played here by a stamp whose
+    change time never changes."""
     real = DecisionStore.stamp
     monkeypatch.setattr(DecisionStore, "stamp", lambda self: (lambda found: None if found is None else
                                                               (*found[:4], 0))(real(self)))
@@ -7698,3 +7696,22 @@ def test_b6_y2_a_body_larger_than_the_bound_is_refused_before_it_is_read_whole()
     assert len(taken) == BODY_MAX // len(piece) + 1
     small, taken = request([b'{"workspace": ', b'"w"}'])
     assert asyncio.run(DecisionsUI._body(small)) == {"workspace": "w"} and len(taken) == 2
+
+
+def test_b6_y3_an_edit_that_leaves_the_whole_stat_as_it_was_is_seen_by_the_cached_read(tmp_path, monkeypatch):
+    """Y3 of the sixth bot review of PR 935: away from Windows the fold cache's stamp was the file's device, inode,
+    size and times alone, so an edit in place that kept the size and fell within one tick of a file system's
+    timestamps (or put them back) left the stamp as it was, and the cached fold of the bytes before the edit was
+    served. The stamp holds the digest of the bytes on every platform. Played here by a stamp whose times never
+    change."""
+    real = DecisionStore.stamp
+    monkeypatch.setattr(DecisionStore, "stamp", lambda self: (lambda found: None if found is None else
+                                                              (*found[:3], 0, 0))(real(self)))
+    store = DecisionStore(tmp_path, cache=FoldCache())
+    store.apply([ask("cache.one", question="Original question text")], origin="agent")
+    assert store.state().ok
+    raw = store.path.read_bytes()
+    with open(store.path, "r+b") as handle:  # the same inode, the same size
+        handle.write(raw.replace(b"Original question text", b"Tampered question text"))
+    integrity = store.state().integrity
+    assert integrity["ok"] is False and integrity["reason"] == "commitment_mismatch"

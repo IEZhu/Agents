@@ -526,10 +526,12 @@ and `of` that tie the events of one call together; the body holds everything els
 fresh 32-byte salt ([specification](decisions-spec/0000-core.md)). A log opens with the `spec`
 event of the core specification. The state is folded from the verified events on every read
 and never stored; a fold cache keyed on the file's device, inode, size, modification and
-change time makes a read of an unchanged queue one `stat`. The change time is what an edit
-in place that puts the modification time back cannot restore. On Windows the change time a
-file reports is the time it was created, which no edit changes, so there the key also holds
-the SHA-256 of the file's bytes, which each read of the queue reads and hashes.
+change time and the SHA-256 of its bytes makes a read of an unchanged queue one `stat`, one
+read of the file (at most 8 MiB) and one hash instead of a fold. The digest is what no
+timestamp gives on every platform: an edit in place that keeps the size and falls within one
+tick of a file system's timestamps, or puts them back, leaves the times as they were, and on
+Windows the change time a file reports is the time it was created, which no edit changes. A
+fold the cache keeps is always of the bytes its key hashed.
 
 The fold checks the whole chain: each header's link to the one before it, each body against
 its commitment, every signer with the origins it signs at, every signature and the reuse of
