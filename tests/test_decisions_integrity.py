@@ -7492,7 +7492,11 @@ def test_b5_a_log_put_back_at_its_path_from_an_older_copy_is_another_directory_h
     checkout's entry, and, having none of its own, it is held to the head the daemon saw at its path, whatever
     directory that was: an older log put back there is warned of until the owner accepts it, as for any directory
     that takes a path another left. The head seen at the path is the checkout's newest even when the checkout came
-    back to the path from another one with no write since, since a read there notes it as the path's."""
+    back to the path from another one with no write since, since a read there notes it as the path's. The copy is
+    made while the checkout still stands, so the two never share an inode: on a host whose os.stat reports no birth
+    time, a directory created after another was deleted can take over its inode and is then taken for it, as
+    docs/decisions.md says, which is not the case played here (Y7 of the sixth bot review: on ubuntu, a copy made
+    after the checkout was removed took its inode, and its earlier ids)."""
     store_of(setup).apply([ask("one")], origin="agent")
     assert listed(setup)["head_warning"] is None
     backup = setup.tmp / "backup"
@@ -7505,8 +7509,10 @@ def test_b5_a_log_put_back_at_its_path_from_an_older_copy_is_another_directory_h
     second.rename(first)  # back at the first path, with no write since
     assert setup.registry.register(first) == setup.workspace
     assert listed(setup)["head_warning"] is None
+    restored = setup.tmp / "restored"
+    shutil.copytree(backup, restored)  # restored from the backup: another directory, an older log
     shutil.rmtree(first)
-    shutil.copytree(backup, first)  # restored from the backup: the same path, another directory, an older log
+    restored.rename(first)  # at the same path
     entry = listed(setup)
     warning = entry["head_warning"]
     assert warning is not None and warning["reason"] == "head_lost"
@@ -7524,8 +7530,19 @@ def test_b5_a_directory_whose_mark_lost_its_birth_time_is_a_new_directory(setup,
     """Where the platform or the file system reports no birth time, a directory's mark is its device and inode alone,
     which differs from the mark the same directory had with one: a mark change, which behaves as a new directory and
     never as silent continuity. The checkout takes none of its earlier ids then, so a statement signed under one is
-    refused, and registering it again ties none back; with its birth time back it is the directory it was."""
+    refused, and registering it again ties none back; with its birth time back it is the directory it was. The
+    checkout's birth time is a synthetic one, set before its lineage is recorded, so the case is played whether or not
+    the host's os.stat reports one (Y5 of the sixth bot review: on ubuntu and windows the mark had none to lose)."""
     from src.daemon import workspaces
+    real = workspaces.directory_mark
+
+    def born(birth: str):
+        """The directory's own device and inode, with ``birth`` as its birth time ('-' for none)."""
+        return lambda root: (lambda mark: mark and mark.rsplit(":", 1)[0] + ":" + birth)(real(root))
+
+    monkeypatch.setattr(workspaces, "directory_mark", born("1765000000000000000"))
+    setup.registry.lineage_path.unlink()  # the fixture's registration recorded it under the host's own mark
+    assert setup.registry.register(setup.project) == setup.workspace  # recorded under the mark with a birth time
     store_of(setup).apply([ask("one")], origin="agent")
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
@@ -7535,10 +7552,8 @@ def test_b5_a_directory_whose_mark_lost_its_birth_time_is_a_new_directory(setup,
     new_id = setup.registry.register(moved)
     assert setup.registry.earlier(new_id) == (setup.workspace,)
     assert b4_entry(setup, new_id)["integrity"] == {"ok": True}
-    real = workspaces.directory_mark
     with monkeypatch.context() as patched:
-        patched.setattr(workspaces, "directory_mark", lambda root: (lambda mark: mark and
-                                                                    mark.rsplit(":", 1)[0] + ":-")(real(root)))
+        patched.setattr(workspaces, "directory_mark", born("-"))  # the same directory, read without its birth time
         assert setup.registry.earlier(new_id) == ()
         entry = b4_entry(setup, new_id)
         assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
@@ -7553,7 +7568,10 @@ def test_b5_an_entry_of_the_shape_keyed_by_registry_id_is_harmless(setup, capsys
     """The daemon's memory of heads and the registry's lineage were keyed by registry id before the fifth bot review.
     Both are new in this pull request, so nothing installed needs migrating; an entry of that shape, in a fixture or a
     developer's daemon, is harmless: a head noted under the workspace's id is read as its path's, which holds a
-    directory with no entry of its own (a cut is still seen), and an earlier id listed under an id ties nothing."""
+    directory with no entry of its own (a cut is still seen), and an earlier id listed under an id ties nothing. The
+    entry of that shape is written as it was, the directory's device, inode and birth time as a list, here with no
+    birth time, never parsed from a current mark, whose birth time is '-' where the host reports none (Y6 of the
+    sixth bot review)."""
     from src.daemon.workspaces import directory_mark
     store_of(setup).apply([ask("one")], origin="agent")
     owner = Authenticator(counter=False)
@@ -7573,7 +7591,8 @@ def test_b5_an_entry_of_the_shape_keyed_by_registry_id_is_harmless(setup, capsys
                                                                           "at": "2026-12-01T09:00:00Z"}}}),
                       encoding="utf-8")
     lineage = setup.service.directory / "workspace-lineage.json"
-    old_mark = [int(part) for part in directory_mark(other).split(":")]
+    info = os.stat(other)
+    old_mark = [info.st_dev, info.st_ino, None]
     lineage.write_text(json.dumps({other_id: {"dir": old_mark, "earlier": [setup.workspace]}}), encoding="utf-8")
     entry = b4_entry(setup, other_id)
     assert entry["integrity"]["reason"] == "statement_mismatch" and entry["earlier_ids"] == []
