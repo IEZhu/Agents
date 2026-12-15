@@ -538,6 +538,11 @@ class Claim(StrictModel):
     quarantined: bool
     acquired_at: Timestamp
     checkpoint_due: Timestamp
+    # Set only by a read by quota_keys, which returns its claims whole on every
+    # page: whether the claim still excludes other sessions at the read's
+    # snapshot_time, a quarantined allowance claim included while its holder
+    # has not lapsed (#697). Null everywhere else.
+    live: bool | None = None
 
 
 class OwnerCleanupPayload(StrictModel):

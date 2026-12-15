@@ -190,31 +190,33 @@ def _concerning_allowances(snapshots, keys, now, holders, windows):
     finished round. The observations that still matter are a pause whose next
     free time is ahead, since its publisher waits for that window, and the
     newest pause and the newest consumed record of each key, the reviewer's
-    last word. The snapshot keeps the claims on the keys, live ones first; the
-    participants that hold one, the live ones that declared one as their next
-    unit and the publishers of those observations, each with all its
-    observations of the keys; the agreements still open and the ready entries
-    of those participants that name one. Artifacts and dependencies never
-    concern an allowance. The participants come holders of a live claim first,
-    then by their newest observation of the keys and by registration, newest
-    first: a first page holds the current holder and the newest publishers, and
-    only calls that advance the revision change the order, so pages read at one
-    revision neither repeat nor skip a participant. A mail call refreshes
-    last_seen without a revision, which is why the order does not use it.
+    last word. The snapshot keeps the claims on the keys; the participants
+    that hold one, the live ones that declared one as their next unit and the
+    publishers of those observations, each with all its observations of the
+    keys; the agreements still open and the ready entries of those
+    participants that name one. Artifacts and dependencies never concern an
+    allowance.
 
-    A live claim is one that still excludes other sessions, decided at ``now``,
-    the snapshot time, as conflict detection decides it (``_lapsed_allowance``): a restart or
-    another suspicion quarantines a claim whose holder may still be live, and
-    such a claim keeps refusing an acquire until that holder lapses, so it is
-    the current blocker. That one input is the exception to the rule above: a
-    mail call of a suspected holder, or of its parent relaying for it,
-    refreshes the holder's last_seen, so its quarantined claim can exclude
-    again without a revision, as an acquire then finds, and move ahead of the
-    lapsed claims between two pages.
+    Each claim carries ``live``: whether it still excludes other sessions at
+    ``now``, the snapshot time, as conflict detection decides it
+    (``_lapsed_allowance``). A restart or another suspicion quarantines a claim
+    whose holder may still be live, and such a claim keeps refusing an acquire
+    until that holder lapses, so it is the current blocker. Liveness reads the
+    holder's last_seen, which an accepted send, delivery acknowledgement or
+    request update of a suspected holder, or of its parent relaying for it,
+    refreshes without advancing the revision, so ``live`` can change between
+    two pages read at one revision. The read therefore returns the claims whole
+    on every page rather than paging them, live ones first: the claims on a few
+    keys are few, and the blocker cannot be paged away. The participants are
+    paged, so their order uses nothing that moves without a revision: newest
+    observation of the keys first, then newest registration. Pages read at one
+    revision and one snapshot time therefore neither repeat nor skip a
+    participant.
     ``holders`` are all the repository's participants, since an ID filter can
     leave a claim's holder out of the snapshot.
     """
-    claims = [claim for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
+    claims = [{**claim, "live": not _lapsed_allowance(holders[claim["participant_id"]], claim, now, windows)}
+              for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
     kept = {claim["participant_id"] for claim in claims}
     newest = {}
     for participant in snapshots["participants"]:
@@ -227,15 +229,11 @@ def _concerning_allowances(snapshots, keys, now, holders, windows):
             if slot not in newest or observation["observed_at"] > newest[slot][0]:
                 newest[slot] = (observation["observed_at"], participant["participant_id"])
     kept.update(publisher for _, publisher in newest.values())
-    live = {claim["claim_id"] for claim in claims
-            if not _lapsed_allowance(holders[claim["participant_id"]], claim, now, windows)}
-    claims.sort(key=lambda claim: (claim["claim_id"] not in live, -claim["acquired_at"]))
+    claims.sort(key=lambda claim: (not claim["live"], -claim["acquired_at"], claim["claim_id"]))
     participants = [participant for participant in snapshots["participants"] if participant["participant_id"] in kept]
-    live_holders = {claim["participant_id"] for claim in claims if claim["claim_id"] in live}
     participants.sort(key=lambda participant: (
-        participant["participant_id"] not in live_holders,
         -max((observation["observed_at"] for observation in _observations_of(participant, keys)), default=0.0),
-        -participant["created_at"]))
+        -participant["created_at"], participant["participant_id"]))
     return {"participants": [_narrowed(participant, keys) for participant in participants],
             "agreements": [agreement for agreement in snapshots["agreements"]
                            if agreement["state"] not in TERMINAL_AGREEMENT_STATES
@@ -797,14 +795,20 @@ class CooperationService:
                 counts = {name: len(items) for name, items in snapshots.items()}
                 cycles = self._cycles(self._declared_edges(db, repo))
                 offset, limit = data.get("offset", 0), data["limit"]
-                more = any(count > offset + limit for count in counts.values())
+                # A read by allowance returns its claims whole on every page,
+                # up to the 100 a response holds, so a claim whose liveness a
+                # mail call changed between pages is never paged away (#697).
+                whole = {"claims"} if allowances else set()
+                more = any(count > offset + limit for name, count in counts.items() if name not in whole)
+                cut = any(counts[name] > 100 for name in whole)
                 return {"protocol": PROTOCOL, "status": "ok", "repository_id": repo,
                         "revision": self._revision(db, repo), "service_epoch": self.epoch,
                         "minimum_cursor": minimum, "snapshot_cursor": latest, "snapshot_time": snapshot_time,
                         "next_cursor": next_cursor,
                         "has_more_events": bool(rows and rows[-1][0] < latest),
-                        **{name: items[offset:offset + limit] for name, items in snapshots.items()},
-                        "snapshot_counts": counts, "snapshot_truncated": more or offset > 0,
+                        **{name: items[:100] if name in whole else items[offset:offset + limit]
+                           for name, items in snapshots.items()},
+                        "snapshot_counts": counts, "snapshot_truncated": more or cut or offset > 0,
                         "snapshot_offset": offset, "next_snapshot_offset": offset + limit if more else None,
                         "dependency_cycles": [cycle[:50] for cycle in cycles[:100]],
                         "dependency_cycles_count": len(cycles),
