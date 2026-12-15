@@ -106,6 +106,29 @@ built-in model ([model tiers](subagent-model-tiers.md#model-resolution)).
 A record holds for 30 days from `checked_at`. Age alone never blocks a choice: a stale record is
 used until a check replaces it.
 
+### Evals and OCR
+
+`resolve_model` in [`evals/runners/_providers.py`](../evals/runners/_providers.py) applies the eval
+roles once per run, and the OCR server applies `anthropic.direct.ocr` once per image or PDF.
+
+- **Scope.** An OpenAI run's scope is `OPENAI_PROJECT_ID`, the project its SDK sends requests
+  under, when it is set. An Anthropic client has no such identifier, so Anthropic evals, the
+  labeler and OCR run their built-in models, and a record of any scope stays a candidate
+  there; a recorded retirement still stops them.
+- **Channel.** A role describes the direct API. With `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`
+  naming another host, the requests reach a gateway: neither a record, a price nor a
+  retirement of the direct API applies there, and the judge never gets the strict schema.
+- **Calls.** A role's own model sends its profile: `openai_responder_none` is Chat Completions
+  with `reasoning_effort` none for answers and the 32-token agent picker;
+  `openai_judge_low` is `reasoning_effort` low, with a strict copy of the verdict schema for
+  pairwise verdicts and a 300-token PASS or FAIL reply for the A/B grader. An explicit model
+  sends the lowest effort it takes (none where it takes none, low for GPT-6.x Sol and
+  Astra), nothing when it has no reasoning, and the plain schema.
+- **Accounting.** A run records each role's provider, channel, model, source, profile, effort
+  and price, and the model IDs its answers reported. Costs count every answer, retries and
+  picks included; only a record's price is a confirmed tariff, the code's table is an
+  estimate, and an unknown price or a missing usage shows as unknown.
+
 ## The rule for the lead agent
 
 The rule lives once in the protocol source, [`src/engine/protocol/models.md`](../src/engine/protocol/models.md),
@@ -215,6 +238,12 @@ Read on 2026-12-15 in the providers' official documentation; no model was called
 | `gpt-6.1-sol`: reasoning effort `low` to `max`, no retirement date | [model page](https://developers.openai.com/api/docs/models/gpt-6.1-sol) |
 | Codex lists `gpt-6.2-sol`, `gpt-6.1-sol` and `gpt-6-luna` among its models | [Codex models](https://learn.chatgpt.com/docs/models) |
 | `gpt-4o` shuts down on 2027-01-14, replacement `gpt-6-luna` | [deprecations](https://developers.openai.com/api/docs/deprecations) |
+| GPT-6.2 Sol takes `low` to `max` and requires at least `low`; with an effort other than `none`, `temperature`, `top_p` and `top_logprobs` are removed | [deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist) |
+| Reasoning tokens count against the output limit and a reply can end before any visible text | [reasoning guide](https://developers.openai.com/api/docs/guides/reasoning) |
+| Strict structured outputs need `additionalProperties: false` on every object and every property required | [structured outputs](https://developers.openai.com/api/docs/guides/structured-outputs) |
+| `claude-sonnet-5-5` rejects `tool_choice` `any` and `tool` with 400; adaptive thinking is on by default | [what's new in Sonnet 5.5](https://platform.claude.com/docs/en/models/sonnet-5-5/whats-new-sonnet-5-5) |
+| API version 2026-10-21, sent by the Anthropic Python SDK 2.x, returns 400 for `temperature`, `top_p` and `top_k` at any value | [migration to 2026-10-21](https://platform.claude.com/docs/en/api/migration-2026-10-21) |
+| An image may hold 10 MB of base64 on the Claude API; Claude 4.7 and later downscale a long edge above 2,576 px | [vision](https://platform.claude.com/docs/en/build-with-claude/vision) |
 | `claude-sonnet-4-20250514` retired on 2026-06-15, replacement `claude-sonnet-5-5`; `claude-sonnet-4-6` and `claude-opus-4-8` active | [model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations) |
 | Codex uses `models_cache.json` for 300 seconds before it fetches the list again | `DEFAULT_MODEL_CACHE_TTL` in `codex-rs/models-manager/src/manager.rs` of openai/codex |
 
