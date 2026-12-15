@@ -442,6 +442,21 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
         if more:
             truncated.append(f"review comments of #{number}")
         data["review_comments"][str(number)] = comments
+    # A push during these reads would mix two heads: the check runs and reviews are those of the head listed
+    # above, while the review comments say which threads are open on the lines of whatever head the pull
+    # request had when they were read. So the open pull requests are read again, one page, newest update
+    # first, where a pull request pushed since leads; one whose head there is not the head read for, or that
+    # the page does not hold, is not ready to merge (build_data).
+    data["heads_after"] = {}
+    if candidates:
+        listed, _ = github.pages(f"{base}/pulls", {"state": "open", "sort": "updated", "direction": "desc",
+                                                   "per_page": 100}, 1)
+        heads = {}
+        for pull in listed:
+            sha = (pull.get("head") or {}).get("sha") if isinstance(pull, dict) else None
+            if isinstance(sha, str) and HEAD_SHA.fullmatch(sha) and _is_int(pull.get("number")):
+                heads.setdefault(pull["number"], sha)
+        data["heads_after"] = {str(pull["number"]): heads.get(pull["number"]) for pull in candidates}
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -460,6 +475,9 @@ def read_fixture(path: Path) -> dict:
     data["check_runs"] = dict(fixture.get("check_runs", {}))
     data["reviews"] = dict(fixture.get("reviews", {}))
     data["review_comments"] = dict(fixture.get("review_comments", {}))
+    # The heads read again after those reads, by number; without them the fixture is one moment, whose heads
+    # are the ones its answers were given for.
+    data["heads_after"] = fixture.get("heads_after")
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -1225,6 +1243,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     # The open pull requests toward dev, each with its checks, bots and threads when they were read.
     candidates, unchecked = checked_pull_candidates(source, repo)
     checked = {pull["number"] for pull in candidates}
+    # Their heads read again once all of them were read; None for a fixture, which is one moment.
+    heads_after = source.get("heads_after")
     if unchecked:
         notes.append(f"The map reads the checks, reviews and threads of only {CHECKED_PULLS} open pull requests "
                      f"toward dev, the self-development ones first, then the most recently updated; {unchecked} "
@@ -1240,6 +1260,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         known = pull_records[number]
         head = (pull.get("head") or {}).get("sha")
         head = head if isinstance(head, str) and HEAD_SHA.fullmatch(head) else ""
+        after = heads_after.get(str(number)) if isinstance(heads_after, dict) else head
         stage, decided = derive_stage({"state": "open"}, [{
             "number": number, "kind": "closes", "state": "open", "draft": known["draft"],
             "owner_review": known["owner_review"], "owner_review_url": known["owner_review_url"],
@@ -1257,6 +1278,9 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             ready, why = False, "the pipeline holds it for your decision"
         elif not read:
             ready, why = False, "its checks, reviews and threads were not read"
+        elif after != head:
+            ready, why = False, (f"its head moved to {after[:7]} while the map read it" if after
+                                 else "its head was not confirmed after its reads")
         else:
             ready, why = merge_ready(head, runs, reviews, comments, cut)
         url = _url(pull.get("html_url"), repo)

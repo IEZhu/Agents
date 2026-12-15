@@ -408,8 +408,9 @@ def endless(request, timeout):
 def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
-    # The repository twice, every list at its bound, and three reads for each pull request checked.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS <= rm.MAX_REQUESTS == 64
+    # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
+    # the open pull requests read again to confirm their heads.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 <= rm.MAX_REQUESTS == 64
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
     assert sorted(data["reviews"], key=int, reverse=True) == [str(number) for number in checked]
@@ -868,7 +869,52 @@ def test_a_live_build_reads_three_answers_for_each_candidate_before_the_last_vis
         f"commits/{SHA840}/check-runs", "pulls/840/reviews", "pulls/840/comments")]
     assert [url for url in calls if re.search(r"/(?:check-runs|reviews|comments)\?", url)
             and "/issues/" not in url] == reads
-    assert calls[-7:] == reads + [f"{rm.API}/repos/{REPO}"] and data["source"]["requests"] == len(calls)
+    # Then the open pull requests again, whose heads confirm the ones read for, and the visibility check.
+    again = f"{rm.API}/repos/{REPO}/pulls?state=open&sort=updated&direction=desc&per_page=100"
+    assert calls[-8:] == reads + [again, f"{rm.API}/repos/{REPO}"] and data["source"]["requests"] == len(calls)
+
+
+def test_a_pull_request_whose_head_moves_while_the_map_reads_it_is_not_ready():
+    # The list gives head SHA840, whose checks and Copilot review pass, and its one thread is open on SHA840's
+    # lines. A push of SHA841 that lands after the reviews are read outdates the thread before the review
+    # comments are read: SHA840's answers next to SHA841's threads, which neither head has (CodeRabbit on #960).
+    def opener(push):
+        pushed = []
+
+        def answer(request, timeout):
+            url = request.full_url
+            if url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            if "/pulls?" in url and "state=open" in url:
+                return FakeResponse([open_pull(840, SHA841 if pushed else SHA840)])
+            if "/check-runs?" in url:
+                return FakeResponse(green_runs(SHA840))
+            if "/reviews?" in url:
+                pushed.extend([True] if push else [])
+                return FakeResponse([copilot_review(SHA840)])
+            if "/pulls/840/comments?" in url:
+                # Without the push, an earlier one outdated the thread before the list was read.
+                return FakeResponse([thread(1, None), thread(2, None, reply_to=1)])
+            return FakeResponse([])
+        return answer
+
+    def read(push):
+        source = rm.read_live(rm.GitHub("token", opener=opener(push)), REPO, "2026-12-04", NOW)
+        data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+        return source, data, next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+
+    source, data, pull = read(push=True)
+    assert (pull["ready"], pull["head"], pull["why"]) == (
+        False, SHA840, "its head moved to 4141414 while the map read it")
+    assert data["owner"]["ready"] == [] and source["heads_after"] == {"840": SHA841}
+    source, data, pull = read(push=False)
+    assert pull["ready"] and [pull["number"] for pull in data["owner"]["ready"]] == [840]
+    assert source["heads_after"] == {"840": SHA840}
+    # A pull request the page read again does not hold, closed since or past the page, is not confirmed either.
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    source["heads_after"] = {"840": None}
+    pull = next(pull for pull in build(source)["owner_pulls"] if pull["number"] == 840)
+    assert (pull["ready"], pull["why"]) == (False, "its head was not confirmed after its reads")
 
 
 def _page_constants(*names):
