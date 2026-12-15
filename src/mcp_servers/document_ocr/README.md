@@ -54,6 +54,13 @@ the root `.env`.
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
+## Model
+
+OCR runs on a managed model, the role `anthropic.direct.ocr` of the installation's
+[verified model roles](../../../docs/model-roles.md): before a thread first runs it, the
+Managed models rule of the routing protocol says when a lead agent verifies that role against
+Anthropic's documentation.
+
 ## Usage
 
 ### Tools

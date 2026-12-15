@@ -162,6 +162,10 @@ reviewer spoke after the resolution, are still answered:
 - Judges may use web search for facts that decide a verdict, because their knowledge
   cutoff can make a correct recent fact look wrong.
 - Long fan-out evals run in cloud sessions: [cloud-runs.md](cloud-runs.md).
+- A responder, picker or judge that an eval takes from a programmatic default runs a managed
+  model: before the first run of a thread, the Managed models rule of the routing protocol says
+  when to verify its role ([verified model roles](model-roles.md)). A model named on the
+  command line or in `JUDGE_MODEL` is an explicit choice and stays as it is.
 
 ## Telemetry
 

@@ -19,6 +19,7 @@ import pytest
 
 from src import model_roles as roles
 from src.daemon import state
+from src.engine import protocol_text
 from src.file_lock import file_lock
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -568,6 +569,8 @@ def test_a_new_compatible_model_reaches_the_next_call_through_data_alone(root, m
     already started keeps its model, an explicit choice wins, neighbours and Git stay as they were,
     and one record rolls back."""
     assert subprocess.run(["git", "grep", "-q", "-F", NEW_SOL], cwd=ROOT).returncode == 1  # absent from sources
+    rule = " ".join(protocol_text.part("models", "full").split())
+    assert "check that role's entry" in rule and "trusted writer" in rule  # what the lead agent is told
     git_before = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout
     ocr = {"model": "claude-sonnet-5-5", "profile": "anthropic_vision", "scope": "anthropic-key",
            "checked_at": "2026-12-10T08:00:00Z", "source": "https://platform.claude.com/docs/en/about-claude/models",
@@ -598,6 +601,19 @@ def test_a_new_compatible_model_reaches_the_next_call_through_data_alone(root, m
     assert {key: roles.load(root).entries[key] for key in (OCR, RESPONDER)} == neighbours
     again = roles.update(root, judge_check(), base=roles.load(root), now=NOW + timedelta(days=31))
     assert "rolled back earlier" in again.message and judge(root).model == "gpt-6.2-sol"
+
+
+def test_the_worked_example_of_the_documentation_runs(root, monkeypatch):
+    """docs/model-roles.md shows a lead agent reading and updating a role; this runs its code."""
+    text = (ROOT / "docs" / "model-roles.md").read_text(encoding="utf-8")
+    example = text.split("```python\n", 1)[1].split("```", 1)[0]
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(root))
+    printed = []
+    namespace = {"print": lambda *values: printed.append(" ".join(map(str, values)))}
+    exec(compile(example, "docs/model-roles.md", "exec"), namespace)  # noqa: S102 - the repository's own text
+    assert printed[0] == "missing: no verified record"
+    assert printed[-1].startswith("openai.codex.delegate.standard checked without a change of model")
+    assert roles.load(root).entries[DELEGATE]["model"] == "gpt-6.2-sol"
 
 
 def test_a_damaged_record_or_retirement_is_never_overwritten(root):

@@ -131,6 +131,9 @@ By default `delegates.code-review-pass` asks for Codex (`gpt-6.1-sol`, effort `h
 stage and the pre-mortem ask for Claude. These are autodev's explicit profiles in
 `autodev.json`; the general prepared-worker model tiers do not choose them
 ([worker profiles](autodev-workers.md#profiles-and-model-tiers)).
+Preparing autodev is a managed choice of the review model, the role `openai.codex.review` of
+the installation's [verified model roles](model-roles.md): the Managed models rule of the
+routing protocol says when the lead agent verifies it before the first run of a thread.
 
 - **What Codex needs.** The `codex` CLI and an API key of a separate OpenAI project with a
   spending limit, never your own account's key. Store it so that it never appears on a command

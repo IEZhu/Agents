@@ -30,6 +30,18 @@ manifest, created with the contract's task ID, and lists it as
 `artifact://<manifest_id>/<manifest_sha256>/<artifact_id>` in `artifacts[].path`. It keeps that
 manifest active for the parent and never replaces or releases the parent's input manifest.
 
+## Managed models
+
+Before a thread first selects a managed model, whether a delegated Codex worker's or the model
+of an eval, OCR or Autodev role, check that role's entry in the installation's `models.json`
+(`src/model_roles.py`). If it is missing, at least 30 days old, dated in the future or
+contradicted by a model compatibility error, verify only that role against the provider's
+official Models, API reference, Pricing and Deprecations pages, once per new signal. Preserve
+explicit choices. Apply only compatible, available, cost-safe updates through the trusted
+writer of the installation (`model_roles.update`). If verification or the write fails, keep the
+last allowed choice and report the limitation; a client that cannot reach the installation says
+that the record was not updated.
+
 ## Cooperating on intersecting work
 
 When agent work intersects, preserve existing work and coordinate first through the

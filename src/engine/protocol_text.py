@@ -73,7 +73,7 @@ _MARKER_LIKE = re.compile(r"^\s*<!--\s*variant", re.IGNORECASE)
 # The section files the surfaces are built from. Only these are read, so another file in the
 # directory (a README) cannot break the server's import; a test checks that the list is complete.
 SECTION_NAMES = (
-    "intro", "header", "worker", "delegation", "artifacts", "output-artifacts", "local-inference",
+    "intro", "header", "worker", "delegation", "artifacts", "output-artifacts", "local-inference", "models",
     "cooperation", "start", "decide", "apply", "flows", "first-work", "ownership", "progress", "finish",
     "history-errors", "compatibility", "tools", "pointer",
 )
@@ -155,7 +155,7 @@ def template() -> str:
         part("intro", "full"), part("delegation", "full"), part("worker", "full"),
         # A worker never loads validate_subagent_result, whose description holds the parent's side,
         # and its package carries the artifact rule only with an input manifest (#734 review).
-        part("output-artifacts", "worker"), part("cooperation", "full"),
+        part("output-artifacts", "worker"), part("models", "full"), part("cooperation", "full"),
         part("start", "full"), part("decide", "full"), part("apply", "full"), part("flows", "full"), part("first-work", "full"), part("ownership", "full"),
         part("progress", "full"), _paragraph(("finish", "full"), ("history-errors", "full")),
         part("compatibility", "full"),
@@ -198,6 +198,7 @@ def server_instructions(hook: bool | None = None) -> str:
         part("progress", "compact"),
         _sentences_of(("artifacts", "compact"), ("local-inference", "compact")),
         part("cooperation", "compact"),
+        part("models", "compact"),
         _paragraph(("apply", "server"), _sentences_of(("intro", "compact"), ("apply", "server-prompts"))),
         _server_tail(),
     ])
@@ -239,7 +240,7 @@ BUNDLE_PARTS: tuple[tuple[str, str], ...] = (
     ("ownership", "compact"), ("apply", "bundle"), ("apply", "bundle-pointer"), ("finish", "bundle"),
     ("finish", "redaction"), ("finish", "notice-rule"), ("history-errors", "compact"), ("progress", "compact"),
     ("delegation", "compact-request"), ("delegation", "compact"), ("artifacts", "compact"),
-    ("intro", "compact"), ("local-inference", "compact"), ("cooperation", "compact"),
+    ("intro", "compact"), ("local-inference", "compact"), ("cooperation", "compact"), ("models", "compact"),
 )
 # The finish rule of the SUCCESS instruction when the client's Stop hook logs each turn: the model
 # makes no per-turn log_interaction call, only the ones a flow or the user asks for, whose redaction

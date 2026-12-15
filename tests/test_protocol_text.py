@@ -30,7 +30,7 @@ def test_the_template_is_the_full_variants_in_reading_order():
     assert protocol_text.template() == template
     assert template.startswith("# Agents-Core Persona Protocol — version 2\n\n") and template.endswith(".\n")
     headings = [line for line in template.splitlines() if line.startswith("## ")]
-    assert headings == ["## Delegated worker mode", "## Cooperating on intersecting work",
+    assert headings == ["## Delegated worker mode", "## Managed models", "## Cooperating on intersecting work",
                         "## Start before the first answer", "## Decide locally before each answer",
                         "## Apply a complete response", "## Run a named flow",
                         "## Describe a repository on first work", "## Work that another session owns",
@@ -115,6 +115,14 @@ PINNED = {
         "whose procedure cooperation_register's description holds",
         "report the intersection to the parent or relevant owner/user and continue independent work",
         "Silence or timeout is not consent", "do not message unrelated chats or change their assignments")),
+    # The rule for a model the code chooses (src/model_roles.py): the server instructions and the SUCCESS
+    # instruction state it, as the template does in full; the legacy memory reminder does not.
+    ("models", "compact"): (("server_instructions", "bundle_instruction"), (
+        "before a thread first selects one", "check its role in the installation's models.json",
+        "30 days old, future-dated or contradicted by a compatibility error",
+        "verify only that role against the provider's official documentation, once per signal",
+        "apply only compatible, available, cost-safe updates through model_roles.update of the trusted installation",
+        "never over an explicit choice", "say the record was not updated")),
     ("progress", "compact"): (SHORT_SURFACES, (
         "carry no footer or time line and are not logged",
         "A question that ends the turn to wait for the reply is a final answer")),
@@ -174,6 +182,7 @@ TOOL_PINNED = {
         'fork_turns="none"', "the user's explicit instruction to set the worker's model and reasoning_effort",
         "Request delivery inline only when the worker cannot read the server's files",
         "A worker explicitly allowed to delegate further uses this same exchange for its own children",
+        "A Codex worker's execution.model is a managed model: apply the Managed models rule",
         "The ordinary-conversation and unavailable-MCP fallbacks do not waive the exchange.")),
     ("delegation", "tool-validate"): (("validate_subagent_result",), (
         "the absolute path of the file holding the output", "CLAUDE_CONFIG_DIR",
