@@ -14,7 +14,7 @@
 #   prepare          Re-sample queries → evals/datasets/_unlabeled.jsonl and refresh batches.
 #   aggregate        Join labeled batches into evals/datasets/routing.jsonl (run after labeling).
 #   bench [args]     Benchmark MCP vs vanilla LLM on N queries; render HTML report.
-#                    Provider via --provider openai (default) | anthropic.
+#                    Provider via --provider openai (default) | anthropic | local.
 #                    Passes args through (e.g. --n 10 --dataset wildbench --dry-run).
 #   show [path]      cat the report at <path> (default: evals/reports/baseline.md).
 #   diff <new>       Show unified diff of baseline.md vs <new>.
@@ -172,34 +172,28 @@ case "$cmd" in
         source "$REPO_ROOT/scripts/_bench_common.sh"
         _bench_load_env
         # Reuse the bench common preflight so dependency / proxy mistakes fail
-        # at the script edge rather than mid-run with a Python traceback.
-        # Provider-specific model checks need to know --provider, which is
-        # inside "$@" — we parse it out without disturbing the original args.
-        BENCH_PROVIDER="openai"  # matches run_mcp_vs_vanilla.parse_args default
-        BENCH_MODEL=""
-        prev=""
-        for arg in "$@"; do
-            if [ "$prev" = "--provider" ]; then BENCH_PROVIDER="$arg"; prev=""; continue; fi
-            if [ "$prev" = "--model" ]; then BENCH_MODEL="$arg"; prev=""; continue; fi
-            case "$arg" in
-                --provider=*) BENCH_PROVIDER="${arg#--provider=}" ;;
-                --provider)   prev="--provider" ;;
-                --model=*)    BENCH_MODEL="${arg#--model=}" ;;
-                --model)      prev="--model" ;;
-            esac
-        done
+        # at the script edge rather than mid-run with a Python traceback. The
+        # checks need the run's providers and models: the runner itself says
+        # which ones it will use (CLI flags in either spelling, JUDGE_PROVIDER
+        # and JUDGE_MODEL, the eval roles in models.json), so this script never
+        # guesses them. It reads only; no request is sent.
         _bench_print_endpoints
         _bench_probe_endpoint
-        # shellcheck disable=SC2046
-        _bench_check_extras datasets jinja2 $(_bench_required_sdk_modules "$BENCH_PROVIDER")
-        # When --model is provided AND the configured base_url points at a
-        # local proxy, check the model is registered there. If --model is
-        # omitted, the runner picks the provider's default and we skip the
-        # check (the runner will fail clearly if that default isn't served).
-        if [ -n "$BENCH_MODEL" ]; then
+        BENCH_CHOICE="$("$PYTHON_BIN" -c 'import sys
+from evals.runners.run_mcp_vs_vanilla import preflight_choice
+print(" ".join(preflight_choice(sys.argv[1:])))' "$@" 2>/dev/null)" || BENCH_CHOICE=""
+        if [ -n "$BENCH_CHOICE" ]; then
+            read -r BENCH_PROVIDER BENCH_MODEL BENCH_JUDGE_PROVIDER BENCH_JUDGE_MODEL <<< "$BENCH_CHOICE"
+            echo -e "${DIM}→ runner's choice: arms ${BENCH_PROVIDER}/${BENCH_MODEL} · judge ${BENCH_JUDGE_PROVIDER}/${BENCH_JUDGE_MODEL}${NC}"
+            # shellcheck disable=SC2046
+            _bench_check_extras datasets jinja2 $(_bench_required_sdk_modules "$BENCH_PROVIDER" "$BENCH_JUDGE_PROVIDER")
+            # Through a local proxy, both models must be registered there.
             _bench_check_model "$BENCH_MODEL" "$BENCH_MODEL" "$BENCH_PROVIDER"
+            _bench_check_judge_model "$BENCH_JUDGE_PROVIDER" "$BENCH_JUDGE_MODEL"
+        else
+            # --help, an unknown flag or a refused model choice: the runner says why.
+            _bench_check_extras datasets jinja2
         fi
-        _bench_check_judge_model
         echo -e "${GREEN}▶ Benchmarking MCP vs vanilla LLM${NC}"
         echo "================================================"
         "$PYTHON_BIN" -m evals.runners.run_mcp_vs_vanilla "$@"
