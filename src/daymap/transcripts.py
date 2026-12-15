@@ -344,6 +344,8 @@ class Reader:
                 state.prompts += 1
 
     def _assistant(self, row, state, in_day):
+        if in_day:  # an unusable message still leaves the session active; only its response stays empty
+            state.day_activity = True
         message = row.get("message")
         if not isinstance(message, dict):
             return
@@ -355,7 +357,6 @@ class Reader:
                 state.get_session_calls.add(block["id"])
         if not in_day:
             return
-        state.day_activity = True
         message_id = message.get("id")
         if not isinstance(message_id, str):
             return

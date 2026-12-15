@@ -549,3 +549,37 @@ def test_git_ignores_inherited_variables_that_select_another_repository(tmp_path
     for name in inherited:
         monkeypatch.setenv(name, values[name])
     assert _git_origin.__wrapped__(str(mine)) == "github.com/owner/mine"
+
+
+@pytest.mark.parametrize("message", [None, "text", 7, ["list"]])
+@pytest.mark.parametrize("prompted", [True, False])
+def test_an_assistant_row_without_a_message_object_still_makes_the_session_active(tmp_path, message, prompted):
+    s, at = sid(80), "2026-12-08T10:00:00Z"
+    reply = {"type": "assistant", "sessionId": s, "uuid": sid(802), "timestamp": at, "entrypoint": "sdk-py"}
+    if message is not None:
+        reply["message"] = message
+    earlier = [_user(s, sid(801), "2026-12-07T23:00:00Z", entry="sdk-py", turnOrigin="human")] if prompted else []
+    write(tmp_path, "p", s, [*earlier, reply])
+    result = read(tmp_path)
+    if prompted:
+        record = result.threads[0]
+        assert (record["responses"], record["out_tokens"], record["models"], record["first"]) == (0, 0, [], at)
+    else:
+        assert result.threads == []
+        assert result.counted["headless"] == {"threads": 1, "out_tokens": 0}
+
+
+@pytest.mark.parametrize("saved, expected", [
+    ({}, Settings()),
+    ({"day_start_hour": 6}, Settings(day_start_hour=6)),
+    ({"enabled": True, "timezone": "UTC"}, Settings(enabled=True, timezone="UTC")),
+])
+def test_settings_without_a_key_take_its_default(tmp_path, saved, expected):
+    folder = tmp_path / "state" / "daymap"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps(saved))
+    assert settings_module.load(tmp_path / "state") == expected
+    assert settings_module.update(tmp_path / "state", lambda s: s) == expected
+    (folder / "settings.json").write_text(json.dumps({**saved, "open_repositories": "github.com/o/n"}))
+    with pytest.raises(SettingsError):
+        settings_module.load(tmp_path / "state")
