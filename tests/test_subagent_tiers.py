@@ -13,8 +13,10 @@ from tests.test_subagent import prepared, report, request, worker_tree  # noqa: 
 @pytest.fixture(autouse=True)
 def catalogs(monkeypatch):
     monkeypatch.delenv("AGENTS_SUBAGENT_TIERING", raising=False)
-    monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: ["gpt-6-luna", "gpt-6.1-sol"])
-    monkeypatch.setattr(model_catalogs, "cursor_models", lambda path=None: ["default", "composer-2.5"])
+    monkeypatch.setattr(model_catalogs, "codex_catalog",
+                        lambda path=None: model_catalogs.Catalog.listing(["gpt-6-luna", "gpt-6.1-sol"]))
+    monkeypatch.setattr(model_catalogs, "cursor_catalog",
+                        lambda path=None: model_catalogs.Catalog.listing(["default", "composer-2.5"]))
 
 
 def test_without_complexity_nothing_changes(worker_tree):
@@ -104,3 +106,18 @@ def test_tampered_execution_is_rejected_without_escalation(worker_tree):
     response, outcome = assess_result(contract, report(package))
     assert not response.valid and response.escalation is None and outcome is None
     assert response.errors[0].code == "contract_revision_mismatch"
+
+
+def test_a_fresh_catalog_without_a_fitting_model_is_refused_before_spawn(worker_tree, monkeypatch):
+    """No package, so no spawn: the parent learns why and may rate complexity high or set an override."""
+    from datetime import datetime, timezone
+    fresh = model_catalogs.Catalog.listing(["gpt-6.1-sol"], fetched_at=datetime.now(timezone.utc),
+                                           ttl=model_catalogs.CODEX_CACHE_TTL)
+    monkeypatch.setattr(model_catalogs, "codex_catalog", lambda path=None: fresh)
+    response = prepare_subagent(request(complexity="low", client="codex"))
+    assert response.status == "error"
+    error = response.errors[0]
+    assert (error.code, error.path) == ("model_unavailable", "$.complexity")
+    assert "AGENTS_SUBAGENT_MODEL_CODEX_LIGHT" in error.message and len(error.message) < 240
+    assert prepared(complexity="standard", client="codex").contract.execution.model == "gpt-6.1-sol"
+    assert prepared(complexity="high", client="codex").contract.execution.model is None

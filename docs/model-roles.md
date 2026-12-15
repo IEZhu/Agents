@@ -92,6 +92,11 @@ scope and its model is not retired; a record of another or an unknown scope leav
 candidate there and the built-in model runs. The file is read afresh on every choice, so the next
 run of the same process takes an update and a run already started keeps its model.
 
+Delegated Codex workers differ in one way: the newest model of the tier's family that the
+client's own catalog offers comes first, so a client that offers a newer generation, or an older
+client that offers only `gpt-6.1-sol` or `gpt-6-sol`, keeps working; the record replaces only the
+built-in model ([model tiers](subagent-model-tiers.md#model-resolution)).
+
 A record holds for 30 days from `checked_at`. Age alone never blocks a choice: a stale record is
 used until a check replaces it.
 

@@ -622,7 +622,8 @@ text; selected implants deliver complete source instructions.
 Preparation errors have `status: error` and bounded `errors`, with no usable
 partial bundle. Examples include `unknown_agent`, `compact_profile_missing`,
 `invalid_profile`, `component_not_allowed`, `missing_component_text`,
-`worker_rules_missing`, `context_budget_exceeded` and `invalid_source`, plus
+`worker_rules_missing`, `context_budget_exceeded`, `model_unavailable` (a tier with no
+allowed model, [model tiers](subagent-model-tiers.md#model-resolution)) and `invalid_source`, plus
 strict field-validation diagnostics. Invalid JSON or result identity failures
 instead return `valid: false` from the validation tool.
 Preparation can also return `invalid_delivery` or, for file delivery,

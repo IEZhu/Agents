@@ -28,7 +28,7 @@ its subagent tool.
 | Client | Launch tool and model field | Model catalog the server can read |
 |---|---|---|
 | Claude Code 2.1.302 | `Agent(model=...)`: aliases `haiku`, `sonnet`, `opus`, `fable` | none needed: the aliases always name the latest model of each class |
-| Codex 0.163.0 | `spawn_agent(model=..., reasoning_effort=..., fork_turns="none")` | `$CODEX_HOME/models_cache.json` (`models[].slug`, `visibility`) |
+| Codex 0.163.0 | `spawn_agent(model=..., reasoning_effort=..., fork_turns="none")` | `$CODEX_HOME/models_cache.json` (`models[].slug`, `visibility`, `supported_reasoning_levels`, `fetched_at`) |
 | Cursor 3.24 | Task tool `model` (optional); custom subagent frontmatter `model`, default `inherit` | `state.vscdb` key `src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl.persistentStorage.applicationUser`, field `availableDefaultModels2[].serverModelName` |
 
 Codex's built-in `spawn_agent` description tells the model not to set `model`
@@ -83,18 +83,38 @@ Per client and tier:
 | Client | `light` | `standard` |
 |---|---|---|
 | `claude` | alias `haiku` | alias `sonnet` |
-| `codex` | newest listed `gpt-<version>-luna`, effort `medium`; pinned `gpt-6-luna` | newest listed `gpt-<version>-sol`, effort `medium`; pinned `gpt-6.1-sol` |
+| `codex` | newest listed `gpt-<version>-luna` that takes effort `medium`; then the role `openai.codex.delegate.light`, built-in `gpt-6-luna` | newest listed `gpt-<version>-sol` that takes effort `medium`; then the role `openai.codex.delegate.standard`, built-in `gpt-6.2-sol` (`gpt-6.1-sol` before) |
 | `cursor` | `default` (Auto, the first entry of Cursor's model list) | newest listed `composer-<version>`; pinned `composer-2.5` |
 
-"Newest" compares the numeric version in the slug (`gpt-6.1-sol` > `gpt-6-sol` >
-`gpt-5.6-sol`). Only entries Codex lists (`visibility: "list"`) qualify. Cursor's
-Composer has no effort levels; its `fast` variant raises usage and is never chosen.
+"Newest" compares the numeric version in the slug (`gpt-6.10-sol` > `gpt-6.9-sol` >
+`gpt-6-sol` > `gpt-5.6-sol`). Only entries Codex lists (`visibility: "list"`) qualify,
+and where Codex names a model's `supported_reasoning_levels`, only a model whose levels
+hold the tier's effort, an `AGENTS_SUBAGENT_EFFORT_*` value included. A newer generation
+the client itself offers is taken at once; the limit on generations binds only an update
+of [models.json](model-roles.md) from the documentation. Cursor's Composer has no effort
+levels; its `fast` variant raises usage and is never chosen.
 
-A catalog that is missing, unreadable, malformed or without a matching entry falls
-back to the pinned model; `source` says which applied: `alias`, `catalog`,
-`pinned`, `override`, `inherit` or `disabled`. Catalog reads are read-only, take
-model names only and are cached for 10 minutes per path. Cursor's database is
-opened with SQLite `mode=ro` and a short timeout.
+The client's catalog comes first. When it offers no fitting model, a Codex tier takes the
+installation's verified role from `models.json` ([verified model roles](model-roles.md)),
+else the role's built-in model, so an older client that offers only `gpt-6.1-sol` or
+`gpt-6-sol` keeps working on it and a missing catalog falls back. A catalog is `read`,
+`missing` or `unreadable` (malformed, too large or failing), and only a list that was read
+can rule a model out: when Codex's own list is fresh, that is within the 300 seconds Codex
+uses it after its `fetched_at`, and offers no fitting model, preparation answers
+`model_unavailable` before anything is spawned, naming the override that would help;
+`complexity: high` keeps the parent's model. A stale list, a date in the future and Cursor's
+undated list have unknown freshness and fall back instead. A list read without any Composer
+gives Cursor's `standard` tier Auto (`default`) rather than a model the client does not offer.
+A retired model of the Codex channel (`models.json` retirements) is never chosen, the
+built-in fallback included, and a damaged `models.json` stops the Codex tiers with its
+reason while Claude Code, Cursor and `inherit` keep working.
+
+`source` says which applied: `alias`, `catalog`, `pinned`, `override`, `inherit` or
+`disabled`; a model from `models.json` reports `catalog`, and the server log names its
+origin, so the contract and the closed `source` values stay as they were. Catalog reads
+are read-only and cached for 10 minutes per path, apart from the freshness of the list,
+which is judged when the tier resolves. Cursor's database is opened with SQLite `mode=ro`
+and a short timeout.
 
 ### Client detection
 
@@ -143,7 +163,9 @@ Environment variables, read on every call:
 
 Overrides must match the plain model-name form the CLIs take
 (`src/flow_execution.py` `MODEL_NAME`); an invalid value is ignored with a logged
-warning and the default applies.
+warning and the default applies. An override is never replaced: preparation answers
+`model_unavailable` when it names a retired model, or when Codex's fresh list does not
+offer it or gives it no such effort, which is checked on its own.
 
 ## Contract and responses
 
@@ -257,9 +279,12 @@ model, `spawn` arguments and escalation target are in the response.
 
 ## Tests
 
-- Resolution: newest-version selection, hidden Codex entries, missing and
-  malformed catalogs, the Cursor database read, pinned fallbacks, overrides,
-  invalid overrides, the disable switch, unknown clients.
+- Resolution: newest-version selection (`6.10` over `6.9`), hidden Codex entries,
+  supported efforts, missing, unreadable and malformed catalogs, the freshness of a list
+  apart from the process cache, the refusal before spawn, the Cursor database read and a
+  list without Composer, pinned fallbacks and the verified role behind them, retired
+  models, a damaged `models.json`, overrides and their efforts, invalid overrides, the
+  disable switch, unknown clients.
 - Floors: each `inherit` and `standard` trigger, no lowering, reasons reported.
 - Preparation: no `complexity` keeps the package and contract byte-identical in
   shape to before; `execution` in the contract and the package; revision changes

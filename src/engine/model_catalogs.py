@@ -1,12 +1,22 @@
 """Read-only model lists of the AI clients that launch delegated workers.
 
 Codex keeps its model list in ``$CODEX_HOME/models_cache.json``; Cursor keeps its list in
-its VS Code state database. Both are the clients' own caches, read for model names only and
-never written. Any failure reads as an empty list, so a caller falls back to pinned models.
+its VS Code state database. Both are the clients' own caches, read for model names, their
+reasoning efforts and the date of the list, and never written. A ``Catalog`` tells a list that
+was read from one that is missing or unreadable, so a caller falls back to pinned models only
+when no list could be read.
+
+Three clocks stay apart: this process keeps a list it read for ``CACHE_SECONDS``; a list is
+fresh while its client would still use it without fetching it again (``Catalog.fresh``,
+evaluated at the moment of use, unknown without the client's date); and a verified model role
+of src/model_roles.py holds for 30 days.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import closing
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 import os
@@ -24,7 +34,51 @@ CACHE_SECONDS = 600
 MAX_CATALOG_BYTES = 16 * 1024 * 1024
 CURSOR_STATE_KEY = ("src.vs.platform.reactivestorage.browser.reactiveStorageServiceImpl"
                     ".persistentStorage.applicationUser")
-_cache: dict[str, tuple[float, list[str]]] = {}
+# How long Codex itself uses models_cache.json before fetching the list again: DEFAULT_MODEL_CACHE_TTL
+# in codex-rs/models-manager/src/manager.rs of openai/codex (300 seconds, read on 2026-12-15). An
+# installed client may differ; Cursor's list carries no date, so its freshness is unknown.
+CODEX_CACHE_TTL = timedelta(seconds=300)
+
+
+@dataclass(frozen=True)
+class Catalog:
+    """A client's model list as this process last read it.
+
+    ``status``: read (the list was parsed), missing (the client keeps no list) or unreadable
+    (malformed, too large or failing). ``models`` are the names the client offers, in its order;
+    ``hidden`` the names it lists but hides; ``efforts`` a model's supported reasoning efforts
+    where the client names them; ``fetched_at`` when the client fetched the list and ``ttl`` how
+    long the client uses it, each None when unknown.
+    """
+    status: str
+    models: tuple[str, ...] = ()
+    hidden: frozenset[str] = frozenset()
+    efforts: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    fetched_at: datetime | None = None
+    ttl: timedelta | None = None
+
+    @classmethod
+    def listing(cls, models, **details) -> "Catalog":
+        """A list that was read, for callers and tests that know only the names."""
+        return cls("read", tuple(models), **details)
+
+    def fresh(self, now: datetime | None = None) -> bool | None:
+        """Whether the client would still use this list without fetching it again; None when unknown.
+
+        A date ahead of ``now`` says nothing about freshness, so it reads as unknown too.
+        """
+        if self.fetched_at is None or self.ttl is None:
+            return None
+        age = (now or datetime.now(timezone.utc)) - self.fetched_at
+        return None if age < timedelta(0) else age <= self.ttl
+
+    def supports(self, model: str, effort: str | None) -> bool:
+        """False only when the client names this model's efforts and ``effort`` is not among them."""
+        levels = self.efforts.get(model)
+        return effort is None or levels is None or effort in levels
+
+
+_cache: dict[str, tuple[float, Catalog]] = {}
 _lock = threading.Lock()
 
 
@@ -47,19 +101,21 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def _cached(key: str, loader: Callable[[], list[str]]) -> list[str]:
+def _cached(key: str, loader: Callable[[], Catalog]) -> Catalog:
     with _lock:
         hit = _cache.get(key)
         if hit is not None and time.monotonic() - hit[0] < CACHE_SECONDS:
-            return list(hit[1])
+            return hit[1]
     try:
-        models = loader()
+        catalog = loader()
+    except FileNotFoundError:
+        catalog = Catalog("missing")
     except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error) as error:
         logger.debug("Model catalog %s is unreadable: %r", key, error)
-        models = []
+        catalog = Catalog("unreadable")
     with _lock:
-        _cache[key] = (time.monotonic(), models)
-    return list(models)
+        _cache[key] = (time.monotonic(), catalog)
+    return catalog
 
 
 def _bounded_text(path: Path) -> str:
@@ -74,16 +130,42 @@ def codex_home() -> Path:
     return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
 
 
-def codex_models(path: Path | str | None = None) -> list[str]:
-    """Slugs Codex lists in its model picker (``visibility: "list"``)."""
+def _fetched_at(value) -> datetime | None:
+    """Codex's ``fetched_at`` (RFC 3339, UTC); None when absent or not such a time."""
+    if not isinstance(value, str):
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.utcoffset() is not None else None
+
+
+def codex_catalog(path: Path | str | None = None) -> Catalog:
+    """The models Codex offers in its picker (``visibility: "list"``), with their efforts and the list's date."""
     path = Path(path) if path is not None else codex_home() / "models_cache.json"
 
-    def load() -> list[str]:
+    def load() -> Catalog:
         data = json.loads(_bounded_text(path))
-        return [model["slug"] for model in data["models"]
-                if isinstance(model, dict) and isinstance(model.get("slug"), str)
-                and model.get("visibility") == "list"]
+        if not isinstance(data, dict) or not isinstance(data["models"], list):
+            raise ValueError("not a Codex model cache")
+        visible, hidden, efforts = [], set(), {}
+        for model in data["models"]:
+            if not isinstance(model, dict) or not isinstance(model.get("slug"), str):
+                continue
+            (visible.append if model.get("visibility") == "list" else hidden.add)(model["slug"])
+            levels = model.get("supported_reasoning_levels")
+            if isinstance(levels, list) and levels:  # Codex checks an effort only against a non-empty list
+                efforts[model["slug"]] = frozenset(level["effort"] for level in levels
+                                                   if isinstance(level, dict) and isinstance(level.get("effort"), str))
+        return Catalog("read", tuple(visible), frozenset(hidden), efforts, _fetched_at(data.get("fetched_at")),
+                       CODEX_CACHE_TTL)
     return _cached(f"codex:{path}", load)
+
+
+def codex_models(path: Path | str | None = None) -> list[str]:
+    """Slugs Codex lists in its model picker (``visibility: "list"``)."""
+    return list(codex_catalog(path).models)
 
 
 def cursor_state_path() -> Path:
@@ -97,22 +179,29 @@ def cursor_state_path() -> Path:
     return base / "Cursor/User/globalStorage/state.vscdb"
 
 
-def cursor_models(path: Path | str | None = None) -> list[str]:
-    """Model names Cursor offers (``availableDefaultModels2[].serverModelName``)."""
+def cursor_catalog(path: Path | str | None = None) -> Catalog:
+    """The models Cursor offers (``availableDefaultModels2[].serverModelName``); the list has no date."""
     path = Path(path) if path is not None else cursor_state_path()
 
-    def load() -> list[str]:
+    def load() -> Catalog:
         if not path.is_file():
-            return []
+            return Catalog("missing")
         # mode=ro never creates or writes the database; Cursor may hold it open meanwhile.
         with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1.0)) as db:
             row = db.execute("SELECT value FROM ItemTable WHERE key = ?", (CURSOR_STATE_KEY,)).fetchone()
         if row is None:
-            return []
+            return Catalog("missing")
         value = row[0].decode("utf-8") if isinstance(row[0], bytes) else row[0]
         if not isinstance(value, str) or len(value) > MAX_CATALOG_BYTES:
-            return []
+            raise ValueError("not a Cursor model list")
         models = json.loads(value)["availableDefaultModels2"]
-        return [model["serverModelName"] for model in models
-                if isinstance(model, dict) and isinstance(model.get("serverModelName"), str)]
+        if not isinstance(models, list):
+            raise ValueError("not a Cursor model list")
+        return Catalog.listing(model["serverModelName"] for model in models
+                               if isinstance(model, dict) and isinstance(model.get("serverModelName"), str))
     return _cached(f"cursor:{path}", load)
+
+
+def cursor_models(path: Path | str | None = None) -> list[str]:
+    """Model names Cursor offers (``availableDefaultModels2[].serverModelName``)."""
+    return list(cursor_catalog(path).models)

@@ -242,7 +242,10 @@ def prepare_subagent(arguments: dict, *, workmap_root: str | None = None) -> Pre
         components, component_decisions = _components(request, profile)
         decisions.extend(component_decisions)
         schema = RESULT_MODELS[request.result_type].model_json_schema()
-        execution = model_tiers.plan(request, request.client) if request.complexity else None
+        try:
+            execution = model_tiers.plan(request, request.client) if request.complexity else None
+        except model_tiers.ModelUnavailable as error:  # refused before the parent spawns anything
+            raise ContractError("model_unavailable", str(error), "$.complexity") from None
         task_id = request.task_id or (request.artifact_manifest.task_id
                                      if request.artifact_manifest is not None else str(uuid.uuid4()))
         mandatory_context, _, _ = _assemble(request, task_id, body, rules, [], schema, execution, workmap=workmap)
