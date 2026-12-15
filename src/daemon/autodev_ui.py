@@ -21,14 +21,14 @@ network access (#343), and the state directory is closed to them.
   installed, the newest runs (`runner.run_summary` of the run records) and the automatic mode
   (#350, ``automatic``), from stored state only: the last ``autodev ready`` the CLI recorded
   (``checked``, ``passed``; `automatic.read_ready`), whether run mode can be turned on here
-  (``can_enable``: that result passed at most `automatic.READY_FRESH` seconds ago and the
-  acceptance is current, `automatic.page_problems`), what is missing, when the owner's acceptance
-  was given and the risks it covers. ``models`` shows the review's
+  (``can_enable``: that result passed at most `automatic.READY_FRESH` seconds ago for the stages a
+  run would start now and the acceptance is current, `automatic.page_problems`), what is missing,
+  when the owner's acceptance was given and the risks it covers. ``models`` shows the review's
   Codex model as a run would choose it now (`config.for_launch`): what ``autodev.json`` holds (the
   policy reference ``policy:openai.codex.review`` or an explicit ID, which ``settings`` keep as
   written), the model and its source, why the choice stopped, and for an explicit ID how to let
-  the verified role choose instead. Codex's availability is judged on that launch copy, never on
-  the stored settings. A file that does not validate gives ``problems`` and
+  the verified role choose instead. Codex's availability and the stages' digest are judged on that
+  launch copy, never on the stored settings. A file that does not validate gives ``problems`` and
   no settings.
 - ``PUT /ui/api/autodev`` with ``{expected_revision, settings}``: the settings applied over the
   stored configuration (keys left out keep their values; the stage ``budget`` and the GitHub,
@@ -409,14 +409,15 @@ class AutodevUI:
                                   "checked": checked if isinstance(checked, str) else None}
         return {"installed": bool(facts["codex"]), "version": version, "stages": found_stages}
 
-    def _automatic(self, ctx, config: Mapping) -> dict:
+    def _automatic(self, ctx, config: Mapping, effective: str) -> dict:
         """The automatic mode (#350), from stored state only (no credential, no GitHub read): the
         last ``autodev ready`` the CLI recorded, whether run mode can be turned on here and why not
-        (masked), the acceptance and the risks it covers."""
+        (masked; ``effective`` is the digest of the stages a run would start now), the acceptance
+        and the risks it covers."""
         from src.schedules import automatic
         now = ctx.clock()
         recorded = automatic.read_ready(ctx.directory) or {}
-        problems = automatic.page_problems(ctx.directory, now)
+        problems = automatic.page_problems(ctx.directory, now, effective=effective)
         accepted = (automatic.read_acceptance(ctx.directory) or {}).get("accepted")
         return {"can_enable": not problems, "missing": records.mask(problems, secret_paths(config)),
                 "checked": recorded.get("checked"), "passed": recorded.get("ready"),
@@ -424,7 +425,7 @@ class AutodevUI:
                 "accepted": accepted if not automatic.acceptance_problems(ctx.directory, now) else None,
                 "risks": automatic.risks(), "risk_list_sha256": automatic.risk_list_version()}
 
-    def _status(self, ctx, config: Mapping | None) -> dict:
+    def _status(self, ctx, config: Mapping | None, effective: str | None = None) -> dict:
         runner = _runner()
         known = secret_paths(config)
         runs = [records.mask(runner.run_summary(record), known)
@@ -432,7 +433,7 @@ class AutodevUI:
         return {"enabled": config["enabled"] if config else None, "mode": config["mode"] if config else None,
                 "next_slot": iso(next_slot(config["times"], ctx.clock())) if config else None,
                 "scheduler": {"installed": ctx.scheduler().plist.is_file(), "supported": ctx.platform == "darwin"},
-                "runs": runs, "automatic": self._automatic(ctx, config) if config else None}
+                "runs": runs, "automatic": self._automatic(ctx, config, effective) if config else None}
 
     @staticmethod
     def _models(review: autodev_config.ModelChoice | None) -> dict:
@@ -454,12 +455,18 @@ class AutodevUI:
 
     def _view(self, ctx, config: Mapping | None, problems: list[str] | None = None) -> dict:
         """Build the page from one configuration snapshot, including a save's exact write. Codex's
-        availability is judged on one launch copy of it (`config.for_launch`), made here once; the
-        settings and the revision stay the snapshot's own."""
+        availability and the digest of the stages a run would start are judged on one launch copy
+        of it (`config.for_launch`), made here once; the settings and the revision stay the
+        snapshot's own."""
         facts = self._facts(ctx)
         table = facts["table"]
         launch, review = autodev_config.for_launch(config, ctx.directory, now=ctx.clock()) if config else (None, None)
         codex = self._codex(ctx, launch, facts) if config else None
+        effective = None
+        if config:
+            from src.schedules import automatic
+            effective = automatic.effective_digest(launch, {kind: found["available"]
+                                                            for kind, found in codex["stages"].items()})
         return {
             "revision": revision(config) if config else "",  # an invalid file has no form to save
             "problems": problems,
@@ -471,7 +478,7 @@ class AutodevUI:
             "capabilities": {client: capability.to_dict() for client, capability in table.items()},
             "codex": codex,
             "models": self._models(review) if config else None,
-            "status": self._status(ctx, config),
+            "status": self._status(ctx, config, effective),
         }
 
     # --- what the page changes ------------------------------------------------------------------------

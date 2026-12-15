@@ -619,10 +619,17 @@ async def test_run_mode_is_refused_and_dry_run_turns_the_schedule_on_and_off(dae
 NO_READY = "`python -m src.schedules autodev ready` has no recorded result; run it in a terminal"
 
 
+def effective_now(state):
+    """The digest of the stages a run would start now, as `autodev ready` records it (no Codex stage)."""
+    return automatic.effective_digest(autodev_config.for_launch(autodev_config.load(state), state)[0], {})
+
+
 def cli_ready(state, minutes_ago=5):
-    """What `autodev ready` in a terminal leaves for the page: a passing result, and the CLI's acceptance."""
+    """What `autodev ready` in a terminal leaves for the page: a passing result for the stages a run
+    would start now, and the CLI's acceptance."""
     automatic.record_acceptance(state, NOW - timedelta(hours=1), source="cli")
-    automatic.record_ready(state, automatic.Readiness([], []), NOW - timedelta(minutes=minutes_ago))
+    automatic.record_ready(state, automatic.Readiness([], [], effective=effective_now(state)),
+                           NOW - timedelta(minutes=minutes_ago))
 
 
 @pytest.mark.asyncio
@@ -924,6 +931,32 @@ async def test_the_page_checks_the_chosen_model_and_refuses_a_reference_elsewher
     found = saved.json()["models"][FIELD]
     assert (found["model"], found["source"]) == (None, None) and found["error"].startswith("models.json is damaged")
     assert stored_review(state)["codex"]["model"] == POLICY
+
+
+@pytest.mark.asyncio
+async def test_run_mode_needs_a_ready_for_the_stages_a_run_would_start_now(daemon):
+    """A passing ready five minutes old no longer counts once a stage changed; a check date of the
+    review's role, or the role itself moving, does not touch it (no stage uses it)."""
+    http, state, _, _ = daemon
+    with_login(state)
+    cli_ready(state)
+    assert (await read(http))["status"]["automatic"]["can_enable"] is True
+    verified(state, "gpt-6.3-sol")
+    verified(state, "gpt-6.3-sol", when=NOW)  # checked again, same model
+    verified(state, "gpt-6.4-sol")
+    assert (await read(http))["status"]["automatic"]["can_enable"] is True
+    data = await read(http)
+    medium = {"stages": {"select": {"claude": {"model": "opus", "effort": "medium"}}}}
+    changed = await put(http, data["revision"], medium)
+    assert changed.status_code == 200, changed.text
+    found = changed.json()["status"]["automatic"]
+    assert found["can_enable"] is False and "checked other stages than a run would start now" in found["missing"][0]
+    response = await http.post("/ui/api/autodev/enable", json={"mode": "run", "accept_shared_account": True},
+                               headers=UI)
+    assert response.status_code == 409 and response.json()["error"] == "not_ready"
+    back = await put(http, changed.json()["revision"], {"stages": {"select": {"claude": {"model": "opus",
+                                                                                        "effort": "high"}}}})
+    assert back.json()["status"]["automatic"]["can_enable"] is True
 
 
 @pytest.mark.asyncio

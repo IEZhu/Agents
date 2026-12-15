@@ -36,7 +36,9 @@ The review's Codex model is the policy reference ``policy:openai.codex.review`` 
 one launch copy of the loaded configuration (`config.for_launch`), which holds the model the
 installation's verified role chooses, and launch, shape and record only that copy; the stored
 configuration keeps the reference. ``codex_probe`` records what was written, the model it passed
-and the model's source (``codex_model``) and refuses when the choice stopped.
+and the model's source (``codex_model``) and refuses when the choice stopped; ``ready`` records
+the digest of the stages it judged (`automatic.effective_digest`), which the settings page's
+``enable`` compares with the stages a run would start now.
 
 ``worker_probe`` is the owner's live check of the Claude worker (#345, docs/autodev-workers.md):
 one worker turn built exactly as a review's (`worker_launch.Launcher`, `sandbox.build_worker`) in a
@@ -436,7 +438,8 @@ def enable(ctx: Context, mode: str, *, accept_shared_account: bool = False, sour
             return 1, acceptance_required(source)
         count = decoys.trip_count(ctx.directory)  # before the checks, which take seconds (#350 review)
         if source == "page":
-            missing = automatic.page_problems(ctx.directory, began)
+            missing = automatic.page_problems(ctx.directory, began,
+                                              effective=effective(ctx, autodev_config.load(ctx.directory)))
         else:
             missing = readiness(ctx, autodev_config.load(ctx.directory)).conditions
         if count is None:
@@ -560,19 +563,33 @@ def readiness(ctx: Context, config: dict, *, github: list[str] | None = None) ->
     preconditions (``github`` when the caller read them already), the stored probe records of the
     stages a run starts as Claude sessions (a Codex stage whose availability says unavailable
     included) and the owner's acceptance. ``config`` is the configuration as loaded; the stages
-    are judged on its launch copy (`config.for_launch`). Reads only; starts no probe."""
+    are judged on its launch copy (`config.for_launch`), whose digest (`automatic.effective_digest`)
+    and chosen models go with the outcome. Reads only; starts no probe."""
     conditions = list(github_conditions(ctx, config) if github is None else github)
-    launch, _ = autodev_config.for_launch(config, ctx.directory, now=ctx.clock())
+    launch, review = autodev_config.for_launch(config, ctx.directory, now=ctx.clock())
     codex_details, fallback = codex_stage_conditions(ctx, launch)
     now = ctx.clock()
     probe_missing, probe_details = automatic.probe_records(
         ctx.directory, automatic.claude_stage_kinds(launch, fallback), now)
     return automatic.Readiness(conditions + probe_missing, automatic.acceptance_problems(ctx.directory, now),
-                               probe_details, codex_details, automatic.read_acceptance(ctx.directory))
+                               probe_details, codex_details, automatic.read_acceptance(ctx.directory),
+                               effective=_effective(launch, codex_details), models=models_view(review))
+
+
+def _effective(launch: dict, codex_details: dict) -> str:
+    return automatic.effective_digest(launch, {kind: found["available"] for kind, found in codex_details.items()})
+
+
+def effective(ctx: Context, config: dict) -> str:
+    """The digest of the stages a run would start now (`automatic.effective_digest`), for
+    ``config`` as loaded: its launch copy and the stored Codex availability, as `readiness` judges
+    them. The settings page's ``enable`` compares it with the recorded ``autodev ready``."""
+    launch, _ = autodev_config.for_launch(config, ctx.directory, now=ctx.clock())
+    return _effective(launch, codex_stage_conditions(ctx, launch)[0])
 
 
 def models_view(review: autodev_config.ModelChoice | None) -> dict:
-    """The models a launch copy chose, by field, for `status`: what
+    """The models a launch copy chose, by field, for `status`, `ready` and the probes: what
     ``autodev.json`` holds, the model a launch passes and its source, and for an explicit ID how
     to follow the verified role instead (`config.review_hint`)."""
     if review is None:
