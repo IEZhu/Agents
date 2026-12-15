@@ -61,7 +61,7 @@ class _Session:
     prs: dict = field(default_factory=dict)
     started_by: str | None = None
     continues: str | None = None
-    app: str | None = None
+    app_results: dict = field(default_factory=dict)  # tool_use_id -> app id its result named, in reading order
     get_session_calls: set = field(default_factory=set)
     subagent_tokens: dict = field(default_factory=dict)
 
@@ -188,8 +188,12 @@ class Reader:
             return []
 
     def _transcripts(self, since: float):
-        """``(session id, main files, subagent files)`` for every session id, merged across directories."""
-        sessions: dict[str, tuple[list, list]] = {}
+        """``(session id, main files, subagent files)`` for every session id, merged across directories.
+
+        A session with a main file modified in the day gets the subagent files of every project
+        directory that holds its main file, a main file too old to open included: a subagent can
+        write in the day under a directory whose main file did not."""
+        places: dict[str, list[tuple[Path, Path, bool]]] = {}
         for config in self.config_dirs:
             for project in self._children(config / "projects"):
                 if not self._directory(project):
@@ -200,21 +204,29 @@ class Reader:
                     if self.link_check(item):
                         continue
                     try:
-                        if os.lstat(item).st_mtime < since:
-                            continue
+                        fresh = os.lstat(item).st_mtime >= since
                     except OSError:
                         self.skipped += 1
                         continue
-                    main, sub = sessions.setdefault(item.stem, ([], []))
-                    main.append(item)
-                    sub.extend(self._subagent_files(project / item.stem, since))
+                    places.setdefault(item.stem, []).append((project, item, fresh))
+        sessions: dict[str, tuple[list, list]] = {}
+        for session_id, found in places.items():
+            main = [item for _, item, fresh in found if fresh]
+            if main:
+                sessions[session_id] = (main, [path for project, _, _ in found
+                                               for path in self._subagent_files(project / session_id, since)])
         return sessions
+
+    def _walk_error(self, error: OSError) -> None:
+        """A subagent directory that cannot be listed counts as skipped; a vanished one does not."""
+        if not isinstance(error, FileNotFoundError):
+            self.skipped += 1
 
     def _subagent_files(self, folder: Path, since: float):
         if not self._directory(folder):
             return []
         found = []
-        for root, dirs, files in os.walk(folder, followlinks=False):
+        for root, dirs, files in os.walk(folder, onerror=self._walk_error, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not self.link_check(Path(root) / d))
             for name in sorted(files):
                 path = Path(root) / name
@@ -335,7 +347,8 @@ class Reader:
         message = row.get("message")
         if not isinstance(message, dict):
             return
-        for block in message.get("content") or ():
+        content = message.get("content")
+        for block in content if isinstance(content, list) else ():
             if (isinstance(block, dict) and block.get("type") == "tool_use" and isinstance(block.get("name"), str)
                     and block["name"].endswith(GET_SESSION_SUFFIX) and isinstance(block.get("input"), dict)
                     and block["input"].get("session_id") == "self" and isinstance(block.get("id"), str)):
@@ -353,25 +366,45 @@ class Reader:
         state.models.add(records.model_name(message.get("model")))
 
     def _app_from_result(self, row, state):
-        """The desktop app's id from the result of ``get_session(session_id="self")``: only its ``sessionId``."""
+        """A tool result's ``sessionId`` that is an app id, kept by ``tool_use_id`` and nothing else of it.
+
+        It counts only once the record is built, and only for a ``get_session(session_id="self")`` call
+        of the session (``_app``): the call can be read after its result when the session's rows are
+        split across project directories, and the result's ``uuid`` then counts only once."""
         content = row["message"].get("content") if isinstance(row.get("message"), dict) else None
         if not isinstance(content, list):
             return
         for block in content:
             if not (isinstance(block, dict) and block.get("type") == "tool_result"
-                    and block.get("tool_use_id") in state.get_session_calls):
+                    and isinstance(block.get("tool_use_id"), str)):
                 continue
             parts = block.get("content")
-            texts = [parts] if isinstance(parts, str) else [
-                p.get("text") for p in parts or () if isinstance(p, dict) and p.get("type") == "text"]
+            if isinstance(parts, str):
+                texts = [parts]
+            elif isinstance(parts, list):
+                texts = [p.get("text") for p in parts if isinstance(p, dict) and p.get("type") == "text"]
+            else:
+                texts = []
             for text in texts:
+                if not (isinstance(text, str) and len(text) < 65536 and "sessionId" in text):
+                    continue
                 try:
-                    value = json.loads(text) if isinstance(text, str) and len(text) < 65536 else None
+                    value = json.loads(text)
                 except ODD:
                     continue
                 app = records.app_id(value.get("sessionId")) if isinstance(value, dict) else None
                 if app is not None:
-                    state.app = app
+                    state.app_results.pop(block["tool_use_id"], None)
+                    state.app_results[block["tool_use_id"]] = app
+
+    @staticmethod
+    def _app(state: _Session) -> str | None:
+        """The app id of the last result read for one of the session's own ``get_session("self")`` calls."""
+        found = None
+        for call, app in state.app_results.items():
+            if call in state.get_session_calls:
+                found = app
+        return found
 
     def _pr(self, row, state):
         number, name, url = row.get("prNumber"), row.get("prRepository"), row.get("prUrl")
@@ -431,13 +464,17 @@ class Reader:
 
     @staticmethod
     def _tokens(state: _Session) -> int:
-        return sum(state.responses.values()) + sum(state.subagent_tokens.values())
+        """Output tokens with one count per ``message.id``, the largest, across the session and its subagents."""
+        merged = dict(state.subagent_tokens)
+        for message_id, tokens in state.responses.items():
+            merged[message_id] = max(merged.get(message_id, 0), tokens)
+        return sum(merged.values())
 
     def _record(self, session_id: str, state: _Session) -> dict:
         prs = [{**place, "number": number} for (repo, number), place in sorted(state.prs.items())]
         return {
             "thread": records.thread_id(session_id),
-            "app": state.app,
+            "app": self._app(state),
             "entry": ENTRYPOINTS.get(state.first_entry[1], "other") if state.first_entry else "other",
             "prompted": state.prompted,
             "status": state.status,
@@ -456,17 +493,31 @@ class Reader:
         }
 
 
+# What `git rev-parse --local-env-vars` prints (git 2.43): an inherited one would make git read another
+# repository than the folder's own, so none of them reaches the lookup.
+GIT_REPOSITORY_VARIABLES = frozenset((
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY", "GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE", "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR"))
+
+
+def _git_environment() -> dict:
+    return {name: value for name, value in os.environ.items() if name.upper() not in GIT_REPOSITORY_VARIABLES}
+
+
 @functools.lru_cache(maxsize=256)
 def _git_origin(folder: str) -> str | None:
     """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds).
 
-    The folder is git's working directory, never an argument, so a process listing does not show it."""
+    The folder is git's working directory, never an argument, so a process listing does not show it,
+    and the variables that select another repository are left out of git's environment."""
     from src import executables
     from src.user_flows import normalize_origin
     try:
         result = subprocess.run([executables.path("git"), "config", "--local", "--get", "remote.origin.url"],
-                                cwd=folder, capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL,
-                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                cwd=folder, env=_git_environment(), capture_output=True, text=True, timeout=5,
+                                stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return normalize_origin(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
