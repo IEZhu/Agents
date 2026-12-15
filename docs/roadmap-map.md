@@ -13,7 +13,7 @@ own `data.json`; it never calls the GitHub API.
 
 ## Zoom levels
 
-Each level is a hash link, so any view can be bookmarked or shared, and the header's tabs open Map, Wave, For you, Stack and Server. Links to GitHub open in a new tab, so the map stays where it was, also inside a page that embeds it.
+Each level is a hash link, so any view can be bookmarked or shared, and the header's tabs open Map, Wave, For you, Stack, Changes, Review rounds and Server. Links to GitHub open in a new tab, so the map stays where it was, also inside a page that embeds it.
 
 | Level | Link | What it shows |
 |---|---|---|
@@ -23,6 +23,8 @@ Each level is a hash link, so any view can be bookmarked or shared, and the head
 | 4 Server | `#server` | What the cloud autodev shows in public: the newest trusted pipeline comment and state comment, the pipeline Gate, Selection, Implementation, Review rounds, State, Close report with the current step outlined, recent selections with their score tables, close reports, open risk issues, and the count of each autodev label. |
 | 5 For you | `#owner` | What waits for the owner, a tile per group in the summary card and a card per group under it: decisions, pull requests ready to merge, close reports, risk issues of the last seven days, and the owner's own pull requests with their checks, review bots and threads ([For you](#for-you)). |
 | 6 Stack | `#stack` | The cloud's open self-development pull requests from `dev` upward, each with its base, stage, checks, open threads, autodev state and a notice of a held stack update or a conflict ([the autodev stack](#the-autodev-stack)), then the usage gate's newest line as a bar and its values ([the usage gate](#the-usage-gate)). |
+| 7 Changes | `#changes` | What changed in the last 1, 3 or 7 days before the data was read, newest first under a heading per day: pull requests opened and merged, issues opened and closed, close reports, risk issues, pipeline state changes and the owner's decisions, each with its time and link, and a tile per kind with its count. The window's switch keeps the last choice in the viewer's browser ([Changes](#changes)). |
+| 8 Review rounds | `#rounds` | A row per open pull request toward `dev`: its bot rounds as a strip of findings by severity, the autodev round limit on a self-development one, and a flag naming the file or folder where findings landed three rounds in a row ([Review rounds](#review-rounds)). |
 
 ## Stages
 
@@ -188,6 +190,83 @@ cap. An older `Gate: five_hour 0.05, seven_day 0.07 (max 0.07).` line gives the 
 only, since its `max` is the higher of them. A value that does not parse is left out, and the line
 itself is kept as `text`.
 
+## Changes
+
+The Changes level, `#changes`, lists what changed in the seven days before the run, newest first
+under a heading per day, each change with its time in UTC and its link on GitHub; `changes` in
+`data.json` holds those seven days, at most 300 changes. A switch shows the last 1, 3 or 7 days of
+them, counted back from the time the data was read, and the summary card counts each kind of change
+in the window shown. The page keeps the last choice in the browser's local storage, under
+`agents-core.roadmap.changes-days`; where that storage is blocked or missing it shows seven days
+and keeps a choice for the visit only. The kinds are:
+
+- **Pull requests opened**: an open pull request toward `dev`, as [What a run reads](#what-a-run-reads)
+  defines it, or a closed one into `dev`, at the time it was opened.
+- **Pull requests merged**: one merged into `dev`, or into `main` as a promotion is, at the merge.
+- **Issues opened** and **issues closed**, at those times; a closed issue with its reason, such as
+  not planned. An opened close report or risk issue is a kind of its own.
+- **Close reports**: the [close reports](#what-counts-as-an-autodev-record) opened, each with the
+  issue it closes.
+- **Risk issues**: the issues labelled `autodev:risk` by a member that were opened, each with the
+  issues it names.
+- **Pipeline changes**: a pull request turned blocked, waiting for the bots or complete. A trusted
+  state comment counts when its `review_status` is `blocked`, `waiting_bots`, `complete` or
+  `complete_with_followups` and differs from that of the state comment before it on the same pull
+  request, among those read; the first one read counts too. Its time is when the comment was
+  written or last edited.
+- **Decisions**: a member's comment that is not a pipeline comment and whose first line, once
+  Markdown marks are set aside, opens with the owner's decision ("Owner's decision", "Owner
+  decisions", "The owner decided", "approved", "accepted", "rejected", "declined" or "chose") or
+  with "Decision:" or "Decided:". The map shows that first line without the mentions it holds; like
+  the rest of the map, it cannot tell the owner's account from another member's.
+
+The level makes no request of its own: it sees what the other reads hold, so the comments of the
+last 14 days, the newest pages of each list, and the issues closed since the snapshot or in the last
+seven days, whichever reaches further back. A list cut at its bound is named on the level.
+
+## Review rounds
+
+The Review rounds level, `#rounds`, has a row for each open pull request toward `dev`, `rounds` in
+`data.json`: those with a repeated path first, then those with more rounds; a pull request whose
+reviews were not read says why, and a draft's never are.
+
+A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
+head with a body, or a finding on it. Each head counts once, in the order the bots first reviewed
+it, as the [review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
+GitHub names Copilot's account one way on a review and another on an inline comment, and an id
+does not change.
+
+The findings of a round are:
+
+- each review thread a bot started on that head (a review comment that replies to none), counted in
+  the round of the review it belongs to, else of the commit it was made on, with its file;
+- each finding CodeRabbit states only in its review body: one listed with its file under a severity
+  group, and an architecture note, unless the body says it is also flagged inline or it belongs to
+  an inline finding's entry.
+
+Each finding has the severity its bot gave it, in four bands: high is CodeRabbit's Critical or
+Major and Copilot's high, medium is CodeRabbit's Minor and Copilot's medium, low is CodeRabbit's
+Trivial or Nitpick and Copilot's low, and unrated is a finding whose severity was not read.
+CodeRabbit writes its label at the head of each inline comment, and a badge or a severity comment
+in its review body; Copilot names each finding's severity in its review body, beside the link to
+the finding's thread.
+
+The strip draws a column per round, its findings stacked by severity with the highest at the foot,
+each column as tall as its share of the pull request's busiest round; a round without findings is a
+short tick. On a self-development pull request the strip also has an empty slot for each round left
+before the autodev round limit, `max_bot_rounds` taken at 3 as for [rule 4](#stages), and a dashed
+line after the limit's round.
+
+A pull request is flagged when three or more rounds in a row have findings in the same file, or,
+failing that, in the same folder: a file's own folder, never the repository's root. The review flow
+reads findings that keep landing in one component as a sign of its design. The flag names the path
+and its rounds; with several, the longest run wins, then the one with more findings in it.
+
+The rounds come from the reviews and review comments the map reads for at most twelve pull requests
+([What a run reads](#what-a-run-reads)), one page of 100 each; when a page does not hold them all,
+the row says that later rounds may be missing.
+
 ## What counts as an autodev record
 
 Only comments and issues whose body starts with the line `<!-- autodev -->` and whose
@@ -200,16 +279,20 @@ selection comment's second line is `<!-- autodev:selection -->`, followed by its
 close report is an issue labelled `autodev:close-report` titled `Close report: #N …`. A risk issue
 is an open issue labelled `autodev:risk` by a member; the issues it names get the risk mark.
 
-The data keeps no author: no account login reaches `data.json`. The only login in a committed
-file is that of Copilot's review bot, which the script and the test fixture name to recognise its
-reviews. The cloud's run list and its private journal are not visible to the page, which says so.
+The data keeps no author: no account login reaches `data.json`, and a decision's first line reaches
+it without the mentions it holds. The only login in a committed file is that of Copilot's review
+bot, which the script and the test fixture name to recognise its reviews for
+[ready to merge](#ready-to-merge); [Review rounds](#review-rounds) matches both review bots by their
+numeric account ids. The cloud's run list and its private journal are not visible to the page, which
+says so.
 
 ## What a run reads
 
 `scripts/roadmap_map.py` reads, with the workflow's `GITHUB_TOKEN` (contents, issues, pull
 requests and checks: read):
 
-- the open issues, and the issues closed since the roadmap's snapshot date;
+- the open issues, and the issues closed since the roadmap's snapshot date or in the seven days
+  before the run, whichever reaches further back;
 - the repository itself, before the lists and again after them, and the run stops unless it is
   public both times, because the site is;
 - the open pull requests into any branch, and those into `dev` closed in the 90 days before the
@@ -229,16 +312,18 @@ requests and checks: read):
   most recently, three requests of one page of 100 each: the check runs on its head
   (`commits/{sha}/check-runs`), its reviews (`pulls/{number}/reviews`) and its review comments
   (`pulls/{number}/comments`). These come before the second visibility check, like the lists, and
-  serve the [stack](#the-autodev-stack), [the owner's pull requests](#pull-requests-waiting-for-you)
-  and [ready to merge](#ready-to-merge) alike.
+  serve the [stack](#the-autodev-stack), [the owner's pull requests](#pull-requests-waiting-for-you),
+  [ready to merge](#ready-to-merge) and [Review rounds](#review-rounds) alike.
 
 Commit statuses are not read: every check this repository runs is a check run, and the combined
 status of a head reads `total_count` 0, `state` `pending`.
 
 Every list has a page bound, and a run stays within a budget of 64 requests: at every bound it
-makes 62, 26 for the repository and the lists and 36 for twelve checked pull requests. On
-2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven pull requests
-it checked, far below the token's 1,000 requests an hour. A list cut at its bound is named on the
+makes 62, 26 for the repository and the lists and 36 for twelve checked pull requests, three reads
+for each. The [Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are
+built from these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for
+the eleven pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve,
+far below the token's 1,000 requests an hour. A list cut at its bound is named on the
 map, and so are a checked pull request's check runs, reviews or review comments when one page does
 not hold them all; a head with more check runs or review comments than the page holds is not ready
 to merge, since what lies past it is not seen. When more than twelve pull requests could be
@@ -262,6 +347,8 @@ stages, the unplaced issues and the autodev view the levels above describe, it h
 | `stack` | The self-development pull requests from `dev` upward, as pull request records with their `depth` |
 | `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |
 | `autodev.risks[].created_at` | When each risk issue was opened |
+| `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline` or `decision`), `at`, `number`, `title`, `url` and `pull`, and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes) or `text` (decisions) |
+| `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (3 on a self-development pull request, else null), `count`, `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file) |
 
 The fields read from a state comment, under `autodev.latest`, `autodev.state` and the `autodev` of
 a linked pull request in `issues.N.prs[]`, also have `findings_open`: whether its `findings` list
@@ -292,9 +379,10 @@ python3 scripts/roadmap_map.py --repo IEZhu/Agents --out /tmp/roadmap-site
 The script needs only the standard library. `tests/test_roadmap_map.py` covers the parser, the
 stage rules with rule 4's hold, the trust rule, the For you groups, the owner's pull requests and
 the ready-to-merge rule with each way a head falls short of it, the checked pull requests and
-their cap, the stack with its held updates, the shapes of the GATE line, the request bounds, the
-page's levels, content policy and theme tokens, and the workflow; the documentation workflow runs
-it.
+their cap, the stack with its held updates, the shapes of the GATE line, the Changes feed with each
+kind, its window and the stored choice, the review rounds with each bot's severities and the
+repeated path, the request bounds, the page's levels, content policy and theme tokens, and the
+workflow; the documentation workflow runs it.
 
 ## Deployment
 

@@ -1133,16 +1133,18 @@ def test_a_gate_line_set_as_code_is_read_and_the_map_shows_the_newest():
         "when": "2026-12-06T11:30:00Z"}
 
 
-def test_the_page_offers_the_for_you_and_stack_levels_in_its_own_navigation():
+def test_the_page_offers_the_for_you_stack_changes_and_rounds_levels_in_its_own_navigation():
     html = (TEMPLATES / "index.html").read_text(encoding="utf-8")
     tabs = re.findall(r'<a href="(#[\w/]+)"[^>]*data-route="(\w+)"', html)
     assert tabs == [("#map", "map"), ("#wave/W0", "wave"), ("#owner", "owner"), ("#stack", "stack"),
-                    ("#server", "server")]
+                    ("#changes", "changes"), ("#rounds", "rounds"), ("#server", "server")]
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
     assert 'else if (route.view === "owner") renderOwner(view);' in script
     assert 'else if (route.view === "stack") renderStack(view);' in script
-    # Both levels draw the landing page's cards, which the narrow layout turns into one column.
-    for name in ("renderOwner", "renderStack"):
+    assert 'else if (route.view === "changes") renderChanges(view);' in script
+    assert 'else if (route.view === "rounds") renderRounds(view);' in script
+    # Every level draws the landing page's cards, which the narrow layout turns into one column.
+    for name in ("renderOwner", "renderStack", "renderChanges", "renderRounds"):
         assert 'grid.id = "landing-grid";' in re.search(rf"  function {name}\(.*?\n  \}}", script, re.S).group(0)
     css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
     assert "@media (max-width: 760px) { #landing-grid, .tops { grid-template-columns: minmax(0, 1fr); } }" in css
@@ -1381,3 +1383,419 @@ process.stdout.write(JSON.stringify([
     # Two snapshots make the script too long for one command-line argument: pass it on stdin.
     results = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
     assert results == [True, False, False, True, False, False, False, True, False]
+
+
+# --- the Changes and Review rounds levels ---------------------------------------------------------
+
+def _node(script):
+    return json.loads(subprocess.run(["node", "-"], input=script, capture_output=True, text=True, check=True).stdout)
+
+
+def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
+    changes = build()["changes"]
+    assert (changes["days"], changes["windows"], changes["since"], changes["until"]) == (
+        7, [1, 3, 7], "2026-11-29T12:00:00Z", "2026-12-06T12:00:00Z")
+    events = changes["events"]
+    found = {(event["kind"], event["number"]): event for event in events}
+    page = f"https://github.com/{REPO}"
+    # One of each kind with the time it happened and its own page on GitHub.
+    expected = {
+        ("pull_merged", 831): ("2026-12-06T09:00:00Z", f"{page}/pull/831"),
+        ("pull_merged", 830): ("2026-12-05T20:00:00Z", f"{page}/pull/830"),
+        ("pull_opened", 873): ("2026-12-06T09:30:00Z", f"{page}/pull/873"),
+        ("issue_opened", 819): ("2026-12-06T07:30:00Z", f"{page}/issues/819"),
+        ("issue_closed", 180): ("2026-12-05T12:00:00Z", f"{page}/issues/180"),
+        ("close_report", 826): ("2026-12-04T18:00:00Z", f"{page}/issues/826"),
+        ("risk", 825): ("2026-12-05T12:00:00Z", f"{page}/issues/825"),
+        ("pipeline", 870): ("2026-12-06T09:45:00Z", f"{page}/pull/870#issuecomment-9010"),
+        ("decision", 870): ("2026-12-06T10:50:00Z", f"{page}/pull/870#issuecomment-9014"),
+    }
+    assert {key: (found[key]["at"], found[key]["url"]) for key in expected} == expected
+    assert {event["kind"] for event in events} == set(rm.CHANGE_KINDS)
+    assert all(event["url"].startswith(f"{page}/") and event["at"].endswith("Z") for event in events)
+    assert [event["at"] for event in events] == sorted((event["at"] for event in events), reverse=True)
+    # What each kind adds to its time and link.
+    assert (found[("pull_merged", 830)]["base"], found[("pull_merged", 831)]["base"]) == ("main", "dev")
+    assert found[("pull_opened", 872)]["base"] == "claude/autodev-549-replay-liveness"
+    assert found[("issue_closed", 180)]["reason"] == "not_planned"
+    assert (found[("close_report", 826)]["issue"], found[("risk", 825)]["issues"]) == (739, [633, 697])
+    assert {key: found[("pipeline", key)]["status"] for key in (870, 871, 872, 823)} == {
+        870: "blocked", 871: "complete", 872: "waiting_bots", 823: "complete"}
+    assert (found[("pipeline", 870)]["from"], found[("pipeline", 870)]["rounds"]) == (None, 3)
+    assert found[("decision", 870)]["text"] == ("Owner's decision on the blocked round: take the first option in the "
+                                               "description, a revision per claim, and keep the round limit at three.")
+    # A close report and a risk issue are their own kinds; a forged one is an opened issue like any other.
+    assert {("issue_opened", 826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 833) in found
+    # Only the owner's decision is one: not the owner's other comment, nor a pipeline comment, nor a quoted
+    # state; an untrusted state changes no pull request.
+    assert [event["number"] for event in events if event["kind"] == "decision"] == [870]
+    assert ("pipeline", 827) not in found and ("pipeline", 828) not in found
+    assert changes["counts"] == {"pull_merged": 5, "pull_opened": 12, "issue_opened": 4, "issue_closed": 3,
+                                 "close_report": 1, "risk": 1, "pipeline": 4, "decision": 1}
+    assert changes["cut"] is False
+
+
+def test_the_changes_feed_keeps_the_widest_window_only():
+    def kinds(changes):
+        return {(event["kind"], event["number"]) for event in changes["events"]}
+
+    now = kinds(build()["changes"])
+    # Older than seven days: a merge of August, issues and pull requests opened in November.
+    assert {("pull_merged", 794), ("issue_opened", 640), ("pull_opened", 822), ("pull_opened", 794)}.isdisjoint(now)
+    roadmap = rm.parse_roadmap(ROADMAP)
+    later = kinds(rm.build_data(roadmap, rm.read_fixture(FIXTURE), REPO, NOW + dt.timedelta(days=3), "fixture")["changes"])
+    # Three days on, what is older than seven days is gone and the rest stays.
+    assert ("pull_opened", 821) in now and ("pull_opened", 821) not in later
+    assert ("pull_merged", 792) in now and ("pull_merged", 792) not in later
+    assert {("pull_merged", 831), ("decision", 870), ("issue_closed", 180)} <= later
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_page_cuts_one_three_or_seven_days_from_the_feed_and_counts_each_kind():
+    changes = build()["changes"]
+    run = _page_constants("WINDOWS", "CHANGE_KINDS") + _page_functions("asList", "changesIn", "kindCounts") + f"""
+const changes = {json.dumps(changes)};
+const cut = (days) => changesIn(changes, days).map((event) => [event.kind, event.number]);
+process.stdout.write(JSON.stringify({{ windows: WINDOWS.map(cut), counts: kindCounts(changesIn(changes, 1)),
+  undated: changesIn({{ until: "not a date", events: [{{ kind: "risk", at: "also not a date" }}] }}, 7) }}));"""
+    result = _node(run)
+    one, three, seven = ([tuple(item) for item in found] for found in result["windows"])
+    events = [(event["kind"], event["number"]) for event in changes["events"]]
+    assert seven == events
+    assert one == [(event["kind"], event["number"]) for event in changes["events"]
+                   if event["at"] >= "2026-12-05T12:00:00Z"]
+    assert three == [(event["kind"], event["number"]) for event in changes["events"]
+                     if event["at"] >= "2026-12-03T12:00:00Z"]
+    # The edges: a change at the window's first minute is in it; #836 opened a day and four hours before.
+    assert ("issue_closed", 180) in one and ("pull_opened", 836) not in one and ("pull_opened", 836) in three
+    assert ("pull_opened", 870) in seven and ("pull_opened", 870) not in three
+    assert result["counts"] == {"pull_merged": 3, "pull_opened": 5, "issue_opened": 4, "issue_closed": 1,
+                                "close_report": 0, "risk": 1, "pipeline": 4, "decision": 1}
+    assert result["undated"] == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_window_is_kept_in_the_browser_and_the_page_works_without_storage():
+    run = _page_constants("WINDOW_KEY", "WINDOWS") + _page_functions("storedWindow", "storeWindow") + """
+const results = [];
+const items = new Map();
+globalThis.localStorage = { getItem: (key) => items.has(key) ? items.get(key) : null,
+  setItem: (key, value) => { items.set(key, String(value)); } };
+results.push(storedWindow());
+storeWindow(3);
+results.push(items.get(WINDOW_KEY), storedWindow());
+items.set(WINDOW_KEY, "5");
+results.push(storedWindow());
+globalThis.localStorage = { getItem() { throw new Error("SecurityError"); },
+  setItem() { throw new Error("QuotaExceeded"); } };
+storeWindow(1);
+results.push(storedWindow());
+delete globalThis.localStorage;
+storeWindow(1);
+results.push(storedWindow());
+process.stdout.write(JSON.stringify(results));"""
+    # Seven days until a choice is kept; a value the page does not offer, or storage that throws or is
+    # missing, leaves seven days and no error.
+    assert _node(run) == [7, "3", 3, 7, 7, 7]
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    assert "app.days = storedWindow();" in script
+    switch = re.search(r'button\.addEventListener\("click", \(\) => \{\n\s+app\.days = option;\n\s+storeWindow\(option\);'
+                       r'\n\s+render\(false\);', script)
+    assert switch, "a window button keeps the choice for this visit, stores it and draws the level again"
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_page_words_each_kind_of_change():
+    changes = build()["changes"]
+    events = {f"{event['kind']} {event['number']}": event for event in changes["events"]}
+    turned = {"kind": "pipeline", "status": "complete", "from": "waiting_bots", "rounds": 2}
+    run = _page_constants("CHANGE_KINDS", "REVIEW_WORDS") + _page_functions("asList", "changeWords", "shortDate", "ymd",
+                                                                          "dayWords") + f"""
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const events = {json.dumps(events)};
+process.stdout.write(JSON.stringify({{ words: Object.fromEntries(Object.entries(events).map(([key, event]) =>
+  [key, changeWords(event)])), turned: changeWords({json.dumps(turned)}), day: dayWords("2026-12-06") }}));"""
+    result = _node(run)
+    words = result["words"]
+    assert words["pull_merged 830"] == ["merged", "ok", "into main"]
+    assert words["pull_opened 821"] == ["opened", "busy", "into dev, a draft"]
+    assert words["issue_opened 819"] == ["new issue", "", ""]
+    assert words["issue_closed 180"] == ["closed", "ok", "as not planned"]
+    assert words["close_report 826"] == ["close report", "", "of #739"]
+    assert words["risk 825"] == ["risk issue", "warn", "names #633, #697"]
+    assert words["pipeline 870"] == ["pipeline", "warn", "blocked, round 3"]
+    assert words["pipeline 872"] == ["pipeline", "busy", "waiting for the bots, round 0"]
+    assert words["decision 870"][:2] == ["decision", "warn"] and words["decision 870"][2].startswith("Owner's decision")
+    assert result["turned"] == ["pipeline", "ok", "review complete (was waiting for the bots), round 2"]
+    assert result["day"] == "Sun, Dec 6"
+
+
+def state_comment(comment_id, number, at, author="MEMBER", **state):
+    fields = {"head": None, "next_attempt": None, "rounds": 1, "review_status": "waiting_bots", "findings": []} | state
+    return {"id": comment_id, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
+            "html_url": f"https://github.com/{REPO}/pull/{number}#issuecomment-{comment_id}", "author_association": author,
+            "created_at": at, "updated_at": at,
+            "body": f"<!-- autodev -->\n<!-- autodev:state {json.dumps(fields)} -->\nState of this pull request.\n"}
+
+
+def test_a_pipeline_change_is_a_state_comment_with_a_new_review_status():
+    source = rm.read_fixture(FIXTURE)
+    # Before the fixture's blocked state of #870 at 09:45: two rounds waiting for the bots, then a state that
+    # does not parse, then one by an account that does not belong to the repository.
+    source["comments"] += [state_comment(9101, 870, "2026-12-04T12:30:00Z", rounds=1),
+                           state_comment(9102, 870, "2026-12-05T12:30:00Z", rounds=2),
+                           dict(state_comment(9103, 870, "2026-12-06T08:00:00Z"), body="<!-- autodev -->\n"
+                                "<!-- autodev:state {broken -->"),
+                           state_comment(9104, 870, "2026-12-06T09:00:00Z", author="NONE", review_status="complete")]
+    turns = [(event["at"], event["status"], event["from"], event["rounds"]) for event in build(source)["changes"]["events"]
+             if event["kind"] == "pipeline" and event["number"] == 870]
+    assert turns == [("2026-12-06T09:45:00Z", "blocked", "waiting_bots", 3),
+                     ("2026-12-04T12:30:00Z", "waiting_bots", None, 1)]
+    # A status the pipeline does not report on is no change, but the next one is a turn from it.
+    source = rm.read_fixture(FIXTURE)
+    source["comments"].append(state_comment(9105, 870, "2026-12-06T09:00:00Z", review_status="changes_requested"))
+    turns = [(event["status"], event["from"]) for event in build(source)["changes"]["events"]
+             if event["kind"] == "pipeline" and event["number"] == 870]
+    assert turns == [("blocked", "changes_requested")]
+
+
+@pytest.mark.parametrize(("association", "body", "text"), [
+    ("MEMBER", "Owner's decision on the blocked round: the first one.",
+     "Owner's decision on the blocked round: the first one."),
+    ("OWNER", "**Owner decisions of 2026-12-08** (W0 retrospective): D8 accepted.\n\nMore below.",
+     "Owner decisions of 2026-12-08 (W0 retrospective): D8 accepted."),
+    ("MEMBER", "\nThe owner approved this on 2026-12-08 in the retrospective.",
+     "The owner approved this on 2026-12-08 in the retrospective."),
+    ("COLLABORATOR", "Decision: merge #924 before #930, @someone-else please rebase.",
+     "Decision: merge #924 before #930, please rebase."),
+    ("MEMBER", "Thanks, this looks right.", None),
+    ("MEMBER", "This waits for the owner's decision.", None),
+    ("MEMBER", "@coderabbitai review", None),
+    ("CONTRIBUTOR", "Owner's decision: none, since I do not own it.", None),
+    ("MEMBER", "<!-- autodev -->\nOwner's decision implemented.", None),
+], ids=["owners-decision", "owner-decisions-in-bold", "owner-approved", "decision-colon-without-the-mention",
+        "thanks", "asks-for-a-decision", "bot-request", "not-a-member", "pipeline-comment"])
+def test_a_members_comment_records_a_decision_by_its_first_line(association, body, text):
+    assert rm.decision_text({"author_association": association, "body": body}) == text
+
+
+ROUND_FIELDS = {"number", "title", "url", "base", "stacked_on", "draft", "self_development", "autodev", "read",
+                "complete", "why", "limit", "count", "rounds", "repeat"}
+
+
+def test_review_rounds_count_each_head_a_review_bot_reviewed_with_its_findings_by_severity():
+    data = build()
+    rows = {row["number"]: row for row in data["rounds"]}
+    held = rows[870]
+    assert (held["count"], held["limit"], held["self_development"], held["read"], held["complete"]) == (
+        3, 3, True, True, True)
+    # Round 2 holds an architecture note of CodeRabbit's review body, which names no file; round 3 holds
+    # Copilot's finding, whose severity its review body gives.
+    assert [(item["n"], item["head"][:8], item["bots"], item["findings"], item["total"]) for item in held["rounds"]] == [
+        (1, "870d1e2f", ["coderabbit"], {"high": 1, "medium": 0, "low": 0, "unrated": 0}, 1),
+        (2, "870e2f3a", ["coderabbit"], {"high": 0, "medium": 2, "low": 1, "unrated": 0}, 3),
+        (3, "870a3c5e", ["coderabbit", "copilot"], {"high": 2, "medium": 0, "low": 0, "unrated": 0}, 2)]
+    assert held["autodev"] == {"review_status": "blocked", "rounds": 3, "unreadable": False, "url": BLOCKED_COMMENT}
+    # A pull request that is not a self-development one has no autodev limit; a clean round still counts.
+    assert (rows[873]["limit"], rows[873]["count"]) == (None, 1)
+    assert rows[873]["rounds"][0]["findings"] == {"high": 0, "medium": 1, "low": 1, "unrated": 0}
+    assert (rows[835]["count"], rows[835]["rounds"][0]["total"], rows[872]["count"], rows[872]["limit"]) == (1, 0, 0, 3)
+    # Rounds come from the reviews read: a draft is never read, and a pull request with no answer is not.
+    assert (rows[821]["read"], rows[821]["count"], rows[821]["why"]) == (
+        False, None, "it is a draft, whose reviews the map does not read")
+    assert (rows[822]["read"], rows[822]["why"]) == (False, "its reviews were not read")
+    # The flagged first, then the most rounds, then the newest; the unread last.
+    assert [row["number"] for row in data["rounds"]] == [870, 836, 873, 871, 835, 872, 828, 827, 823, 822, 821]
+    assert all(set(row) == ROUND_FIELDS for row in data["rounds"])
+    assert '"login"' not in json.dumps(data["rounds"])
+
+
+def test_findings_in_one_file_three_rounds_in_a_row_flag_it_and_findings_that_move_do_not():
+    rows = {row["number"]: row for row in build()["rounds"]}
+    assert rows[870]["repeat"] == {"path": "src/cooperation/service.py", "kind": "file", "rounds": 3, "findings": 5,
+                                   "first": 1, "last": 3}
+    # #836's findings moved from the page to the guide to the tests, each in another folder.
+    assert rows[836]["count"] == 3 and rows[836]["repeat"] is None
+    assert [sorted(item["files"]) for item in rows[836]["rounds"]] == [
+        ["scripts/roadmap_map.py", "scripts/templates/roadmap-map/map.js"], ["docs/roadmap-map.md"],
+        ["tests/test_roadmap_map.py"]]
+
+
+def _rounds(*files):
+    return [{"n": index + 1, "files": {path: 1 for path in paths}} for index, paths in enumerate(files)]
+
+
+@pytest.mark.parametrize(("files", "expected"), [
+    ((["a/x.py"], ["a/x.py"], ["a/x.py"]), ("a/x.py", "file", 1, 3)),
+    ((["a/x.py"], ["a/x.py", "b/y.py"], ["a/x.py", "b/y.py"], ["a/x.py", "b/y.py"]), ("a/x.py", "file", 1, 4)),
+    ((["c.md"], ["a/x.py"], ["a/y.py"], ["a/b/z.py", "a/z.py"]), ("a/", "directory", 2, 4)),
+    ((["a/x.py"], ["b/y.py"], ["c/z.py"]), None),
+    ((["a/x.py"], ["a/x.py"], [], ["a/x.py"]), None),
+    ((["x.py"], ["y.py"], ["z.py"]), None),
+    ((["a/x.py"], ["a/x.py"]), None),
+], ids=["one-file", "the-longest-run", "one-folder", "moving", "a-clean-round-breaks-it", "the-root-is-no-folder",
+        "two-rounds"])
+def test_a_repeated_path_needs_three_rounds_in_a_row(files, expected):
+    found = rm.repeated_path(_rounds(*files))
+    assert (found if found is None else (found["path"], found["kind"], found["first"], found["last"])) == expected
+
+
+def test_only_the_review_bots_count_and_a_reply_starts_no_finding():
+    coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
+    reviews = [{"id": 1, "user": coderabbit, "commit_id": SHA840, "submitted_at": "2026-12-06T08:00:00Z",
+                "body": "Review."},
+               {"id": 2, "user": {"id": 1, "type": "User"}, "commit_id": SHA841, "submitted_at": "2026-12-06T08:30:00Z",
+                "body": "Another account's review is no round."}]
+    major = "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img alt=\"\"></picture> Major** · **Security**"
+    comments = [
+        {"id": 10, "user": coderabbit, "pull_request_review_id": 1, "path": "a/x.py", "body": major,
+         "created_at": "2026-12-06T08:00:00Z"},
+        {"id": 11, "user": coderabbit, "pull_request_review_id": 1, "in_reply_to_id": 10, "path": "b/y.py", "body": major},
+        {"id": 12, "user": {"id": 1, "type": "User"}, "pull_request_review_id": 2, "path": "c/z.py", "body": major},
+        # A finding whose review was not read counts in the round of the commit it was made on.
+        {"id": 13, "user": copilot, "pull_request_review_id": 99, "original_commit_id": SHA841, "path": "b/y.py",
+         "body": "Unlisted.", "created_at": "2026-12-06T09:00:00Z"},
+    ]
+    found = rm.review_rounds(reviews, comments)
+    assert [(item["n"], item["head"], item["bots"], item["findings"], item["files"]) for item in found] == [
+        (1, SHA840, ["coderabbit"], {"high": 1, "medium": 0, "low": 0, "unrated": 0}, {"a/x.py": 1}),
+        (2, SHA841, ["copilot"], {"high": 0, "medium": 0, "low": 0, "unrated": 1}, {"b/y.py": 1})]
+    # A review with an empty body, such as one that only replies in a thread, makes no round.
+    assert rm.review_rounds([dict(reviews[0], body=" ")], []) == []
+    assert rm.review_rounds(None, comments) is None
+
+
+def test_each_bots_severity_is_read_from_its_own_words():
+    assert rm.coderabbit_severity("<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img alt=\"\"></picture> Major** · "
+                                  "**Functional Correctness**\n\n**Fix a minor slip.**") == "major"
+    assert rm.coderabbit_severity("_Potential issue_ | _Minor_\n\n**Title**") == "minor"
+    assert rm.coderabbit_severity("**A title without a label**\n\nMajor words later.") == ""
+    copilot = (f'- <picture><img alt="High severity"></picture> [Title](https://github.com/{REPO}/pull/935'
+               f'#discussion_r4879701992) · New\n- <img alt="Low severity"> [Other](https://github.com/{REPO}/pull/935'
+               '#discussion_r12)')
+    assert rm.copilot_severities(copilot) == {4879701992: "high", 12: "low"}
+    body = ("<!-- actionable-findings-layout:v1 -->\n## Actionable comments\n<details>\n"
+            '<summary><sub><picture><img alt="Major"></picture></sub> 2</summary>\n<ol>\n'
+            "<li><!-- actionable-inline:1 --><a href=\"#\">Posted inline.</a></li>\n"
+            "<li><div><strong>Outside the diff.</strong></div>\n<div><code>src/a.py</code>, lines <code>3-4</code>"
+            "</div></li>\n"
+            "</ol>\n</details>\n<details>\n"
+            '<summary><sub><picture><img alt="Nitpick"></picture></sub> 1</summary>\n'
+            "<li><div><strong>A nit.</strong></div>\n<div><code>tests/b.py</code>, lines <code>9</code></div></li>\n"
+            "<li><!-- actionable-architecture-row:start --><div>A design note of the group.</div>"
+            "<!-- actionable-architecture-row:end --></li>\n<li><!-- actionable-inline:2 --><a href=\"#\">Inline.</a>"
+            "<!-- actionable-architecture-row:start --><div>Context of an inline finding.</div>"
+            "<!-- actionable-architecture-row:end --></li>\n"
+            "</details>\n<!-- actionable-architecture-row:start -->\n<sub><img alt=\"Trivial\"></sub> A design note.\n"
+            "<!-- actionable-architecture-row:end -->\n#### Architecture Findings\n"
+            "<!-- actionable-architecture-row:start -->"
+            "\n<!-- severity:major -->\n<div>A note of its own.</div>\n<!-- actionable-architecture-row:end -->\n"
+            "<!-- actionable-architecture-row:start -->\n<!-- severity:minor -->\n<div>A note on an inline finding.</div>\n"
+            "<!-- actionable-architecture-row:end -->\n\n<em>Also flagged inline.</em>\n"
+            "<!-- actionable-architecture-row:start -->\n<sub><img alt=\"Minor\"></sub> Flagged inline too.\n"
+            "<!-- actionable-architecture-row:end -->\n\n_Also flagged inline._")
+    assert rm.coderabbit_body_findings(body) == [("major", "src/a.py"), ("nitpick", "tests/b.py"), ("nitpick", ""),
+                                                 ("trivial", ""), ("major", "")]
+    assert [rm.severity_band(word) for word in ("Critical", "major", "HIGH", "minor", "medium", "trivial", "nitpick",
+                                                "low", "", None, "odd")] == [
+        "high", "high", "high", "medium", "medium", "low", "low", "low", "unrated", "unrated", "unrated"]
+
+
+def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
+    from src.schedules import gate
+    assert set(rm.REVIEW_BOTS) == set(gate.TRUSTED_BOTS.values())
+    # The fixture names a review bot by its id, and no login but Copilot's.
+    ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
+    assert ids == set(rm.REVIEW_BOTS)
+
+
+def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():
+    calls = []
+
+    def opener(request, timeout):
+        calls.append((request.get_method(), request.full_url))
+        return endless(request, timeout)
+
+    data = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+    # The two levels add no request: the run keeps the budget the documentation states.
+    assert {method for method, _ in calls} == {"GET"} and data["requests"] == len(calls) <= rm.MAX_REQUESTS
+    since = [urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("since") for _, url in calls
+             if "/issues?" in url and "state=closed" in url]
+    # The snapshot is two days old here, so the read reaches back seven days, as the Changes level needs.
+    assert since[0] == ["2026-11-29T12:00:00Z"]
+    calls.clear()
+    rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-11-01", NOW)
+    assert [urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("since") for _, url in calls
+            if "/issues?" in url and "state=closed" in url][0] == ["2026-11-01T00:00:00Z"]
+
+
+FAKE_DOM = """
+class FakeNode {
+  constructor(tag) { Object.assign(this, { tagName: tag, childNodes: [], dataset: {}, className: "", textContent: "" }); }
+  appendChild(child) { this.childNodes.push(child); return child; }
+  setAttribute(name, value) { this[name] = String(value); }
+}
+const document = { createElement: (tag) => new FakeNode(tag), createElementNS: (ns, tag) => new FakeNode(tag),
+  createTextNode: (value) => ({ textContent: String(value) }) };
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_strip_draws_each_round_by_severity_and_the_autodev_limit():
+    rows = {str(row["number"]): row for row in build()["rounds"]}
+    past = dict(rows["870"], rounds=rows["870"]["rounds"] + [dict(rows["870"]["rounds"][2], n=4)], count=4)
+    run = FAKE_DOM + _page_constants("SVG_NS", "SEVERITIES") + _page_functions(
+        "svgEl", "asList", "counted", "roundWords", "roundsWords", "roundStrip") + f"""
+const rows = {json.dumps(rows)};
+const draw = (row) => {{
+  const svg = roundStrip(new FakeNode("div"), row);
+  if (!svg) return null;
+  const kids = (node, tag) => node.childNodes.filter((child) => child.tagName === tag);
+  return {{ width: svg.width, columns: kids(svg, "g").map((group) => [kids(group, "rect").map((rect) => rect.class),
+      kids(group, "title")[0].textContent]),
+    slots: kids(svg, "rect").length, limit: kids(svg, "line").map((line) => line.x1) }};
+}};
+process.stdout.write(JSON.stringify({{ held: draw(rows["870"]), moved: draw(rows["836"]), stacked: draw(rows["872"]),
+  clean: draw(rows["835"]), past: draw({json.dumps(past)}), none: draw({{ rounds: [], limit: null }}),
+  words: ["870", "871", "872", "836", "822"].map((number) => roundsWords(rows[number])),
+  pastWords: roundsWords({json.dumps(past)}) }}));"""
+    result = _node(run)
+    path = "src/cooperation/service.py"
+    assert result["held"] == {"width": "50", "slots": 0, "limit": ["48"], "columns": [
+        [["rm-sev-high"], f"Round 1: 1 high in {path}"],
+        [["rm-sev-medium", "rm-sev-low"], f"Round 2: 2 medium, 1 low in {path}"],
+        [["rm-sev-high"], f"Round 3: 2 high in {path}"]]}
+    # Not a self-development pull request: no limit and no empty slots.
+    assert (result["moved"]["limit"], result["moved"]["slots"], len(result["moved"]["columns"])) == ([], 0, 3)
+    # No round yet: the three rounds the autodev limit leaves, as empty slots before its line.
+    assert result["stacked"] == {"width": "50", "slots": 3, "limit": ["48"], "columns": []}
+    assert result["clean"]["columns"] == [[["rm-strip-clean"], "Round 1: no finding"]]
+    # Past the limit, its line falls between the third and the fourth round.
+    assert (result["past"]["width"], result["past"]["limit"], len(result["past"]["columns"])) == ("66", ["48"], 4)
+    assert result["none"] is None
+    assert result["words"] == [["3 rounds, the autodev limit", "warn"], ["1 round of the autodev limit of 3", ""],
+                               ["0 rounds of the autodev limit of 3", ""], ["3 rounds", ""], ["reviews not read", ""]]
+    assert result["pastWords"] == ["4 rounds, past the autodev limit of 3", "danger"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_changes_and_rounds_hashes_open_their_levels():
+    run = _page_constants("app") + _page_functions("issueOf", "waveOf", "parseRoute") + f"""
+app.data = {json.dumps(build())};
+const route = (hash) => {{ globalThis.location = {{ hash }}; return parseRoute(); }};
+process.stdout.write(JSON.stringify(["#changes", "#rounds", "#change", "#rounds/870"].map(route)));"""
+    assert _node(run) == [{"view": "changes"}, {"view": "rounds"}, {"view": "map"}, {"view": "map"}]
+
+
+def test_the_changes_and_rounds_rules_take_their_colours_from_the_theme_tokens():
+    css = (TEMPLATES / "map.css").read_text(encoding="utf-8")
+    own = css[css.index("   ROADMAP MAP"):]
+    for selector in (".rm-change {", ".rm-feed {", ".wm-tiles[data-wrap]", ".rm-round-pr {", ".rm-sev-high {",
+                     ".rm-strip-limit {", ".rm-strip-slot {", '.rm-key[data-key="limit"]::before'):
+        assert selector in own
+    rules = re.findall(r"(\.rm-(?:sev|strip|key)[^{]*)\{([^}]*)\}", own)
+    assert rules and all("var(--" in body for _, body in rules if re.search(r"fill|stroke|background", body))
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    # The strip's colours come from its classes: the script names no colour.
+    strip = re.search(r"  function roundStrip\(.*?\n  \}", script, re.S).group(0)
+    assert not re.search(r"#[0-9a-fA-F]{3,8}\b|rgb|hsl|fill:|stroke:", strip)

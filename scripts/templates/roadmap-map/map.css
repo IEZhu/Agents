@@ -772,8 +772,9 @@ button:disabled { opacity: .5; cursor: default; }
 /* ==========================================================================================
    ROADMAP MAP — what only this page has, built from the tokens and components above: links
    drawn as the UI's buttons, the breadcrumb, the wave timeline, the wave board's columns, the
-   server cards, and the For you and Stack levels. Like the Work map, no style is written by
-   script: the timeline and the gate's bar are SVG geometry set through attributes.
+   server cards, and the For you, Stack, Changes and Review rounds levels. Like the Work map, no
+   style is written by script: the timeline, the gate's bar and the rounds' strips are SVG
+   geometry set through attributes.
    ========================================================================================== */
 @media (max-width: 760px) { header > * { margin: 4px 0; } }
 a.wm-node, a.wm-jump, a.wm-close, #autodev-chip { text-decoration: none; }
@@ -900,6 +901,52 @@ a.chip { text-decoration: none; }
 .rm-meter-line { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 2; vector-effect: non-scaling-stroke; }
 .rm-meter-cap { stroke: var(--danger); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .rm-gate-line code { overflow-wrap: anywhere; }
+
+/* 7. CHANGES: a tile per kind, which may wrap, the window's switch, then the feed by day. */
+.wm-tiles[data-wrap] { flex-wrap: wrap; overflow: visible; }
+.rm-window { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s5); }
+.rm-window .seg button { padding: 2px 10px; font-size: var(--f-meta); }
+.rm-feed { display: flex; flex-direction: column; gap: var(--s3); margin: 0; padding: 0; list-style: none;
+  font-size: var(--f-meta); }
+.rm-day { margin-top: var(--s4); padding-bottom: var(--s1); font-weight: 600; color: var(--text);
+  border-bottom: 1px solid var(--line); }
+.rm-day:first-child { margin-top: 0; }
+.rm-change { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2) var(--s3); min-width: 0; }
+.rm-change .chip { margin-left: 0; white-space: normal; overflow-wrap: anywhere; }
+.rm-change a { color: var(--accent); }
+.rm-change a.chip { color: var(--muted); }
+.rm-change a:focus-visible, .rm-window button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rm-when { flex: none; font-family: var(--font-mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.rm-what { min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.rm-change small { flex: 1 1 100%; min-width: 0; color: var(--muted); font-size: inherit; overflow-wrap: anywhere; }
+
+/* 8. REVIEW ROUNDS: a row per pull request, like the stack's, with its rounds as a strip. */
+.rm-rounds { display: flex; flex-direction: column; gap: var(--s3); margin: 0; padding: 0; list-style: none; }
+.rm-round-pr { display: flex; flex-direction: column; gap: var(--s2); min-width: 0; padding: var(--s3) var(--s4);
+  border: 1px solid var(--line); border-radius: var(--r-step); background: var(--code-bg); }
+.rm-round-pr[data-who="you"] { border-color: var(--st-attn); box-shadow: 0 0 0 1px var(--st-attn); }
+.rm-round-pr .chip { white-space: normal; overflow-wrap: anywhere; }
+.rm-round-pr .notice, .rm-round-pr .wm-quiet { font-size: var(--f-meta); overflow-wrap: anywhere; }
+.rm-round-pr a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rm-strip { display: block; max-width: 100%; overflow: visible; }
+.rm-sev-high { fill: var(--danger); }
+.rm-sev-medium { fill: var(--st-attn); }
+.rm-sev-low { fill: var(--st-run); }
+.rm-sev-unrated { fill: var(--wm-rule); }
+.rm-strip-clean { fill: var(--ok); }
+.rm-strip-slot { fill: none; stroke: var(--wm-rule); stroke-width: 1; stroke-dasharray: 2 2; }
+.rm-strip-limit { stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.rm-keys { display: flex; flex-wrap: wrap; gap: var(--s2) var(--s5); font-size: var(--f-meta); color: var(--muted); }
+.rm-key { display: inline-flex; align-items: center; gap: var(--s2); }
+.rm-key::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: var(--r-inline);
+  background: var(--wm-rule); }
+.rm-key[data-key="high"]::before { background: var(--danger); }
+.rm-key[data-key="medium"]::before { background: var(--st-attn); }
+.rm-key[data-key="low"]::before { background: var(--st-run); }
+.rm-key[data-key="clean"]::before { height: 3px; background: var(--ok); }
+.rm-key[data-key="slot"]::before { background: none; border: 1px dashed var(--wm-rule); }
+.rm-key[data-key="limit"]::before { width: 0; height: 12px; background: none; border-left: 2px dashed var(--danger);
+  border-radius: 0; }
 
 @media (max-width: 760px) {
   #workmap-page { overflow-y: auto; }
