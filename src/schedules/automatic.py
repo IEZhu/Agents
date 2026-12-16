@@ -45,9 +45,10 @@ stages a run would start then: `effective_digest`). The settings page shows it a
 credential itself: it offers run mode only while that result passed at most `READY_FRESH` seconds
 ago, the stages a run would start now are still the ones it checked, and the acceptance is current
 (`page_problems`), and its ``enable`` checks the same; the tick checks everything again before a
-scheduled run. A change of a stage's client, model or effort, of a model its launch copy chose
-(`config.for_launch`) or of Codex's stored availability is another digest, even within
-`READY_FRESH`; a new check date of a verified role, or a role no stage uses, is not.
+scheduled run. A change of a stage's client, model or effort, or of Codex's stored availability,
+is another digest, even within `READY_FRESH`; a new check date of a verified role, or a change of
+a role no stage uses (the review's: a Codex stage runs its own block, never the review's), is
+not. A record from an older runner names no digest and asks for ``autodev ready`` again.
 """
 from __future__ import annotations
 
@@ -348,6 +349,9 @@ def page_problems(directory: str | Path | None, now: datetime, *, effective: str
         elif not 0 <= age <= READY_FRESH:
             problems.append(f"the last passing `{READY_COMMAND}` ({recorded['checked']}) is not from the last "
                             f"{minutes}; run it again")
+        elif recorded.get("effective") is None:
+            problems.append(f"the last passing `{READY_COMMAND}` ({recorded['checked']}) was recorded by an older "
+                            "runner, which did not record the stages it checked; run it again")
         elif recorded.get("effective") != effective:
             problems.append(f"the last passing `{READY_COMMAND}` ({recorded['checked']}) checked other stages than "
                             "a run would start now (a client, model or effort, or Codex's availability changed "

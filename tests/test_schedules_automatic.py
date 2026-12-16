@@ -688,6 +688,8 @@ def test_ready_records_its_outcome_for_the_settings_page(ctx):
 OTHER_STAGES = ("the last passing `python -m src.schedules autodev ready` (2026-10-13T23:20:00+00:00) checked other "
                 "stages than a run would start now (a client, model or effort, or Codex's availability changed since); "
                 "run it again")
+OLDER_RUNNER = ("the last passing `python -m src.schedules autodev ready` (2026-10-13T23:20:00+00:00) was recorded by "
+                "an older runner, which did not record the stages it checked; run it again")
 
 
 def verified(ctx, role, model, *, scope="autodev-codex-api-key", when=None):
@@ -731,10 +733,10 @@ def test_a_changed_stage_never_reuses_a_recent_ready_and_a_role_no_stage_uses_ne
     assert code == 1 and result["error"] == "not_ready" and result["missing"] == [OTHER_STAGES]
     assert call(ctx, "autodev", "ready")[0] == 0  # the owner checks again: it holds once more
     assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == []
-    # A record of an older runner names no digest: it does not count.
+    # A record of an older runner names no digest: it does not count, and says so in its own words.
     automatic.write_json(automatic.ready_path(ctx.directory), {"version": 1, "checked": utc(NOW), "ready": True,
                                                                "missing": []})
-    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == [OTHER_STAGES]
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == [OLDER_RUNNER]
 
 
 def test_an_explicit_codex_select_keeps_its_readiness_while_the_review_role_moves(ctx):
