@@ -246,8 +246,14 @@ def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
         except FileNotFoundError:
             if not create:
                 return None
-            with contextlib.suppress(FileExistsError):  # another process may create it first
+            try:
                 os.mkdir(name, 0o700, dir_fd=current)
+            except FileExistsError:  # another process may create it first
+                pass
+            else:
+                # The new name, synchronized through the descriptor it was made in: a write later answered
+                # inside it must not be stranded by a crash that loses the directory itself.
+                synchronize(current)
             try:
                 current = os.open(name, flags, dir_fd=current)
             except OSError as error:
@@ -264,6 +270,19 @@ def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
     if create:
         ignore_in_git(current)
     return current
+
+
+def synchronize(descriptor: int) -> None:
+    """Flush ``descriptor`` to permanent storage. On macOS ``fsync`` can return while the drive still holds the bytes
+    in its volatile cache, so ``F_FULLFSYNC`` asks the drive itself; a file system that refuses it gets ``fsync``."""
+    full = getattr(fcntl, "F_FULLFSYNC", None)
+    if full is not None:
+        try:
+            fcntl.fcntl(descriptor, full)
+            return
+        except OSError:
+            pass
+    os.fsync(descriptor)
 
 
 def open_relative(directory: int | Path, name: str, flags: int) -> int:

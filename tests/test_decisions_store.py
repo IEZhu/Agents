@@ -483,18 +483,18 @@ def test_a_batch_torn_part_way_applies_none_of_its_events(store):
 def test_a_write_is_answered_applied_only_once_its_bytes_reach_storage(tmp_path, clock, monkeypatch):
     store = DecisionStore(tmp_path, cache=None, clock=clock)  # a workspace without data/decisions yet
     synced = []
-    real = store_module.synchronize
+    real = store_module.safe_store.synchronize
 
     def synchronize(descriptor):
         synced.append(os.fstat(descriptor))
         real(descriptor)
 
-    monkeypatch.setattr(store_module, "synchronize", synchronize)
+    monkeypatch.setattr(store_module.safe_store, "synchronize", synchronize)
     assert store.apply([ask(key="a")], origin="agent")["status"] == "applied"
     size = store.path.stat().st_size
     # The log itself, already holding the write, before the write was answered.
     assert any(stat.S_ISREG(info.st_mode) and info.st_size == size for info in synced)
-    if os.name == "posix":  # every name the new log depends on, up to the workspace root
+    if os.name == "posix":  # every name the new log depends on, up to the workspace root, each where it was made
         made = {(info.st_dev, info.st_ino) for info in map(os.stat, (store.path.parent, tmp_path / "data", tmp_path))}
         assert made <= {(info.st_dev, info.st_ino) for info in synced if stat.S_ISDIR(info.st_mode)}
     synced.clear()
@@ -508,7 +508,7 @@ def test_a_write_whose_bytes_cannot_be_synchronized_is_not_answered_applied(stor
     def synchronize(descriptor):
         raise OSError(5, "Input/output error")
 
-    monkeypatch.setattr(store_module, "synchronize", synchronize)
+    monkeypatch.setattr(store_module.safe_store, "synchronize", synchronize)
     with pytest.raises(OSError):
         store.apply([ask(key="b")], origin="agent")
 
@@ -525,18 +525,19 @@ def test_synchronizing_asks_the_drive_itself_where_the_system_can(monkeypatch):
             if refuse:
                 raise OSError(45, "Operation not supported")
 
-    monkeypatch.setattr(store_module, "fcntl", Fcntl)
-    monkeypatch.setattr(store_module.os, "fsync", lambda descriptor: calls.append(("fsync", descriptor)))
+    safe_store = store_module.safe_store
+    monkeypatch.setattr(safe_store, "fcntl", Fcntl)
+    monkeypatch.setattr(safe_store.os, "fsync", lambda descriptor: calls.append(("fsync", descriptor)))
     refuse = False
-    store_module.synchronize(7)
+    safe_store.synchronize(7)
     assert calls == [("fcntl", 51)]  # macOS: the drive's cache too, not only the system's
     calls.clear()
     refuse = True
-    store_module.synchronize(7)
+    safe_store.synchronize(7)
     assert calls == [("fcntl", 51), ("fsync", 7)]  # a file system that refuses it
     calls.clear()
-    monkeypatch.setattr(store_module, "fcntl", None)  # Windows
-    store_module.synchronize(7)
+    monkeypatch.setattr(safe_store, "fcntl", None)  # Windows
+    safe_store.synchronize(7)
     assert calls == [("fsync", 7)]
 
 
