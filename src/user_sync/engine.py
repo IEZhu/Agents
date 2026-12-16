@@ -1066,6 +1066,9 @@ class Syncer:
         - With "ask before uploading", repository groups new to the library.
         - Groups and files that this machine had excluded and the merged exclusions include again
           (another machine included them). Remembered in the state until approved here.
+        - ``memory`` once it holds files here or in a tree: notes that tools keep in a library are
+          never uploaded from a machine without its own ``scope --approve memory``, and a connection
+          made before this group existed gains no authority over them.
         """
         approved_groups, approved_files = set(settings.approved_groups), set(settings.approved_files)
         groups = set(state.get("pending_included", [])) | (committed.exclude - effective.exclude)
@@ -1073,13 +1076,25 @@ class Syncer:
         groups = {g for g in groups if g not in effective.exclude and g not in approved_groups}
         files = {f for f in files if f not in effective.exclude_files and f not in approved_files}
         state["pending_included"], state["pending_included_files"] = sorted(groups), sorted(files)
+        if "memory" not in approved_groups and "memory" not in effective.exclude \
+                and self._holds_memory(trees):
+            groups.add("memory")
         if settings.ask_new_repositories:
             known = set().union(*(self._groups_in(tree) for tree in trees))
             groups |= {group for group in scope.read_portable(self.library) if group not in known
                        and group not in approved_groups and group not in effective.exclude}
         return frozenset(groups), frozenset(files)
 
-    def _desired(self, snap: Snapshot, current: dict, unwritten=(), *, held_files=()) -> dict:
+    def _holds_memory(self, trees) -> bool:
+        """Files under ``memory/`` here or in a tree: they upload only after ``scope --approve memory``."""
+        if any(path.startswith("memory/") for tree in trees for path in tree):
+            return True
+        try:
+            return any(entry.is_file() for entry in (self.library / "memory").rglob("*"))
+        except OSError:
+            return True
+
+    def _desired(self, snap: Snapshot, current: dict, unwritten=(), *, held_files=(), held_groups=()) -> dict:
         """The tree to commit: the snapshot's files, with some paths kept at their committed version.
 
         Kept are held and blocked files, files under directories that could not be read or are
@@ -1095,7 +1110,8 @@ class Syncer:
             if path.startswith(".history/"):
                 continue  # legacy archives are imported into Git, never new snapshot files
             if path in keep or snap.hides(path) or scope.groups(path) is None \
-                    or any(path == held or path.startswith(held + "/") for held in held_files):
+                    or any(path == held or path.startswith(held + "/") for held in held_files) \
+                    or any(group in held_groups for group in scope.groups(path)):
                 desired[path] = blob
         return desired
 
@@ -1141,7 +1157,7 @@ class Syncer:
             held_groups, held_files = self._held(settings, dict(state), working, working, current, remote)
             snap = scope.snapshot(self.library, working, held_groups=held_groups, held_files=held_files)
             paths = changed_paths(remote, self._desired(snap, current, state.get("held_remote", ()),
-                                                        held_files=held_files))
+                                                        held_files=held_files, held_groups=held_groups))
             from src.library_history import LibraryHistory
             backend = LibraryHistory(self.library)
             publication = self._history_publication(backend, Rules(working, snap.portable, held_groups, held_files))
@@ -2115,7 +2131,15 @@ class Syncer:
         held_groups, held_files = self._held(settings, state, effective, committed, current, remote_tree)
         snap = scope.snapshot(self.library, effective, held_groups=held_groups, held_files=held_files)
         local_files.update({blob: path for path, blob in snap.files.items()})
-        desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files)
+        if "memory" in held_groups:
+            # While memory waits for approval here, the committed files are the library's: one
+            # missing here (an older version received it without writing it) is written back, so
+            # the approval cannot upload its absence as a deletion.
+            missing = {path for path in current if path.startswith("memory/") and path not in snap.files
+                       and snap.local_blob(path) is None and not snap.hides(path)}
+            state["held_remote"] = sorted(set(state.get("held_remote", ())) | missing)
+        desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files,
+                                held_groups=held_groups)
         if SCOPES_PATH not in desired and SCOPES_PATH in current:
             desired[SCOPES_PATH] = current[SCOPES_PATH]  # the same: an upload never deletes the exclusions
         plan = _Plan(head, remote_head, snap, current, desired, remote_tree, remote_other, base,
@@ -3591,6 +3615,8 @@ class Syncer:
                              frozenset((current.exclude_files | set(exclude_files)) - set(include_files)),
                              frozenset(allow))
             held_groups = frozenset(state.get("pending_groups", []))
+            if "memory" not in (settings.approved_groups if settings else ()) and self._holds_memory(()):
+                held_groups |= {"memory"}  # held before any cycle recorded it: the preview lists its files
             held_files = frozenset(state.get("pending_files", []))
             approved_groups = set(approve) | set(include)
             approved_files = set(approve_files) | set(include_files)

@@ -280,16 +280,30 @@ syncs with its own remote and its own private state directory, which every comma
 the command name:
 
 ```bash
-python -m src.user_sync --state ~/.agents-core-sync/team --library /srv/team-library setup \
-    --github owner/team-library --name "Team" --email team@example.com
-python -m src.user_sync --state ~/.agents-core-sync/team --library /srv/team-library run
+sync="python -m src.user_sync --state ~/.agents-core-sync/team --library /srv/team-library"
+$sync setup --remote git@github.com:owner/team-library.git --name "Team" --email team@example.com
+# add the printed public key to owner/team-library as a deploy key with write access, then:
+$sync check
+$sync preview            # prints the hash; if it asks, run it again with --connection-mode merge|replace
+$sync start --confirm <hash from preview>   # plus the same --connection-mode, if preview used one
+$sync run                # every few minutes from a timer of its own
 ```
+
+Use a deploy key (`--remote`) for an attached library rather than `--github`. The GitHub sign-in
+is stored once per installation (its secret is named after the installation, not the state
+directory), so `github login` with a second state directory replaces the token the personal
+library uses, and `github logout` from either removes it for both.
 
 The state directory records its library, so a run against another library stops with
 `library_mismatch`. The daemon's loop, the scheduled job and the cycle a stdio server starts after
 a save sync the personal library only; run an attached library's cycle from a timer of its own.
-Files under `memory/` sync like flows and are scanned for secrets before every upload; Agents-Core
-itself only syncs them, the tools that keep them write them.
+Files under `memory/` are written by the tools that keep them, not by Agents-Core. They upload
+from a machine only after `scope --approve memory` there, so a connection made before this group
+existed gains no authority over notes already in the library. Until then the machine receives
+them, never uploads its own changes, and writes back a committed file missing on its disk (as a
+`deletion_undone` record) instead of deleting it. Uploads are scanned for secrets like flows.
+Keep the group out by not approving it: excluding `memory` in the shared `scopes.json` stops
+sync with `scopes_invalid` on machines whose version does not know the group yet.
 
 ## Installers
 
@@ -408,7 +422,7 @@ waiting for the deploy key is not an error.
 | `common/**` (personal flows), `personas/**`, `components.json`, permitted Git flow versions | `.lock`, `.tmp-*`, `__pycache__`, `*.pyc`, `.DS_Store` and other file-manager junk |
 | `mcp/servers/<alias>.json`, `mcp/machines/<id>.json` ([MCP connections](mcp-proxy.md)) | MCP credentials, private confirmation state, runtime catalogs and other files under `mcp/` |
 | `repos/<key>/**` for keys derived from an `origin`, with their personas, flow history and [repository history](#repository-history) | repository groups without an `origin` (machine-local), `**/.repo.local.json` |
-| `memory/**`: files agents keep in the library, such as a team's shared notes | |
+| `memory/**`: files agents keep in the library, such as a team's shared notes, after `scope --approve memory` on each machine that uploads them | |
 | `.agents-library.json`, `.gitignore`, `.gitattributes`, `.agents-sync/**` | symlinks, files over 5 MiB, names some platform cannot store, anything else at the root |
 
 Scope groups are `common`, `personas`, `history`, `components`, `mcp`, `memory` and `repos/<key>`; a repository's

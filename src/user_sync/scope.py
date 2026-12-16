@@ -1,6 +1,7 @@
 """What syncs: scope rules, shared exclusions, the working-tree snapshot and the secret scanner.
 
-Synced by default: ``common/**``, ``personas/**``, ``memory/**``, ``components.json`` and
+Synced by default: ``common/**``, ``personas/**``, ``components.json``, ``memory/**`` (after
+``scope --approve memory`` on the uploading machine) and
 ``repos/<key>/**`` for keys derived from an ``origin``, plus the library files
 (``.agents-library.json``, ``.gitignore``, ``.gitattributes``) and ``.agents-sync/**`` (shared
 exclusions and conflict records). Never synced: machine-local repository groups, ``.lock``,
