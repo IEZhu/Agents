@@ -7863,3 +7863,42 @@ def test_b7_z11_a_line_whose_body_and_salt_are_null_fails_its_shape(setup, capsy
                                                 signature=None), "body": None, "salt": None}])
     code, out = verified(capsys, "--workspace", str(setup.project))
     assert code == 1 and f"failure at seq {previous['seq'] + 1}: line_shape" in out
+
+
+def test_b7_z10_the_body_buffer_never_holds_more_than_its_bound(monkeypatch):
+    """Z10 of the seventh bot review of PR 935 (a reply on the sixth's body fix): _body added a piece to its buffer
+    before it compared the length with BODY_MAX, so one large piece took the buffer past the bound before the 413.
+    The length is compared before the piece is added: whatever the pieces, the buffer never holds more than BODY_MAX
+    bytes, and a body of exactly BODY_MAX bytes is read."""
+    import asyncio
+    from starlette.requests import Request
+    from src.daemon import decisions_ui
+    from src.daemon.decisions_ui import BODY_MAX, DecisionsUIError
+    sizes: list[int] = []
+
+    class Counted(bytearray):
+        def __iadd__(self, other):
+            found = super().__iadd__(other)
+            sizes.append(len(self))
+            return found
+
+        def extend(self, other):
+            super().extend(other)
+            sizes.append(len(self))
+
+    def request(pieces: list[bytes]) -> Request:
+        taken: list[bytes] = []
+
+        async def receive():
+            taken.append(pieces[len(taken)])
+            return {"type": "http.request", "body": taken[-1], "more_body": len(taken) < len(pieces)}
+
+        return Request({"type": "http", "method": "POST", "path": "/", "headers": []}, receive)
+
+    monkeypatch.setattr(decisions_ui, "bytearray", Counted, raising=False)
+    for pieces in ([b" " * (BODY_MAX + 1)], [b" " * (BODY_MAX - 10), b" " * 11]):
+        sizes.clear()
+        with pytest.raises(DecisionsUIError) as raised:
+            asyncio.run(DecisionsUI._body(request(pieces)))
+        assert raised.value.status == 413 and max(sizes, default=0) <= BODY_MAX
+    assert asyncio.run(DecisionsUI._body(request([b"{}" + b" " * (BODY_MAX - 2)]))) == {}
