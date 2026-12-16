@@ -17,7 +17,8 @@
 #   _bench_required_sdk_modules <arm> [judge]: the SDK modules the providers need
 #   _bench_check_model <id> <hint> — verify model is present at /v1/models
 #   _bench_check_judge_model [provider model]: the same for the judge (default: JUDGE_PROVIDER/JUDGE_MODEL)
-#   _bench_warn_if_gemini_judge — soft-warn if JUDGE_MODEL is a Gemini alias
+#   _bench_preflight <hint> <runner args...>: ask the runner which models a run will use, then check them
+#   _bench_warn_if_gemini_judge: soft-warn if the judge the preflight resolved is a Gemini alias
 #   _bench_run <label> <args…>  — invoke the Python runner with args
 #   _bench_open_report <path> <orig args…> — auto-open HTML unless --dry-run
 
@@ -300,10 +301,40 @@ _bench_check_judge_model() {
     echo -e "${DIM}→ Endpoint: '$JUDGE_MODEL' available (judge)${NC}"
 }
 
+_bench_preflight() {
+    # Ask the runner which providers and models a run with these arguments will use (its
+    # `preflight_choice`: both flag spellings, JUDGE_PROVIDER owning JUDGE_MODEL, models.json),
+    # then check those: the SDK modules, and both models at a local proxy. scripts/eval.sh passes
+    # the user's arguments; a bench_*.sh wrapper passes its defaults, then the user's, exactly as it
+    # runs the bench. `$1` names what to connect in the proxy when the arm model is missing there
+    # (empty: the model itself). It reads only; no request is sent. Sets BENCH_PROVIDER,
+    # BENCH_MODEL, BENCH_JUDGE_PROVIDER and BENCH_JUDGE_MODEL, left empty when the runner gives no
+    # choice (--help, an unknown flag or a refused model, which the run itself then explains).
+    local hint="${1:-}"
+    shift || true
+    BENCH_PROVIDER="" BENCH_MODEL="" BENCH_JUDGE_PROVIDER="" BENCH_JUDGE_MODEL=""
+    local choice
+    choice="$("$PYTHON_BIN" -c 'import sys
+from evals.runners.run_mcp_vs_vanilla import preflight_choice
+print(" ".join(preflight_choice(sys.argv[1:])))' "$@" 2>/dev/null)" || choice=""
+    if [ -z "$choice" ]; then
+        _bench_check_extras datasets jinja2
+        return 0
+    fi
+    read -r BENCH_PROVIDER BENCH_MODEL BENCH_JUDGE_PROVIDER BENCH_JUDGE_MODEL <<< "$choice"
+    echo -e "${DIM}→ runner's choice: arms ${BENCH_PROVIDER}/${BENCH_MODEL} · judge ${BENCH_JUDGE_PROVIDER}/${BENCH_JUDGE_MODEL}${NC}"
+    # shellcheck disable=SC2046
+    _bench_check_extras datasets jinja2 $(_bench_required_sdk_modules "$BENCH_PROVIDER" "$BENCH_JUDGE_PROVIDER")
+    # Through a local proxy, both models must be registered there.
+    _bench_check_model "$BENCH_MODEL" "${hint:-$BENCH_MODEL}" "$BENCH_PROVIDER"
+    _bench_check_judge_model "$BENCH_JUDGE_PROVIDER" "$BENCH_JUDGE_MODEL"
+}
+
 _bench_warn_if_gemini_judge() {
-    if [[ "${JUDGE_MODEL:-}" == gemini-* ]]; then
-        echo -e "${YELLOW}⚠  JUDGE_MODEL='$JUDGE_MODEL' — Gemini-as-judge is unreliable via OpenAI-compat layers (malformed function call / schema ignored).${NC}"
-        echo -e "   ${YELLOW}Recommended: set ${BLUE}JUDGE_PROVIDER=anthropic${YELLOW} and ${BLUE}JUDGE_MODEL=claude-sonnet-4-6${YELLOW} (or any non-Gemini) in .env.${NC}"
+    # Reads the judge _bench_preflight resolved, which is the one the run uses.
+    if [[ "${BENCH_JUDGE_MODEL:-}" == gemini-* ]]; then
+        echo -e "${YELLOW}⚠  The judge is '$BENCH_JUDGE_MODEL': Gemini-as-judge is unreliable via OpenAI-compat layers (malformed function call / schema ignored).${NC}"
+        echo -e "   ${YELLOW}Recommended: set ${BLUE}JUDGE_PROVIDER=anthropic${YELLOW} and ${BLUE}JUDGE_MODEL=claude-sonnet-4-6${YELLOW} (or any non-Gemini) in .env, or pass --judge-model.${NC}"
     fi
 }
 

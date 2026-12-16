@@ -179,21 +179,7 @@ case "$cmd" in
         # guesses them. It reads only; no request is sent.
         _bench_print_endpoints
         _bench_probe_endpoint
-        BENCH_CHOICE="$("$PYTHON_BIN" -c 'import sys
-from evals.runners.run_mcp_vs_vanilla import preflight_choice
-print(" ".join(preflight_choice(sys.argv[1:])))' "$@" 2>/dev/null)" || BENCH_CHOICE=""
-        if [ -n "$BENCH_CHOICE" ]; then
-            read -r BENCH_PROVIDER BENCH_MODEL BENCH_JUDGE_PROVIDER BENCH_JUDGE_MODEL <<< "$BENCH_CHOICE"
-            echo -e "${DIM}→ runner's choice: arms ${BENCH_PROVIDER}/${BENCH_MODEL} · judge ${BENCH_JUDGE_PROVIDER}/${BENCH_JUDGE_MODEL}${NC}"
-            # shellcheck disable=SC2046
-            _bench_check_extras datasets jinja2 $(_bench_required_sdk_modules "$BENCH_PROVIDER" "$BENCH_JUDGE_PROVIDER")
-            # Through a local proxy, both models must be registered there.
-            _bench_check_model "$BENCH_MODEL" "$BENCH_MODEL" "$BENCH_PROVIDER"
-            _bench_check_judge_model "$BENCH_JUDGE_PROVIDER" "$BENCH_JUDGE_MODEL"
-        else
-            # --help, an unknown flag or a refused model choice: the runner says why.
-            _bench_check_extras datasets jinja2
-        fi
+        _bench_preflight "" "$@"
         echo -e "${GREEN}▶ Benchmarking MCP vs vanilla LLM${NC}"
         echo "================================================"
         "$PYTHON_BIN" -m evals.runners.run_mcp_vs_vanilla "$@"

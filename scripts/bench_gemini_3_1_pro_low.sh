@@ -31,13 +31,13 @@ _bench_load_env
 _bench_resolve_python
 _bench_print_endpoints
 _bench_probe_endpoint
-_bench_check_extras datasets jinja2 $(_bench_required_sdk_modules "$PROVIDER")
-_bench_check_model "$MODEL" "$CONNECT_HINT" "$PROVIDER"
-_bench_check_judge_model
-_bench_warn_if_gemini_judge
 
 OUT="$REPO_ROOT/evals/reports/$(date +%F_%H%M%S)_mcp_vs_vanilla_${OUT_SLUG}.html"
 DEFAULT_ARGS=(--provider "$PROVIDER" --model "$MODEL" --dataset wildbench --n 1 --out "$OUT")
+
+# The runner says which models these arguments give (yours after the defaults); those are checked.
+_bench_preflight "$CONNECT_HINT" "${DEFAULT_ARGS[@]}" "$@"
+_bench_warn_if_gemini_judge
 
 _bench_run "$LABEL" "${DEFAULT_ARGS[@]}" "$@"
 _bench_open_report "$OUT" "$@"
