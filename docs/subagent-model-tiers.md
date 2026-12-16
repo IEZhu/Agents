@@ -167,7 +167,10 @@ Overrides must match the plain model-name form the CLIs take
 (`src/flow_execution.py` `MODEL_NAME`); an invalid value is ignored with a logged
 warning and the default applies. An override is never replaced: preparation answers
 `model_unavailable` when it names a retired model, or when Codex's fresh list does not
-offer it or gives it no such effort, which is checked on its own.
+offer it or gives it no such effort, which is checked on its own. A model the list holds but
+hides counts as offered to an override, never to an automatic choice: Codex's `spawn_agent`
+takes any model of its list by its exact name and checks the effort against that model's levels
+(`find_model` and `ensure_reasoning_effort_supported` in `codex-rs` of openai/codex).
 
 ## Contract and responses
 

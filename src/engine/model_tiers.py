@@ -227,11 +227,16 @@ def _newest_fit(catalog: model_catalogs.Catalog, family: re.Pattern, effort: str
 
 def _check_override(client: str, key: str, model: str, effort: str | None, catalog: model_catalogs.Catalog | None,
                     gone: Mapping[str, str], now: datetime | None) -> None:
-    """An override is never replaced: a retired model, or one a fresh catalog rules out, is an error."""
+    """An override is never replaced: a retired model, or one a fresh catalog rules out, is an error.
+
+    A model the list holds but hides is not ruled out: Codex's spawn_agent takes any model of its
+    list by its exact name, a hidden one included, and checks the effort against that model's
+    levels (``find_model`` and ``ensure_reasoning_effort_supported`` in codex-rs of openai/codex).
+    """
     if model in gone:
         raise ModelUnavailable(f"AGENTS_SUBAGENT_MODEL_{key} names {model}, retired on {gone[model]}")
     if catalog is not None and catalog.status == "read" and catalog.fresh(now):
-        if model not in catalog.models:
+        if model not in catalog.models and model not in catalog.hidden:
             raise ModelUnavailable(f"AGENTS_SUBAGENT_MODEL_{key} names {model}, which the fresh {client} model "
                                    "list does not offer")
         if not catalog.supports(model, effort):

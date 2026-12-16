@@ -46,7 +46,8 @@ class Catalog:
 
     ``status``: read (the list was parsed), missing (the client keeps no list) or unreadable
     (malformed, too large or failing). ``models`` are the names the client offers, in its order;
-    ``hidden`` the names it lists but hides; ``efforts`` a model's supported reasoning efforts
+    ``hidden`` the names it lists but hides, which no automatic choice takes but an explicit
+    override may name; ``efforts`` a model's supported reasoning efforts
     where the client names them; ``fetched_at`` when the client fetched the list and ``ttl`` how
     long the client uses it, each None when unknown.
     """

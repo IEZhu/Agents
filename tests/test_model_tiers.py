@@ -160,6 +160,24 @@ def test_overrides_are_checked_on_their_own_against_a_fresh_list(monkeypatch):
                                now=NOW).model == "gpt-9-sol"
 
 
+def test_an_override_the_fresh_list_hides_is_taken_with_its_effort_checked(monkeypatch):
+    """Codex's spawn_agent takes a model its list hides by its exact name and checks the effort against
+    that model's levels (find_model and ensure_reasoning_effort_supported in openai/codex), so an
+    override may name it; no automatic choice ever takes a hidden entry."""
+    fresh = dict(fetched_at=NOW, ttl=model_catalogs.CODEX_CACHE_TTL)
+    use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"], hidden=frozenset({"gpt-6.2-sol"}),
+                             efforts={"gpt-6.2-sol": frozenset({"low", "medium"})}, **fresh))
+    environ = {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-6.2-sol"}
+    assert model_tiers.resolve("codex", "standard", environ, now=NOW) == \
+        model_tiers.Resolution("gpt-6.2-sol", "medium", "override")
+    environ["AGENTS_SUBAGENT_EFFORT_CODEX_STANDARD"] = "high"
+    with pytest.raises(model_tiers.ModelUnavailable, match="gives gpt-6.2-sol no effort high"):
+        model_tiers.resolve("codex", "standard", environ, now=NOW)
+    assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6.1-sol"
+    with pytest.raises(model_tiers.ModelUnavailable, match="does not offer"):
+        model_tiers.resolve("codex", "standard", {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-9-sol"}, now=NOW)
+
+
 def test_the_verified_record_replaces_the_builtin_only_when_the_catalog_has_no_fit(monkeypatch, state, caplog):
     record(state, "openai.codex.delegate.standard", "gpt-6.4-sol")
     use(monkeypatch, model_catalogs.Catalog("missing"))
