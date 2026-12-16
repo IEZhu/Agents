@@ -300,6 +300,8 @@ class TestComparability:
         ({"rubric": "r2"}, "judge rubric version"),
         ({"scale": 5}, "judge scale"),
         ({"answered": ("gpt-6.2-sol-2027-01-01",)}, "judge answered as"),
+        # A report with no recorded answer model is not known to have run the same deployed model.
+        ({"answered": ()}, "judge answered as"),
         # A judge cut at a smaller budget gives fewer verdicts, on the shorter pairs; a report from
         # before a cut verdict was retried with a larger budget records no retry budget.
         ({"judge_max_tokens": 4096}, "judge budget"),
@@ -309,6 +311,11 @@ class TestComparability:
         from evals.scripts.bench_significance import comparability
 
         assert any(r.startswith(reason) for r in comparability(_report(), _report(**change)))
+
+    def test_two_reports_without_answer_models_are_comparable(self):
+        from evals.scripts.bench_significance import comparability
+
+        assert comparability(_report(answered=()), _report(answered=())) == []
 
     def test_an_older_report_without_the_facts_is_not_comparable(self):
         from evals.scripts.bench_significance import comparability

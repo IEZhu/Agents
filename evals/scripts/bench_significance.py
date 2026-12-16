@@ -379,8 +379,9 @@ def comparability(baseline: dict[str, Any], other: dict[str, Any], base_name: st
         return [f"{name} does not record its judge's channel, model, profile, effort, temperature, schema mode, "
                 "rubric version and scale" for name in missing]
     base, oth = facts[base_name], facts[other_name]
-    return [f"judge {key}: {base[key]!r} vs {oth[key]!r}" for key in base
-            if base[key] != oth[key] and not (key == "answered as" and None in (base[key], oth[key]))]
+    # A report with no recorded answer model next to one with them is not known to match: only two
+    # reports that both record none compare equal on it.
+    return [f"judge {key}: {base[key]!r} vs {oth[key]!r}" for key in base if base[key] != oth[key]]
 
 
 def _fmt_report(stats: dict[str, Any], path: Path) -> str:
