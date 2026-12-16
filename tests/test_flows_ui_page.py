@@ -11,6 +11,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 NODE = shutil.which("node")
 PAGE = ROOT / "src" / "daemon" / "flows_ui.html"
+# The directory the harness's listing names for the workspace ws-1, which every action the page takes there names.
+DRAWN = "d1" * 32
 
 
 def run(scenario):
@@ -2677,16 +2679,18 @@ def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
     answered = run("decisions_answer")
     assert (answered["disabled_before"], answered["disabled_after"], answered["free_disabled"]) == (True, False, True)
     posted, hashes, entries = answered["posted"], answered["hashes"], answered["entries"]
-    # Each action names the content hash of the question and the entries hash as the card showed them.
+    # Each action names the content hash of the question and the entries hash as the card showed them, and the
+    # directory the listing named for the entry it was drawn from (M1 of the eighth bot review).
     assert posted[0] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "1111111111111111", "revision": 1,
                                                    "content_hash": hashes["1111111111111111"],
                                                    "entries_hash": entries["1111111111111111"],
-                                                   "action": "answer", "option": "three",
+                                                   "directory": DRAWN, "action": "answer", "option": "three",
                                                    "text": "Three, with a <i>note</i>"}, "1"]
     assert posted[1] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "2222222222222222", "revision": 1,
                                                    "content_hash": hashes["2222222222222222"],
                                                    "entries_hash": entries["2222222222222222"],
-                                                   "action": "answer", "text": "Call it Relay"}, "1"]
+                                                   "directory": DRAWN, "action": "answer", "text": "Call it Relay"},
+                         "1"]
     defer = posted[2][1]
     assert {key: defer[key] for key in ("id", "action", "revision")} == {"id": "3333333333333333", "action": "defer",
                                                                          "revision": 1}
@@ -2694,7 +2698,8 @@ def test_the_answer_flow_sends_the_option_the_note_and_the_revision_it_showed():
     assert posted[3] == ["/ui/api/decisions/act", {"workspace": "ws-1", "id": "3333333333333333", "revision": 1,
                                                    "content_hash": hashes["3333333333333333"],
                                                    "entries_hash": entries["3333333333333333"],
-                                                   "action": "comment", "text": "Ask the owner"}, "1"]
+                                                   "directory": DRAWN, "action": "comment", "text": "Ask the owner"},
+                         "1"]
     assert answered["lists_after"] == 5  # the first listing, then one after each action
     assert answered["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
@@ -2706,7 +2711,7 @@ def test_accept_recommendations_confirms_in_the_page_naming_each_decision():
     assert batch["confirm"]["note"].startswith("1 decision will be answered with the recommended option")
     assert batch["cancelled"] == {"open": False, "posted": 0}
     assert batch["accepted"] == {"open": False, "lists": 2, "posted": [
-        ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended", "items": [
+        ["/ui/api/decisions/batch", {"workspace": "ws-1", "action": "accept_recommended", "directory": DRAWN, "items": [
             {"id": "1111111111111111", "revision": 1, "content_hash": batch["hashes"]["1111111111111111"],
              "entries_hash": batch["entries"]["1111111111111111"]}]}, "1"]]}
     assert batch["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
@@ -2809,7 +2814,8 @@ def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch(
     challenge, act = signed["answer"]["posted"]
     body = {"workspace": "ws-1", "id": "1111111111111111", "revision": 1, "action": "answer", "text": "With care",
             "content_hash": signed["hashes"]["1111111111111111"], "entries_hash": signed["entries"]["1111111111111111"],
-            "option": "three", "confidence": 80, "expected": "Lower cost", "review_at": "2027-03-01", "reveal": True}
+            "directory": DRAWN, "option": "three", "confidence": 80, "expected": "Lower cost",
+            "review_at": "2027-03-01", "reveal": True}
     assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
     assert act == ["/ui/api/decisions/act", {**body, "signed": {
         "challenge_id": "s-2", "credential_id": "Y3JlZA", "authenticator_data": "AQID", "client_data_json": "e30",
@@ -2826,7 +2832,7 @@ def test_with_a_passkey_every_answer_opening_and_batch_is_signed_with_one_touch(
     assert [path for path, _, _ in signed["revealed"]] == ["/ui/api/decisions/sign-challenge", "/ui/api/decisions/act"]
     assert signed["revealed"][1][1]["action"] == "reveal" and "signed" in signed["revealed"][1][1]
     assert signed["confirm_note"].endswith("One touch of your passkey signs them all.")
-    assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended", "items": [
+    assert signed["batch"][0][1] == {"workspace": "ws-1", "action": "accept_recommended", "directory": DRAWN, "items": [
         {"id": "1111111111111111", "revision": 1, "content_hash": signed["hashes"]["1111111111111111"],
          "entries_hash": signed["entries"]["1111111111111111"]}]}
     assert signed["batch"][1][0] == "/ui/api/decisions/batch" and set(signed["batch"][1][1]["signed"]) == {
@@ -2844,7 +2850,7 @@ def test_the_tab_reviews_consequences_counts_per_signer_and_shows_visibility_and
     assert review["outcome"] == [["/ui/api/decisions/act", {
         "workspace": "ws-1", "id": "6666666666666666", "revision": 2, "action": "outcome", "verdict": "worse",
         "note": "Costs grew", "links": [], "content_hash": review["hashes"]["6666666666666666"],
-        "entries_hash": review["entries"]["6666666666666666"]}, "1"]]
+        "entries_hash": review["entries"]["6666666666666666"], "directory": DRAWN}, "1"]]
     assert review["stats"]["lines"] == [
         "agents, Unsigned answers: 4 answered · 75% followed the recommendation · followed: 2 Better than expected, "
         "1 Worse than expected · overridden: 1 As expected · confidence 76.7% against 67% better or as expected (3)"]
@@ -2939,7 +2945,8 @@ def test_another_keys_signature_is_a_warning_and_an_open_decision_offers_to_publ
     challenge, act = keys["published"]
     assert challenge == ["/ui/api/decisions/sign-challenge", {
         "workspace": "ws-1", "id": "9999999999999999", "revision": 6, "action": "publish",
-        "content_hash": keys["hashes"]["9999999999999999"], "entries_hash": keys["entries"]["9999999999999999"]}, "1"]
+        "content_hash": keys["hashes"]["9999999999999999"], "entries_hash": keys["entries"]["9999999999999999"],
+        "directory": DRAWN}, "1"]
     assert act[1]["action"] == "publish" and "signed" in act[1] and keys["touches"] == 1
     # A key named before it was asked is shown in the opening dialog.
     assert {name: keys["open_dialog"][name] for name in ("open", "keys")} == {"open": True, "keys": (
@@ -3180,6 +3187,17 @@ def test_the_head_warning_a_write_answers_is_shown_beside_the_listings():
     assert written["heads"]["lines"] == [
         "The last action on the decision log of agents was written, but the log no longer holds event 40, which the "
         "daemon saw there: its end was rewritten, cut or replaced."]
+
+
+def test_a_card_names_the_directory_of_the_entry_it_was_drawn_from_last():
+    """M1 of the eighth bot review of PR 935: every action of a card names the directory the listing named for the
+    entry the card was drawn from, which the server holds the action and its challenge to. A poll that names another
+    directory for the same queue (another took the workspace's path, with the same decisions) draws the card again,
+    though its decision did not change, so its next action names the directory the page shows now, never the one it
+    showed before."""
+    moved = run("decisions_b8_directory")
+    assert moved["directories"] == [DRAWN, "e1" * 32] and moved["rebuilt"] is True
+    assert moved["dialogs"] == {"alerts": [], "confirms": [], "prompts": []}
 
 
 # --- the first bot review of PR 935 ----------------------------------------------------------------------------

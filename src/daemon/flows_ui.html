@@ -10422,17 +10422,26 @@ function renderWaiting(data) {
   $("dq-waiting").hidden = !waiting.length;
 }
 
+// The directory the listing read a workspace's queue from (a digest of its mark, which names no path): every action
+// of a card names the one its entry was drawn from, and the server refuses it in another that took the path since.
+function dqDirectory(workspace) {
+  const entry = ((dq.data && dq.data.workspaces) || []).find((candidate) => candidate.workspace === workspace);
+  return entry ? entry.directory : undefined;
+}
+
 // A card is built again only when its decision changed: a poll keeps what is typed in it. What decides it is
 // everything the card draws (the whole listing item, and whether a passkey is enrolled, which decides Publish and
-// Publish open), so nothing rewritten under the same revision, a question, an outcome, a chat answer or a comment,
-// and no enrollment made since, is ever left on screen as it was.
+// Publish open), and the directory its actions name, so nothing rewritten under the same revision, a question, an
+// outcome, a chat answer or a comment, no enrollment made since and no other directory at the path is ever left on
+// screen as it was.
 function decisionCard(workspace, item, place = "") {
   const id = place + workspace + "/" + item.id;
   const enrolled = Boolean(((dq.data && dq.data.signing) || {}).enrolled);
-  const signature = JSON.stringify(item) + (enrolled ? "\nenrolled" : "");
+  const directory = dqDirectory(workspace);
+  const signature = JSON.stringify(item) + "\n" + directory + (enrolled ? "\nenrolled" : "");
   const kept = dq.cards.get(id);
   if (kept && kept.signature === signature) return kept.element;
-  const entry = { signature, workspace, item, note: null, element: null, review: place === "review/" };
+  const entry = { signature, workspace, directory, item, note: null, element: null, review: place === "review/" };
   entry.element = buildDecisionCard(entry);
   dq.cards.set(id, entry);
   return entry.element;
@@ -10847,14 +10856,16 @@ function dqSigns(item, action) {
 
 async function sendDecision(entry, body) {
   if (dq.busy) return;
-  const { workspace, item } = entry;
+  const { workspace, directory, item } = entry;
   dq.busy = true;
   setDecisionNote(entry, "");
   try {
-    // The question's content hash and the entries hash as this card shows them: the server refuses the action,
-    // and asks for no touch, when the decision is no longer what the card shows.
+    // The question's content hash and the entries hash as this card shows them, and the directory its entry was
+    // drawn from: the server refuses the action, and asks for no touch, when the decision is no longer what the card
+    // shows or another directory took the workspace's path.
     dqNoteWritten(workspace, await dqSend("/ui/api/decisions/act", { workspace, id: item.id, revision: item.revision,
-      content_hash: item.content_hash, entries_hash: item.entries_hash, ...body }, dqSigns(item, body.action)));
+      content_hash: item.content_hash, entries_hash: item.entries_hash, directory, ...body },
+      dqSigns(item, body.action)));
   } catch (error) {
     dq.busy = false;
     if (error.signedOut) return;
@@ -10892,8 +10903,8 @@ async function reloadDecision(workspace, item, review = false) {
 }
 
 function openDecisionConfirm(workspace, items, left = 0) {
-  dq.confirm = { workspace, items: items.map((item) => ({ id: item.id, revision: item.revision,
-    content_hash: item.content_hash, entries_hash: item.entries_hash })) };
+  dq.confirm = { workspace, directory: dqDirectory(workspace), items: items.map((item) => ({ id: item.id,
+    revision: item.revision, content_hash: item.content_hash, entries_hash: item.entries_hash })) };
   const list = $("dq-confirm-list");
   list.replaceChildren();
   for (const item of items) {
@@ -10923,8 +10934,8 @@ async function acceptDecisions() {
   if (!pending || dq.busy) return;
   dq.busy = true;
   try {
-    dqNoteWritten(pending.workspace, await dqSend("/ui/api/decisions/batch",
-      { workspace: pending.workspace, action: "accept_recommended", items: pending.items }, true));
+    dqNoteWritten(pending.workspace, await dqSend("/ui/api/decisions/batch", { workspace: pending.workspace,
+      action: "accept_recommended", items: pending.items, directory: pending.directory }, true));
   } catch (error) {
     dq.busy = false;
     closeDecisionConfirm();

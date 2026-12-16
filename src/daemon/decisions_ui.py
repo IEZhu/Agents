@@ -22,18 +22,20 @@ a path from the request, behind the UI session and the page header.
   origins it signs at and the origin of this page.
 - ``GET /ui/api/decisions/one?workspace=&id=``: one decision with its history (every card carries it).
 - ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision, content_hash?, entries_hash?,
-  signed?}``: the user's answer, deferral, comment, reopening, outcome, opening or publish of one decision,
-  answered with its card, or with ``decision`` null and ``refresh`` when the card cannot be read back after
-  the write, which stands.
+  directory, signed?}``: the user's answer, deferral, comment, reopening, outcome, opening or publish of one
+  decision, in the directory the listing named for the entry the page drew it from (``content_changed`` when
+  another stands at the path, nothing written), answered with its card, or with ``decision`` null and
+  ``refresh`` when the card cannot be read back after the write, which stands.
 - ``POST /ui/api/decisions/batch`` ``{workspace, action: accept_recommended, items: [{id, revision,
-  content_hash?, entries_hash?}], signed?}``: each listed decision answered with its recommended option, all
-  or none.
+  content_hash?, entries_hash?}], directory, signed?}``: each listed decision answered with its recommended
+  option, all or none, in the directory the page drew them from, as ``act``.
 - ``GET /ui/api/decisions/enroll-challenge`` and ``POST /ui/api/decisions/enroll``: a passkey enrolled
   with navigator.credentials.create, while none is.
 - ``POST /ui/api/decisions/sign-challenge``: the statement an action would sign, and its challenge for
-  navigator.credentials.get, kept with the directory it was given for, the only one whose act or batch takes
-  it (``statement_mismatch`` for another that took the path since); with ``action: origin``, the statement
-  that adds this page's origin.
+  navigator.credentials.get, given only for the directory the page drew the decision from (the body names it
+  as ``act`` does; ``content_changed`` when another stands at the path, nothing asked of the passkey) and kept
+  with it, the only one whose act or batch takes it (``statement_mismatch`` for another that took the path
+  since); with ``action: origin``, the statement that adds this page's origin.
 - ``POST /ui/api/decisions/origin`` ``{signed}``: the enrolled passkey adds this page's origin, after
   the daemon's port moved.
 - ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, directory, signed?}``: the owner accepts a
@@ -69,8 +71,9 @@ assertion (the challenge this session was given, single use and at most two minu
 ``http://localhost:<port>`` of this daemon, which the passkey must sign at, the relying party, user
 presence and verification, the counter and the signature) before the store checks that each decision
 is still what was signed. The page names the content hash of each question and the entries hash of
-each decision's applied entries as it showed them, and a decision that changed since is refused with
-content_changed, before the touch and at the act. A challenge lives in memory only, at most a few per
+each decision's applied entries as it showed them, and the directory the listing named for the entry it
+drew them from; a decision that changed since, or another directory at the workspace's path, is refused
+with content_changed, before the touch and at the act. A challenge lives in memory only, at most a few per
 session. The POSTs and the enrollment challenge need the UI session, a matching Origin
 and the ``X-Agents-UI`` header where every mutation of the page does (``flows_ui.py``); the reads are
 the page's polls and are not activity. The reads run on threads of their own, so a write that waits
@@ -161,8 +164,9 @@ _executor_lock = threading.Lock()
 
 
 def shown_directory(mark: str | None) -> str | None:
-    """How a listing entry names the directory it was read from, and the page names it back to accept that log: the
-    SHA-256 of the directory's mark (``workspaces.directory_mark``), which names no path; None without a mark."""
+    """How a listing entry names the directory it was read from, and the page names it back with every action it takes
+    from that entry, its challenge and the acceptance of its log: the SHA-256 of the directory's mark
+    (``workspaces.directory_mark``), which names no path; None without a mark."""
     return None if mark is None else hashlib.sha256(mark.encode("utf-8")).hexdigest()
 
 
@@ -675,13 +679,28 @@ class DecisionsUI:
                               "origin": signer["origins"][0]["origin"]},
                       origin=self.origin, origin_proof=added if "statement" in added else None)
 
-    def act(self, body: dict, session: str) -> dict:
-        """The action applied, and its decision's card as the log holds it now. The write stands once it is appended:
-        when the card cannot be read back after it (another directory took the workspace's path since, say), the answer
-        still says that it was applied, with ``decision`` null and ``refresh`` saying why, never a refusal that would
-        claim nothing was written."""
-        ops = self._act_ops(body, extra=("signed",))
+    def _drawn_store(self, body: dict, done: str) -> DecisionStore:
+        """The store of the workspace the body names, held to the directory the page drew the entry from (``directory``,
+        as the listing named it): another directory that took the workspace's path since is refused (content_changed)
+        before anything is read or written, so an action, its challenge or an acceptance the owner confirmed on what
+        the page showed is never taken by a checkout the page did not show; ``done`` says what was not done. A body that
+        names no directory, or names it in another form, is refused (invalid_request) before the workspace is read."""
+        shown = body.get("directory")
+        if not isinstance(shown, str) or not SHOWN_DIRECTORY.fullmatch(shown):
+            raise StoreError("invalid_request", "directory names the directory the page showed, as the listing gave it")
         store = self._store(body.get("workspace"))
+        if shown_directory(store.trust.directory) != shown:  # another directory took the path since the page drew it
+            raise StoreError("content_changed", "the directory at the workspace's path is not the one the page showed: "
+                                                f"another took its path since; {done}")
+        return store
+
+    def act(self, body: dict, session: str) -> dict:
+        """The action applied, and its decision's card as the log holds it now, in the directory the page drew it from
+        (``_drawn_store``). The write stands once it is appended: when the card cannot be read back after it (another
+        directory took the workspace's path since, say), the answer still says that it was applied, with ``decision``
+        null and ``refresh`` saying why, never a refusal that would claim nothing was written."""
+        ops = self._act_ops(body, extra=("signed", "directory"))
+        store = self._drawn_store(body, "nothing was saved")
         applied = self._apply(store, ops, body, session)
         result = applied["results"][0]
         answer = {"status": "applied", "workspace": body["workspace"], "result": result,
@@ -695,8 +714,8 @@ class DecisionsUI:
         return answer
 
     def batch(self, body: dict, session: str) -> dict:
-        ops = self._batch_ops(body, extra=("signed",))
-        store = self._store(body.get("workspace"))
+        ops = self._batch_ops(body, extra=("signed", "directory"))
+        store = self._drawn_store(body, "nothing was saved")
         applied = self._apply(store, ops, body, session)
         return {"status": "applied", "workspace": body["workspace"], "results": applied["results"],
                 "head_warning": applied.get("head_warning")}
@@ -749,16 +768,18 @@ class DecisionsUI:
             raise StoreError("invalid_request", f"action is one of {', '.join(SIGN_ACTIONS)}, {ORIGIN_ACTION}, "
                                                 f"{ACCEPT_ACTION}")
         if action == "accept_recommended":
-            ops = self._batch_ops(body)
+            ops = self._batch_ops(body, extra=("directory",))
         else:
             ops = self._act_ops({name: value for name, value in body.items() if name != "items"}
-                                | self._one_item(body))
+                                | self._one_item(body), extra=("directory",))
         signers = self.signers.signers()
         if not signers:
             raise StoreError("no_signer", "no passkey is enrolled; answer without signing, or enroll one first")
         self._origin_recorded(signers)
         parsed = self._parsed(ops)
-        store = self._store(body.get("workspace"))
+        # Only for the directory the page drew the decision from: the owner confirms what the page showed, and the
+        # challenge then keeps that directory's mark for the act or batch (_verified).
+        store = self._drawn_store(body, "nothing was asked of the passkey")
         state = store.state()
         if not state.ok:
             raise StoreError("chain_broken", f"the decision log fails its check at event {state.integrity['seq']}")
@@ -874,13 +895,7 @@ class DecisionsUI:
         the listing named it), and the store that read them: held to the directory whose mark it read
         (``DecisionStore._bound``), so what accepts the log reads that directory again or nothing."""
         seen, head = self._head_pair(body.get("seen"), "seen"), self._head_pair(body.get("head"), "head")
-        shown = body.get("directory")
-        if not isinstance(shown, str) or not SHOWN_DIRECTORY.fullmatch(shown):
-            raise StoreError("invalid_request", "directory names the directory the page showed, as the listing gave it")
-        store = self._store(body.get("workspace"))
-        if shown_directory(store.trust.directory) != shown:  # another directory took the path since the page drew it
-            raise StoreError("content_changed", "the directory at the workspace's path is not the one the page showed: "
-                                                "another took its path since; nothing was changed")
+        store = self._drawn_store(body, "nothing was changed")
         state = store.state()
         warning = self.heads.check(body["workspace"], state, note=False, directory=store.trust.directory)
         if warning is None:

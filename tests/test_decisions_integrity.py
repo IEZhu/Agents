@@ -194,13 +194,28 @@ def token_of(line: dict) -> str:
 
 
 def card_of(listing: dict, key: str) -> dict:
-    return next(card for entry in listing["workspaces"] for card in entry["decisions"] if card["key"] == key)
+    """The card as the page keeps it: the listing's item and the directory of the entry it was drawn from, which every
+    action of the card names."""
+    return next({**card, "directory": entry["directory"]} for entry in listing["workspaces"]
+                for card in entry["decisions"] if card["key"] == key)
+
+
+def item_of(card: dict) -> dict:
+    """What the page posts back of a card as it drew it, as a batch names each item (a reader before the entries hash
+    sends none)."""
+    return {"id": card["id"], "revision": card["revision"], "content_hash": card["content_hash"],
+            **({"entries_hash": card["entries_hash"]} if "entries_hash" in card else {})}
 
 
 def shown(card: dict) -> dict:
-    """What the page posts back of a card as it drew it (a reader before the entries hash sends none)."""
-    return {"revision": card["revision"], "content_hash": card["content_hash"],
-            **({"entries_hash": card["entries_hash"]} if "entries_hash" in card else {})}
+    """What the page posts back of a card as it drew it, with the directory of the entry it was drawn from."""
+    return {**{name: value for name, value in item_of(card).items() if name != "id"}, "directory": card["directory"]}
+
+
+def drawn(setup) -> str:
+    """The directory the listing names for the workspace's entry, which an action the page takes there names back."""
+    return next(item for item in setup.ui.listing("all")["workspaces"]
+                if item["workspace"] == setup.workspace)["directory"]
 
 
 def page_act(setup, passkey, key: str, action: str, *, status: str = "all", session: str = SESSION, **fields) -> dict:
@@ -388,11 +403,12 @@ def test_f2_an_unsigned_answer_of_the_web_ui_after_a_signer_event_does_not_apply
 def test_f2_the_route_refuses_unsigned_actions_once_the_log_holds_a_signer_event(setup):
     secret_and_other(setup)
     secret = store_of(setup).get("secret.plan")
+    directory = drawn(setup)
     signers = setup.service.directory / "decision_signers.json"
     signers.rename(signers.with_suffix(".aside"))  # the signer file moved aside for one request
     with pytest.raises(StoreError) as raised:
         setup.ui.act({"workspace": setup.workspace, "id": secret.id, "action": "answer", "option": "b",
-                      "revision": 1}, SESSION)
+                      "revision": 1, "directory": directory}, SESSION)
     assert raised.value.code == "signature_required"
     assert store_of(setup).get("secret.plan").status == "open"
 
@@ -488,7 +504,8 @@ def test_f4_a_question_rewritten_in_place_is_refused_before_the_touch_and_at_the
     swap_question(setup.project, "dev.port")
     assert store_of(setup).state().ok and card_of(setup.ui.listing("open"), "dev.port")["revision"] == shown["revision"]
     body = {"workspace": setup.workspace, "id": shown["id"], "action": "answer", "option": "a",
-            "revision": shown["revision"], "content_hash": shown["content_hash"], "entries_hash": shown["entries_hash"]}
+            "revision": shown["revision"], "content_hash": shown["content_hash"], "entries_hash": shown["entries_hash"],
+            "directory": shown["directory"]}
     with pytest.raises(StoreError) as raised:  # before the user is asked to touch the sensor
         setup.ui.sign_challenge(dict(body), SESSION)
     assert raised.value.code == "content_changed"
@@ -498,7 +515,8 @@ def test_f4_a_question_rewritten_in_place_is_refused_before_the_touch_and_at_the
     # A challenge given for the question as it was, then the question rewritten: the act refuses it too.
     other = card_of(setup.ui.listing("open"), "dev.host")
     body = {"workspace": setup.workspace, "id": other["id"], "action": "answer", "option": "a",
-            "revision": other["revision"], "content_hash": other["content_hash"], "entries_hash": other["entries_hash"]}
+            "revision": other["revision"], "content_hash": other["content_hash"], "entries_hash": other["entries_hash"],
+            "directory": other["directory"]}
     given = setup.ui.sign_challenge(dict(body), SESSION)
     swap_question(setup.project, "dev.host")
     with pytest.raises(StoreError) as raised:
@@ -513,7 +531,8 @@ def test_f4_without_a_passkey_the_act_holds_the_question_to_what_the_page_showed
     swap_question(setup.project, "dev.port")
     with pytest.raises(StoreError) as raised:
         setup.ui.act({"workspace": setup.workspace, "id": shown["id"], "action": "answer", "option": "a",
-                      "revision": shown["revision"], "content_hash": shown["content_hash"]}, SESSION)
+                      "revision": shown["revision"], "content_hash": shown["content_hash"],
+                      "directory": shown["directory"]}, SESSION)
     assert raised.value.code == "content_changed"
     assert store_of(setup).get("dev.port").status == "open"
 
@@ -573,7 +592,7 @@ def test_f5_a_port_move_adds_an_origin_with_one_signed_statement_made_in_the_tab
     moved = "http://localhost:8766"
     two = card_of(setup.ui.listing("open"), "two")
     body = {"workspace": setup.workspace, "id": two["id"], "action": "answer", "option": "a", "revision": 1,
-            "content_hash": two["content_hash"], "entries_hash": two["entries_hash"]}
+            "content_hash": two["content_hash"], "entries_hash": two["entries_hash"], "directory": two["directory"]}
     with pytest.raises(StoreError) as raised:
         setup.ui.sign_challenge(dict(body), SESSION)
     assert raised.value.code == "origin_unrecorded"
@@ -695,7 +714,8 @@ def test_f6_what_follows_an_opening_stays_private_until_the_owner_signs_or_publi
 def test_f6_a_publish_never_covers_what_comes_after_it(setup, capsys):
     store_of(setup).apply([ask("open.plan")], origin="agent")
     decision = store_of(setup).get("open.plan")
-    setup.ui.act({"workspace": setup.workspace, "id": decision.id, "action": "reveal", "revision": 1}, SESSION)
+    setup.ui.act({"workspace": setup.workspace, "id": decision.id, "action": "reveal", "revision": 1,
+                  "directory": drawn(setup)}, SESSION)
     store_of(setup).apply([{"op": "answer_from_chat", "key": "open.plan", "option": "a", "quote": "A",
                             "recorded_by": "s"}], origin="agent")
     store_of(setup).apply([{"op": "outcome", "key": "open.plan", "verdict": "unclear", "agent": "watcher",
@@ -766,17 +786,18 @@ def test_f8_a_reopening_of_a_signed_answer_and_a_comment_from_the_tab_are_signed
     enroll(setup.ui, passkey)
     owner_signs(setup, passkey, "deploy.window")
     decision = store_of(setup).get("deploy.window")
+    directory = drawn(setup)
     for action, extra in (("reopen", {}), ("comment", {"text": "Changed my mind, go with B."})):
         with pytest.raises(StoreError) as raised:
-            setup.ui.act({"workspace": setup.workspace, "id": decision.id, "action": action, "revision": 2, **extra},
-                         "another-session")
+            setup.ui.act({"workspace": setup.workspace, "id": decision.id, "action": action, "revision": 2,
+                          "directory": directory, **extra}, "another-session")
         assert raised.value.code == "signature_required", action
     assert store_of(setup).get("deploy.window").answer["signer"] == passkey.key_id
     # A deferral may stay unsigned.
     later = store_of(setup).get("deploy.later")
     until = v.iso(store_of(setup).clock() + 3 * 24 * 3600)
     assert setup.ui.act({"workspace": setup.workspace, "id": later.id, "action": "defer", "until": until,
-                         "revision": 1}, SESSION)["result"]["change"] == "deferred"
+                         "revision": 1, "directory": directory}, SESSION)["result"]["change"] == "deferred"
     # Signed, both go through, and the card marks the comment as the enrolled passkey's.
     card = card_of(setup.ui.listing("answered"), "deploy.window")
     body = {"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "Signed note", **shown(card)}
@@ -2788,7 +2809,7 @@ def test_t12_a_lineage_id_no_encoder_takes_is_dropped_and_nothing_raises(setup, 
     assert entry.get("unreadable") is None and entry["integrity"] == {"ok": True} and entry["earlier_ids"] == []
     assert setup.ui.one(setup.workspace, entry["decisions"][0]["id"])["decision"]["status"] == "answered"
     assert server._decision_store(setup.project).state().ok
-    card = entry["decisions"][0]
+    card = {**entry["decisions"][0], "directory": entry["directory"]}
     given = setup.ui.sign_challenge({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "c",
                                      **shown(card)}, SESSION)
     assert given["statement"]["kind"] == "comment"
@@ -7948,7 +7969,7 @@ def test_b7_z9_an_answer_takes_its_warning_head_and_cards_from_one_fold(setup, m
         again = b7_rewritten(setup, b"", None)  # and a new log is begun before the second read
     else:
         log.write_bytes(prefix)  # cut back: the first fold has lost the second ask
-        comment = {"op": "comment", "id": card["id"], "text": "meanwhile", **shown(card)}
+        comment = {"op": "comment", "text": "meanwhile", **item_of(card)}
         again = b7_rewritten(setup, prefix, comment if where == "one" else None)
     real, reads = DecisionStore.state, []
 
@@ -8007,7 +8028,7 @@ def b7_call(setup, capsys, surface: str, card: dict):
         return setup.ui.act({**body, "action": "comment", "text": "for the checkout"}, SESSION)
     if surface == "batch":
         return setup.ui.batch({"workspace": setup.workspace, "action": "accept_recommended",
-                               "items": [{"id": card["id"], **shown(card)}]}, SESSION)
+                               "items": [item_of(card)], "directory": card["directory"]}, SESSION)
     if surface == "sign_challenge":
         return setup.ui.sign_challenge({**body, "action": "answer", "option": "a"}, SESSION)
     store = server._decision_store(setup.project)
@@ -8293,19 +8314,22 @@ def test_b7_a_signed_answer_is_written_only_in_the_directory_its_challenge_was_g
         body, take = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
                       **shown(card)}, setup.ui.act
     else:
-        body, take = {"workspace": setup.workspace, "action": "accept_recommended",
-                      "items": [{"id": card["id"], **shown(card)}]}, setup.ui.batch
+        body, take = {"workspace": setup.workspace, "action": "accept_recommended", "items": [item_of(card)],
+                      "directory": card["directory"]}, setup.ui.batch
     given = setup.ui.sign_challenge(dict(body), SESSION)
     other, moved = setup.tmp / "other", setup.tmp / "moved"
     shutil.copytree(setup.project, other)
     b6_swap(setup, moved, other)
     theirs, mine = b7_log(setup.project).read_bytes(), b7_log(moved).read_bytes()
+    # The page drew the entry again after the swap, so the act names the directory there now: the challenge, given
+    # for the checkout, is what refuses it (the eighth review holds the page's own directory too, b8_m1).
+    drawn = {**body, "directory": listed(setup)["directory"]}
     with pytest.raises(StoreError) as raised:
-        take({**body, "signed": owner.assertion(given)}, SESSION)
+        take({**drawn, "signed": owner.assertion(given)}, SESSION)
     assert raised.value.code == "statement_mismatch"
     assert b7_log(setup.project).read_bytes() == theirs and b7_log(moved).read_bytes() == mine
-    given = setup.ui.sign_challenge(dict(body), SESSION)
-    assert take({**body, "signed": owner.assertion(given)}, SESSION)["status"] == "applied"
+    given = setup.ui.sign_challenge(dict(drawn), SESSION)
+    assert take({**drawn, "signed": owner.assertion(given)}, SESSION)["status"] == "applied"
 
 
 @pytest.mark.parametrize("signed", [False, True])
@@ -8386,6 +8410,54 @@ def test_b7_a_checkout_moved_back_is_signed_for_and_accepted_under_its_own_mark(
 
 
 # --- the eighth bot review of PR 935 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("route", ["sign_challenge", "signed_act", "act", "batch"])
+def test_b8_m1_an_answer_is_confirmed_and_written_only_in_the_directory_the_page_drew(setup, route):
+    """M1 of the eighth bot review of PR 935, its first major finding: an answer's confirmation named the decision as
+    the page showed it (its question, entries and revision) but not the checkout the page drew it from, so another
+    directory holding the same log that took the workspace's path after the listing was given the challenge, or
+    without a passkey the write: the owner's answer went to a checkout the owner never saw. Round 7 held only the
+    acceptance dialog to the directory the listing named. Every action the page takes from an entry, and its
+    challenge, names that directory now, as the listing gives it (a digest of its mark), and the challenge, the act
+    and the batch refuse another (content_changed) with nothing asked of the passkey or written in either directory;
+    an action that names none is refused too. Drawn again, the decision is answered in the directory there now."""
+    signed = route in ("sign_challenge", "signed_act")
+    owner = Authenticator(counter=False)
+    store_of(setup).apply([ask("one")], origin="agent")
+    if signed:
+        enroll(setup.ui, owner)
+    card = card_of(setup.ui.listing("all"), "one")  # drawn from the checkout
+    if route == "batch":
+        body = {"workspace": setup.workspace, "action": "accept_recommended", "items": [item_of(card)],
+                "directory": card["directory"]}
+    else:
+        body = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a", **shown(card)}
+    take = setup.ui.batch if route == "batch" else setup.ui.act
+    given = setup.ui.sign_challenge(dict(body), SESSION) if route == "signed_act" else None
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)  # the same log: the same decision, revision, entries and head
+    b6_swap(setup, moved, other)  # after the page drew the checkout's entry
+    theirs, mine = b7_log(setup.project).read_bytes(), b7_log(moved).read_bytes()
+    with pytest.raises(StoreError) as raised:
+        if route == "sign_challenge":
+            setup.ui.sign_challenge(dict(body), SESSION)
+        else:
+            take({**body, **({"signed": owner.assertion(given)} if given else {})}, SESSION)
+    assert raised.value.code == "content_changed" and "not the one the page showed" in str(raised.value)
+    assert b7_log(setup.project).read_bytes() == theirs and b7_log(moved).read_bytes() == mine
+    with pytest.raises(StoreError) as raised:  # an action that names no directory
+        (setup.ui.sign_challenge if route == "sign_challenge" else take)(
+            {name: value for name, value in body.items() if name != "directory"}, SESSION)
+    assert raised.value.code == "invalid_request" and b7_log(setup.project).read_bytes() == theirs
+    again = card_of(setup.ui.listing("all"), "one")  # the page draws the other directory's entry
+    assert again["directory"] != card["directory"]
+    body = {**body, "directory": again["directory"]}
+    if signed:
+        body["signed"] = owner.assertion(setup.ui.sign_challenge(dict(body), SESSION))
+    assert take(body, SESSION)["status"] == "applied"
+    assert store_of(setup).get("one").status == "answered"  # in the directory at the path now
+    assert DecisionStore(moved, cache=None).get("one").status == "open"  # the checkout drawn first: untouched
 
 
 class B8Stop(BaseException):
@@ -8504,8 +8576,8 @@ def test_b8_m2_a_write_whose_head_cannot_be_noted_is_refused_with_nothing_append
             if writer == "act":
                 b8_comment(setup, card)
             elif writer == "batch":
-                setup.ui.batch({"workspace": setup.workspace, "action": "accept_recommended",
-                                "items": [{"id": card["id"], **shown(card)}]}, SESSION)
+                setup.ui.batch({"workspace": setup.workspace, "action": "accept_recommended", "items": [item_of(card)],
+                                "directory": card["directory"]}, SESSION)
             else:
                 store = server._decision_store(setup.project)
                 store.apply([ask("two" if writer == "decision_update" else "one")], origin="agent",

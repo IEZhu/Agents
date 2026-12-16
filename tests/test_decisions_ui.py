@@ -13,7 +13,8 @@ import pytest
 import pytest_asyncio
 
 from src.daemon.app import create_app
-from src.daemon.workspaces import WorkspaceRegistry
+from src.daemon.decisions_ui import shown_directory
+from src.daemon.workspaces import WorkspaceRegistry, directory_mark
 from src.decisions import store as store_module
 from src.decisions import validation as v
 from src.decisions.store import DecisionStore
@@ -88,6 +89,12 @@ def uid(project, key):
     return DecisionStore(project, cache=None).get(key).id
 
 
+def drawn(project):
+    """The directory the listing names for the workspace's entry (a digest of its mark), which an action of the page
+    names back."""
+    return shown_directory(directory_mark(project))
+
+
 def card_of(listed, workspace, key):
     entry = next(item for item in listed["workspaces"] if item["workspace"] == workspace)
     return next(item for item in entry["decisions"] if item["key"] == key)
@@ -124,7 +131,7 @@ async def test_the_reads_need_a_session_and_the_page_header_and_are_not_activity
 async def test_the_writes_need_the_origin_and_the_header_and_count_as_activity(daemon):
     http, ids, project, _ = daemon
     body = {"workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "comment", "text": "Hm",
-            "revision": 1}
+            "revision": 1, "directory": drawn(project)}
     before = (project / "data" / "decisions" / "decisions.jsonl").read_bytes()
     # The checks of every mutation come before the session: a cross-site form never reaches it.
     for headers in ({}, {"Origin": "http://127.0.0.1:8765"}, {"X-Agents-UI": "1"},
@@ -219,19 +226,22 @@ async def act(http, **body):
 async def test_the_user_answers_defers_comments_and_reopens(daemon):
     http, ids, project, _ = daemon
     await login(http)
-    ws, decision_id = ids["project"], uid(project, SOON_KEY)
-    response = await act(http, workspace=ws, id=decision_id, action="answer", option="b", text="B, with care",
-                         revision=1)
+    ws, decision_id, directory = ids["project"], uid(project, SOON_KEY), drawn(project)
+    response = await act(http, workspace=ws, directory=directory, id=decision_id, action="answer", option="b",
+                         text="B, with care", revision=1)
     applied = response.json()
     assert response.status_code == 200 and applied["result"]["status"] == "answered"
     assert applied["decision"]["answer"] | {"at": None} == {"option": "b", "text": "B, with care", "by": "ui",
                                                             "at": None, "signer": None, "signer_enrolled": False,
                                                             "followed_recommendation": False}
-    assert (await act(http, workspace=ws, id=decision_id, action="reopen", revision=2)).status_code == 200
+    assert (await act(http, workspace=ws, directory=directory, id=decision_id, action="reopen",
+                      revision=2)).status_code == 200
     until = v.iso(time.time() + 3 * 24 * 3600)
-    deferred = (await act(http, workspace=ws, id=decision_id, action="defer", until=until, revision=3)).json()
+    deferred = (await act(http, workspace=ws, directory=directory, id=decision_id, action="defer", until=until,
+                          revision=3)).json()
     assert deferred["decision"]["status"] == "deferred" and deferred["decision"]["deferred_until"] == until
-    commented = (await act(http, workspace=ws, id=decision_id, action="comment", text="Later", revision=4)).json()
+    commented = (await act(http, workspace=ws, directory=directory, id=decision_id, action="comment", text="Later",
+                           revision=4)).json()
     assert [item["text"] for item in commented["decision"]["comments"]] == ["Later"]
     assert card_of(await listing(http, "deferred"), ws, SOON_KEY)["revision"] == 5
     # The page sends only the user's actions, and only their own fields.
@@ -240,7 +250,7 @@ async def test_the_user_answers_defers_comments_and_reopens(daemon):
                        ({"action": "answer_from_chat", "option": "a", "revision": 5}, "invalid_request"),
                        ({"action": "answer", "option": "zzz", "revision": 5}, "unknown_option"),
                        ({"action": "answer", "option": "a"}, "invalid_request")):
-        response = await act(http, workspace=ws, id=decision_id, **body)
+        response = await act(http, workspace=ws, directory=directory, id=decision_id, **body)
         assert (response.status_code, response.json()["code"]) == (400, code), body
 
 
@@ -252,7 +262,8 @@ async def test_a_stale_revision_answers_409_and_changes_nothing(daemon):
     DecisionStore(project).apply([{"op": "answer_from_chat", "key": NOW_KEY, "option": "a", "quote": "A",
                                    "recorded_by": "session"}], origin="agent")  # answered meanwhile in the chat
     before = (project / "data" / "decisions" / "decisions.jsonl").read_bytes()
-    response = await act(http, workspace=ws, id=decision_id, action="answer", option="b", revision=1)
+    response = await act(http, workspace=ws, directory=drawn(project), id=decision_id, action="answer", option="b",
+                         revision=1)
     assert response.status_code == 409 and response.json()["code"] == "stale_revision"
     assert (project / "data" / "decisions" / "decisions.jsonl").read_bytes() == before
     one = (await http.get(f"/ui/api/decisions/one?workspace={ws}&id={decision_id}", headers=UI)).json()
@@ -270,11 +281,13 @@ async def test_accepting_the_recommendations_answers_all_or_none(daemon):
                                 ([{"id": soon, "revision": 1}, {"id": now, "revision": 7}], 409, "stale_revision"),
                                 ([], 400, "invalid_request"), ([{"id": soon}], 400, "invalid_request")):
         response = await http.post("/ui/api/decisions/batch", headers=UI,
-                                   json={"workspace": ws, "action": "accept_recommended", "items": items})
+                                   json={"workspace": ws, "action": "accept_recommended", "items": items,
+                                         "directory": drawn(project)})
         assert (response.status_code, response.json()["code"]) == (status, code), items
     assert (project / "data" / "decisions" / "decisions.jsonl").read_bytes() == before
     response = await http.post("/ui/api/decisions/batch", headers=UI, json={
-        "workspace": ws, "action": "accept_recommended", "items": [{"id": soon, "revision": 1}, {"id": now, "revision": 1}]})
+        "workspace": ws, "action": "accept_recommended", "directory": drawn(project),
+        "items": [{"id": soon, "revision": 1}, {"id": now, "revision": 1}]})
     assert response.status_code == 200
     assert [(item["key"], item["status"]) for item in response.json()["results"]] == [
         (SOON_KEY, "answered"), (NOW_KEY, "answered")]
@@ -317,7 +330,8 @@ async def test_no_answer_names_a_path(daemon, monkeypatch):
     with monkeypatch.context() as patched:  # takes back this patch alone, never the test's service directory
         patched.setattr(store_module, "MAX_STORE_BYTES",
                         (project / "data" / "decisions" / "decisions.jsonl").stat().st_size + 10)
-        full = await act(http, workspace=ws, id=uid(project, SOON_KEY), action="comment", text="x" * 500, revision=1)
+        full = await act(http, workspace=ws, directory=drawn(project), id=uid(project, SOON_KEY), action="comment",
+                         text="x" * 500, revision=1)
     assert full.status_code == 507 and full.json()["code"] == "store_full"
     answers.append(full)
     assert_no_path(answers, tmp_path)
@@ -339,7 +353,7 @@ async def test_an_unsafe_store_answers_without_a_path(daemon):
         if os.name == "nt" and getattr(error, "winerror", None) == 1314:
             pytest.skip("Windows symlink privilege is unavailable")
         raise
-    refused = await act(http, workspace=ws, id=soon, action="comment", text="x", revision=1)
+    refused = await act(http, workspace=ws, directory=drawn(project), id=soon, action="comment", text="x", revision=1)
     assert refused.status_code == 500 and refused.json()["code"] == "unsafe_store"
     listed = await http.get("/ui/api/decisions/list", headers=UI)
     entry = next(item for item in listed.json()["workspaces"] if item["workspace"] == ws)
@@ -357,7 +371,7 @@ async def test_a_held_lock_never_holds_the_listing_back_and_a_write_gives_up_wit
     monkeypatch.setattr(store_module, "LOCK_SECONDS", 1.5)
     card = card_of(await listing(http), ids["project"], PLAIN_KEY)
     body = {"workspace": ids["project"], "id": card["id"], "action": "comment", "text": "x", "revision": card["revision"],
-            "content_hash": card["content_hash"], "entries_hash": card["entries_hash"]}
+            "content_hash": card["content_hash"], "entries_hash": card["entries_hash"], "directory": drawn(project)}
     with open(project / "data" / "decisions" / "decisions.jsonl", "rb") as held:
         fcntl.flock(held.fileno(), fcntl.LOCK_EX)
         writes = [asyncio.create_task(http.post("/ui/api/decisions/act", json=body, headers=UI)) for _ in range(2)]
@@ -396,7 +410,8 @@ async def test_an_action_that_is_not_a_string_is_refused_as_an_unknown_one_is(da
     http, ids, project, _ = daemon
     await login(http)
     for action in (["answer"], {"answer": 1}, 7, None, "nonsense"):
-        response = await act(http, workspace=ids["project"], id=uid(project, SOON_KEY), action=action, revision=1)
+        response = await act(http, workspace=ids["project"], directory=drawn(project), id=uid(project, SOON_KEY),
+                             action=action, revision=1)
         assert response.status_code == 400 and response.json()["code"] == "invalid_request", action
         assert response.json()["error"].startswith("invalid_request: action is one of answer"), action
 
@@ -419,7 +434,8 @@ async def test_a_write_whose_request_was_cancelled_is_counted_until_its_thread_i
         return real(self, ops, **named)
 
     monkeypatch.setattr(DecisionStore, "apply", slow)
-    request = asyncio.create_task(act(http, workspace=ids["project"], id=uid(project, SOON_KEY), action="comment",
+    request = asyncio.create_task(act(http, workspace=ids["project"], directory=drawn(project),
+                                      id=uid(project, SOON_KEY), action="comment",
                                       text="written after its request was gone", revision=1))
     for _ in range(500):
         if started.is_set():

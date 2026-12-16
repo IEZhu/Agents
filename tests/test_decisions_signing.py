@@ -17,6 +17,8 @@ import httpx
 import pytest
 import pytest_asyncio
 
+from src.daemon.decisions_ui import shown_directory
+from src.daemon.workspaces import directory_mark
 from src.decisions import __main__ as cli
 from src.decisions import fold
 from src.decisions import statement as statements
@@ -52,9 +54,16 @@ def entries_of(project, key):
     return fold.entries_hash(DecisionStore(project, cache=None).get(key))
 
 
+def drawn(project):
+    """The directory the listing names for the workspace's entry (a digest of its mark), which the page names back."""
+    return shown_directory(directory_mark(project))
+
+
 def shown(project, key):
-    """What the page posts back of a card as it drew it: the content hash and the entries hash."""
-    return {"content_hash": content_of(project, key), "entries_hash": entries_of(project, key)}
+    """What the page posts back of a card as it drew it: the content hash, the entries hash and the directory of the
+    entry it was drawn from."""
+    return {"content_hash": content_of(project, key), "entries_hash": entries_of(project, key),
+            "directory": drawn(project)}
 
 
 async def enroll(http, passkey, **bent) -> httpx.Response:
@@ -90,7 +99,8 @@ def answer_body(ids, project, key=SOON_KEY, **fields):
 
 
 def item_of(project, key, revision=1):
-    return {"id": uid(project, key), "revision": revision, **shown(project, key)}
+    return {"id": uid(project, key), "revision": revision, "content_hash": content_of(project, key),
+            "entries_hash": entries_of(project, key)}
 
 
 # --- enrollment --------------------------------------------------------------------------------------
@@ -234,20 +244,22 @@ async def test_an_unsigned_answer_is_refused_once_a_passkey_is_enrolled(enrolled
     http, ids, project, passkey = enrolled
     before = log_of(project)
     for body in (answer_body(ids, project), {"workspace": ids["project"], "id": uid(project, SOON_KEY),
-                                             "action": "reveal", "revision": 1}):
+                                             "action": "reveal", "revision": 1, "directory": drawn(project)}):
         response = await http.post("/ui/api/decisions/act", json=body, headers=UI)
         assert (response.status_code, response.json()["code"]) == (403, "signature_required"), body
     batch = await http.post("/ui/api/decisions/batch", headers=UI, json={
         "workspace": ids["project"], "action": "accept_recommended",
-        "items": [{"id": uid(project, SOON_KEY), "revision": 1}]})
+        "items": [{"id": uid(project, SOON_KEY), "revision": 1}], "directory": drawn(project)})
     assert (batch.status_code, batch.json()["code"]) == (403, "signature_required")
     # A comment from the tab is signed too; a deferral stays unsigned.
     comment = await http.post("/ui/api/decisions/act", headers=UI, json={
-        "workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "comment", "text": "Hm", "revision": 1})
+        "workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "comment", "text": "Hm", "revision": 1,
+        "directory": drawn(project)})
     assert (comment.status_code, comment.json()["code"]) == (403, "signature_required")
     assert log_of(project) == before
     deferred = await http.post("/ui/api/decisions/act", headers=UI, json={
         "workspace": ids["project"], "id": uid(project, SOON_KEY), "action": "defer", "revision": 1,
+        "directory": drawn(project),
         "until": (datetime.now(timezone.utc) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")})
     assert deferred.status_code == 200, deferred.text
     assert log_of(project).startswith(before) and len(log_of(project)) > len(before)
@@ -366,7 +378,7 @@ async def test_a_decision_that_changed_after_the_challenge_is_refused(enrolled):
 async def test_a_batch_is_one_statement_and_one_touch(enrolled, capsys):
     http, ids, project, passkey = enrolled
     items = [item_of(project, SOON_KEY), item_of(project, NOW_KEY)]
-    body = {"workspace": ids["project"], "action": "accept_recommended", "items": items}
+    body = {"workspace": ids["project"], "action": "accept_recommended", "items": items, "directory": drawn(project)}
     given = await challenge(http, body)
     response = await http.post("/ui/api/decisions/batch", json={**body, "signed": passkey.assertion(given)},
                                headers=UI)

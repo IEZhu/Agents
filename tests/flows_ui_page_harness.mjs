@@ -585,6 +585,7 @@ let dqEnrolled = false;  // a passkey was enrolled through the page
 let dqConflictSeen = false;  // the answer met a newer revision: the listings show the decision as it is now
 let releaseList = null;  // decisions_b1_conflict_race: answers the held listing, once the page sent it
 let dqOriginAdded = false;  // decisions_origin: the passkey added the page's new origin
+let dqDirectoryMoved = false;  // decisions_b8_directory: another directory took ws-1's path, with the same queue
 const plainBytes = (value) => Array.from(new Uint8Array(value.buffer || value));
 const bytesOf = (values) => new Uint8Array(values).buffer;
 function decisionsAnswer(method, path, body, headers) {
@@ -635,7 +636,8 @@ function decisionsAnswer(method, path, body, headers) {
                   no_recommendation: { better: 0, as_expected: 0, worse: 0, mixed: 0, unclear: 0 } },
       calibration: { measured: 3, mean_confidence: 76.7, good_share: 0.667 } } } : {};
     return [200, { status, signing, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
-      { workspace: "ws-1", name: "agents", directory: "d1".repeat(32), total: 4, counts, groups: groups(mine), decisions: mine,
+      { workspace: "ws-1", name: "agents", directory: (dqDirectoryMoved ? "e1" : "d1").repeat(32), total: 4, counts,
+        groups: groups(mine), decisions: mine,
         omitted: scenario === "decisions_b1_omitted" ? 2 : 0,  // R15: two more the listing did not send
         review: review ? [DQ_REVIEWED] : scenario === "decisions_b1_review_newer"
           ? [{ ...DQ_REVIEWED, needs_newer_reader: true }] : [], stats, integrity: { ok: true },
@@ -697,6 +699,7 @@ function decisionsAnswer(method, path, body, headers) {
       dqConflictSeen = true;
       return [409, { status: "error", code: "stale_revision", error: "stale_revision: ops[0]: the decision is at revision 2, not 1" }];
     }
+    if (scenario === "decisions_b8_directory") dqDirectoryMoved = true;  // after the first action
     // decisions_written: the write stands, and the log no longer holds the head the daemon remembers.
     return [200, { status: "applied", workspace: body.workspace, result: { id: body.id },
                    head_warning: scenario === "decisions_written" ? { reason: "head_lost", seq: 40,
@@ -4719,6 +4722,25 @@ if (isDecisions) {
     fire(byId("dq-open-ok"), "click");
     await sleep(60);
     out.after = { posted: posted(), touches: credentialCalls.length };
+    out.dialogs = { alerts, confirms, prompts };
+    await finish(out);
+  }
+  if (scenario === "decisions_b8_directory") {
+    // M1 of the eighth bot review: a card kept across polls names the directory of the entry it was drawn from last.
+    const comment = async (text) => {
+      const port = cardOf(DQ_PORT.id);
+      const open = () => classed(port, "dq-form").find((item) => !item.hidden && button(item, "Add comment"));
+      if (!open()) fire(button(port, "Comment"), "click");  // a card kept from the last poll may hold it open
+      const form = open();
+      tagged(form, "textarea")[0].value = text;
+      fire(button(form, "Add comment"), "click");
+      await sleep(60);
+      return port;
+    };
+    const first = await comment("Before the move");
+    const second = await comment("After the move");
+    out.rebuilt = first !== second;
+    out.directories = posted().map(([, body]) => body.directory);
     out.dialogs = { alerts, confirms, prompts };
     await finish(out);
   }
