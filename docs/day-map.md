@@ -103,8 +103,10 @@ Claude Code deletes old transcripts, so the day map saves each day in
 the `scheduled` and `headless` counts (`sessions`, `out_tokens`) and `unreadable`, the files the
 last scan could not read. `store.validate_day` refuses any other key or value, every record passes
 `records.validate` before a file is written, and a file that does not validate is refused, never
-overwritten; an earlier day's file that cannot be read or opened (another program holds it, for
-example) is left as it is and carries nothing, so it never stops a later day from being saved. A day
+overwritten. An earlier day's file that only feeds the carry and cannot be read or opened (another
+program holds it, for example) is left as it is and carries nothing, so it never stops a later day
+from being saved; a day the scan saves itself, a backfill's earlier days or the previous day read
+again, must be readable, or the scan stops with an error. A day
 that has a file keeps the bounds stored in it when the time zone or the day's start hour changes
 later; when another scan saves the day with other bounds while this one reads the transcripts, as
 when the time zone changed between the two, this scan leaves the day as it is and the next scan
@@ -133,7 +135,8 @@ reads it with the stored bounds.
   transcript's title carries by the day's end, none when the title lost its prefix, so a thread that
   became `needs_user` overnight shows it the next morning; a thread active in the day replaces it.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
-  saved file it can read, names the days whose file it could not rewrite and then exits with 1; when
+  saved file it can read, names the days whose file it could not rewrite, and any day or
+  `settings.json` whose temporary copy of a killed write it could not delete, and then exits with 1; when
   another command added the repository back before the days were rewritten, it says so and exits
   with 1, since the days still name it. Every save also replaces a repository that is no longer on
   the open list, read again under the lock. `open-repo add` affects later scans only, since a digest

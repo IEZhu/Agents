@@ -129,8 +129,8 @@ def _open_repo(state: Path, arguments) -> int:
             return 1
         print(f"removed {repo}; saved days rewritten: {rewritten}")
         if refused:
-            print("error: these saved days could not be rewritten and may still name it: " + ", ".join(refused),
-                  file=sys.stderr)
+            print("error: these saved days or their temporary copies could not be rewritten or deleted and may "
+                  "still name it: " + ", ".join(refused), file=sys.stderr)
             return 1
         return 0
     print("added " + repo)

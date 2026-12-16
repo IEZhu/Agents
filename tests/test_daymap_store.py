@@ -432,8 +432,9 @@ def test_open_repo_remove_rewrites_the_days_when_a_leftover_cannot_be_deleted(tm
         return real_unlink(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "unlink", unlink)
-    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
-    assert "rewritten: 1" in capsys.readouterr().out
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1  # the held copy may still name it
+    output = capsys.readouterr()
+    assert "rewritten: 1" in output.out and str(DAY) in output.err and str(held) not in output.err
     assert "owner/name" not in (state / "daymap" / "days" / f"{DAY}.json").read_text(encoding="utf-8")
     assert held.exists()
     assert run(state, config, hour=13)[-1]["day"] == str(DAY)
@@ -486,3 +487,16 @@ def test_coverage_takes_the_latest_title_across_a_threads_transcripts(tmp_path):
     report = coverage(state, 1, noon(DAY), config_dirs=[config])
     assert report["waiting"]["transcripts"] == 1
     assert report["waiting"]["missing"] == [] and report["waiting"]["extra"] == []
+
+
+def test_coverage_counts_a_thread_waiting_by_its_newest_transcript(tmp_path):
+    """#950: with ``--days`` reaching before the carry window, a thread's newest transcript decides the window."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    old_day = DAY - timedelta(days=9)
+    write(config, "-work-a", sid(1), [titled(sid(1), "🙋 text", f"{DAY}T11:00:00.000Z")])
+    stale = write(config, "-work-b", sid(1), rows(sid(1), at=f"{old_day}T09"))  # read after the newer copy
+    old = noon(old_day).timestamp()
+    os.utime(stale, (old, old))
+    run(state, config)
+    report = coverage(state, 10, noon(DAY), config_dirs=[config])
+    assert report["waiting"]["transcripts"] == 1

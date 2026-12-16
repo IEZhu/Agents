@@ -299,13 +299,21 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
     return written
 
 
-def _remove_leftovers(folder: Path) -> None:
+def _leftover_name(path: Path) -> str:
+    """What a temporary file was a copy of, never its path: ``settings.json`` or the saved day."""
+    return "settings.json" if SETTINGS_LEFTOVER.fullmatch(path.name) else path.name[1:11]
+
+
+def _remove_leftovers(folder: Path) -> list:
     """Delete the temporary files killed writes left in the day-map directory and its days directory.
 
-    Under the lock no write is running. A file that cannot be deleted (another program holds it
-    open on Windows) stays for the next sweep and never stops the caller; a link is never followed."""
+    Under the lock no write is running. A file that cannot be listed or deleted (another program
+    holds it open on Windows) stays for the next sweep and never stops the caller; its copy is
+    returned (``_leftover_name``), and an unlistable directory as ``settings.json`` or ``days``. A
+    link is never followed."""
+    kept = []
     days = folder / DAYS
-    for place, pattern in ((folder, SETTINGS_LEFTOVER), (days, LEFTOVER)):
+    for place, pattern, label in ((folder, SETTINGS_LEFTOVER, "settings.json"), (days, LEFTOVER, DAYS)):
         if is_link(place) or not place.is_dir():
             continue
         try:
@@ -313,6 +321,7 @@ def _remove_leftovers(folder: Path) -> None:
                 leftovers = [Path(e.path) for e in entries
                              if pattern.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
         except OSError:
+            kept.append(label)
             continue
         for path in leftovers:
             if is_link(path):
@@ -322,7 +331,8 @@ def _remove_leftovers(folder: Path) -> None:
             except FileNotFoundError:
                 pass
             except OSError:
-                continue
+                kept.append(_leftover_name(path))
+    return sorted(set(kept))
 
 
 def _prune(days: Path, newest_day: date) -> None:
@@ -337,10 +347,12 @@ def _prune(days: Path, newest_day: date) -> None:
 def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
     """Replace every repository no longer on the open list by its digest in every saved day.
 
-    Returns ``(rewritten, refused, superseded)``: the number of files rewritten, the days whose file
+    Returns ``(rewritten, refused, superseded)``: the number of files rewritten; the days whose file
     could not be read or written, which keep their content (every other file is rewritten all the
-    same), and whether ``repo``, the repository removed, is on the open list again, added back since
-    its removal, so the saved days still name it."""
+    same), together with the copies whose temporary file of a killed write could not be deleted
+    (``_remove_leftovers``), since either may still name the repository; and whether ``repo``, the
+    repository removed, is on the open list again, added back since its removal, so the saved days
+    still name it."""
     rewritten, refused = 0, []
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
@@ -355,5 +367,5 @@ def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
                     rewritten += 1
             except (SettingsError, records.InvalidRecord, OSError):
                 refused.append(day.isoformat())
-        _remove_leftovers(folder)
+        refused += [name for name in _remove_leftovers(folder) if name not in refused]
     return rewritten, refused, repo in open_repositories

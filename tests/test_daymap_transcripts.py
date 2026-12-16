@@ -658,22 +658,32 @@ def test_a_subagent_file_counts_only_for_days_its_session_has_a_main_file_from(t
     assert [r.skipped_files for r in together] == [1, 0] and read(tmp_path, day=DAY).skipped_files == 0
 
 
-def test_an_unlistable_subagent_directory_counts_only_for_days_its_session_is_listed(tmp_path, monkeypatch):
-    """#950: the skip of a subagent directory is attributed to the days a daily read would walk it."""
+@pytest.mark.parametrize("failing", ["list", "folder", "file"])
+def test_an_unlistable_subagent_directory_counts_only_for_days_its_session_is_listed(tmp_path, monkeypatch, failing):
+    """#950: a subagent directory, folder or file that cannot be examined counts for the days a daily read walks it."""
     before = DAY - timedelta(days=1)
     main = write(tmp_path, "p", SID, rows(SID, at=f"{before}T09"))
     stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
     os.utime(main, (stamp, stamp))
     nested = tmp_path / "projects" / "p" / SID / "subagents"
     nested.mkdir(parents=True)
-    real_scandir = os.scandir
+    agent = nested / "agent-a1.jsonl"
+    agent.write_text(json.dumps(_assistant(SID, sid(904), f"{DAY}T09:30:00Z", "m-sub", 100)) + "\n")
+    real_scandir, real_lstat = os.scandir, os.lstat
+    target = {"folder": nested.parent, "file": agent}.get(failing)
 
     def scandir(path):
-        if Path(os.fspath(path)) == nested:
+        if failing == "list" and Path(os.fspath(path)) == nested:
             raise PermissionError(13, "cannot list", os.fspath(path))
         return real_scandir(path)
 
+    def lstat(path, *args, **kwargs):
+        if target is not None and Path(os.fspath(path)) == target:
+            raise PermissionError(13, "cannot examine", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
     monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    monkeypatch.setattr("src.daymap.transcripts.os.lstat", lstat)
     together = Reader(UTC, [tmp_path], KEY).read_days([(d, *UTC.bounds(d)) for d in (before, DAY)])
     assert [r.skipped_files for r in together] == [1, 0]
     assert read(tmp_path, day=DAY).skipped_files == 0
