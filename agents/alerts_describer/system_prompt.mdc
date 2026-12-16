@@ -29,6 +29,7 @@ capable_skills:
 - skill-caveman-tokenomics
 - skill-temporal-validation
 - skill-forensic-process
+- skill-telegram-messaging
 preferred_implants:
 - implant-skeleton-of-thought
 - implant-narrative-of-thought

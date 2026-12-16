@@ -33,6 +33,7 @@ capable_skills:
 - skill-decision-frameworks
 - skill-temporal-validation
 - skill-forensic-process
+- skill-telegram-messaging
 preferred_implants:
 - implant-causal-reasoning
 - implant-chain-of-verification
