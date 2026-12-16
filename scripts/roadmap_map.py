@@ -66,6 +66,56 @@ BOT_ROUND_LIMIT = 3
 # The label the autodev pipeline sets on an issue it stopped on and that needs the owner.
 OWNER_HOLD_LABEL = "autodev:blocked"
 RECENT_RISK_DAYS = 7
+# The Changes level: what changed in the CHANGE_DAYS before the build, the widest window the page offers;
+# the page cuts the narrower ones from it. At most CHANGE_LIMIT events, newest first.
+CHANGE_DAYS = 7
+CHANGE_WINDOWS = (1, 3, 7)
+CHANGE_LIMIT = 300
+CHANGE_KINDS = ("pull_merged", "pull_opened", "issue_opened", "issue_closed", "close_report", "risk", "pipeline",
+                "state_report", "decision")
+# The review statuses of a state comment that the Changes level reports when a pull request turns to one: as a
+# pipeline change when its pipeline wrote it, else as an unverified state report (change_feed).
+PIPELINE_STATUSES = ("blocked", "waiting_bots", "complete", "complete_with_followups")
+# A member's comment records a decision when its first line opens with one of these phrases, as
+# docs/roadmap-map.md lists them: the owner's decision ("Owner's decision", "The owner decided"), a verdict
+# alone or after the owner ("Approved", "The owner rejected"), or "Decision:" or "Decided:".
+DECISION = re.compile(r"(?:(?:the\s+)?owner(?:['’]s|s['’]?)?\s+)?(?:approved|accepted|rejected|declined|chose)\b"
+                      r"|(?:the\s+)?owner(?:['’]s|s['’]?)?\s+(?:decisions?|decided)\b"
+                      r"|decisions?\s*:|decided\s*:", re.IGNORECASE)
+MENTION = re.compile(r"(?<![\w.])@[\w-]+(?:\[bot\])?")
+# The Review rounds level. The two review bots by their numeric account ids, which never change: GitHub names
+# Copilot's account one way on a review and another on an inline comment, so the id is what is matched.
+# src/schedules/gate.py allowlists the same two accounts.
+REVIEW_BOTS = {136622811: "coderabbit", 175728472: "copilot"}
+# Each bot's own severity words, in four bands: CodeRabbit labels a finding Critical, Major, Minor, Trivial or
+# Nitpick, Copilot names high, medium or low.
+SEVERITY_BANDS = {"critical": "high", "major": "high", "high": "high", "minor": "medium", "medium": "medium",
+                  "trivial": "low", "nitpick": "low", "info": "low", "low": "low"}
+SEVERITIES = ("high", "medium", "low", "unrated")
+# Rounds in a row with findings in one file or directory that flag a pull request: the review flow reads
+# repeated findings in one component as a sign of its design.
+REPEAT_ROUNDS = 3
+# The files data.json lists for a round, those with the most findings first. The repeated path is found on
+# every file of each round before the list is cut, so a path that ranks past the cut is still flagged.
+ROUND_FILES = 20
+# The characters of a path data.json shows, its runs of white space collapsed. The repeated path is found on each
+# path as its findings name it, so files whose names differ only past the cut or in their spaces stay apart.
+PATH_SHOWN = 200
+# A label stands between letters' ends, also inside Markdown emphasis such as _Minor_.
+CODERABBIT_LABEL = re.compile(r"(?<![A-Za-z])(critical|major|minor|trivial|nitpick|info)(?![A-Za-z])", re.IGNORECASE)
+# A severity badge's alt text, or the severity comment of an architecture note.
+CODERABBIT_BADGE = re.compile(r'(?:alt="|<!--\s*severity:\s*)(critical|major|minor|trivial|nitpick|info)(?=["\s-])',
+                              re.IGNORECASE)
+# A CodeRabbit review body lists what it could not post inline under severity groups, each finding with its
+# file or as an architecture note, and other architecture notes each with a severity badge. Inline ones are
+# counted from their threads.
+CODERABBIT_BODY = re.compile(
+    r'<summary><sub>[^\n]{0,4000}?alt="(?P<group>[A-Za-z]+)"[^\n]{0,4000}?</summary>'
+    r'|<li><div><strong>[^\n]{0,2000}?</strong></div>\s*<div><code>(?P<path>[^<\n]{1,300})</code>'
+    r'|(?P<item><li>)?<!-- actionable-architecture-row:start -->(?P<row>.{0,20000}?)'
+    r'<!-- actionable-architecture-row:end -->(?P<inline>\s*(?:<em>|[_*])?\s*Also flagged inline\b)?', re.S)
+# A Copilot review body lists its open findings, each with a severity image and a link to its thread.
+COPILOT_ITEM = re.compile(r'alt="(high|medium|low) severity"[^\n]{0,2000}?#discussion_r(\d{1,20})\b', re.IGNORECASE)
 
 MARKER = "<!-- autodev -->"
 SELECTION_MARKER = "<!-- autodev:selection -->"
@@ -385,6 +435,10 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
     """The GitHub reads of one run."""
     base = f"/repos/{repo}"
     since_snapshot = f"{snapshot}T00:00:00Z"
+    since_changes = _iso(now - dt.timedelta(days=CHANGE_DAYS))
+    # The closed issues reach back to the snapshot, or to the Changes level's widest window when the snapshot
+    # is younger than it.
+    since_closed = min(since_snapshot, since_changes)
     since_pulls = pulls_since(snapshot)
     # The site is public, so only a public repository's issues, pull requests and comments may go on it.
     require_public(github.item(base), repo)
@@ -398,13 +452,17 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
             truncated.append(name)
         return items
 
-    def holds_promotion(page):
-        return any(is_promotion(pull, repo) for pull in page)
+    def holds_promotion_and_window(page):
+        # The Changes level takes its merges into main from this list too, so a page with the last promotion
+        # stops the read only once it also reaches back past that level's window: the list comes newest update
+        # first, and a pull request is never updated before it merges.
+        return (any(is_promotion(pull, repo) for pull in page)
+                and any((pull.get("updated_at") or "") < since_changes for pull in page))
 
     data = {
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
         "closed_issues": read("closed_issues", f"{base}/issues",
-                              {"state": "closed", "since": since_snapshot, "per_page": 100}),
+                              {"state": "closed", "since": since_closed, "per_page": 100}),
         # Newest update first, like the closed ones: only PAGE_BOUNDS pages are read, and the pull requests
         # waiting for the owner are picked from them by their latest update. Every base: an autodev pull
         # request stacked on another targets that one's branch, and pulls_toward_dev keeps the ones that
@@ -416,7 +474,7 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
         "main_pulls": read("main_pulls", f"{base}/pulls",
                            {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30},
-                           stop=holds_promotion),
+                           stop=holds_promotion_and_window),
         "comments": read("comments", f"{base}/issues/comments",
                          {"since": since_comments, "sort": "updated", "direction": "desc", "per_page": 100}),
         "close_reports": read("close_reports", f"{base}/issues",
@@ -1130,6 +1188,309 @@ def pipeline_step(latest: dict | None, close_report: dict | None) -> dict:
     return {"step": None, "why": f"the newest comment, on {where}, names no step"}
 
 
+# --- review rounds --------------------------------------------------------------------------------
+
+def review_bot(user) -> str:
+    """'coderabbit' or 'copilot' for the account of a trusted review bot, matched by its numeric id; ''
+    for any other account."""
+    if not isinstance(user, dict) or not _is_int(user.get("id")):
+        return ""
+    return REVIEW_BOTS.get(user["id"], "")
+
+
+def severity_band(label) -> str:
+    """A bot's severity word in one of SEVERITIES."""
+    return SEVERITY_BANDS.get(str(label or "").lower(), "unrated")
+
+
+def coderabbit_severity(body) -> str:
+    """The label of a CodeRabbit inline finding, from the first line after its marker comments, such as
+    `**<picture>…</picture> Minor** · **Functional Correctness**` or `_⚠️ Potential issue_ | _🟠 Major_`."""
+    for line in str(body or "").replace("\r\n", "\n").split("\n")[:12]:
+        plain = re.sub(r"<!--.*?-->|<[^>]*>", "", line).strip()
+        if plain:
+            found = CODERABBIT_LABEL.search(plain)
+            return found.group(1).lower() if found else ""
+    return ""
+
+
+def coderabbit_body_findings(body) -> list[tuple[str, str]]:
+    """The findings a CodeRabbit review states only in its body, as (label, file or ''): each item of a
+    severity group that names its file or is an architecture note, and each architecture note that carries
+    its own severity. A note without one that follows an inline finding's link in its item, or one the body
+    says is also flagged inline, belongs to an inline finding, which its thread counts."""
+    found, group = [], ""
+    for match in CODERABBIT_BODY.finditer(str(body or "")):
+        if match.group("group") is not None:
+            group = match.group("group").lower()
+        elif match.group("path") is not None:
+            found.append((group, match.group("path").strip()))
+        elif match.group("inline") is None:
+            badge = CODERABBIT_BADGE.search(match.group("row"))
+            if badge or match.group("item"):
+                found.append((badge.group(1).lower() if badge else group, ""))
+        if len(found) >= 200:
+            break
+    return found
+
+
+def copilot_severities(body) -> dict[int, str]:
+    """The severity Copilot's review body gives each finding it lists, by the id of the finding's thread."""
+    return {int(number): level.lower() for level, number in COPILOT_ITEM.findall(str(body or ""))}
+
+
+def review_rounds(reviews, comments) -> list[dict] | None:
+    """The review rounds of a pull request, oldest first, or None when its reviews were not read.
+
+    A round is a head that a trusted review bot reviewed: a review of that head with a body, or a finding
+    on it. A finding is a thread the bot started (a review comment that replies to none), in the round of
+    the review it belongs to, else of the commit it was made on, with its file and the severity the bot
+    gave it: CodeRabbit's label in the comment, Copilot's in its review body. A finding CodeRabbit states
+    only in its review body counts too, with its file when it names one. Each round has every file its
+    findings name, by the path as they name it, the most findings first: repeated_path reads them all, and
+    rounds_view cuts the list that data.json shows to ROUND_FILES and shortens the paths it shows."""
+    if not isinstance(reviews, list):
+        return None
+    heads: dict[int, str] = {}
+    found: dict[str, dict] = {}
+    copilot: dict[int, str] = {}
+
+    def round_of(head: str, at, bot: str) -> dict:
+        entry = found.setdefault(head, {"at": "", "bots": set(), "findings": {key: 0 for key in SEVERITIES},
+                                        "files": {}})
+        at = at if isinstance(at, str) else ""
+        if at and (not entry["at"] or at < entry["at"]):
+            entry["at"] = at
+        entry["bots"].add(bot)
+        return entry
+
+    def add(entry: dict, label, path) -> None:
+        entry["findings"][severity_band(label)] += 1
+        if isinstance(path, str) and path.strip():
+            entry["files"][path] = entry["files"].get(path, 0) + 1
+
+    for review in reviews:
+        if not isinstance(review, dict):
+            continue
+        bot, head = review_bot(review.get("user")), review.get("commit_id")
+        if not bot or not isinstance(head, str) or not HEAD_SHA.fullmatch(head):
+            continue
+        if _is_int(review.get("id")):
+            heads[review["id"]] = head
+        body = review.get("body") if isinstance(review.get("body"), str) else ""
+        if bot == "copilot":
+            copilot.update(copilot_severities(body))
+        if body.strip():
+            entry = round_of(head, review.get("submitted_at"), bot)
+            if bot == "coderabbit":
+                for label, path in coderabbit_body_findings(body):
+                    add(entry, label, path)
+    for comment in comments if isinstance(comments, list) else []:
+        if not isinstance(comment, dict) or comment.get("in_reply_to_id") is not None:
+            continue
+        bot, identifier = review_bot(comment.get("user")), comment.get("id")
+        review = comment.get("pull_request_review_id")
+        head = (heads.get(review) if _is_int(review) else None) or comment.get("original_commit_id")
+        if not bot or not isinstance(head, str) or not HEAD_SHA.fullmatch(head):
+            continue
+        label = (coderabbit_severity(comment.get("body")) if bot == "coderabbit"
+                 else copilot.get(identifier, "") if _is_int(identifier) else "")
+        add(round_of(head, comment.get("created_at"), bot), label, comment.get("path"))
+    ordered = sorted(found.items(), key=lambda item: (item[1]["at"], item[0]))
+    return [{"n": index + 1, "head": head, "at": entry["at"] or None, "bots": sorted(entry["bots"]),
+             "findings": entry["findings"], "total": sum(entry["findings"].values()),
+             "files": dict(sorted(entry["files"].items(), key=lambda item: (-item[1], item[0])))}
+            for index, (head, entry) in enumerate(ordered)]
+
+
+def _shown_files(files: dict) -> dict:
+    """The ROUND_FILES files of a round with the most findings as data.json shows them: each path shortened to
+    PATH_SHOWN, with the findings of the paths that read alike once shortened added up."""
+    shown: dict[str, int] = {}
+    for path, count in list(files.items())[:ROUND_FILES]:
+        name = _text(path, PATH_SHOWN)
+        shown[name] = shown.get(name, 0) + count
+    return shown
+
+
+def _folder(path: str) -> str:
+    """A file's own folder with a trailing slash, or '' for a file at the repository's root."""
+    return path.rsplit("/", 1)[0] + "/" if "/" in path else ""
+
+
+def repeated_path(rounds: list[dict], run: int = REPEAT_ROUNDS) -> dict | None:
+    """The file, else the folder, that holds findings in `run` or more rounds in a row, or None.
+
+    A file is named before a folder; among several, the longest run wins, then the one with more findings
+    in it, then the first in path order. A folder is a file's own folder, never the repository's root."""
+    for kind in ("file", "directory"):
+        counts = []
+        for entry in rounds:
+            files = entry.get("files") or {}
+            if kind == "file":
+                counts.append(dict(files))
+            else:
+                folders: dict[str, int] = {}
+                for path, count in files.items():
+                    if _folder(path):
+                        folders[_folder(path)] = folders.get(_folder(path), 0) + count
+                counts.append(folders)
+        best = None
+        for path in sorted({path for found in counts for path in found}):
+            length = 0
+            for index, found in enumerate(counts):
+                length = length + 1 if path in found else 0
+                if length >= run:
+                    total = sum(counts[step][path] for step in range(index - length + 1, index + 1))
+                    if best is None or (length, total) > (best[0], best[1]):
+                        best = (length, total, path, index)
+        if best:
+            length, total, path, end = best
+            return {"path": path, "kind": kind, "rounds": length, "findings": total,
+                    "first": rounds[end - length + 1]["n"], "last": rounds[end]["n"]}
+    return None
+
+
+# --- changes --------------------------------------------------------------------------------------
+
+def _moment(value) -> dt.datetime | None:
+    """A GitHub time as an aware UTC datetime, or None."""
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment.astimezone(dt.timezone.utc) if moment.tzinfo else None
+
+
+def risk_issue(item: dict) -> bool:
+    """An issue labelled autodev:risk by a member of the repository."""
+    return ("autodev:risk" in _labels(item) and item.get("author_association") in TRUSTED_ASSOCIATIONS
+            and "pull_request" not in item)
+
+
+def decision_text(comment: dict) -> str | None:
+    """The first line of a member's comment that records a decision, or None: its first line opens with a
+    phrase of DECISION once Markdown marks are set aside, so a pipeline comment, whose first line is the
+    marker, never does. Mentions are dropped, so no account name reaches the page."""
+    body = (comment.get("body") or "").replace("\r\n", "\n")
+    if comment.get("author_association") not in TRUSTED_ASSOCIATIONS:
+        return None
+    first = next((line for line in body.split("\n") if line.strip()), "")
+    plain = re.sub(r"^[\s>#*_~`-]+", "", first)
+    if not DECISION.match(plain):
+        return None
+    return _text(MENTION.sub("", plain.replace("**", "").replace("__", "")), 200)
+
+
+def change_feed(source: dict, repo: str, now: dt.datetime, pipeline: list[tuple[dict, dict]]) -> dict:
+    """What changed in the CHANGE_DAYS before the build, newest first: pull requests toward dev opened, and
+    those merged into dev or main; issues opened (a close report and a risk issue as their own kinds) and
+    closed; self-development pull requests whose pipeline's state comment turned to a new review status, and
+    as unverified reports any other trusted state comment that did; and members' comments that record a
+    decision. pipeline: each trusted pipeline comment as classify_comment gives it, with the comment it was
+    read from."""
+    start, end = now - dt.timedelta(days=CHANGE_DAYS), now
+    feed: list[dict] = []
+    titles: dict[int, str] = {}
+
+    def within(moment) -> bool:
+        return moment is not None and start <= moment <= end
+
+    toward = pulls_toward_dev(source["open_pulls"], repo)
+    pulls: dict[int, dict] = {}
+    for pull in source["open_pulls"] + source["closed_pulls"] + source["main_pulls"]:
+        number = pull.get("number")
+        target = (pull.get("base") or {}).get("ref")
+        reaches = number in toward if pull.get("state") == "open" else target in ("dev", "main")
+        if not _is_int(number) or not reaches:
+            continue
+        known = pulls.get(number)
+        if known is None or (pull.get("updated_at") or "") > (known.get("updated_at") or ""):
+            pulls[number] = pull
+    for number, pull in sorted(pulls.items()):
+        target = (pull.get("base") or {}).get("ref")
+        common = {"number": number, "title": _text(pull.get("title"), 160), "url": _url(pull.get("html_url"), repo),
+                  "pull": True, "base": _text(target, 120), "self_development": self_development(pull, repo)}
+        titles[number] = common["title"]
+        opened, merged = _moment(pull.get("created_at")), _moment(pull.get("merged_at"))
+        if target != "main" and within(opened):
+            feed.append(dict(common, kind="pull_opened", at=_iso(opened), draft=bool(pull.get("draft"))))
+        if within(merged):
+            feed.append(dict(common, kind="pull_merged", at=_iso(merged)))
+
+    issues: dict[int, dict] = {}
+    for item in source["open_issues"] + source["closed_issues"] + source["close_reports"] + source["risks"]:
+        if "pull_request" in item or not _is_int(item.get("number")):
+            continue
+        known = issues.get(item["number"])
+        if known is None or (item.get("updated_at") or "") > (known.get("updated_at") or ""):
+            issues[item["number"]] = item
+    for number, item in sorted(issues.items()):
+        common = {"number": number, "title": _text(item.get("title"), 200), "url": _url(item.get("html_url"), repo),
+                  "pull": False}
+        titles.setdefault(number, common["title"])
+        opened, closed = _moment(item.get("created_at")), _moment(item.get("closed_at"))
+        if within(opened):
+            report = close_report_title(item)
+            if report:
+                feed.append(dict(common, kind="close_report", at=_iso(opened), issue=int(report.group(1)),
+                                 title=_text(report.group(2), 160)))
+            elif risk_issue(item):
+                named = sorted(set(_numbers(f"{item.get('title') or ''}\n{item.get('body') or ''}")) - {number})
+                feed.append(dict(common, kind="risk", at=_iso(opened), issues=named[:20]))
+            else:
+                feed.append(dict(common, kind="issue_opened", at=_iso(opened)))
+        if item.get("state") == "closed" and within(closed):
+            feed.append(dict(common, kind="issue_closed", at=_iso(closed), reason=_text(item.get("state_reason"), 30)))
+
+    def on_pull(url, number) -> bool:
+        # Whether a comment is on a pull request: one of those above, or any other that the comment's own link
+        # names, as GitHub links a comment on a pull request under /pull/ and one on an issue under /issues/.
+        return number in pulls or (_is_int(number) and isinstance(url, str)
+                                   and url.startswith(f"https://github.com/{repo}/pull/{number}#"))
+
+    # A state comment turns a pull request to a new review status when the one before it on the same pull
+    # request, among those read from the same source, said another; the first one read counts as a turn. A
+    # pipeline change is a turn of the state comments its pipeline wrote on a self-development pull request read
+    # here: the account that opened it, the only one rule 4 reads there (pipeline_wrote). Any other trusted state
+    # comment, another member's there or one on any other pull request or issue, cannot be tied to the pipeline,
+    # whose gate counts only what its run records name, so its turns are unverified reports.
+    states: dict[tuple[int, bool], list[dict]] = {}
+    for event, comment in pipeline:
+        readable = not (event.get("state") or {}).get("unreadable")
+        if event["kind"] == "state" and event["number"] is not None and readable:
+            pull = pulls.get(event["number"])
+            own = pull is not None and self_development(pull, repo) and pipeline_wrote(comment, pull)
+            states.setdefault((event["number"], own), []).append(event)
+    for (number, own), found in sorted(states.items()):
+        before = None
+        for event in sorted(found, key=lambda event: (event.get("updated_at") or "", event.get("id") or 0)):
+            status, written = event["state"].get("review_status") or "", _moment(event.get("updated_at"))
+            if status != before and status in PIPELINE_STATUSES and within(written):
+                feed.append({"kind": "pipeline" if own else "state_report", "at": _iso(written), "number": number,
+                             "title": titles.get(number, ""), "url": event["url"],
+                             "pull": on_pull(event["url"], number), "status": status, "from": before or None,
+                             "rounds": event["state"].get("rounds")})
+            before = status
+
+    for comment in source["comments"]:
+        text = decision_text(comment)
+        made = _moment(comment.get("created_at"))
+        if text is None or not within(made):
+            continue
+        number, url = _number_from_url(comment.get("issue_url")), _url(comment.get("html_url"), repo)
+        feed.append({"kind": "decision", "at": _iso(made), "number": number, "title": titles.get(number, ""),
+                     "url": url, "pull": on_pull(url, number), "text": text})
+
+    order = {kind: index for index, kind in enumerate(CHANGE_KINDS)}
+    feed.sort(key=lambda event: (event["at"], -order[event["kind"]], event.get("number") or 0), reverse=True)
+    counts = {kind: sum(1 for event in feed if event["kind"] == kind) for kind in CHANGE_KINDS}
+    return {"days": CHANGE_DAYS, "windows": list(CHANGE_WINDOWS), "since": _iso(start), "until": _iso(end),
+            "counts": counts, "events": feed[:CHANGE_LIMIT], "cut": len(feed) > CHANGE_LIMIT}
+
+
 def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: str) -> dict:
     """data.json: the roadmap with each mapped issue's stage, the unplaced issues and the autodev view."""
     places = issue_places(roadmap)
@@ -1300,6 +1661,13 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         for link in found:
             issues_of.setdefault(link["pr"], []).append(issue_number)
 
+    def brief(state: dict | None) -> dict | None:
+        """A pull request's newest state comment, as the For you, Stack and Review rounds levels show it."""
+        if state is None:
+            return None
+        return {"review_status": state.get("review_status") or "", "rounds": state.get("rounds"),
+                "url": state.get("url"), "unreadable": bool(state.get("unreadable"))}
+
     def pull_view(pull: dict) -> dict:
         """An open pull request toward dev as the For you and Stack levels show it."""
         number = pull["number"]
@@ -1340,16 +1708,13 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         else:
             ready, why = merge_ready(head, runs, reviews, comments, cut)
         url = _url(pull.get("html_url"), repo)
-        state = known["autodev"]
         return {
             "number": number, "title": known["title"],
             "url": url if url == f"https://github.com/{repo}/pull/{number}" else None, "head": head,
             "base": _text((pull.get("base") or {}).get("ref"), 120), "stacked_on": known["stacked_on"],
             "draft": known["draft"], "self_development": known["self_development"], "stage": stage,
             "rule": decided["text"], "hold": known["hold"], "comment": known["owner_review_url"],
-            "autodev": None if state is None else {"review_status": state.get("review_status") or "",
-                                                   "rounds": state.get("rounds"), "url": state.get("url"),
-                                                   "unreadable": bool(state.get("unreadable"))},
+            "autodev": brief(known["autodev"]),
             "notice": known["notice"], "issues": issues_of.get(number, []), "checked": read,
             "ci": ci_summary(runs), "bots": bot_state(head, runs, reviews), "threads": thread_summary(comments, cut),
             "ready": ready, "why": why,
@@ -1359,6 +1724,46 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     # The cloud's self-development pull requests as chains from dev upward.
     stack = [dict(pull_view(open_toward[number]), depth=depth) for number, depth in stack_order(
         {number for number in open_toward if pull_records[number]["self_development"]}, toward_dev)]
+
+    def rounds_view(pull: dict) -> dict:
+        """An open pull request toward dev with its review rounds, from the reviews and review comments read
+        for it, and on a self-development one the autodev round limit and the rounds its pipeline's own state
+        names: the count the gate compares with that limit, which the rounds read can differ from."""
+        number = pull["number"]
+        known = pull_records[number]
+        state = known["autodev"] or {}
+        own = state.get("rounds") if known["self_development"] and not state.get("unreadable") else None
+        read = number in checked
+        found = review_rounds(source["reviews"].get(str(number)) if read else None,
+                              source["review_comments"].get(str(number)) if read else None)
+        cut = any(f"{kind} of #{number}" in source["truncated"] for kind in ("reviews", "review comments"))
+        url = _url(pull.get("html_url"), repo)
+        # The repeated path is found on every file of each round, by the path as its findings name it; only the
+        # list each round shows is cut, and only the paths shown are shortened.
+        repeat = repeated_path(found) if found else None
+        if repeat:
+            repeat["path"] = _text(repeat["path"], PATH_SHOWN)
+        shown = [dict(entry, files=_shown_files(entry["files"])) for entry in found or []]
+        return {
+            "number": number, "title": known["title"],
+            "url": url if url == f"https://github.com/{repo}/pull/{number}" else None,
+            "base": _text((pull.get("base") or {}).get("ref"), 120), "stacked_on": known["stacked_on"],
+            "draft": known["draft"], "self_development": known["self_development"], "autodev": brief(known["autodev"]),
+            "read": found is not None, "complete": found is not None and not cut,
+            "why": "" if found is not None else ("it is a draft, whose reviews the map does not read" if known["draft"]
+                                                 else "its reviews were not read"),
+            "limit": round_limit(state)[0] if known["self_development"] else None,
+            "pipeline_rounds": own if _is_int(own) and own >= 0 else None,
+            "count": None if found is None else len(found), "rounds": shown, "repeat": repeat,
+        }
+
+    rounds = sorted((rounds_view(pull) for pull in open_toward.values()),
+                    key=lambda row: (row["repeat"] is None, row["count"] is None, -(row["count"] or 0), -row["number"]))
+    changes = change_feed(source, repo, now, pipeline)
+    if changes["cut"]:
+        notes.append(f"The Changes level shows the newest {CHANGE_LIMIT} of the {sum(changes['counts'].values())} "
+                     f"changes of the last {CHANGE_DAYS} days.")
+
     # The owner's pull requests: a member's that is not self-development and that no mapped issue names.
     # The map matches no login but Copilot's, so it cannot tell the owner from another member.
     owner_pulls = [pull_view(pull) for pull in sorted(
@@ -1425,6 +1830,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         "owner_pulls": owner_pulls,
         "owner": owner,
         "stack": stack,
+        "changes": changes,
+        "rounds": rounds,
         "counts": {"mapped": totals, "unplaced": unplaced_counts},
         "promotion": promotion,
         "autodev": {
@@ -1495,6 +1902,8 @@ def main(argv: list[str] | None = None) -> int:
           f"({', '.join(f'{count} {stage}' for stage, count in mapped.items() if count)}), "
           f"{len(data['unplaced'])} unplaced, {data['owner']['count']} items for you, "
           f"{len(data['owner_pulls'])} of your pull requests, {len(data['stack'])} in the autodev stack, "
+          f"{len(data['changes']['events'])} changes in {CHANGE_DAYS} days, review rounds of "
+          f"{sum(1 for row in data['rounds'] if row['read'])} pull requests, "
           f"{source['requests']} requests, wrote {len(written)} files to {args.out}")
     for note in data["source"]["notes"]:
         print(f"roadmap_map: note: {note}")
