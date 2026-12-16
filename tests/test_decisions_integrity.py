@@ -2677,7 +2677,7 @@ def test_t7_the_owner_accepts_the_current_log_with_one_touch_after_seeing_both_h
     entry = listed(setup)
     warning = entry["head_warning"]
     seen = {"seq": warning["seq"], "hash": warning["hash"]}
-    body = {"workspace": setup.workspace, "seen": seen, "head": entry["chain_head"]}
+    body = {"workspace": setup.workspace, "seen": seen, "head": entry["chain_head"], "directory": entry["directory"]}
     with pytest.raises(StoreError) as raised:  # a passkey is enrolled: unsigned, refused
         setup.ui.accept_head(dict(body), SESSION)
     assert raised.value.code == "signature_required"
@@ -2716,7 +2716,7 @@ def test_t12_a_head_memory_that_cannot_be_used_is_a_visible_warning(setup, case)
     assert warning["reason"] == "memory_unavailable" and warning["error"].startswith("the daemon's memory")
     with pytest.raises(StoreError) as raised:
         setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": 1, "hash": "x"},
-                              "head": listed(setup)["chain_head"]}, SESSION)
+                              "head": listed(setup)["chain_head"], "directory": listed(setup)["directory"]}, SESSION)
     assert raised.value.code == "memory_unavailable"
 
 
@@ -6380,7 +6380,7 @@ def test_b1_r9_a_log_moved_aside_is_listed_with_its_warning_and_a_never_used_wor
     assert unused not in memory
     done = setup.ui.accept_head({"workspace": setup.workspace, "seen": {name: entry["head_warning"][name]
                                                                        for name in ("seq", "hash")},
-                                 "head": entry["chain_head"]}, SESSION)
+                                 "head": entry["chain_head"], "directory": entry["directory"]}, SESSION)
     assert done["status"] == "accepted" and done["head"]["seq"] == 0
     assert setup.workspace not in {item["workspace"] for item in setup.ui.listing("all")["workspaces"]}
 
@@ -6400,7 +6400,7 @@ def test_b1_r8_an_acceptance_is_decided_under_the_logs_lock_on_the_log_as_it_is(
     entry = listed(setup)
     lost = entry["head_warning"]
     body = {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
-            "head": entry["chain_head"]}
+            "head": entry["chain_head"], "directory": entry["directory"]}
     real = setup.ui._head_lost
 
     def raced(given):
@@ -6742,7 +6742,8 @@ def test_b1_r13_of_two_earlier_entries_the_most_recently_noted_holds_a_checkout_
     warning = entry["head_warning"]
     assert warning["reason"] == "head_lost"
     setup.ui.accept_head({"workspace": second_id, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
-                          "head": entry["chain_head"]}, SESSION)  # and accepts it as it is there, ten minutes later
+                          "head": entry["chain_head"], "directory": entry["directory"]},
+                         SESSION)  # and accepts it as it is there, ten minutes later
     third = setup.tmp / "third"
     second.rename(third)
     third_id = setup.registry.register(third)
@@ -6984,7 +6985,8 @@ def test_b2_t7_of_two_earlier_entries_noted_in_one_second_the_later_holds_a_chec
     warning = entry["head_warning"]
     assert warning["reason"] == "head_lost"
     setup.ui.accept_head({"workspace": second_id, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
-                          "head": entry["chain_head"]}, SESSION)  # and accepts it as it is there, in that second
+                          "head": entry["chain_head"], "directory": entry["directory"]},
+                         SESSION)  # and accepts it as it is there, in that second
     memory = json.loads((setup.service.directory / "decision_heads.json").read_text(encoding="utf-8"))["heads"]
     assert memory[setup.workspace]["at"] == memory[second_id]["at"] and memory[setup.workspace]["seq"] == 3
     assert memory[second_id]["seq"] == 2  # the later of the two, noted in the same second
@@ -7010,7 +7012,8 @@ def test_b2_t9_an_acceptance_of_a_missing_log_refuses_a_write_that_created_it_me
     entry = listed(setup)
     lost = entry["head_warning"]
     assert lost["reason"] == "head_lost" and entry["chain_head"]["seq"] == 0
-    body = {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]}, "head": entry["chain_head"]}
+    body = {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]}, "head": entry["chain_head"],
+            "directory": entry["directory"]}
     real = setup.ui.heads.accept
 
     def raced(*args, **named):
@@ -7187,7 +7190,7 @@ def test_b3_u1_an_acceptance_of_the_current_log_is_signed_only_at_an_origin_the_
     entry = listed(setup)
     warning = entry["head_warning"]
     body = {"workspace": setup.workspace, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
-            "head": entry["chain_head"]}
+            "head": entry["chain_head"], "directory": entry["directory"]}
     early = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)  # given before the port moved
     setup.service.port = 8766  # the daemon moved
     moved = "http://localhost:8766"
@@ -7280,7 +7283,7 @@ def b4_accept_at_the_old_path(setup) -> None:
     lost = old["head_warning"]
     assert lost["reason"] == "head_lost"
     setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
-                          "head": old["chain_head"]}, SESSION)
+                          "head": old["chain_head"], "directory": old["directory"]}, SESSION)
 
 
 def b4_entry(setup, identity: str) -> dict:
@@ -7393,7 +7396,7 @@ def test_b4_w5_a_moved_checkout_registered_again_keeps_the_head_accepted_at_its_
     entry = b4_entry(setup, second_id)
     lost = entry["head_warning"]
     setup.ui.accept_head({"workspace": second_id, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
-                          "head": entry["chain_head"]}, SESSION)  # and accepts it as it is
+                          "head": entry["chain_head"], "directory": entry["directory"]}, SESSION)  # and accepts it
     assert setup.registry.register(second) == second_id
     assert b4_entry(setup, second_id)["head_warning"] is None
 
@@ -7521,7 +7524,8 @@ def test_b5_a_log_put_back_at_its_path_from_an_older_copy_is_another_directory_h
     code, said = cli_run(capsys, "export", "--workspace", str(first), "--out", str(setup.tmp / "out.jsonl"))
     assert code == 1 and "error: head_warning:" in said
     setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
-                          "head": entry["chain_head"]}, SESSION)  # the owner accepts the restored log as it is
+                          "head": entry["chain_head"], "directory": entry["directory"]},
+                         SESSION)  # the owner accepts the restored log as it is
     assert listed(setup)["head_warning"] is None
     assert setup.registry.register(first) == setup.workspace and listed(setup)["head_warning"] is None
 
@@ -7751,7 +7755,7 @@ def b6_cut(setup) -> dict:
     lost = entry["head_warning"]
     assert lost["reason"] == "head_lost"
     return {"workspace": setup.workspace, "seen": {"seq": lost["seq"], "hash": lost["hash"]},
-            "head": entry["chain_head"]}
+            "head": entry["chain_head"], "directory": entry["directory"]}
 
 
 @pytest.mark.parametrize("by_descriptor", [True, False])
@@ -7822,7 +7826,9 @@ def test_b6_y9_a_signed_acceptance_is_refused_for_another_directory_than_its_cha
     holding the same cut log and so warned of the same head, the owner's touch and every reread passed and that
     directory got the baseline, while the checkout the owner had looked at stayed warned of at its new path. The
     challenge keeps the mark of the directory it was given for, and an acceptance of another is refused
-    (statement_mismatch) with nothing changed; a challenge given for the directory there now is taken."""
+    (statement_mismatch) with nothing changed; a challenge given for the directory there now is taken. The body names
+    the directory there now, as a page that drew it again would since the seventh bot review (Z2), so the challenge's
+    own binding is what refuses."""
     owner = Authenticator(counter=False)
     enroll(setup.ui, owner)
     body = b6_cut(setup)
@@ -7830,8 +7836,10 @@ def test_b6_y9_a_signed_acceptance_is_refused_for_another_directory_than_its_cha
     other, moved = setup.tmp / "other", setup.tmp / "moved"
     shutil.copytree(setup.project, other)
     b6_swap(setup, moved, other)
-    lost = listed(setup)["head_warning"]
+    entry = listed(setup)
+    lost = entry["head_warning"]
     assert {"seq": lost["seq"], "hash": lost["hash"]} == body["seen"]  # the same warning, of the other directory
+    body = {**body, "directory": entry["directory"]}
     memory = setup.service.directory / "decision_heads.json"
     before = memory.read_bytes()
     with pytest.raises(StoreError) as raised:
@@ -8295,3 +8303,80 @@ def test_b7_a_signed_answer_is_written_only_in_the_directory_its_challenge_was_g
     assert b7_log(setup.project).read_bytes() == theirs and b7_log(moved).read_bytes() == mine
     given = setup.ui.sign_challenge(dict(body), SESSION)
     assert take({**body, "signed": owner.assertion(given)}, SESSION)["status"] == "applied"
+
+
+@pytest.mark.parametrize("signed", [False, True])
+def test_b7_z2_an_acceptance_is_taken_only_for_the_directory_the_listing_showed(setup, signed):
+    """Z2 of the seventh bot review of PR 935: the acceptance dialog sent the workspace and the two heads only, so
+    another directory that took the path after the dialog opened, holding the same cut log and so warned of the same
+    head, was accepted in place of the checkout the owner had looked at, signed or not. The listing names the
+    directory each entry was read from (a digest of its mark, no path), the dialog sends it back, and the challenge and
+    the acceptance refuse another (content_changed); an acceptance that names none is refused too. Drawn again, the
+    other directory is accepted under its own name, and the checkout keeps its warning."""
+    owner = Authenticator(counter=False)
+    if signed:
+        enroll(setup.ui, owner)
+    body = b6_cut(setup)
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)  # the same cut log, warned of the same way
+    b6_swap(setup, moved, other)  # after the dialog opened
+    memory = setup.service.directory / "decision_heads.json"
+    before = memory.read_bytes()
+    with pytest.raises(StoreError) as raised:
+        if signed:
+            setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+        else:
+            setup.ui.accept_head(dict(body), SESSION)
+    assert raised.value.code == "content_changed" and memory.read_bytes() == before
+    with pytest.raises(StoreError) as raised:
+        setup.ui.accept_head({name: value for name, value in body.items() if name != "directory"}, SESSION)
+    assert raised.value.code == "invalid_request" and memory.read_bytes() == before
+    entry = listed(setup)
+    assert re.fullmatch(r"[0-9a-f]{64}", entry["directory"]) and entry["directory"] != body["directory"]
+    drawn = {**body, "directory": entry["directory"]}
+    if signed:
+        given = setup.ui.sign_challenge({"action": "accept_head", **drawn}, SESSION)
+        done = setup.ui.accept_head({**drawn, "signed": owner.assertion(given)}, SESSION)
+    else:
+        done = setup.ui.accept_head(drawn, SESSION)
+    assert done["status"] == "accepted" and listed(setup)["head_warning"] is None
+    moved_id = setup.registry.register(moved)
+    assert b4_entry(setup, moved_id)["head_warning"]["reason"] == "head_lost"  # still the owner's to accept
+
+
+def test_b7_a_checkout_moved_back_is_signed_for_and_accepted_under_its_own_mark(setup):
+    """The head memory's side of the binding for the sign challenge and the acceptance: a checkout moved to a second
+    path, where a newer head of its log was noted, cut there and moved back to its first path is held to that newer
+    head, its own, not to the older one its first path's entry keeps. The sign challenge refuses (head_warning), the
+    acceptance reads the warning and takes the log as it is under the checkout's own mark, and moved on to a third
+    path the checkout is not warned of again. Each reads the memory under the mark of the directory it read; b5_x2
+    holds the listing, decision_view and the command line to the same."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    prefix = b7_log(setup.project).read_bytes()
+    assert listed(setup)["head_warning"] is None  # the first path's entry: the head after "one"
+    first, second = setup.project, setup.tmp / "second"
+    first.rename(second)
+    second_id = setup.registry.register(second)
+    DecisionStore(second, cache=None).apply([ask("two")], origin="agent")
+    seen = b4_entry(setup, second_id)["chain_head"]  # the newer head, noted under the checkout's mark
+    b7_log(second).write_bytes(prefix)  # then the log loses that tail
+    second.rename(first)
+    assert setup.registry.register(first) == setup.workspace
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    entry = listed(setup)
+    warning = entry["head_warning"]
+    assert warning["reason"] == "head_lost" and {"seq": warning["seq"], "hash": warning["hash"]} == seen
+    card = card_of(setup.ui.listing("all"), "one")
+    with pytest.raises(StoreError) as raised:
+        setup.ui.sign_challenge({"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
+                                 **shown(card)}, SESSION)
+    assert raised.value.code == "head_warning"
+    body = {"workspace": setup.workspace, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
+            "head": entry["chain_head"], "directory": entry["directory"]}
+    given = setup.ui.sign_challenge({"action": "accept_head", **body}, SESSION)
+    assert setup.ui.accept_head({**body, "signed": owner.assertion(given)}, SESSION)["status"] == "accepted"
+    third = setup.tmp / "third"
+    first.rename(third)
+    third_id = setup.registry.register(third)
+    assert b4_entry(setup, third_id)["head_warning"] is None  # held to the head the owner accepted

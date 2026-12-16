@@ -635,7 +635,7 @@ function decisionsAnswer(method, path, body, headers) {
                   no_recommendation: { better: 0, as_expected: 0, worse: 0, mixed: 0, unclear: 0 } },
       calibration: { measured: 3, mean_confidence: 76.7, good_share: 0.667 } } } : {};
     return [200, { status, signing, waiting: [{ workspace: "ws-1", name: "agents", nodes: 2, maps: 1 }], workspaces: [
-      { workspace: "ws-1", name: "agents", total: 4, counts, groups: groups(mine), decisions: mine,
+      { workspace: "ws-1", name: "agents", directory: "d1".repeat(32), total: 4, counts, groups: groups(mine), decisions: mine,
         omitted: scenario === "decisions_b1_omitted" ? 2 : 0,  // R15: two more the listing did not send
         review: review ? [DQ_REVIEWED] : scenario === "decisions_b1_review_newer"
           ? [{ ...DQ_REVIEWED, needs_newer_reader: true }] : [], stats, integrity: { ok: true },
@@ -660,7 +660,7 @@ function decisionsAnswer(method, path, body, headers) {
         // decisions_heads: the registry's lineage cannot be read, so no earlier id of this log is known.
         lineage_warning: scenario === "decisions_heads"
           ? "workspace-lineage.json cannot be read (workspace-lineage.json is not a regular file)" : null,
-        chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) } }] }];
+        chain_head: { seq: 9, hash: "sha256:" + "cd".repeat(32) }, directory: "d2".repeat(32) }] }];
   }
   if (url.pathname === "/ui/api/decisions/enroll-challenge" && scenario === "decisions_enrolled_meanwhile") {
     return [409, { status: "error", code: "signer_enrolled", error: "signer_enrolled: a passkey is enrolled already" }];

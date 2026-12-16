@@ -13,8 +13,9 @@ a path from the request, behind the UI session and the page header.
   them is the enrolled passkey), the log's head, whether its chain verifies and, when the log no longer
   holds the newest head the daemon saw of it, that head (``head_warning``), and the workspace's earlier
   registry ids, which its statements may name too (``earlier_ids``), or why none is known when the registry's
-  lineage cannot be read (``lineage_warning``). The warning, the head and the cards of an entry come
-  from one fold of its log. ``status`` is ``open``
+  lineage cannot be read (``lineage_warning``), and the directory it was read from (``directory``, a digest of
+  its mark that names no path). The warning, the head and the cards of an entry come from one fold of its
+  log. ``status`` is ``open``
   (the default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
   attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
@@ -35,8 +36,9 @@ a path from the request, behind the UI session and the page header.
   that adds this page's origin.
 - ``POST /ui/api/decisions/origin`` ``{signed}``: the enrolled passkey adds this page's origin, after
   the daemon's port moved.
-- ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, signed?}``: the owner accepts a log
-  that no longer holds the head the daemon remembers, as the page showed both heads; signed, with
+- ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, directory, signed?}``: the owner accepts a
+  log that no longer holds the head the daemon remembers, as the page showed both heads, of the directory the
+  listing named (``content_changed`` when another stands at the path, here and at its challenge); signed, with
   ``action: accept_head`` at sign-challenge, once a passkey is enrolled, and like every signed action only at an
   origin the passkey recorded (``origin_unrecorded`` otherwise), and only for the directory its challenge was given
   for (``statement_mismatch`` for another that took the path since). Daemon state, never a log event.
@@ -85,8 +87,10 @@ from collections import OrderedDict
 import contextlib
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+import hashlib
 import json
 from pathlib import Path
+import re
 import secrets
 import threading
 import time
@@ -150,8 +154,16 @@ _PLAIN = {"invalid_request", "invalid_link", "unknown_option", "unknown_decision
           "visibility_without_reveal", "origin_conflict", "store_busy", "reference_invalid", "head_warning",
           "memory_unavailable"}
 _WORDS = {"store_full": "the decision queue is full; archive its file by hand to start a new one"}
+# How the page names a directory it showed: the SHA-256 of the directory's mark, in lowercase hexadecimal.
+SHOWN_DIRECTORY = re.compile(r"[0-9a-f]{64}")
 _executors: dict[str, ThreadPoolExecutor] = {}
 _executor_lock = threading.Lock()
+
+
+def shown_directory(mark: str | None) -> str | None:
+    """How a listing entry names the directory it was read from, and the page names it back to accept that log: the
+    SHA-256 of the directory's mark (``workspaces.directory_mark``), which names no path; None without a mark."""
+    return None if mark is None else hashlib.sha256(mark.encode("utf-8")).hexdigest()
 
 
 def _pool(kind: str = "write") -> ThreadPoolExecutor:
@@ -521,6 +533,8 @@ class DecisionsUI:
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
                 "chain_head": dict(state.head), "integrity": dict(state.integrity), "head_warning": warning,
+                # The directory the entry was read from, as the page names it back to accept its log.
+                "directory": shown_directory(trust.directory),
                 # What an export would share that the owner did not open, as the export lists it, and how many
                 # events of writes that did not apply the log holds (the product's own writers write none).
                 "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in unvouched[:UNVOUCHED_MAX]],
@@ -856,10 +870,17 @@ class DecisionsUI:
 
     def _head_lost(self, body: dict) -> tuple[str, dict, dict, DecisionStore]:
         """The workspace, the remembered head and the log's head as the page showed them, after checking that
-        they are still the warning and the log as they are now, and the store that read them: held to the directory
-        whose mark it read (``DecisionStore._bound``), so what accepts the log reads that directory again or nothing."""
+        they are still the warning and the log as they are now, of the directory the page showed (``directory``, as
+        the listing named it), and the store that read them: held to the directory whose mark it read
+        (``DecisionStore._bound``), so what accepts the log reads that directory again or nothing."""
         seen, head = self._head_pair(body.get("seen"), "seen"), self._head_pair(body.get("head"), "head")
+        shown = body.get("directory")
+        if not isinstance(shown, str) or not SHOWN_DIRECTORY.fullmatch(shown):
+            raise StoreError("invalid_request", "directory names the directory the page showed, as the listing gave it")
         store = self._store(body.get("workspace"))
+        if shown_directory(store.trust.directory) != shown:  # another directory took the path since the page drew it
+            raise StoreError("content_changed", "the directory at the workspace's path is not the one the page showed: "
+                                                "another took its path since; nothing was changed")
         state = store.state()
         warning = self.heads.check(body["workspace"], state, note=False, directory=store.trust.directory)
         if warning is None:
@@ -875,8 +896,8 @@ class DecisionsUI:
 
     def _accept_challenge(self, body: dict, session: str) -> dict:
         """The statement that accepts a workspace's log as it is now, for the passkey to sign."""
-        if set(body) - {"action", "workspace", "seen", "head"}:
-            raise StoreError("invalid_request", f"{ACCEPT_ACTION} takes action, workspace, seen and head")
+        if set(body) - {"action", "workspace", "seen", "head", "directory"}:
+            raise StoreError("invalid_request", f"{ACCEPT_ACTION} takes action, workspace, seen, head and directory")
         signers = self.signers.signers()
         if not signers:
             raise StoreError("no_signer", "no passkey is enrolled; accept the log without signing")
@@ -895,8 +916,9 @@ class DecisionsUI:
         """The owner accepts a workspace's log as it is now, after the page showed the head the daemon remembers
         and the head the log holds: the daemon's memory takes the log's head. Signed with one touch once a
         passkey is enrolled; daemon state, never a log event."""
-        if set(body) - {"workspace", "seen", "head", "signed", "action"} or body.get("action", ACCEPT_ACTION) != ACCEPT_ACTION:
-            raise StoreError("invalid_request", "accept-head takes workspace, seen, head and signed")
+        if (set(body) - {"workspace", "seen", "head", "directory", "signed", "action"}
+                or body.get("action", ACCEPT_ACTION) != ACCEPT_ACTION):
+            raise StoreError("invalid_request", "accept-head takes workspace, seen, head, directory and signed")
         workspace, seen, head, store = self._head_lost(body)
         with self._enrollment.unsigned():  # an acceptance taken unsigned is never taken after a first enrollment
             if self.signers.enrolled():

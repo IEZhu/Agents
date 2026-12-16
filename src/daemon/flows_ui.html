@@ -11084,11 +11084,13 @@ async function openDecision() {
 }
 
 // Accept a log that no longer holds the head the daemon saw: the dialog shows the head it remembers and what the log
-// holds now, and the passkey signs the acceptance once one is enrolled. Daemon state, never a log event.
+// holds now, and the passkey signs the acceptance once one is enrolled. Daemon state, never a log event. The
+// acceptance names the directory the listing read the log from, so another that took the workspace's path since the
+// dialog opened is refused rather than accepted.
 function openAcceptConfirm(entry) {
   const warning = entry.head_warning, head = entry.chain_head;
   dq.accepting = { workspace: entry.workspace, seen: { seq: warning.seq, hash: warning.hash },
-                   head: { seq: head.seq, hash: head.hash } };
+                   head: { seq: head.seq, hash: head.hash }, directory: entry.directory };
   $("dq-accept-name").textContent = dqShown(`The decision log of ${entry.name}`);
   $("dq-accept-text").textContent = `The daemon remembers event ${warning.seq} with the hash ${warning.hash}, seen there on `
     + `${dateTime(warning.at)}. The log now holds ${head.seq} events, its head ${head.hash}; at event ${warning.seq} it holds `

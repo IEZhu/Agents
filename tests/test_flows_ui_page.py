@@ -3035,8 +3035,9 @@ def test_the_tab_accepts_a_rewritten_log_with_one_touch_and_names_what_an_export
                               "its head sha256:" + "ab" * 32 + "; at event 40 it holds the hash sha256:" + "41" * 32 + ".")
     assert heads["accept_cancelled"] == {"open": False, "posted": 0}
     challenge, accepted = heads["accepted"]["posted"]
+    # The acceptance names the directory the listing read the log from (Z2 of the seventh bot review).
     body = {"action": "accept_head", "workspace": "ws-1", "seen": {"seq": 40, "hash": "sha256:" + "40" * 32},
-            "head": {"seq": 42, "hash": "sha256:" + "ab" * 32}}
+            "head": {"seq": 42, "hash": "sha256:" + "ab" * 32}, "directory": "d1" * 32}
     assert challenge == ["/ui/api/decisions/sign-challenge", body, "1"]
     assert accepted[0] == "/ui/api/decisions/accept-head" and accepted[1] == {**body, "signed": accepted[1]["signed"]}
     assert heads["accepted"]["touches"] == 1 and len(heads["accepted"]["heads"]) == 1  # the accepted log warns no more
