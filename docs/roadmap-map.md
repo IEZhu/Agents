@@ -23,7 +23,7 @@ Each level is a hash link, so any view can be bookmarked or shared, and the head
 | 4 Server | `#server` | What the cloud autodev shows in public: the newest trusted pipeline comment and state comment, the pipeline Gate, Selection, Implementation, Review rounds, State, Close report with the current step outlined, recent selections with their score tables, close reports, open risk issues, and the count of each autodev label. |
 | 5 For you | `#owner` | What waits for the owner, a tile per group in the summary card and a card per group under it: decisions, pull requests ready to merge, close reports, risk issues of the last seven days, and the owner's own pull requests with their checks, review bots and threads ([For you](#for-you)). |
 | 6 Stack | `#stack` | The cloud's open self-development pull requests from `dev` upward, each with its base, stage, checks, open threads, autodev state and a notice of a held stack update or a conflict ([the autodev stack](#the-autodev-stack)), then the usage gate's newest line as a bar and its values ([the usage gate](#the-usage-gate)). |
-| 7 Changes | `#changes` | What changed in the last 1, 3 or 7 days before the data was read, newest first under a heading per day: pull requests opened and merged, issues opened and closed, close reports, risk issues, pipeline state changes and the owner's decisions, each with its time and link, and a tile per kind with its count. The window's switch keeps the last choice in the viewer's browser ([Changes](#changes)). |
+| 7 Changes | `#changes` | What changed in the last 1, 3 or 7 days before the data was read, newest first under a heading per day: pull requests opened and merged, issues opened and closed, close reports, risk issues, pipeline state changes, unverified state reports and the owner's decisions, each with its time and link, and a tile per kind with its count. The window's switch keeps the last choice in the viewer's browser ([Changes](#changes)). |
 | 8 Review rounds | `#rounds` | A row per open pull request toward `dev`: its bot rounds as a strip of findings by severity, the autodev round limit on a self-development one, and a flag naming the file or folder where findings landed three rounds in a row ([Review rounds](#review-rounds)). |
 
 ## Stages
@@ -237,11 +237,18 @@ and keeps a choice for the visit only. The kinds are:
   issue it closes.
 - **Risk issues**: the issues labelled `autodev:risk` by a member that were opened, each with the
   issues it names.
-- **Pipeline changes**: a pull request turned blocked, waiting for the bots or complete. A trusted
-  state comment counts when its `review_status` is `blocked`, `waiting_bots`, `complete` or
-  `complete_with_followups` and differs from that of the state comment before it on the same pull
-  request, among those read; the first one read counts too. Its time is when the comment was
-  written or last edited.
+- **Pipeline changes**: a self-development pull request that the map read turned blocked, waiting
+  for the bots or complete. Only the state comments its pipeline wrote count, those of the account
+  that opened the pull request, as [rule 4](#stages) reads them. One counts when its
+  `review_status` is `blocked`, `waiting_bots`, `complete` or `complete_with_followups` and differs
+  from that of the pipeline's state comment before it on the same pull request, among those read;
+  the first one read counts too. Its time is when the comment was written or last edited.
+- **Unverified state reports**: the same turn in any other trusted state comment, which the map
+  cannot tie to the pipeline: another member's on a self-development pull request, and one on a pull
+  request that is not a self-development one, on one the map did not read, or on an issue. The
+  autodev gate counts a state comment only when its run records name it, so such a comment is shown
+  as a report of the status it names, never as a pipeline change, and is compared only with the
+  reports before it on the same pull request.
 - **Decisions**: a member's comment that is not a pipeline comment and whose first line, once
   Markdown marks are set aside, opens in any case with the owner's decision ("Owner's decision",
   "Owner decisions" or "The owner decided"), with a verdict alone or after the owner ("Approved",
@@ -391,7 +398,7 @@ view the levels above describe, `data.json` holds:
 | `stack` | The self-development pull requests from `dev` upward, as pull request records with their `depth` |
 | `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |
 | `autodev.risks[].created_at` | When each risk issue was opened |
-| `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline` or `decision`), `at`, `number`, `title`, `url` and `pull`, and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes) or `text` (decisions) |
+| `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline`, `state_report` or `decision`), `at`, `number`, `title`, `url` and `pull`, and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes and unverified state reports) or `text` (decisions) |
 | `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (on a self-development pull request the `max_bot_rounds` its state comment names, else 3; null on any other), `count`, `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file, for the 20 files with the most findings) |
 
 The fields read from a state comment, under `autodev.latest`, `autodev.state` and the `autodev` of

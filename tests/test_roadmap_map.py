@@ -1671,6 +1671,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
         ("close_report", 826): ("2026-12-04T18:00:00Z", f"{page}/issues/826"),
         ("risk", 825): ("2026-12-05T12:00:00Z", f"{page}/issues/825"),
         ("pipeline", 870): ("2026-12-06T09:45:00Z", f"{page}/pull/870#issuecomment-9010"),
+        ("state_report", 823): ("2026-12-06T11:30:00Z", f"{page}/pull/823#issuecomment-9006"),
         ("decision", 870): ("2026-12-06T10:50:00Z", f"{page}/pull/870#issuecomment-9014"),
     }
     assert {key: (found[key]["at"], found[key]["url"]) for key in expected} == expected
@@ -1682,9 +1683,13 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     assert found[("pull_opened", 872)]["base"] == "claude/autodev-549-replay-liveness"
     assert found[("issue_closed", 180)]["reason"] == "not_planned"
     assert (found[("close_report", 826)]["issue"], found[("risk", 825)]["issues"]) == (739, [633, 697])
-    assert {key: found[("pipeline", key)]["status"] for key in (870, 871, 872, 823)} == {
-        870: "blocked", 871: "complete", 872: "waiting_bots", 823: "complete"}
+    assert {key: found[("pipeline", key)]["status"] for key in (870, 871, 872)} == {
+        870: "blocked", 871: "complete", 872: "waiting_bots"}
     assert (found[("pipeline", 870)]["from"], found[("pipeline", 870)]["rounds"]) == (None, 3)
+    # #823 has an autodev branch but not the label, so it is no self-development pull request and its state is
+    # only a report.
+    assert (found[("state_report", 823)]["status"], found[("state_report", 823)]["pull"]) == ("complete", True)
+    assert ("pipeline", 823) not in found
     assert found[("decision", 870)]["text"] == ("Owner's decision on the blocked round: take the first option in the "
                                                "description, a revision per claim, and keep the round limit at three.")
     # A close report and a risk issue are their own kinds; a forged one is an opened issue like any other.
@@ -1692,9 +1697,9 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     # Only the owner's decision is one: not the owner's other comment, nor a pipeline comment, nor a quoted
     # state; an untrusted state changes no pull request.
     assert [event["number"] for event in events if event["kind"] == "decision"] == [870]
-    assert ("pipeline", 827) not in found and ("pipeline", 828) not in found
+    assert not {("pipeline", 827), ("pipeline", 828), ("state_report", 827), ("state_report", 828)} & set(found)
     assert changes["counts"] == {"pull_merged": 5, "pull_opened": 12, "issue_opened": 4, "issue_closed": 3,
-                                 "close_report": 1, "risk": 1, "pipeline": 4, "decision": 1}
+                                 "close_report": 1, "risk": 1, "pipeline": 3, "state_report": 1, "decision": 1}
     assert changes["cut"] is False
 
 
@@ -1733,7 +1738,9 @@ process.stdout.write(JSON.stringify({{ windows: WINDOWS.map(cut), counts: kindCo
     assert ("issue_closed", 180) in one and ("pull_opened", 836) not in one and ("pull_opened", 836) in three
     assert ("pull_opened", 870) in seven and ("pull_opened", 870) not in three
     assert result["counts"] == {"pull_merged": 3, "pull_opened": 5, "issue_opened": 4, "issue_closed": 1,
-                                "close_report": 0, "risk": 1, "pipeline": 4, "decision": 1}
+                                "close_report": 0, "risk": 1, "pipeline": 3, "state_report": 1, "decision": 1}
+    # The page knows every kind the generator writes, in its order.
+    assert list(result["counts"]) == list(rm.CHANGE_KINDS)
     assert result["undated"] == []
 
 
@@ -1772,12 +1779,14 @@ def test_the_page_words_each_kind_of_change():
     changes = build()["changes"]
     events = {f"{event['kind']} {event['number']}": event for event in changes["events"]}
     turned = {"kind": "pipeline", "status": "complete", "from": "waiting_bots", "rounds": 2}
+    reported = {"kind": "state_report", "status": "blocked", "from": "complete", "rounds": 3}
     run = _page_constants("CHANGE_KINDS", "REVIEW_WORDS") + _page_functions("asList", "changeWords", "shortDate", "ymd",
                                                                           "dayWords") + f"""
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const events = {json.dumps(events)};
 process.stdout.write(JSON.stringify({{ words: Object.fromEntries(Object.entries(events).map(([key, event]) =>
-  [key, changeWords(event)])), turned: changeWords({json.dumps(turned)}), day: dayWords("2026-12-06") }}));"""
+  [key, changeWords(event)])), turned: changeWords({json.dumps(turned)}), reported: changeWords({json.dumps(reported)}),
+  day: dayWords("2026-12-06") }}));"""
     result = _node(run)
     words = result["words"]
     assert words["pull_merged 830"] == ["merged", "ok", "into main"]
@@ -1790,36 +1799,71 @@ process.stdout.write(JSON.stringify({{ words: Object.fromEntries(Object.entries(
     assert words["pipeline 872"] == ["pipeline", "busy", "waiting for the bots, round 0"]
     assert words["decision 870"][:2] == ["decision", "warn"] and words["decision 870"][2].startswith("Owner's decision")
     assert result["turned"] == ["pipeline", "ok", "review complete (was waiting for the bots), round 2"]
+    # A report the map cannot tie to the pipeline names its status but never takes its tone.
+    assert words["state_report 823"] == ["unverified state", "", "review complete, round 2"]
+    assert result["reported"] == ["unverified state", "", "blocked (was review complete), round 3"]
     assert result["day"] == "Sun, Dec 6"
 
 
-def state_comment(comment_id, number, at, author="MEMBER", **state):
+def state_comment(comment_id, number, at, author="MEMBER", user=None, **state):
+    """A marked state comment on #number, written by user: by default an account the map is not given."""
     fields = {"head": None, "next_attempt": None, "rounds": 1, "review_status": "waiting_bots", "findings": []} | state
     return {"id": comment_id, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
             "html_url": f"https://github.com/{REPO}/pull/{number}#issuecomment-{comment_id}", "author_association": author,
-            "created_at": at, "updated_at": at,
+            "created_at": at, "updated_at": at, "user": user,
             "body": f"<!-- autodev -->\n<!-- autodev:state {json.dumps(fields)} -->\nState of this pull request.\n"}
 
 
 def test_a_pipeline_change_is_a_state_comment_with_a_new_review_status():
     source = rm.read_fixture(FIXTURE)
-    # Before the fixture's blocked state of #870 at 09:45: two rounds waiting for the bots, then a state that
-    # does not parse, then one by an account that does not belong to the repository.
-    source["comments"] += [state_comment(9101, 870, "2026-12-04T12:30:00Z", rounds=1),
-                           state_comment(9102, 870, "2026-12-05T12:30:00Z", rounds=2),
-                           dict(state_comment(9103, 870, "2026-12-06T08:00:00Z"), body="<!-- autodev -->\n"
-                                "<!-- autodev:state {broken -->"),
-                           state_comment(9104, 870, "2026-12-06T09:00:00Z", author="NONE", review_status="complete")]
+    # Before the fixture's blocked state of #870 at 09:45, all by its pipeline: two rounds waiting for the bots,
+    # then a state that does not parse, then one by an account that does not belong to the repository.
+    source["comments"] += [state_comment(9101, 870, "2026-12-04T12:30:00Z", user=PIPELINE, rounds=1),
+                           state_comment(9102, 870, "2026-12-05T12:30:00Z", user=PIPELINE, rounds=2),
+                           dict(state_comment(9103, 870, "2026-12-06T08:00:00Z", user=PIPELINE),
+                                body="<!-- autodev -->\n<!-- autodev:state {broken -->"),
+                           state_comment(9104, 870, "2026-12-06T09:00:00Z", author="NONE", user=PIPELINE,
+                                         review_status="complete")]
     turns = [(event["at"], event["status"], event["from"], event["rounds"]) for event in build(source)["changes"]["events"]
              if event["kind"] == "pipeline" and event["number"] == 870]
     assert turns == [("2026-12-06T09:45:00Z", "blocked", "waiting_bots", 3),
                      ("2026-12-04T12:30:00Z", "waiting_bots", None, 1)]
     # A status the pipeline does not report on is no change, but the next one is a turn from it.
     source = rm.read_fixture(FIXTURE)
-    source["comments"].append(state_comment(9105, 870, "2026-12-06T09:00:00Z", review_status="changes_requested"))
+    source["comments"].append(state_comment(9105, 870, "2026-12-06T09:00:00Z", user=PIPELINE,
+                                            review_status="changes_requested"))
     turns = [(event["status"], event["from"]) for event in build(source)["changes"]["events"]
              if event["kind"] == "pipeline" and event["number"] == 870]
     assert turns == [("blocked", "changes_requested")]
+
+
+def test_only_its_pipelines_state_makes_a_pipeline_change_and_any_other_is_an_unverified_report():
+    # Rule 4 reads a self-development pull request's state only from the account that opened it, its pipeline. A
+    # marked state of another member there that the feed took for the pipeline's could say complete while the
+    # hold stays (CodeRabbit on #962), so it is a report, as is a marked state on any other pull request.
+    def turns(source, kind):
+        return [(event["number"], event["status"], event["from"]) for event in build(source)["changes"]["events"]
+                if event["kind"] == kind]
+
+    def held(source):
+        return 870 in [item["number"] for item in build(source)["owner"]["decisions"] if item["kind"] == "pull"]
+
+    source = with_state(rm.read_fixture(FIXTURE), 870, user=ANOTHER_MEMBER, comment_id=9950,
+                        when="2026-12-06T11:00:00Z", review_status="complete", rounds=3)
+    assert turns(source, "pipeline") == [(872, "waiting_bots", None), (870, "blocked", None), (871, "complete", None)]
+    assert turns(source, "state_report") == [(823, "complete", None), (870, "complete", None)]
+    assert held(source)
+    # The pipeline's own newer state is a pipeline change from its blocked one, and it lifts the hold.
+    with_state(source, 870, comment_id=9951, when="2026-12-06T11:10:00Z", review_status="complete", rounds=3)
+    assert turns(source, "pipeline")[0] == (870, "complete", "blocked") and not held(source)
+    # Nor can a marked state be tied to a pipeline on a pull request the map did not read, or on an issue.
+    source["comments"] += [state_comment(9952, 999, "2026-12-06T08:00:00Z", user=PIPELINE),
+                           state_comment(9953, 640, "2026-12-06T08:10:00Z", user=PIPELINE)]
+    reports = {event["number"]: event for event in build(source)["changes"]["events"] if event["kind"] == "state_report"}
+    assert {number: (reports[number]["status"], reports[number]["pull"]) for number in (999, 640)} == {
+        999: ("waiting_bots", False), 640: ("waiting_bots", False)}
+    assert {event["number"] for event in build(source)["changes"]["events"] if event["kind"] == "pipeline"} == {
+        870, 871, 872}
 
 
 @pytest.mark.parametrize(("association", "body", "text"), [

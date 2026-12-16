@@ -72,8 +72,9 @@ CHANGE_DAYS = 7
 CHANGE_WINDOWS = (1, 3, 7)
 CHANGE_LIMIT = 300
 CHANGE_KINDS = ("pull_merged", "pull_opened", "issue_opened", "issue_closed", "close_report", "risk", "pipeline",
-                "decision")
-# The review statuses of a state comment that the Changes level reports when a pull request turns to one.
+                "state_report", "decision")
+# The review statuses of a state comment that the Changes level reports when a pull request turns to one: as a
+# pipeline change when its pipeline wrote it, else as an unverified state report (change_feed).
 PIPELINE_STATUSES = ("blocked", "waiting_bots", "complete", "complete_with_followups")
 # A member's comment records a decision when its first line opens with one of these phrases, as
 # docs/roadmap-map.md lists them: the owner's decision ("Owner's decision", "The owner decided"), a verdict
@@ -1366,11 +1367,13 @@ def decision_text(comment: dict) -> str | None:
     return _text(MENTION.sub("", plain.replace("**", "").replace("__", "")), 200)
 
 
-def change_feed(source: dict, repo: str, now: dt.datetime, events: list[dict]) -> dict:
+def change_feed(source: dict, repo: str, now: dt.datetime, pipeline: list[tuple[dict, dict]]) -> dict:
     """What changed in the CHANGE_DAYS before the build, newest first: pull requests toward dev opened, and
     those merged into dev or main; issues opened (a close report and a risk issue as their own kinds) and
-    closed; pull requests whose trusted state comment turned to a new review status; and members' comments
-    that record a decision. events: the trusted pipeline comments, as classify_comment gives them."""
+    closed; self-development pull requests whose pipeline's state comment turned to a new review status, and
+    as unverified reports any other trusted state comment that did; and members' comments that record a
+    decision. pipeline: each trusted pipeline comment as classify_comment gives it, with the comment it was
+    read from."""
     start, end = now - dt.timedelta(days=CHANGE_DAYS), now
     feed: list[dict] = []
     titles: dict[int, str] = {}
@@ -1426,20 +1429,26 @@ def change_feed(source: dict, repo: str, now: dt.datetime, events: list[dict]) -
             feed.append(dict(common, kind="issue_closed", at=_iso(closed), reason=_text(item.get("state_reason"), 30)))
 
     # A state comment turns a pull request to a new review status when the one before it on the same pull
-    # request, among those read, said another; the first one read counts as a turn.
-    states: dict[int, list[dict]] = {}
-    for event in events:
+    # request, among those read from the same source, said another; the first one read counts as a turn. A
+    # pipeline change is a turn of the state comments its pipeline wrote on a self-development pull request read
+    # here: the account that opened it, the only one rule 4 reads there (pipeline_wrote). Any other trusted state
+    # comment, another member's there or one on any other pull request or issue, cannot be tied to the pipeline,
+    # whose gate counts only what its run records name, so its turns are unverified reports.
+    states: dict[tuple[int, bool], list[dict]] = {}
+    for event, comment in pipeline:
         readable = not (event.get("state") or {}).get("unreadable")
         if event["kind"] == "state" and event["number"] is not None and readable:
-            states.setdefault(event["number"], []).append(event)
-    for number, found in sorted(states.items()):
+            pull = pulls.get(event["number"])
+            own = pull is not None and self_development(pull, repo) and pipeline_wrote(comment, pull)
+            states.setdefault((event["number"], own), []).append(event)
+    for (number, own), found in sorted(states.items()):
         before = None
         for event in sorted(found, key=lambda event: (event.get("updated_at") or "", event.get("id") or 0)):
             status, written = event["state"].get("review_status") or "", _moment(event.get("updated_at"))
             if status != before and status in PIPELINE_STATUSES and within(written):
-                feed.append({"kind": "pipeline", "at": _iso(written), "number": number, "title": titles.get(number, ""),
-                             "url": event["url"], "pull": True, "status": status, "from": before or None,
-                             "rounds": event["state"].get("rounds")})
+                feed.append({"kind": "pipeline" if own else "state_report", "at": _iso(written), "number": number,
+                             "title": titles.get(number, ""), "url": event["url"], "pull": number in pulls,
+                             "status": status, "from": before or None, "rounds": event["state"].get("rounds")})
             before = status
 
     for comment in source["comments"]:
@@ -1719,7 +1728,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
 
     rounds = sorted((rounds_view(pull) for pull in open_toward.values()),
                     key=lambda row: (row["repeat"] is None, row["count"] is None, -(row["count"] or 0), -row["number"]))
-    changes = change_feed(source, repo, now, events)
+    changes = change_feed(source, repo, now, pipeline)
     if changes["cut"]:
         notes.append(f"The Changes level shows the newest {CHANGE_LIMIT} of the {sum(changes['counts'].values())} "
                      f"changes of the last {CHANGE_DAYS} days.")

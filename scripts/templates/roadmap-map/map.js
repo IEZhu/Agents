@@ -71,6 +71,7 @@
     ["close_report", "close report", "close reports", "validated", "close report", ""],
     ["risk", "risk issue", "risk issues", "disputed", "risk issue", "warn"],
     ["pipeline", "pipeline change", "pipeline changes", "needs_attention", "pipeline", "busy"],
+    ["state_report", "unverified state report", "unverified state reports", "planned", "unverified state", ""],
     ["decision", "decision", "decisions", "needs_attention", "decision", "warn"]];
   const REVIEW_WORDS = { blocked: "blocked", waiting_bots: "waiting for the bots", complete: "review complete",
     complete_with_followups: "review complete with follow-ups" };
@@ -1235,8 +1236,10 @@
       const named = asList(event.issues).map((number) => `#${number}`);
       return [word, tone, named.length ? `names ${named.join(", ")}` : ""];
     }
-    if (event.kind === "pipeline") {
-      const status = { blocked: "warn", complete: "ok", complete_with_followups: "ok" }[event.status] || tone;
+    if (event.kind === "pipeline" || event.kind === "state_report") {
+      // Only the pipeline's own change takes its status's tone; a report the map cannot tie to it stays quiet.
+      const status = event.kind === "pipeline"
+        ? { blocked: "warn", complete: "ok", complete_with_followups: "ok" }[event.status] || tone : tone;
       return [word, status, review(event.status) + (event.from ? ` (was ${review(event.from)})` : "")
         + (Number.isInteger(event.rounds) ? `, round ${event.rounds}` : "")];
     }
@@ -1316,9 +1319,11 @@
       if (event.kind === "close_report" && issueOf(event.issue)) link(row, `#issue/${event.issue}`, "on the map", "chip");
       if (event.title) el("small", row, event.title);
     }
-    el("p", card, "Times are UTC. A pipeline change is a state comment whose review status differs from the one " +
-      "before it on the same pull request; a decision is a member's comment that opens with the owner's decision, " +
-      "a verdict such as Approved or the owner approved, Decision: or the like.", "meta");
+    el("p", card, "Times are UTC. A pipeline change is a state comment that a self-development pull request's own " +
+      "pipeline wrote, whose review status differs from the one before it; any other marked state comment, which " +
+      "the map cannot tie to the pipeline, is an unverified state report. A decision is a member's comment that " +
+      "opens with the owner's decision, a verdict such as Approved or the owner approved, Decision: or the " +
+      "like.", "meta");
   }
 
   // --- 8. review rounds ---------------------------------------------------------------------------
