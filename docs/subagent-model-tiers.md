@@ -106,8 +106,10 @@ uses it after its `fetched_at`, and offers no fitting model, preparation answers
 undated list have unknown freshness and fall back instead. A list read without any Composer
 gives Cursor's `standard` tier Auto (`default`) rather than a model the client does not offer.
 A retired model of the Codex channel (`models.json` retirements) is never chosen, the
-built-in fallback included, and a damaged `models.json` stops the Codex tiers with its
-reason while Claude Code, Cursor and `inherit` keep working.
+built-in fallback included. A damaged `models.json`, or Codex retirements it cannot read, stops
+the Codex tiers with the reason before the catalog is consulted, while Claude Code, Cursor and
+`inherit` keep working; a damaged record of a tier's role leaves its retirements readable, so
+the client's catalog still chooses and only the fallback to that record stops.
 
 `source` says which applied: `alias`, `catalog`, `pinned`, `override`, `inherit` or
 `disabled`; a model from `models.json` reports `catalog`, and the server log names its

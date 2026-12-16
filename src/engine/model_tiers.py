@@ -154,7 +154,8 @@ def resolve(client: str | None, tier: str, environ: Mapping[str, str] | None = N
     In order: an ``AGENTS_SUBAGENT_MODEL_*`` override, the client's alias, the newest model of the
     tier's family in the client's catalog that takes the effort, then the role's verified record
     and its built-in model. ``ModelUnavailable`` refuses before any spawn: a retired model, a fresh
-    catalog that offers no fitting model or rules out the override, and a damaged models.json.
+    catalog that offers no fitting model or rules out the override, and a models.json whose
+    retirements cannot be read. A damaged record of the role stops only the fallback to it.
     """
     environ = os.environ if environ is None else environ
     if client is None or tier == "inherit":
@@ -183,7 +184,10 @@ def resolve(client: str | None, tier: str, environ: Mapping[str, str] | None = N
         return _resolved(client, tier, Resolution(override, effort, "override", "environment"))
     if choice.alias:
         return Resolution(choice.model, effort, "alias")
-    if snapshot is not None and (problem := snapshot.error or snapshot.problems.get(choice.role)):
+    # Without readable retirements no model can be checked against them; a damaged record of the
+    # role, whose retirements are intact, leaves the client's own catalog to choose.
+    if snapshot is not None and (problem := model_roles.retirements_problem(
+            snapshot, *model_roles.provider_channel(choice.role))):
         raise ModelUnavailable(f"{problem}; set AGENTS_SUBAGENT_MODEL_{key} or rate complexity high")
     if catalog is not None:
         latest = _newest_fit(catalog, choice.family, effort, gone)
@@ -200,7 +204,7 @@ def resolve(client: str | None, tier: str, environ: Mapping[str, str] | None = N
     try:
         picked = model_roles.choose(choice.role, scope=codex_scope(), snapshot=snapshot, now=now)
     except model_roles.RoleError as error:
-        raise ModelUnavailable(str(error)) from None
+        raise ModelUnavailable(f"{error}; set AGENTS_SUBAGENT_MODEL_{key} or rate complexity high") from None
     source = "catalog" if picked.source == "models.json" else "pinned"
     return _resolved(client, tier, Resolution(picked.model, effort, source, picked.source))
 

@@ -493,6 +493,13 @@ def retired(snapshot: Snapshot, provider: str, channel: str, now: datetime | Non
     return found
 
 
+def retirements_problem(snapshot: Snapshot, provider: str, channel: str) -> str | None:
+    """Why the retirements of ``provider``.``channel`` cannot be established (the file is damaged or
+    their block cannot be read), or None. A damaged record of a role is not such a reason."""
+    return (snapshot.error or snapshot.problems.get(f"retirements.{provider}.{channel}")
+            or snapshot.problems.get(f"retirements.{provider}"))
+
+
 def _root_key(root: Path | str) -> str:
     return os.path.normcase(os.path.abspath(root))
 
@@ -709,8 +716,7 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
         _local_retirements[(_root_key(root), provider, channel, model)] = value
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
-        if problem := (current.problems.get(f"retirements.{provider}.{channel}")
-                       or current.problems.get(f"retirements.{provider}")):
+        if problem := retirements_problem(current, provider, channel):
             return _left_alone(problem)
         if (provider, channel, model) not in current.retirements and len(current.retirements) >= MAX_RETIREMENTS:
             return Outcome("not_written", f"the file already holds {MAX_RETIREMENTS} retirements")

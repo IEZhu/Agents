@@ -1,5 +1,6 @@
 """Tier policy: complexity mapping, floors, latest-model resolution, spawn hints, escalation."""
 from datetime import datetime, timedelta, timezone
+import json
 import logging
 
 import pytest
@@ -213,6 +214,28 @@ def test_a_damaged_models_json_stops_only_the_codex_tiers(state):
     explicit = {"AGENTS_SUBAGENT_MODEL_CODEX_LIGHT": "gpt-6-luna"}
     assert model_tiers.resolve("codex", "light", explicit, now=NOW).model == "gpt-6-luna"
     assert (state / model_roles.FILE_NAME).read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_damaged_record_stops_only_the_fallback_to_it(monkeypatch, state):
+    """The client's own catalog still chooses when the role's record is damaged but its retirements
+    read; the record stops only the fallback to it. Unreadable retirements stop the catalog pick."""
+    bad = {"model": "gpt-6.4-sol", "profile": "codex_medium", "scope": model_tiers.codex_scope(),
+           "checked_at": "2026-12-15T12:00:00Z", "source": SOURCE, "candidate": None, "notes": "by hand"}
+    (state / model_roles.FILE_NAME).write_text(json.dumps({"schema_version": 1, "retirements": {},
+                                                            "entries": {"openai.codex.delegate.standard": bad}}))
+    use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"]))
+    assert model_tiers.resolve("codex", "standard", now=NOW) == model_tiers.Resolution("gpt-6.1-sol", "medium",
+                                                                                        "catalog")
+    use(monkeypatch, model_catalogs.Catalog("missing"))
+    with pytest.raises(model_tiers.ModelUnavailable,
+                       match="fields no code reads: notes.*AGENTS_SUBAGENT_MODEL_CODEX_STANDARD"):
+        model_tiers.resolve("codex", "standard", now=NOW)
+    assert model_tiers.resolve("codex", "light", now=NOW).model == "gpt-6-luna"  # another role
+    (state / model_roles.FILE_NAME).write_text(json.dumps({"schema_version": 1, "entries": {},
+                                                            "retirements": {"openai": {"codex": {"gpt-6-sol": "x"}}}}))
+    use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"]))
+    with pytest.raises(model_tiers.ModelUnavailable, match="retirements of openai.codex are unusable"):
+        model_tiers.resolve("codex", "standard", now=NOW)
 
 
 def test_overrides_replace_models_and_efforts(monkeypatch, caplog):
