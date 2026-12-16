@@ -35,6 +35,11 @@ import threading
 import time
 from typing import Any, Callable
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 from src import safe_store
 from src.decisions import chain
 from src.decisions import fold as decisions_fold
@@ -339,11 +344,8 @@ class DecisionStore:
                                       private=True) as handle, \
                 self._locked(handle):
             self._still(handle)
-            if isinstance(directory, int) and not os.fstat(handle.fileno()).st_size:
-                # A log this open may have created: its name is synchronized with its directory before a first write
-                # is answered, or a crash could take the whole file and the write with it. Windows has no directory
-                # descriptor to synchronize.
-                os.fsync(directory)
+            if not os.fstat(handle.fileno()).st_size:
+                self._synchronize_names(directory)
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
             verifier = chain.Verifier(trust=self.trust)
@@ -446,6 +448,21 @@ class DecisionStore:
             result["head_warning"] = warning
         return result
 
+    def _synchronize_names(self, directory: int | Path) -> None:
+        """Before a first write is answered, the names it depends on, which this open may have just made: the log's in
+        its directory, and each directory's in its parent up to the workspace root, or a crash could take the whole
+        log and the write with it. Run again while the log is empty, so a first write after an interrupted one
+        synchronizes them too. Windows has no directory descriptor to synchronize."""
+        if not isinstance(directory, int):
+            return
+        synchronize(directory)
+        for depth in range(len(DIRECTORY) - 1, -1, -1):  # data, then the workspace root
+            parent = os.open(self.root.joinpath(*DIRECTORY[:depth]), os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                synchronize(parent)
+            finally:
+                os.close(parent)
+
     def _append(self, handle, data: bytes, written: Written, note, *, grows: int) -> dict | None:
         """``data`` appended under the writer's lock once the daemon's memory of heads holds the head it produces
         (``note``, held for this write): the note comes first, so a write whose head cannot be noted is refused before
@@ -463,12 +480,25 @@ class DecisionStore:
         warning = note(written) if note is not None else None
         try:
             safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
-            os.fsync(handle.fileno())
+            synchronize(handle.fileno())
         except BaseException:
             if note is not None and not _grown(handle, size + grows):
                 note.undo()
             raise
         return warning
+
+
+def synchronize(descriptor: int) -> None:
+    """Flush ``descriptor`` to permanent storage. On macOS ``fsync`` can return while the drive still holds the bytes
+    in its volatile cache, so ``F_FULLFSYNC`` asks the drive itself; a file system that refuses it gets ``fsync``."""
+    full = getattr(fcntl, "F_FULLFSYNC", None)
+    if full is not None:
+        try:
+            fcntl.fcntl(descriptor, full)
+            return
+        except OSError:
+            pass
+    os.fsync(descriptor)
 
 
 def _grown(handle, size: int) -> bool:
