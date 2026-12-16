@@ -43,6 +43,9 @@ MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last
 PRICE_UNIT = "usd_per_1m_tokens"
 # The reason a rollback gives the model it rolled back: a later check keeps it a candidate.
 ROLLED_BACK = "rolled back; applying it again needs the owner's decision"
+# The check date of the built-in model a rollback restores when no check ever confirmed it: the
+# record then asks for a check (`needs_check`) instead of passing for fresh.
+UNCHECKED = "1970-01-01T00:00:00Z"
 
 
 @dataclass(frozen=True)
@@ -539,7 +542,9 @@ def choose(role: str, *, scope: str | None, root: Path | str | None = None, snap
 def _record_note(record: dict, now: datetime) -> str | None:
     notes = []
     age = now - parse_time(record["checked_at"])
-    if age >= FRESH_FOR:
+    if record["checked_at"] == UNCHECKED:
+        notes.append("not checked since a rollback restored it")
+    elif age >= FRESH_FOR:
         notes.append(f"checked {age.days} days ago")
     if record.get("candidate"):
         notes.append(f"candidate {record['candidate']['model']}: {record['candidate']['reason']}")
@@ -573,6 +578,8 @@ def needs_check(role: str, *, scope: str | None, root: Path | str | None = None,
     checked = parse_time(record["checked_at"])
     if checked > now:
         return "the check date lies in the future"
+    if record["checked_at"] == UNCHECKED:
+        return "unverified: a rollback restored the built-in model, which no check has confirmed"
     if now - checked >= FRESH_FOR:
         return f"stale: checked {(now - checked).days} days ago"
     if record["model"] in retired(snapshot, *provider_channel(role), now):
@@ -697,8 +704,10 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
         record = current.entries.get(role)
         if record is None or record["scope"] != scope:
             return Outcome("not_written", f"{role} has no record of scope {scope} to roll back")
+        # No check ever confirmed a built-in model the record replaced: UNCHECKED makes needs_check
+        # ask for one instead of passing the replaced record's date and page off as its own.
         previous = record.get("previous") or {"model": spec.builtin, "profile": spec.profile,
-                                              "checked_at": record["checked_at"], "source": record["source"]}
+                                              "checked_at": UNCHECKED, "source": record["source"]}
         gone = retired(current, *provider_channel(role), now)
         if previous["model"] in gone:
             return Outcome("not_written", f"{previous['model']} was retired on {gone[previous['model']]}: "

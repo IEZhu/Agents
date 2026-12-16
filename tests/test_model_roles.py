@@ -410,6 +410,22 @@ def test_the_owner_s_decision_applies_a_held_candidate_through_data_alone(root):
     assert "availability" in unavailable.message and judge(root).model == "gpt-7-sol"
 
 
+def test_a_rollback_to_the_built_in_asks_for_a_new_check(root):
+    """The first update away from the built-in model leaves no previous check of it: the rollback
+    dates the restored built-in as never checked, so the lead agent verifies it again."""
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    assert roles.load(root).entries[JUDGE]["previous"] is None
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["checked_at"], record["source"]) == ("gpt-6.2-sol", roles.UNCHECKED,
+                                                                         OPENAI_DOCS + NEW_SOL)
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("unverified")
+    assert judge(root).note.startswith("not checked since a rollback")
+    checked = roles.update(root, judge_check(model="gpt-6.2-sol"), base=roles.load(root), now=NOW)
+    assert "without a change of model" in checked.message
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
+
+
 def test_scopes_never_share_confirmation_price_or_replacement(root):
     """One installation, projects A and B on the direct API, and a CLI channel with the same ID."""
     assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"

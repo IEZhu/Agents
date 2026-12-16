@@ -238,7 +238,10 @@ they record, until the owner decides (`approved=True`), which ends that hold.
   Recover from a client that works, or through the manual settings: the
   `AGENTS_SUBAGENT_MODEL_*` and `AGENTS_SUBAGENT_EFFORT_*` variables for delegated workers, the
   command-line flags and `JUDGE_*` settings of the evals, an explicit ID in `autodev.json`.
-- One role misbehaves after an update: roll that role back; the others keep their records.
+- One role misbehaves after an update: roll that role back; the others keep their records. A
+  rollback to a built-in model that no check confirmed, the case after the first update of a
+  role, dates it `1970-01-01T00:00:00Z`, so `needs_check` asks for a check instead of passing it
+  as fresh.
 
 ## Facts the built-in values rest on
 
