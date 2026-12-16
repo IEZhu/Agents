@@ -492,6 +492,15 @@ def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
     assert "with git's certificate and host-key checks left on" in autodev
 
 
+def test_autodev_push_check_reads_the_head_from_the_branch():
+    """Report #932: the broker's change check ran first on a typed head id that named no commit."""
+    autodev = FlowCatalog().load("autodev").content
+    assert '.venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse <branch>)" <label>...' in autodev
+    assert "<checkout> <pinned> <head> <label>..." not in autodev
+    assert ("the snippet reads `<head>` from the run's branch with `git rev-parse` instead of taking an id "
+            "typed by hand") in " ".join(autodev.split())
+
+
 def test_delegated_step_flows_defer_to_the_prepared_package():
     """Design 8.5: a prepared worker follows its package, not the flow's persona and activation."""
     catalog = FlowCatalog()

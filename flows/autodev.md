@@ -139,10 +139,12 @@ With the owner present, in a checkout of Agents-Core:
    `check_changes` in `src/schedules/paths.py`, on every commit of
    `<pinned>..<head>` in the session's checkout, with the path lists read at
    `<pinned>` and the issue's labels. The installation's code runs the check,
-   never the branch's:
+   never the branch's, and the snippet reads `<head>` from the run's branch
+   with `git rev-parse` instead of taking an id typed by hand, which can name
+   another commit or none:
 
    ```bash
-   .venv/bin/python - <checkout> <pinned> <head> <label>... <<'PY'
+   .venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse <branch>)" <label>... <<'PY'
    import sys
    from src.schedules import paths
    repo, base, head, *labels = sys.argv[1:]
