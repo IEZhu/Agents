@@ -484,6 +484,14 @@ def test_autodev_implement_tests_a_relaxed_check_against_its_property():
         assert phrase in not_clean, phrase
 
 
+def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
+    """Report #913: a cloud checkout's origin had no `.git`, so a run pushed to a URL the rule never named."""
+    autodev = " ".join(FlowCatalog().load("autodev").content.split())
+    assert ("are `https://github.com/<repository>.git`, `https://github.com/<repository>` (a clone of the "
+            "address without `.git`) or `git@github.com:<repository>.git` for the run's repository") in autodev
+    assert "with git's certificate and host-key checks left on" in autodev
+
+
 def test_delegated_step_flows_defer_to_the_prepared_package():
     """Design 8.5: a prepared worker follows its package, not the flow's persona and activation."""
     catalog = FlowCatalog()
