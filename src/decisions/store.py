@@ -380,8 +380,9 @@ class DecisionStore:
         write (``heads.HeadBook.held``): it is entered before the append, while the writer holds the log's
         lock, and refuses the write (memory_unavailable) when it cannot be held, so the write is never
         appended unseen; a signed write it also refuses there (head_warning) when the log no longer holds
-        the remembered head; held, it notes the head the write produced, and what it answers, a warning,
-        comes back as ``head_warning``, beside ``chain_head``.
+        the remembered head; held, it notes the head the write will produce before the append (``_append``),
+        refusing the write when that note cannot be written, and what it answers, the warning that the log
+        no longer holds the remembered head, comes back as ``head_warning``, beside ``chain_head``.
         """
         if origin not in ORIGINS:
             raise ValueError(origin)
@@ -410,10 +411,10 @@ class DecisionStore:
                 # The log's last record lost only its newline: this writer reads it, its lock saying that no writer is
                 # at work, and an ordinary reader does not. A call that finds nothing to change finishes it, as any
                 # write's separator would, so the retry of an ask that stood is read; nothing is appended twice, and a
-                # record that failed its check was refused above.
+                # record that failed its check was refused above. The newline is the one byte appended.
                 with memory() if memory is not None else contextlib.nullcontext(None) as note:
-                    safe_store.append_line(handle, b"", MAX_STORE_BYTES, self.path)
-                    warning = note(Written(dict(verifier.head), list(verifier.hashes))) if note is not None else None
+                    warning = self._append(handle, b"", Written(dict(verifier.head), list(verifier.hashes)), note,
+                                           grows=1)
                 result = {"status": "unchanged", "results": results}
                 if warning is not None:
                     result["head_warning"] = warning
@@ -428,18 +429,46 @@ class DecisionStore:
                     code = "content_changed" if failure.reason == "statement_mismatch" else "invalid_request"
                     raise v.refuse(code, f"the log would not verify this write ({failure.reason})") from None
             data = b"".join(canonical(line) + b"\n" for line in lines)
+            written = Written(dict(verifier.head), list(verifier.hashes))  # the chain with this write, checked above
             with memory() if memory is not None else contextlib.nullcontext(None) as note:
                 if signed is not None and note is not None:
                     # Checked under the log's lock, before the append: a signed write is never taken onto a log that
                     # no longer holds the head the daemon remembers, which would then be said only after the fact.
-                    note.refuse_lost(Written(dict(verifier.head), list(verifier.hashes)))
-                safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
-                written = Written(dict(verifier.head), list(verifier.hashes))
-                warning = note(written) if note is not None else None
+                    note.refuse_lost(written)
+                warning = self._append(handle, data, written, note, grows=len(data))
         result = {"status": "applied", "results": results, "chain_head": written.head}
         if warning is not None:
             result["head_warning"] = warning
         return result
+
+    def _append(self, handle, data: bytes, written: Written, note, *, grows: int) -> dict | None:
+        """``data`` appended under the writer's lock once the daemon's memory of heads holds the head it produces
+        (``note``, held for this write): the note comes first, so a write whose head cannot be noted is refused before
+        its append (memory_unavailable), and no interruption or failure between the two leaves an appended write the
+        memory does not hold, or one answered as applied while it does not. A full log is refused before the note. An
+        append that fails with fewer than ``grows`` new bytes in the file (the write's lines, or the one newline that
+        finishes a record; a newline put before the lines is not counted, so a doubt keeps the note) takes the note
+        back (``Held.undo``): what it put in the file is a torn write that counts for nothing. Answers the note's
+        warning: the log, with this write, no longer holds the remembered head."""
+        safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.path)
+        size = os.fstat(handle.fileno()).st_size
+        warning = note(written) if note is not None else None
+        try:
+            safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
+        except BaseException:
+            if note is not None and not _grown(handle, size + grows):
+                note.undo()
+            raise
+        return warning
+
+
+def _grown(handle, size: int) -> bool:
+    """Whether the file holds at least ``size`` bytes; True when that cannot be told, so a note is kept rather than
+    taken back for a write that may stand."""
+    try:
+        return os.fstat(handle.fileno()).st_size >= size
+    except OSError:
+        return True
 
 
 class _Writer:

@@ -10332,11 +10332,8 @@ function renderDecisionIntegrity(data) {
     const entry = (data.workspaces || []).find((candidate) => candidate.workspace === workspace);
     if (!entry) continue;
     written += 1;
-    dqNode("p", heads, warning.reason === "memory_unavailable"
-      ? `The last action on the decision log of ${entry.name} was written, but the daemon could not note the head it `
-        + `produced (${warning.error}): until that memory is mended by hand, a cut of that write would not be seen.`
-      : `The last action on the decision log of ${entry.name} was written, but the log no longer holds event `
-        + `${warning.seq}, which the daemon saw there: its end was rewritten, cut or replaced.`);
+    dqNode("p", heads, `The last action on the decision log of ${entry.name} was written, but the log no longer holds `
+      + `event ${warning.seq}, which the daemon saw there: its end was rewritten, cut or replaced.`);
   }
   heads.classList.toggle("hidden", !lost.length && !written);
   // What an export of each log would share that you did not open, as the export lists it: shared only when you name
@@ -10870,8 +10867,9 @@ async function sendDecision(entry, body) {
   await loadDecisions(true);
 }
 
-// The head warning a write answered (the daemon's memory could not note the head the write produced, or the log no
-// longer holds the head it remembers): shown beside the listing's own, until a later write of that log answers none.
+// The head warning a write answered (the log no longer holds the head the daemon remembers; a write whose head the
+// daemon could not note is refused before it is appended): shown beside the listing's own, until a later write of that
+// log answers none.
 function dqNoteWritten(workspace, answer) {
   if (answer && answer.head_warning) dq.written.set(workspace, answer.head_warning);
   else dq.written.delete(workspace);

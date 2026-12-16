@@ -185,9 +185,9 @@ was written, and each result's `change` is `created`, `revised`, `unchanged`, `w
 `answered` or `outcome`; the web UI's actions also answer `commented`, `deferred`,
 `reopened`, `opened` and `published`. An applied write answers `chain_head`, the head it
 produced, which the daemon remembers (below, The store), and `head_warning` when the log no
-longer holds the head the daemon remembered or the memory could not be written after the
-append; a write whose head the memory cannot note at all is refused with
-`memory_unavailable` before anything is appended.
+longer holds the head the daemon remembered; a write whose head the memory cannot note is
+refused with `memory_unavailable` before anything is appended, since the head is noted
+before the append.
 
 ## Signed answers
 
@@ -600,13 +600,19 @@ whatever directory was seen there, since the daemon cannot tell a log put back f
 copy from another directory's: such a log is warned of until the owner accepts it, once. The
 Decisions tab notes the head on
 every read (`decision_view`, a read-only tool, reads it without changing it), and every write of the routes, of `decision_update` and of `import` takes the
-memory's lock before its append, while its writer holds the log's lock, and holds it through
-the append and the note of the head it produced, so a tail cut between a write and the next
-read is caught too. When the memory's lock cannot be taken within a quarter of a second, or
-its file cannot be read, the write is refused with `memory_unavailable` (503) and nothing is
-appended: no write stands that the memory did not see. When the file cannot be written after
-the append, the write's answer carries that `head_warning`, and the tab shows it beside the
-listing's own. When a log no longer holds that head (another hash at its
+memory's lock before its append, while its writer holds the log's lock, notes there the head
+it will produce and only then appends, so a tail cut between a write and the next read is
+caught too, however the write ends. When the memory's lock cannot be taken within a quarter
+of a second, or its file cannot be read or written, the write is refused with
+`memory_unavailable` (503) and nothing is appended: no write stands that the memory does not
+hold, and none is answered as applied with its head unnoted. The log and that file cannot
+change as one: an append that fails after the note (a full disk, say) takes the note back
+unless the write's bytes are in the log, and a daemon stopped between the note and the append
+leaves the memory holding a head the log never got, which the next read warns of as it warns
+of a cut, until the owner accepts the log as it is: a warning too many, never a saved event
+the memory does not hold. An unsigned write onto a log that no longer holds the remembered
+head answers that `head_warning`, and the tab shows it beside the listing's own (a signed one
+is refused, below). When a log no longer holds that head (another hash at its
 seq, or fewer events), the listing carries `head_warning` and the tab a banner,
 `decision_view` carries `head_warning` too, and the noted head stays as it is: the end of the
 log was rewritten, cut or replaced, and what follows it is not to be trusted until the user
@@ -695,8 +701,9 @@ reads the log as `decision_update` does, under the workspace's ids and through t
 whose mark it read with them, and its write holds the daemon's memory of heads as
 `decision_update`'s does (below, The store): it is refused with `content_changed`, nothing
 appended, when another directory stands at the path by the time the log is opened, and with
-`memory_unavailable` when that memory cannot be held, notes the head it produced, and prints
-a head warning its write answered; no daemon needs to run. Any other operation is refused, the web UI's with `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
+`memory_unavailable` when that memory cannot be held or the head it will produce cannot be
+noted there before its append, and prints a head warning its write answered; no daemon needs
+to run. Any other operation is refused, the web UI's with `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
 order `decision_view` lists them; for a log that fails its check it prints those the events
 before the failure made and exits 1 with the failing event, never "no open decisions".
 `verify` checks the chain, every body against its
@@ -786,7 +793,8 @@ daemon's port moved, it offers **Add this address**; at `127.0.0.1` it says **Op
 localhost to sign** and links there. A banner names a log that fails its check; another
 names a log that no longer holds the newest head the daemon saw of it, with **Accept the
 current log** (above, The store), or one whose head memory cannot be used, and the last
-action whose head the daemon could not note, as that action answered; and a notice names,
+action written onto a log that no longer held the head the daemon remembers, as that action
+answered; and a notice names,
 per log, what an export would share that the owner did not open, item by item, as the export
 lists it. **Review consequences** lists the answered decisions due for a review, each
 with its answer, its earlier outcomes and a form for the outcome. Below the sections,
@@ -884,7 +892,7 @@ workspace id and never by a path from the request:
 |---|---|
 | `GET /ui/api/decisions/list?status=` | Per registered workspace that has a queue, or whose log the daemon remembers a head of that it no longer holds (one moved aside or cut to nothing, listed with its `head_warning`), or that has none while the daemon's memory of heads cannot be used to tell (listed with that `head_warning`), its id and display name, the decisions the status shows (`open` by default, with the due ones; or `answered`, `deferred`, `withdrawn`, `review_due`, `all`) as cards (every field and the history, each entry with its own text, with `content_hash`, `entries_hash` and `published`) in the queue's order, up to 200, counts by status and by group, `review` (the cards due for a review), `stats`, `signers` (the log's signers, each with its fingerprint, its origins and whether it is the enrolled passkey), `chain_head`, `integrity`, `head_warning`, `earlier_ids` (the workspace's earlier registry ids, which its statements may name too), `lineage_warning` (why no earlier id is known, when the registry's lineage cannot be read, else null), `directory` (the directory the entry was read from: the SHA-256 of its mark, which names no path and which an acceptance names back), `unvouched` (what an export would share that the owner did not open, each item with its seq, its `accept` token for `--include-unvouched` (the seq and the first 32 hexadecimal characters of its header's hash) and `text`, as the export lists it, up to 50, with `unvouched_total`) and `not_applied` (how many events of writes that did not apply the log holds); beside them `waiting`, the Also waiting strip (how many nodes of each workspace's open work maps need attention, counts only), and `signing` (`enrolled`, the signers' key ids, fingerprints, labels, enrollment times and origins, `rp_id`, the `origin` of this page and `origin_recorded`, whether the passkey signs there). An entry's warning, head and cards come from one fold of its log. A workspace whose queue cannot be read is listed as unreadable, and the others still are |
 | `GET /ui/api/decisions/one?workspace=&id=` | One decision with its history, and `head_warning` |
-| `POST /ui/api/decisions/act` | `{workspace, id, action, …, revision, content_hash?, entries_hash?, signed?}`, `action` being `answer` (`option`, `text`, `confidence`, `expected`, `review_at`, `reveal` or `publish`), `defer` (`until`), `comment` (`text`), `reopen`, `outcome` (`verdict`, `note`, `links`), `reveal` or `publish`; it answers the card as it is now, or `decision` null and `refresh` when the card cannot be read back after the write, which stands, and `head_warning` when the head the write produced could not be noted after the append, and is refused with `memory_unavailable` when the daemon's memory of heads cannot be held for the write |
+| `POST /ui/api/decisions/act` | `{workspace, id, action, …, revision, content_hash?, entries_hash?, signed?}`, `action` being `answer` (`option`, `text`, `confidence`, `expected`, `review_at`, `reveal` or `publish`), `defer` (`until`), `comment` (`text`), `reopen`, `outcome` (`verdict`, `note`, `links`), `reveal` or `publish`; it answers the card as it is now, or `decision` null and `refresh` when the card cannot be read back after the write, which stands, and `head_warning` when the log no longer holds the head the daemon remembers, and is refused with `memory_unavailable`, nothing appended, when the daemon's memory of heads cannot be held for the write or the head it will produce cannot be noted there |
 | `POST /ui/api/decisions/batch` | `{workspace, action: accept_recommended, items: [{id, revision, content_hash?, entries_hash?}], signed?}`, all or none, with `head_warning` as `act` has it |
 | `GET /ui/api/decisions/enroll-challenge` | A registration challenge for this session: `{challenge_id, challenge, rp, user_id, algorithms, timeout, origin}`; `signer_enrolled` while a passkey is enrolled |
 | `POST /ui/api/decisions/enroll` | `{challenge_id, label, credential_id, public_key, public_key_algorithm, client_data_json, authenticator_data}` from `navigator.credentials.create` |

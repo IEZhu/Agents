@@ -6,6 +6,7 @@ chains its lines by hand. No model, no network and no browser."""
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import os
@@ -8382,3 +8383,170 @@ def test_b7_a_checkout_moved_back_is_signed_for_and_accepted_under_its_own_mark(
     first.rename(third)
     third_id = setup.registry.register(third)
     assert b4_entry(setup, third_id)["head_warning"] is None  # held to the head the owner accepted
+
+
+# --- the eighth bot review of PR 935 -----------------------------------------------------------------------------
+
+
+class B8Stop(BaseException):
+    """The process stops here, as at a kill: nothing after it runs (``b8_stop`` keeps the files as they were on disk
+    then, which the test puts back after whatever the code ran on the way out)."""
+
+
+def b8_files(setup) -> tuple[Path, Path]:
+    """The checkout's log and the daemon's memory of heads."""
+    return b7_log(setup.project), setup.service.directory / "decision_heads.json"
+
+
+def b8_stop(setup, patched, owner, name: str, *, after: bool) -> dict:
+    """The process stops at ``owner.name``, before it runs or right after it returned; what the log and the memory
+    held on disk at that moment."""
+    real, disk = getattr(owner, name), {}
+
+    def stop(*args, **named):
+        if after:
+            real(*args, **named)
+        disk.update({path: path.read_bytes() for path in b8_files(setup)})
+        raise B8Stop(name)
+
+    patched.setattr(owner, name, stop)
+    return disk
+
+
+def b8_comment(setup, card: dict, text: str = "kept") -> dict:
+    return setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": text,
+                         **shown(card)}, SESSION)
+
+
+@pytest.mark.parametrize("step", ["before_the_note", "between_the_note_and_the_append", "after_the_append",
+                                  "after_the_write"])
+def test_b8_m2_a_write_stopped_at_any_step_leaves_no_saved_event_the_memory_does_not_hold(setup, monkeypatch, step):
+    """M2 of the eighth bot review of PR 935, its second major finding: the log's append and the daemon's note of the
+    head it produced were two commits, the note after the append, so a process stopped between them left the event in
+    the log and its head unnoted, and a cut back to the head before it went unseen; the next read alone could note it.
+    The head is noted first now (write-ahead). Stopped before the note, nothing is written. Stopped between the note
+    and the append, the log holds nothing of the write and the next read warns of a head no write produced, which the
+    owner accepts once, as after any cut: the fail-safe side. Stopped after the append, or after the write was answered,
+    the event stands and a cut of it is warned of."""
+    from src import safe_store
+    from src.decisions import heads
+    steps = {"before_the_note": (heads.Held, "__call__", False),
+             "between_the_note_and_the_append": (safe_store, "append_line", False),
+             "after_the_append": (safe_store, "append_line", True),
+             "after_the_write": (DecisionsUI, "_apply", True)}
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")  # the head after the ask, noted
+    log, memory = b8_files(setup)
+    before, remembered = log.read_bytes(), memory.read_bytes()
+    with monkeypatch.context() as patched:
+        owner, name, after = steps[step]
+        disk = b8_stop(setup, patched, owner, name, after=after)
+        with pytest.raises(B8Stop):
+            b8_comment(setup, card)
+    for path, data in disk.items():  # the files as the stopped process left them on disk
+        path.write_bytes(data)
+    if step == "before_the_note":
+        assert log.read_bytes() == before and memory.read_bytes() == remembered
+        assert listed(setup)["head_warning"] is None
+        return
+    if step == "between_the_note_and_the_append":
+        assert log.read_bytes() == before  # nothing saved
+        entry = listed(setup)
+        warning = entry["head_warning"]
+        assert warning["reason"] == "head_lost" and warning["seq"] == len(lines_of(setup.project)) + 1
+        assert warning["now"] is None  # a head the log never held
+        setup.ui.accept_head({"workspace": setup.workspace, "seen": {"seq": warning["seq"], "hash": warning["hash"]},
+                              "head": entry["chain_head"], "directory": entry["directory"]}, SESSION)
+        assert listed(setup)["head_warning"] is None
+        return
+    assert [line["body"]["text"] for line in lines_of(setup.project) if line["header"]["kind"] == "comment"] == ["kept"]
+    log.write_bytes(before)  # the saved comment cut off before any read noted it
+    warning = listed(setup)["head_warning"]
+    assert warning is not None and warning["reason"] == "head_lost"
+    assert warning["seq"] == len(lines_of(setup.project)) + 1
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+@pytest.mark.parametrize("writer", ["act", "batch", "decision_update", "import", "finish"])
+def test_b8_m2_a_write_whose_head_cannot_be_noted_is_refused_with_nothing_appended(setup, monkeypatch, capsys, writer,
+                                                                                  replaced):
+    """M2, the failed note: when the memory's file could not be written after the append, the write stood and was
+    answered as applied (with head_warning memory_unavailable; import exited 0), while nothing held its head, so a cut
+    of it went unseen. The note comes before the append now: a note that cannot be written refuses the write
+    (memory_unavailable) with nothing appended and the memory's file as it was, also when the file was replaced
+    before the failure (its directory's sync failed, say); so for the tab's act and batch, decision_update, the
+    command line's import and a retry that finishes a record whose newline was lost."""
+    from src import server
+    from src.decisions import heads
+    store_of(setup).apply([ask("one")], origin="agent")
+    log, memory = b8_files(setup)
+    if writer == "finish":  # the ask lost its newline before a read noted it: a retry that changes nothing finishes it
+        log.write_bytes(log.read_bytes()[:-1])
+    listing = setup.ui.listing("all")  # the head the tab reads, noted
+    card = card_of(listing, "one") if writer in ("act", "batch") else None
+    before, remembered = log.read_bytes(), memory.read_bytes() if memory.exists() else None
+
+    real = heads.HeadBook._write
+
+    def unwritable(self, value):
+        if replaced:
+            real(self, value)
+        raise heads.Unavailable("its file cannot be written")
+
+    monkeypatch.setattr(heads.HeadBook, "_write", unwritable)
+    if writer == "import":
+        asks = setup.tmp / "asks.json"
+        asks.write_text(json.dumps([ask("two")]), encoding="utf-8")
+        code, said = cli_run(capsys, "import", str(asks), "--workspace", str(setup.project))
+        assert code == 1 and "error: memory_unavailable:" in said and "nothing was written" in said
+    else:
+        with pytest.raises(StoreError) as raised:
+            if writer == "act":
+                b8_comment(setup, card)
+            elif writer == "batch":
+                setup.ui.batch({"workspace": setup.workspace, "action": "accept_recommended",
+                                "items": [{"id": card["id"], **shown(card)}]}, SESSION)
+            else:
+                store = server._decision_store(setup.project)
+                store.apply([ask("two" if writer == "decision_update" else "one")], origin="agent",
+                            memory=server._decision_memory(store))
+        assert raised.value.code == "memory_unavailable" and "nothing was written" in str(raised.value)
+    assert log.read_bytes() == before and (memory.read_bytes() if memory.exists() else None) == remembered
+
+
+@pytest.mark.parametrize("written", ["nothing", "part", "all"])
+def test_b8_m2_an_append_that_fails_takes_its_note_back_unless_the_write_is_in_the_log(setup, monkeypatch, written):
+    """M2, a failed append: the head is noted before the append, so an append that then fails (the disk full, say)
+    takes the note back when the file holds less than the write, a torn write that counts for nothing, and no read is
+    warned of a head no write produced; when every byte of the write is in the file before the failure, the note
+    stays, so the event that stands is held to it and a cut of it is warned of. Before this review an append that
+    failed after its bytes were in the file left its head unnoted."""
+    from src import safe_store
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")  # the head after the ask, noted
+    log, memory = b8_files(setup)
+    before, remembered, head = log.read_bytes(), memory.read_bytes(), store_of(setup).state().head
+    real = safe_store.append_line
+
+    def failing(handle, line, max_bytes, path):
+        if written == "all":
+            real(handle, line, max_bytes, path)
+        elif written == "part":
+            handle.write(line[: len(line) // 2])
+            handle.flush()
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(safe_store, "append_line", failing)
+        with pytest.raises(OSError):
+            b8_comment(setup, card)
+    now = store_of(setup).state().head
+    if written != "all":
+        assert memory.read_bytes() == remembered and now == head and log.read_bytes().startswith(before)
+        assert listed(setup)["head_warning"] is None
+        return
+    assert now["seq"] == head["seq"] + 1
+    assert json.loads(memory.read_text())["heads"][setup.workspace]["seq"] == now["seq"]
+    assert listed(setup)["head_warning"] is None
+    log.write_bytes(before)  # the comment that stands, cut off before any read noted it
+    assert listed(setup)["head_warning"]["seq"] == now["seq"]

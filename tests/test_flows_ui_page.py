@@ -3172,14 +3172,14 @@ def test_an_answer_on_an_open_decision_with_new_entries_publishes_them_with_it_a
 
 
 def test_the_head_warning_a_write_answers_is_shown_beside_the_listings():
-    """V7: an act that answers head_warning (the write stands, its head could not be noted) is said in the tab; the
-    page read head_warning from the listing alone."""
+    """V7: an act that answers head_warning (the write stands, and the log no longer holds the head the daemon
+    remembers) is said in the tab; the page read head_warning from the listing alone. Since the eighth bot review a
+    write whose head the daemon cannot note is refused before its append, so a write answers no other warning."""
     written = run("decisions_written")
     assert written["heads"]["hidden"] is False
     assert written["heads"]["lines"] == [
-        "The last action on the decision log of agents was written, but the daemon could not note the head it produced "
-        "(the daemon's memory of the heads it saw cannot be used: its file cannot be written): until that memory is "
-        "mended by hand, a cut of that write would not be seen."]
+        "The last action on the decision log of agents was written, but the log no longer holds event 40, which the "
+        "daemon saw there: its end was rewritten, cut or replaced."]
 
 
 # --- the first bot review of PR 935 ----------------------------------------------------------------------------

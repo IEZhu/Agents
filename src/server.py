@@ -3075,8 +3075,8 @@ def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, ob
 
 def _decision_memory(store: DecisionStore):
     """The daemon's memory of heads held for a write of decision_update: from before its append, inside the log's
-    lock, through the note of the head it produced; the write is refused with memory_unavailable when it cannot be
-    held."""
+    lock, where the head the write will produce is noted before the append; the write is refused with
+    memory_unavailable, nothing appended, when the memory cannot be held or that note cannot be written."""
     from src.daemon.state import state_dir
     return lambda: HeadBook(state_dir()).held(store.trust.workspace, directory=store.trust.directory)
 

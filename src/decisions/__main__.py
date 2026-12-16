@@ -15,7 +15,7 @@
 and prints how many decisions it created, revised and left unchanged; it reads its file as ``verify
 --shared`` does, never through a link and never waiting, and in a workspace this installation's registry
 knows it reads the log as decision_update does and its write holds the daemon's memory of heads as
-decision_update's does and notes the head it produced. ``list`` prints the open
+decision_update's does and notes there the head it will produce before its append. ``list`` prints the open
 decisions, the deferred ones that are due included, one line each, in the order decision_view lists
 them, and exits 1 naming the failing event when the log fails its check. ``verify`` checks the hash chain, every body against its commitment, every signature with the
 origin it was made at and the statement it signs, and what each signed body records against it; it
@@ -205,8 +205,9 @@ def read_regular(path: Path, limit: int, *, given: str, what: str, larger: str) 
 def import_file(path: Path, workspace: Path) -> tuple[dict, dict | None]:
     """How many decisions the import created, revised and left unchanged, and the head warning its write answered.
     In a workspace this installation's registry knows, the write holds the daemon's memory of heads as decision_update's
-    does: from before its append, inside the log's lock, through the note of the head it produced, and it is refused
-    with memory_unavailable, nothing appended, when that memory cannot be held. No daemon needs to run."""
+    does: from before its append, inside the log's lock, noting there the head it will produce before it appends, and
+    it is refused with memory_unavailable, nothing appended, when that memory cannot be held or that note cannot be
+    written. No daemon needs to run."""
     raw = read_regular(path, IMPORT_MAX_BYTES, given="import", what="the JSON file of asks",
                        larger=f"the file is larger than {IMPORT_MAX_BYTES} bytes")
     try:

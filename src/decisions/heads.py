@@ -8,8 +8,8 @@ seen or written of each directory a registered workspace's log was read in, unde
 and of each workspace's registry id, that is of its path, with the mark of the directory it was seen in
 (``heads``), ``n`` numbering the notes in the order they were written: the Decisions tab's reads note
 the head they read (decision_view, a read-only tool, and the command line's verify and export read the
-memory without changing it), and every write notes the head it produced while its writer still holds
-the log's lock, so a tail cut between a write and the next read is seen too.
+memory without changing it), and every write notes the head it will produce before its append, while
+its writer holds the log's lock, so a tail cut between a write and the next read is seen too.
 
 A reader is held to the entry of the directory it reads, whose mark it reads at that moment and whose log it
 then reads through that directory or not at all (``DecisionStore._bound``; on Windows, which opens by path, as far
@@ -31,9 +31,14 @@ A memory that cannot be used is never silent: when its lock cannot be taken with
 (another process holds it, or it is a link), or the file cannot be read or written (a link, a FIFO,
 another kind of file, one too large or nested too deep, one that does not parse), every check answers
 a warning that says so (``memory_unavailable``), and no route waits on it any longer. A write holds the
-memory's lock from before its append, inside the log's lock, through the append and the note
-(``held``): when the lock cannot be taken in time or the file cannot be read, the write is refused
-with ``memory_unavailable`` and nothing is appended, so no write stands that the memory did not see.
+memory's lock from before its append, inside the log's lock, through the note and the append (``held``),
+and notes the head it will produce first: when the lock cannot be taken in time or the file cannot be
+read or written, the write is refused with ``memory_unavailable`` and nothing is appended, so no write
+stands that the memory does not hold, and none is answered as applied with its head unnoted. The two files
+cannot change as one: an append that fails after the note takes the note back (``Held.undo``) unless the
+write's bytes are in the log, and a process stopped between the note and the append leaves a head the log
+never held, which the next read warns of as a cut until the owner accepts the log, never a write that
+stands unprotected.
 
 The file is the daemon's own state: the log's format says nothing of it, and a process of the same
 user that rewrites both the log and this file is a limit it does not lift. The file is replaced
@@ -102,6 +107,11 @@ def _plain(entry: dict) -> dict:
     return {name: value for name, value in entry.items() if name != "dir"}
 
 
+def _copy(memory: dict) -> dict:
+    """The memory's two tables as they are now: ``_put`` replaces an entry, never changes one in place."""
+    return {"heads": dict(memory["heads"]), "dirs": dict(memory["dirs"])}
+
+
 def _put(memory: dict, workspace: str, directory: str | None, entry: dict) -> bool:
     """``entry`` as the directory's own and as its path's, which names that directory (with no mark known, as the
     path's only); whether either changed."""
@@ -125,6 +135,13 @@ def unavailable(why: str) -> dict:
     return {"reason": UNAVAILABLE, "error": f"the daemon's memory of the heads it saw cannot be used: {why}"}
 
 
+def _refused(error: Exception) -> StoreError:
+    """The refusal of a write whose head the memory cannot hold, before anything of it is appended."""
+    return StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; nothing was "
+                                   "written, since the head of this write could not be noted; mend "
+                                   "decision_heads.json in its state directory by hand")
+
+
 def words(warning: dict) -> str:
     """A warning as a sentence, for the command line and a refusal."""
     if warning.get("reason") == UNAVAILABLE:
@@ -138,17 +155,37 @@ def words(warning: dict) -> str:
 
 
 class Held:
-    """The memory held for one write (``HeadBook.held``): called with the head the write produced (``Written``), it
-    notes that head and answers its warning; ``refuse_lost`` refuses a signed write before its append when the log,
-    with the write, would no longer hold the head remembered for it."""
+    """The memory held for one write (``HeadBook.held``): called before the append with the head the write will
+    produce (``Written``), it notes that head and answers the warning the write's answer carries, or refuses the write
+    (memory_unavailable) when the note cannot be written; ``undo`` takes the note back when the append then fails;
+    ``refuse_lost`` refuses a signed write before its append when the log, with the write, would no longer hold the
+    head remembered for it."""
 
     def __init__(self, book: "HeadBook | None" = None, memory: dict | None = None, workspace: str | None = None,
                  directory: str | None = None):
         self.book, self.workspace, self.directory = book, workspace, directory
         self.memory = memory or {"heads": {}, "dirs": {}}
+        self.before: dict | None = None  # the memory as it was before this write's note, while that note stands
 
     def __call__(self, written) -> dict | None:
-        return None if self.book is None else self.book._note(self.memory, self.workspace, written, self.directory)
+        if self.book is None:
+            return None
+        before = _copy(self.memory)
+        warning = self.book._note(self.memory, self.workspace, written, self.directory)
+        if self.memory != before:
+            self.before = before
+        return warning
+
+    def undo(self) -> None:
+        """The note taken back, the memory written as it was before it, after an append that failed: the next read is
+        then not warned of a head no write produced. When that write fails too the note stays, and the next read warns
+        of a head the log never held, which the owner checks and accepts as after any cut: never the other way round."""
+        if self.book is None or self.before is None:
+            return
+        with contextlib.suppress(Unavailable):
+            self.book._write(self.before)
+            self.memory.update(self.before)
+            self.before = None
 
     def refuse_lost(self, written) -> None:
         """A signature vouches for the log up to its statement's head, so none is written onto a log that no longer
@@ -288,10 +325,11 @@ class HeadBook:
     @contextlib.contextmanager
     def held(self, workspace: str | None, *, directory: str | None = None):
         """The memory held for one write: its lock taken before the append, inside the log's lock, and held through
-        the append and the note. StoreError memory_unavailable when it cannot be taken within ``LOCK_SECONDS`` or
-        the file cannot be read, so the write is refused and nothing stands that the memory did not see; otherwise
-        it yields what notes the head the write produced (``Written``) and answers its warning, if any, and refuses
-        a signed write that the log no longer holding the remembered head would take (``Held``)."""
+        the note and the append. StoreError memory_unavailable when it cannot be taken within ``LOCK_SECONDS`` or
+        the file cannot be read, so the write is refused and nothing stands that the memory does not hold; otherwise
+        it yields what notes, before the append, the head the write will produce (``Written``) and answers its
+        warning, if any, takes that note back after an append that failed, and refuses a signed write that the log
+        no longer holding the remembered head would take (``Held``)."""
         if not workspace:
             yield Held()
             return
@@ -301,27 +339,32 @@ class HeadBook:
                 memory = self._read()
                 self._seen(memory, workspace, directory)
             except Unavailable as error:
-                raise StoreError(UNAVAILABLE, f"the daemon's memory of the heads it saw cannot be used: {error}; "
-                                              "nothing was written, since the head of this write could not be noted; "
-                                              "mend decision_heads.json in its state directory by hand") from None
+                raise _refused(error) from None
             yield Held(self, memory, workspace, directory)
 
     def _note(self, memory: dict, workspace: str, written, directory: str | None) -> dict | None:
-        """The head a write produced, noted under the lock ``held`` keeps; a warning when the log no longer holds the
-        remembered head, or when the file cannot be written now."""
+        """The head a write will produce, noted before its append under the lock ``held`` keeps; the warning when the
+        log, with the write, no longer holds the remembered head, which then stays as it is. A note that cannot be
+        written refuses the write (StoreError memory_unavailable), with the file put back as it was when it was
+        replaced before the failure (its directory's sync failed, say), so no write stands that the memory does not
+        hold and a refused one leaves no head behind."""
         try:
             seen = self._seen(memory, workspace, directory)
         except Unavailable as error:
-            return unavailable(str(error))
+            raise _refused(error) from None
         if seen is not None and not written.holds(seen):
             return lost(seen, written)
         if seen is not None and seen["seq"] >= written.head["seq"]:
             return None
+        before = _copy(memory)
         _put(memory, workspace, directory, _entry(written.head, v.iso(self.clock()), memory))
         try:
             self._write(memory)
         except Unavailable as error:
-            return unavailable(str(error))
+            memory.update(before)
+            with contextlib.suppress(Unavailable):
+                self._write(before)
+            raise _refused(error) from None
         return None
 
     def accept(self, workspace: str, seen: dict, state, *, directory: str | None = None, reread=None) -> dict:

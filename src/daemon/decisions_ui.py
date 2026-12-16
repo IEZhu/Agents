@@ -54,9 +54,9 @@ directories at the path several times, each swap timed between two of those comp
 (docs/decisions.md, The store).
 
 Every write holds the daemon's memory of heads (``heads.py``) from before its append, while its writer
-holds the log's lock, through the note of the head it produced, and is refused with memory_unavailable,
-nothing appended, when that memory cannot be held; its answer carries ``head_warning`` when the log no
-longer holds the remembered head or the memory could not be written after the append.
+holds the log's lock, notes there the head it will produce before it appends, and is refused with
+memory_unavailable, nothing appended, when that memory cannot be held or that note cannot be written; its
+answer carries ``head_warning`` when the log no longer holds the remembered head.
 Sign-challenge refuses (``head_warning``) while a workspace's log no longer holds the head the daemon
 remembers, or while that memory cannot be used: the owner's next signature would vouch for a tail the
 daemon cannot tell from a rewritten one. A signed write is held to the remembered head again under the

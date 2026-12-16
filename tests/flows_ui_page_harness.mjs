@@ -697,10 +697,10 @@ function decisionsAnswer(method, path, body, headers) {
       dqConflictSeen = true;
       return [409, { status: "error", code: "stale_revision", error: "stale_revision: ops[0]: the decision is at revision 2, not 1" }];
     }
-    // decisions_written: the write stands, and the daemon could not note the head it produced.
+    // decisions_written: the write stands, and the log no longer holds the head the daemon remembers.
     return [200, { status: "applied", workspace: body.workspace, result: { id: body.id },
-                   head_warning: scenario === "decisions_written" ? { reason: "memory_unavailable",
-                     error: "the daemon's memory of the heads it saw cannot be used: its file cannot be written" } : null }];
+                   head_warning: scenario === "decisions_written" ? { reason: "head_lost", seq: 40,
+                     hash: "sha256:" + "40".repeat(32), at: "2026-12-09T10:00:00Z", now: null } : null }];
   }
   if (url.pathname === "/ui/api/decisions/batch" && scenario === "decisions_b1_batch_refused") {
     dqBatchRefusals += 1;  // R41: first the daemon's new port, then a decision that changed meanwhile
