@@ -472,6 +472,18 @@ def test_list_flows_shows_the_autodev_flows_with_their_personas(tmp_path):
         assert listed[flow_id]["persona_source"] == ("frontmatter" if spec else None)
 
 
+def test_autodev_implement_tests_a_relaxed_check_against_its_property():
+    """Report #860: a fix skipped a mode check for every non-regular file and reopened what it refused."""
+    implement = " ".join(FlowCatalog().load("autodev-implement").content.split())
+    start = implement.index("**Not clean:**")
+    not_clean = implement[start:implement.index("**The limit**", start)]
+    for phrase in ("A fix that skips, narrows or relaxes a check names, in its commit message, the property "
+                   "the check protects",
+                   "before the next review adds a test of the newly accepted case against that property, "
+                   "not only against the finding that asked for the change"):
+        assert phrase in not_clean, phrase
+
+
 def test_delegated_step_flows_defer_to_the_prepared_package():
     """Design 8.5: a prepared worker follows its package, not the flow's persona and activation."""
     catalog = FlowCatalog()

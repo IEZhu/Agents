@@ -233,7 +233,11 @@ A cycle is one review and the fixes for it
    `{worker_cmd} wait '{"handle": "<handle>", "seconds": 0}'` shows the list
    again. An undecided finding stays open whatever later reviews say.
 6. **Not clean:** fix, run the narrow checks and the regular suite, commit,
-   hand over (step 3) and request the next review. Any review can turn out to
+   hand over (step 3) and request the next review. A fix that skips, narrows
+   or relaxes a check names, in its commit message, the property the check
+   protects, and before the next review adds a test of the newly accepted
+   case against that property, not only against the finding that asked for
+   the change. Any review can turn out to
    be the last one before the pre-mortem, so every reviewed head has passed the
    regular suite. A later review covers the commits since the last
    reviewed head, with the decision log and the open findings
