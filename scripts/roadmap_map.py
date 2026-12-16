@@ -435,9 +435,10 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
     """The GitHub reads of one run."""
     base = f"/repos/{repo}"
     since_snapshot = f"{snapshot}T00:00:00Z"
+    since_changes = _iso(now - dt.timedelta(days=CHANGE_DAYS))
     # The closed issues reach back to the snapshot, or to the Changes level's widest window when the snapshot
     # is younger than it.
-    since_closed = min(since_snapshot, _iso(now - dt.timedelta(days=CHANGE_DAYS)))
+    since_closed = min(since_snapshot, since_changes)
     since_pulls = pulls_since(snapshot)
     # The site is public, so only a public repository's issues, pull requests and comments may go on it.
     require_public(github.item(base), repo)
@@ -451,8 +452,12 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
             truncated.append(name)
         return items
 
-    def holds_promotion(page):
-        return any(is_promotion(pull, repo) for pull in page)
+    def holds_promotion_and_window(page):
+        # The Changes level takes its merges into main from this list too, so a page with the last promotion
+        # stops the read only once it also reaches back past that level's window: the list comes newest update
+        # first, and a pull request is never updated before it merges.
+        return (any(is_promotion(pull, repo) for pull in page)
+                and any((pull.get("updated_at") or "") < since_changes for pull in page))
 
     data = {
         "open_issues": read("open_issues", f"{base}/issues", {"state": "open", "per_page": 100}),
@@ -469,7 +474,7 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
                              stop=lambda page: any((p.get("updated_at") or "") < since_pulls for p in page)),
         "main_pulls": read("main_pulls", f"{base}/pulls",
                            {"state": "closed", "base": "main", "sort": "updated", "direction": "desc", "per_page": 30},
-                           stop=holds_promotion),
+                           stop=holds_promotion_and_window),
         "comments": read("comments", f"{base}/issues/comments",
                          {"since": since_comments, "sort": "updated", "direction": "desc", "per_page": 100}),
         "close_reports": read("close_reports", f"{base}/issues",

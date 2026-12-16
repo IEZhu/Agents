@@ -358,7 +358,9 @@ requests and checks: read):
   back into `dev`. A stacked pull request never waits for you, since it waits for the one below it;
   its issue is in_review, or in_progress while it is a draft, and the rule names the pull request it
   is stacked on;
-- the newest closed pull requests into `main`, until a page holds the last promotion;
+- the newest closed pull requests into `main`, most recently updated first, until a page holds the
+  last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
+  into `main` from them;
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues;
 - for each open pull request toward `dev` that a member opened from a branch of this repository

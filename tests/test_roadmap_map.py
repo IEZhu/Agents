@@ -451,6 +451,29 @@ def test_the_promotions_list_stops_at_the_page_that_holds_one():
     assert "main_pulls" not in rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)["truncated"]
 
 
+def test_the_promotions_list_names_its_cut_while_its_page_ends_inside_the_changes_window():
+    # The Changes level takes its merges into main from this list. A page that holds a promotion but only pull
+    # requests updated in the last seven days may leave one merged in them to the next page, unread: the list is
+    # cut there, and the level names the cut instead of showing fewer merges as all of them.
+    def truncated(page):
+        def opener(request, timeout):
+            if request.full_url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            if "base=main" in request.full_url:
+                return FakeResponse(page, f'<{rm.API}/next>; rel="next"')
+            return FakeResponse([])
+
+        return rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)["truncated"]
+
+    promotion = {"number": 1, "merged_at": "2026-12-05T00:00:00Z", "updated_at": "2026-12-05T00:00:00Z",
+                 "head": {"ref": "dev", "repo": {"full_name": REPO}}}
+    older = {"number": 2, "merged_at": None, "updated_at": "2026-11-20T00:00:00Z",
+             "head": {"ref": "agent/older-change", "repo": {"full_name": REPO}}}
+    assert "main_pulls" in truncated([promotion])
+    # Once the page also reaches back past the seven days, every merge in them was on it.
+    assert "main_pulls" not in truncated([promotion, older])
+
+
 def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
     fork = {"number": 2, "merged_at": "2026-12-05T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": "fork/x"}}}
     own = {"number": 1, "merged_at": "2026-12-02T00:00:00Z", "head": {"ref": "dev", "repo": {"full_name": REPO}}}
