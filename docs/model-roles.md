@@ -105,7 +105,10 @@ run of the same process takes an update and a run already started keeps its mode
 Delegated Codex workers differ in one way: the newest model of the tier's family that the
 client's own catalog offers comes first, so a client that offers a newer generation, or an older
 client that offers only `gpt-6.1-sol` or `gpt-6-sol`, keeps working; the record replaces only the
-built-in model ([model tiers](subagent-model-tiers.md#model-resolution)).
+built-in model ([model tiers](subagent-model-tiers.md#model-resolution)). Their scope is
+`model_tiers.codex_scope()`: `codex-` and a short hash of the Codex home whose model list the
+server reads (`CODEX_HOME`, else `~/.codex`), so a record verified for one Codex sign-in stays a
+candidate for another and the file holds no path.
 
 A record holds for 30 days from `checked_at`. Age alone never blocks a choice: a stale record is
 used until a check replaces it.
@@ -222,9 +225,10 @@ client that cannot run the installation's Python says plainly that the record wa
 
 ```python
 from src import model_roles as roles
+from src.engine.model_tiers import codex_scope
 
-role, scope = "openai.codex.delegate.standard", "codex"
-root = roles.installation_state_dir()  # the installation's state directory, never a project's
+role, scope = "openai.codex.delegate.standard", codex_scope()  # the Codex home in use, hashed
+root = roles.installation_state_dir()  # the installation's one state directory, never a project's
 base = roles.load(root)
 print(roles.needs_check(role, scope=scope, snapshot=base))
 print(roles.choose(role, scope=scope, snapshot=base))

@@ -65,8 +65,12 @@ class Choice:
     role: str | None = None
 
 
-# The scope of the Codex roles: the interactive client's own sign-in, whose catalog the parent sees.
-CODEX_SCOPE = "codex"
+def codex_scope() -> str:
+    """The scope of the Codex roles: the Codex home whose model list this process reads
+    (``CODEX_HOME``, else ``~/.codex``), as a short hash, so a record verified for one sign-in never
+    applies to another and the file holds no path."""
+    return model_roles.opaque_scope("codex", str(model_catalogs.codex_home().resolve()))
+
 
 CHOICES = {
     # Claude Code's aliases always name the latest model of each class.
@@ -194,7 +198,7 @@ def resolve(client: str | None, tier: str, environ: Mapping[str, str] | None = N
     if choice.role is None:
         return _resolved(client, tier, Resolution(choice.model, effort, "pinned", "built-in"))
     try:
-        picked = model_roles.choose(choice.role, scope=CODEX_SCOPE, snapshot=snapshot, now=now)
+        picked = model_roles.choose(choice.role, scope=codex_scope(), snapshot=snapshot, now=now)
     except model_roles.RoleError as error:
         raise ModelUnavailable(str(error)) from None
     source = "catalog" if picked.source == "models.json" else "pinned"

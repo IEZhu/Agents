@@ -40,7 +40,7 @@ def state(service_state_dir):
 
 
 def record(state, role, model, **check):
-    check = model_roles.Check(role=role, scope=model_tiers.CODEX_SCOPE, model=model, source=SOURCE,
+    check = model_roles.Check(role=role, scope=model_tiers.codex_scope(), model=model, source=SOURCE,
                               available=True, modes=frozenset({"spawn"}), **check)
     outcome = model_roles.update(state, check, base=model_roles.load(state), now=NOW)
     assert outcome.status == "written", outcome.message
@@ -170,6 +170,22 @@ def test_the_verified_record_replaces_the_builtin_only_when_the_catalog_has_no_f
     assert (plan.model, plan.source) == ("gpt-6.4-sol", "catalog")  # ExecutionPlan.source keeps its closed set
     use(monkeypatch, catalog(["gpt-6.1-sol"]))  # an older client: its own catalog comes first
     assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6.1-sol"
+
+
+def test_the_codex_scope_follows_the_codex_home_and_holds_no_path(monkeypatch, state, tmp_path):
+    """A record verified for one Codex sign-in (its CODEX_HOME) never applies to another, and the
+    scope in the file is a short hash, not the path."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "first"))
+    first = model_tiers.codex_scope()
+    assert first.startswith("codex-") and model_roles.valid_scope(first) and "/" not in first
+    assert first == model_tiers.codex_scope()
+    record(state, "openai.codex.delegate.standard", "gpt-6.4-sol")
+    use(monkeypatch, model_catalogs.Catalog("missing"))
+    assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6.4-sol"
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "second"))
+    assert model_tiers.codex_scope() != first
+    assert model_tiers.resolve("codex", "standard", now=NOW) == model_tiers.Resolution("gpt-6.2-sol", "medium",
+                                                                                        "pinned")
 
 
 def test_retired_models_are_never_chosen(monkeypatch, state):
