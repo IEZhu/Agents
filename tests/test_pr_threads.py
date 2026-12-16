@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
 
 import pytest
 
@@ -16,6 +17,8 @@ pr_threads = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pr_threads)
 
 REPO, ME, HEAD, OLD = "IEZhu/Agents", "WonderMr", "a" * 40, "b" * 40
+PR_AUTHOR = ME  # the pull request's author; a cloud run opens its own from another account
+AGENT = "agent-account"
 OWNER_ID, BOT, BOT_ID = 5370211, "coderabbitai", 136622811  # GraphQL names the bot without `[bot]`
 COPILOT, COPILOT_ID = "copilot-pull-request-reviewer[bot]", 175728472
 
@@ -98,8 +101,11 @@ def fake_gh(monkeypatch):
             first, last = selection(query, "first"), selection(query, "last")
             nodes = [{**item, "first": {"nodes": [answer(item["first"], first)]},
                       "last": {"nodes": [answer(item["last"], last)]}} for item in THREADS]
+            pull = {"headRefOid": HEAD}
+            if "author{login} reviewThreads" in query:
+                pull["author"] = {"login": PR_AUTHOR}
             return json.dumps({"data": {"repository": {"pullRequest": {
-                "headRefOid": HEAD,
+                **pull,
                 "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}})
         if args[:3] == ("api", "--paginate", "--slurp") and args[3] == f"repos/{REPO}/pulls/7/reviews":
             return json.dumps(REVIEWS)
@@ -274,3 +280,25 @@ def test_autodev_mode_marks_the_trust_of_the_last_word(monkeypatch, capsys, fake
     assert "  LAST WORD NOT YOURS src/x.py:7 coderabbitai c71, resolved; last: coderabbitai c72 TRUSTED\n" in out
     # The shared account's last word on a resolved thread is the owner's or the agent's: not listed.
     assert "src/x.py:4" not in out
+
+
+def test_autodev_mode_counts_a_marked_reply_of_the_pull_requests_author(monkeypatch, capsys, fake_gh):
+    """A cloud run opens its pull request and replies from an account of its own: its marked reply
+    answers a thread, its unmarked comment does not, and in the default mode neither counts."""
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", AGENT)
+    monkeypatch.setattr(sys.modules[__name__], "THREADS", [
+        thread("T_cloud", 1, comment(11, BOT, "Finding one"),
+               comment(12, AGENT, "<!-- autodev -->\nFixed in abc1234.", "User", 7)),
+        thread("T_plain", 2, comment(21, BOT, "Finding two"), comment(22, AGENT, "Fixed.", "User", 7)),
+        thread("T_late", 3, comment(31, BOT, "Finding three"),
+               comment(32, AGENT, "<!-- autodev -->\nMoved to Follow-ups.", "User", 7), resolved=True),
+    ])
+    run(monkeypatch, "7", "--mode", "autodev")
+    out = capsys.readouterr().out
+    assert "  answered src/x.py:1 coderabbitai c11 TRUSTED\n" in out
+    assert "  UNANSWERED src/x.py:2 coderabbitai c21 TRUSTED\n" in out
+    assert "LAST WORD NOT YOURS src/x.py:3" not in out
+    run(monkeypatch, "7")
+    out = capsys.readouterr().out
+    assert "  UNANSWERED src/x.py:1 coderabbitai c11\n" in out
+    assert "LAST WORD NOT YOURS src/x.py:3" in out
