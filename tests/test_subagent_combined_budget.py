@@ -75,12 +75,15 @@ async def test_get_subagent_context_delivers_the_completion_rule(real_worker_sou
     assert inline["status"] == "prepared", inline
     for context in (Path(receipt["context_path"]).read_text(encoding="utf-8"), inline["worker_context"]):
         assert f"## Rule: worker-completion\n{body}" in context
+        # A limit the criterion's own comparison includes, such as at most, is met at the limit, and only a gap in
+        # what a criterion requires makes the result partial (CodeRabbit on #944).
         for text in ("Check every case of each criterion, even ones that look impossible by construction",
                      "enumerate what could produce a forbidden condition instead of arguing it cannot arise",
                      "Check what you deliver, not drafts or intermediate values, against prohibitions and "
-                     "numeric limits", "a value exactly at a limit fails it",
+                     "numeric limits",
+                     "a value exactly at a limit fails it unless the criterion's own comparison includes the limit",
                      "When minimizing toward a reference or bound, do not stop at the first acceptable candidate",
-                     "your own check has a known gap, return partial",
+                     "your own check has a known gap in what a supplied criterion requires, return partial",
                      "the gap as remaining_work, never completed with a caveat in limitations",
                      "Use failed only when execution cannot produce the result",
                      "with no remaining_work and question null",
