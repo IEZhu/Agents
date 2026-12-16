@@ -232,7 +232,7 @@ def test_the_state_directory_is_the_installation_s_and_refuses_a_relative_overri
     monkeypatch.setenv("AGENTS_SERVICE_DIR", str(tmp_path / "service"))
     assert roles.installation_state_dir() == state.state_dir() == (tmp_path / "service").resolve()
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
-    installed = installation(home / roles.INSTALLER_DIR)  # where install.sh clones by default
+    installed = installation(home / ".agents-core")  # where install.sh clones by default
     assert roles.installation_state_dir(installation=installed) == state.default_state_dir(installed)
     for relative in ("state", "./state", "../state"):
         with pytest.raises(roles.UnboundError, match="absolute"):
@@ -240,8 +240,8 @@ def test_the_state_directory_is_the_installation_s_and_refuses_a_relative_overri
         assert roles.standalone_root({"AGENTS_SERVICE_DIR": relative}) is None
     with pytest.raises(roles.UnboundError, match="absolute"):
         roles.installation_state_dir({}, installation="relative/checkout")
-    expanded = Path("~").expanduser()
-    assert roles.installation_state_dir({"AGENTS_SERVICE_DIR": "~/agents-state"}) == (expanded / "agents-state").resolve()
+    expanded = Path("~").expanduser() / "agents-state"
+    assert roles.installation_state_dir({"AGENTS_SERVICE_DIR": "~/agents-state"}) == expanded.resolve()
 
 
 def test_another_working_directory_never_redirects_a_read_or_a_write(root, tmp_path, monkeypatch):
@@ -315,7 +315,7 @@ def test_two_checkouts_of_one_installation_share_its_file(tmp_path, monkeypatch,
     the clone's evals then read."""
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
     service = tmp_path / "service-state" if shared_service else None
-    installed = installation(home / roles.INSTALLER_DIR, service=service)
+    installed = installation(home / ".agents-core", service=service)
     root = service.resolve() if shared_service else state.default_state_dir(installed)
     root.mkdir(parents=True, exist_ok=True)  # the daemon or the installer made it
     clone, worktree = installation(tmp_path / "clone"), installation(tmp_path / "worktree")
@@ -346,7 +346,7 @@ def test_a_shared_service_counts_only_for_the_installation_it_names(tmp_path, mo
     monkeypatch.chdir(elsewhere)
     with pytest.raises(roles.UnboundError, match="no installation found"):
         roles.installation_state_dir(installation=relative)
-    installed = installation(home / roles.INSTALLER_DIR)
+    installed = installation(home / ".agents-core")
     assert roles.installation_state_dir(installation=copied) == state.default_state_dir(installed)
 
 
@@ -443,7 +443,7 @@ def test_a_rollback_to_the_built_in_asks_for_a_new_check(root):
     assert roles.load(root).entries[JUDGE]["previous"] is None
     assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
     record = roles.load(root).entries[JUDGE]
-    assert (record["model"], record["checked_at"], record["source"]) == ("gpt-6.2-sol", roles.UNCHECKED,
+    assert (record["model"], record["checked_at"], record["source"]) == ("gpt-6.2-sol", "1970-01-01T00:00:00Z",
                                                                          OPENAI_DOCS + NEW_SOL)
     assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("unverified")
     assert judge(root).note.startswith("not checked since a rollback")
@@ -477,9 +477,9 @@ def test_a_consumer_without_a_scope_is_asked_only_about_retirements(root):
     update for them answers not_written instead of raising."""
     for snapshot in (roles.load(root), roles.Snapshot(root, "read", entries={OCR: {"scope": "anthropic-key"}})):
         answer = roles.needs_check(OCR, scope=None, snapshot=snapshot, now=NOW)
-        assert answer.startswith(roles.RETIREMENTS_ONLY) and "whether its model is retired" in answer
+        assert answer.startswith("retirements only") and "whether its model is retired" in answer
     signalled = roles.needs_check(OCR, scope=None, root=root, now=NOW, incompatible=True)
-    assert signalled.startswith("a model compatibility error: " + roles.RETIREMENTS_ONLY)
+    assert signalled.startswith("a model compatibility error: retirements only")
     pages = dict(role=OCR, model="claude-sonnet-5-5", source="https://platform.claude.com/docs/en/about-claude/models",
                  available=True, modes=frozenset({"page"}))
     unscoped = roles.update(root, roles.Check(scope=None, **pages), base=roles.load(root), now=NOW)

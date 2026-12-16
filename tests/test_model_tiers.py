@@ -237,7 +237,7 @@ def test_a_damaged_models_json_stops_only_the_codex_tiers(state):
 def test_a_damaged_record_stops_only_the_fallback_to_it(monkeypatch, state):
     """The client's own catalog still chooses when the role's record is damaged but its retirements
     read; the record stops only the fallback to it. Unreadable retirements stop the catalog pick."""
-    bad = {"model": "gpt-6.4-sol", "profile": "codex_medium", "scope": model_tiers.codex_scope(),
+    bad = {"model": "gpt-6.4-sol", "profile": "codex_medium", "scope": "codex-sign-in",
            "checked_at": "2026-12-15T12:00:00Z", "source": SOURCE, "candidate": None, "notes": "by hand"}
     (state / model_roles.FILE_NAME).write_text(json.dumps({"schema_version": 1, "retirements": {},
                                                             "entries": {"openai.codex.delegate.standard": bad}}))
