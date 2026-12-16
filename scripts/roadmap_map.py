@@ -60,7 +60,8 @@ CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and it
 # A bot account's fixed login, matched to recognise Copilot's reviews; no login is ever published.
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
-# max_bot_rounds of the autodev flows, 3 by default: past it the gate never resumes a pull request.
+# The default of max_bot_rounds, the autodev flows' bot-round limit, past which the gate never resumes a pull
+# request. The runner's configuration is private, so the map assumes it unless a state comment names its own.
 BOT_ROUND_LIMIT = 3
 # The label the autodev pipeline sets on an issue it stopped on and that needs the owner.
 OWNER_HOLD_LABEL = "autodev:blocked"
@@ -577,10 +578,12 @@ def parse_state(body: str) -> dict | None:
             return {"unreadable": True, "error": "state block does not end with -->"}
         if not isinstance(value, dict):
             return {"unreadable": True, "error": "state JSON is not an object"}
-        rounds = value.get("rounds")
+        rounds, limit = value.get("rounds"), value.get("max_bot_rounds")
         return {"unreadable": False, "head": _text(value.get("head"), 40),
                 "next_attempt": _text(value.get("next_attempt"), 40),
                 "rounds": rounds if _is_int(rounds) else None,
+                # The pipeline's own bot-round limit, when the state names one (round_limit).
+                "max_bot_rounds": limit if _is_int(limit) and limit > 0 else None,
                 "review_status": _text(value.get("review_status"), 60),
                 "findings": summarise_findings(value.get("findings")),
                 "findings_open": findings_open(value.get("findings"))}
@@ -863,27 +866,41 @@ def owner_review(state: dict | None, note: dict | None, head: str | None) -> str
     return ""
 
 
+def round_limit(info: dict) -> tuple[int, str]:
+    """The bot-round limit a state is held to, and the words that say which one it is: the max_bot_rounds
+    the state names, a positive whole number, or else BOT_ROUND_LIMIT, the default the map assumes because
+    the runner's configuration is private."""
+    limit = info.get("max_bot_rounds")
+    if _is_int(limit) and limit > 0:
+        return limit, f"{limit} is the bot-round limit its state comment names"
+    return BOT_ROUND_LIMIT, f"{BOT_ROUND_LIMIT} is the default bot-round limit the map assumes"
+
+
 def owner_hold(state: dict | None, head: str | None) -> str:
     """Why a self-development pull request waits for the owner's decision, from its newest trusted state
     comment, or ''.
 
     review_status blocked counts for the head it was recorded for, like a completion: after a later push
-    the gate resumes the pull request. Once rounds reached the bot-round limit the gate never resumes it,
-    so there a blocked state holds it at any head, and so do findings left open while the review is not
-    complete."""
+    the gate resumes the pull request. Once rounds reached the bot-round limit (round_limit) the gate never
+    resumes it, so there a blocked state holds it at any head, and so do findings left open while the review
+    is not complete. The reason says whether the limit is the state's own or the default the map assumes."""
     if state is None:
         return ""
     info = state.get("state") or {}
     if info.get("unreadable"):
         return ""
     status, rounds = info.get("review_status"), info.get("rounds")
-    at_limit = _is_int(rounds) and rounds >= BOT_ROUND_LIMIT
-    if status == "blocked" and (at_limit or same_head(info.get("head"), head)):
-        where = f"at round {rounds}, the bot-round limit," if at_limit else "for the current head"
-        return f"its autodev state {where} says review_status blocked: the pipeline holds it for your decision"
+    limit, which = round_limit(info)
+    at_limit = _is_int(rounds) and rounds >= limit
+    if status == "blocked" and at_limit:
+        return (f"its autodev state says review_status blocked at round {rounds}, and {which}: the pipeline holds "
+                "it for your decision")
+    if status == "blocked" and same_head(info.get("head"), head):
+        return ("its autodev state for the current head says review_status blocked: the pipeline holds it for your "
+                "decision")
     if at_limit and status not in REVIEW_COMPLETE and info.get("findings_open"):
-        return (f"its autodev state reached the bot-round limit at round {rounds} with findings open and review_status "
-                f"{status or 'unset'}: the pipeline takes no further round, so it waits for your decision")
+        return (f"its autodev state is at round {rounds} with findings open and review_status {status or 'unset'}, "
+                f"and {which}: the pipeline takes no further round, so it waits for your decision")
     return ""
 
 
@@ -1358,6 +1375,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         "close_reports": [report for report in reports if report["state"] == "open"],
         "risks": [risk for risk in risks if (risk["created_at"] or "") >= risk_since],
         "risk_days": RECENT_RISK_DAYS,
+        # The bot-round limit the map assumes for a state comment that names none (round_limit).
+        "bot_round_limit": BOT_ROUND_LIMIT,
     }
     owner["count"] = sum(len(owner[key]) for key in ("decisions", "ready", "close_reports", "risks"))
 

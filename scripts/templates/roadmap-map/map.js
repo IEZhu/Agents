@@ -950,6 +950,14 @@
 
   // --- 5. for you ---------------------------------------------------------------------------------
 
+  // The Decisions card's note on the bot-round limit, with the default the map assumes as data.json gives it.
+  function roundLimitNote(owner) {
+    const limit = Number.isInteger((owner || {}).bot_round_limit) ? owner.bot_round_limit : 3;
+    return `${limit} is the default bot-round limit the map assumes, since it cannot read the runner's ` +
+      "configuration: a limit the pipeline's own state comment names is used instead, and each reason says " +
+      "which applies.";
+  }
+
   function renderOwner(view) {
     const data = app.data;
     const owner = data.owner || {};
@@ -983,6 +991,7 @@
       const why = el("small", row, `Why: ${item.why}. `, "rm-why");
       if (item.comment) link(why, item.comment, "Read the comment");
     }
+    el("p", decide, roundLimitNote(owner), "meta");
 
     const merge = cardBlock(grid, "Ready to merge");
     if (!ready.length) el("p", merge, "No pull request is ready to merge.", "meta");
