@@ -1449,6 +1449,13 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     assert triggers["push"]["branches"] == ["main"] and "docs/roadmap.md" in triggers["push"]["paths"]
 
 
+def test_the_workflow_names_the_request_budget_the_builder_enforces():
+    # The build step's name said 40 after the budget had grown to 64 (Copilot on #960).
+    step = next(step for step in load_workflow()["jobs"]["build"]["steps"] if "roadmap_map.py" in step.get("run", ""))
+    assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 64
+    assert f"a budget of {rm.MAX_REQUESTS} requests" in (ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8")
+
+
 def _words(expression: str) -> str:
     return " ".join(expression.split())
 
