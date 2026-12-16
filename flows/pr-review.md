@@ -474,12 +474,13 @@ Register those keys in the scope passed to `cooperation_register`, then:
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
    key from a `cooperation_read` with `quota_keys` naming it, which returns
-   only that allowance's claims, the participants that hold it or wait for
-   it, and the participants that published one of its pauses still ahead or
-   its newest pause or newest `consumed` record, each with all its
-   observations of the key; follow `next_snapshot_offset` until it is null,
-   sending the first page's `snapshot_time` with every later page and
-   starting again from the first page when the `revision` or the
+   only that allowance's claims, all of them on every page with `live`
+   saying whether each still excludes other sessions, the participants that
+   hold it or wait for it, and the participants that published one of its
+   pauses still ahead or its newest pause or newest `consumed` record, each
+   with all its observations of the key; follow `next_snapshot_offset` until
+   it is null, sending the first page's `snapshot_time` with every later page
+   and starting again from the first page when the `revision` or the
    `service_epoch` changes, in this read and in each allowance read below,
    because a page read at a later time can drop a publisher whose pause
    expired in between and shift the next entry onto a page already read;

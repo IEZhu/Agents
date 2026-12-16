@@ -358,15 +358,23 @@ def test_the_workspace_comes_from_the_folder_origin(tmp_path):
     assert unlisted["workspace"] == {"class": "private", "digest": digest("github.com/owner/name")}
 
 
-def test_git_origin_reads_the_folders_remote(tmp_path):
+def _git_repository(monkeypatch, folder: Path, url: str) -> None:
+    """A repository at ``folder`` with ``url`` as origin, made without an inherited variable such as a
+    hook's ``GIT_DIR`` that would make git change another repository; skipped only without git."""
     import subprocess
-    from src.daymap.transcripts import _git_origin
+    from src.daymap.transcripts import GIT_REPOSITORY_VARIABLES
+    for name in GIT_REPOSITORY_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
     try:
-        subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
-        subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "git@github.com:Owner/Name.git"],
-                       check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError):
+        subprocess.run(["git", "init", "-q", str(folder)], check=True, capture_output=True)
+    except OSError:
         pytest.skip("git is not available")
+    subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", url], check=True, capture_output=True)
+
+
+def test_git_origin_reads_the_folders_remote(tmp_path, monkeypatch):
+    from src.daymap.transcripts import _git_origin
+    _git_repository(monkeypatch, tmp_path, "git@github.com:Owner/Name.git")
     assert _git_origin(str(tmp_path)) == "github.com/owner/name"
     assert _git_origin(str(tmp_path / "missing")) is None
 
@@ -448,3 +456,163 @@ def test_reads_take_a_shared_lock_and_threads_refuses_a_missing_state(tmp_path, 
     assert settings_module.load(state).enabled
     settings_module.digest_key(state)
     assert seen == [True, True]
+
+
+def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
+    troll = Settings(timezone="Antarctica/Troll", day_start_hour=2)
+    jump = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)  # local 03:30: the clock went from 01:00 to 03:00
+    assert troll.day_of(jump) == date(2026, 3, 28)
+    cases = ((troll, datetime(2026, 3, 27, tzinfo=timezone.utc)), (troll, datetime(2026, 10, 23, tzinfo=timezone.utc)),
+             (Settings(timezone="Europe/Madrid", day_start_hour=2), datetime(2027, 3, 26, tzinfo=timezone.utc)),
+             (Settings(timezone="Pacific/Apia", day_start_hour=4), datetime(2011, 12, 28, tzinfo=timezone.utc)),
+             # 2010-11-07 03:15Z to 03:45Z in Goose_Bay with a start at midnight belong to the next date
+             (Settings(timezone="America/Goose_Bay", day_start_hour=0), datetime(2010, 11, 5, tzinfo=timezone.utc)))
+    for settings, start in cases:
+        for step in range(6 * 24 * 4):
+            moment = start + timedelta(minutes=15 * step)
+            begin, end = settings.bounds(settings.day_of(moment))
+            assert begin <= moment < end, (settings.timezone, moment)
+
+
+def test_a_subagent_beside_an_old_transcript_counts_when_another_is_from_the_day(tmp_path):
+    old = write(tmp_path, "one", SID, ROWS)
+    stamp = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
+    os.utime(old, (stamp, stamp))
+    write(tmp_path, "two", SID, ROWS)
+    sub = tmp_path / "projects" / "one" / SID / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
+    os.utime(tmp_path / "projects" / "two" / (SID + ".jsonl"), (stamp, stamp))
+    assert read(tmp_path).threads == []
+
+
+@pytest.mark.parametrize("error, skipped", [(PermissionError, 1), (FileNotFoundError, 0)])
+def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch, error, skipped):
+    write(tmp_path, "p", SID, ROWS)
+    nested = tmp_path / "projects" / "p" / SID / "subagents"
+    nested.mkdir(parents=True)
+    (nested / "agent-a1.jsonl").write_text(
+        json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if Path(os.fspath(path)) == nested:
+            raise error(13 if error is PermissionError else 2, "cannot list", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    result = read(tmp_path)
+    assert result.skipped_files == skipped and result.threads[0]["out_tokens"] == 120
+
+
+def test_a_response_whose_content_is_not_a_list_still_counts(tmp_path):
+    s = sid(70)
+    reply = _assistant(s, sid(702), "2026-12-08T10:01:00Z", "m-odd", 33)
+    reply["message"]["content"] = 7
+    write(tmp_path, "p", s, [_user(s, sid(701), "2026-12-07T23:00:00Z", turnOrigin="human"), reply])
+    record = read(tmp_path).threads[0]
+    assert (record["responses"], record["out_tokens"], record["first"]) == (1, 33, "2026-12-08T10:01:00Z")
+
+
+def test_the_app_id_does_not_depend_on_the_order_of_project_directories(tmp_path):
+    write(tmp_path, "a", SID, [ROWS[3]])  # the result row alone, read before the call that asked for it
+    write(tmp_path, "z", SID, ROWS)
+    assert read(tmp_path).threads[0]["app"] == "local_22222222-2222-4222-8222-222222222222"
+    for config, change in (("other-tool", {"name": "mcp__other__get_session"}),
+                           ("other-session", {"input": {"session_id": "local_55555555-5555-4555-8555-555555555555"}})):
+        other = copy.deepcopy(ROWS)
+        other[2]["message"]["content"][0].update(change)
+        write(tmp_path / config, "a", SID, other)
+        assert read(tmp_path / config).threads[0]["app"] is None, config
+
+
+@pytest.mark.parametrize("in_subagent, largest", [(50, 120), (500, 500)])
+def test_a_message_id_in_the_session_and_a_subagent_counts_once_with_its_largest_count(tmp_path, in_subagent, largest):
+    write(tmp_path, "p", SID, ROWS)  # msg_1 with 120 output tokens
+    sub = tmp_path / "projects" / "p" / SID / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text("".join(json.dumps(row) + "\n" for row in (
+        _assistant(SID, sid(801), "2026-12-08T09:30:00Z", "msg_1", in_subagent),
+        _assistant(SID, sid(802), "2026-12-08T09:31:00Z", "m-sub", 7))))
+    record = read(tmp_path).threads[0]
+    assert (record["responses"], record["out_tokens"]) == (1, largest + 7)
+
+
+@pytest.mark.parametrize("inherited", [("GIT_DIR", "GIT_WORK_TREE"), ("GIT_COMMON_DIR",)])
+def test_git_ignores_inherited_variables_that_select_another_repository(tmp_path, monkeypatch, inherited):
+    from src.daymap.transcripts import _git_origin
+    mine, other = tmp_path / "mine", tmp_path / "other"
+    _git_repository(monkeypatch, mine, "git@github.com:Owner/Mine.git")
+    _git_repository(monkeypatch, other, "git@github.com:Owner/Other.git")
+    values = {"GIT_DIR": str(other / ".git"), "GIT_WORK_TREE": str(other), "GIT_COMMON_DIR": str(other / ".git")}
+    for name in inherited:
+        monkeypatch.setenv(name, values[name])
+    assert _git_origin.__wrapped__(str(mine)) == "github.com/owner/mine"
+
+
+@pytest.mark.parametrize("message", [None, "text", 7, ["list"]])
+@pytest.mark.parametrize("prompted", [True, False])
+def test_an_assistant_row_without_a_message_object_still_makes_the_session_active(tmp_path, message, prompted):
+    s, at = sid(80), "2026-12-08T10:00:00Z"
+    reply = {"type": "assistant", "sessionId": s, "uuid": sid(802), "timestamp": at, "entrypoint": "sdk-py"}
+    if message is not None:
+        reply["message"] = message
+    earlier = [_user(s, sid(801), "2026-12-07T23:00:00Z", entry="sdk-py", turnOrigin="human")] if prompted else []
+    write(tmp_path, "p", s, [*earlier, reply])
+    result = read(tmp_path)
+    if prompted:
+        record = result.threads[0]
+        assert (record["responses"], record["out_tokens"], record["models"], record["first"]) == (0, 0, [], at)
+    else:
+        assert result.threads == []
+        assert result.counted["headless"] == {"threads": 1, "out_tokens": 0}
+
+
+@pytest.mark.parametrize("saved, expected", [
+    ({}, Settings()),
+    ({"day_start_hour": 6}, Settings(day_start_hour=6)),
+    ({"enabled": True, "timezone": "UTC"}, Settings(enabled=True, timezone="UTC")),
+])
+def test_settings_without_a_key_take_its_default(tmp_path, saved, expected):
+    folder = tmp_path / "state" / "daymap"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps(saved))
+    assert settings_module.load(tmp_path / "state") == expected
+    assert settings_module.update(tmp_path / "state", lambda s: s) == expected
+    (folder / "settings.json").write_text(json.dumps({**saved, "open_repositories": "github.com/o/n"}))
+    with pytest.raises(SettingsError):
+        settings_module.load(tmp_path / "state")
+
+
+def test_a_change_the_store_could_not_load_again_is_not_saved(tmp_path, monkeypatch, capsys):
+    """The writer keeps the reader's ceiling: a result past it is refused, the file stays loadable."""
+    monkeypatch.setattr(settings_module, "MAX_FILE_BYTES", 4096)  # the reader's ceiling, kept small here
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "add", "github.com/owner/name"]) == 0
+    saved = (state / "daymap" / "settings.json").read_bytes()
+    capsys.readouterr()
+    too_long = "github.com/owner/" + "n" * settings_module.MAX_FILE_BYTES
+    assert cli.main(["--state", str(state), "open-repo", "add", too_long]) == 2
+    assert "too large" in capsys.readouterr().err
+    assert (state / "daymap" / "settings.json").read_bytes() == saved
+    assert cli.main(["--state", str(state), "open-repo", "remove", "github.com/owner/name"]) == 0
+    assert settings_module.load(state) == Settings()
+
+
+def test_the_settings_ceiling_is_the_size_on_disk(tmp_path, monkeypatch):
+    """A file of exactly the ceiling is saved and loads, one byte more is refused: the bytes measured
+    are the bytes on disk, with no newline translation, and the writer's limit is the reader's."""
+    monkeypatch.setattr(settings_module, "MAX_FILE_BYTES", 4096)
+    state = tmp_path / "state"
+    path = state / "daymap" / "settings.json"
+    short = "github.com/owner/n"
+    settings_module.update(state, lambda s: Settings(open_repositories=(short,)))
+    exact = short + "n" * (settings_module.MAX_FILE_BYTES - path.stat().st_size)
+    settings_module.update(state, lambda s: Settings(open_repositories=(exact,)))
+    assert path.stat().st_size == settings_module.MAX_FILE_BYTES
+    assert settings_module.load(state).open_repositories == (exact,)
+    on_disk = path.read_bytes()
+    with pytest.raises(SettingsError, match="too large"):
+        settings_module.update(state, lambda s: Settings(open_repositories=(exact + "n",)))
+    assert path.read_bytes() == on_disk

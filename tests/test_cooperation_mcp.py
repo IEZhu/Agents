@@ -146,7 +146,7 @@ async def test_one_schema_at_a_time_closes_over_its_references():
 
 @pytest.mark.asyncio
 async def test_apply_description_states_the_retry_contract():
-    """#797: a refused call is retried under its own operation_id, with the revision the refusal names."""
+    """#797: a refused call is resent after a fresh read, with that read's revision, and may reuse its operation_id."""
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
     description = tools["cooperation_apply"].inputSchema["properties"]["request"]["description"]
     for phrase in ("Resend a call that got no answer unchanged, operation_id and body alike",

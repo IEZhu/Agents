@@ -13,12 +13,20 @@ only `scan` and `backfill` write them, into the saved days below.
   `<project>/<session id>/**/*.jsonl`, the subagents' transcripts, for output tokens only.
 - Files are opened with `open_regular` (`src/memory/native.py`): a link, a junction and anything that
   is not a regular file is refused, no linked directory is listed, and nothing else in a
-  configuration directory is opened. A file last modified before the day starts is not opened.
+  configuration directory is opened. A file last modified before the day starts is not opened, but
+  once a session has a transcript modified in the day, the subagents' directory beside each of its
+  transcripts is listed, an old one's included.
 - A transcript is read line by line. A line that does not parse (a torn last line, bytes that are not
-  UTF-8, nesting deeper than the parser allows) and a row of an unknown type or shape are skipped:
-  the format is internal to Claude Code, so a missing or changed row leaves a field empty and never
-  drops the thread. A file or directory that cannot be opened or examined only adds one to
-  `skipped_files`.
+  UTF-8, nesting deeper than the parser allows) is skipped. A row of an unknown type adds to no
+  counter, and a row of a known type contributes whatever of it has the expected form: an unusable
+  part (a `content` that is not a list, a `usage` without a count) adds nothing of its own. An
+  `assistant` row without a `message` object, or whose `message.id` is not a string, still makes the
+  session active in the day but counts as no response, so its tokens and model are not counted. The
+  format is internal to Claude Code, so a missing or changed row leaves a field empty and never drops
+  the thread. Every own row, whatever its type, can be the day's `first` or `last`, and its
+  `entrypoint` and `cwd` count as any own row's do. A file or directory that cannot be opened,
+  examined or listed only adds one to `skipped_files`; a directory already gone when it is examined
+  or listed adds nothing.
 - Only a session's own rows count: rows whose `sessionId` equals the file's name, without
   `isSidechain` or `isCompactSummary`. A fork or a resumed session copies its parent's rows under the
   old `sessionId`, and a compaction summary carries `turnOrigin: "human"`. The same session in two
@@ -27,7 +35,9 @@ only `scan` and `backfill` write them, into the saved days below.
   and 9999, takes the time of the nearest earlier row that has one.
 - `git config --local --get remote.origin.url`, run in the folder a thread worked in, once per folder
   and process, with a five-second limit; the folder is git's working directory, never an argument, so a
-  process listing does not show it.
+  process listing does not show it, and the variables that point git at another repository (those
+  `git rev-parse --local-env-vars` lists, `GIT_DIR` and `GIT_WORK_TREE` among them) are left out of
+  its environment.
 
 ## What is kept
 
@@ -73,7 +83,8 @@ A day starts at `day_start_hour` (4 by default) in the saved time zone, so a nig
 midnight belongs to the day before, and travelling does not move the day. `Settings.day_of(now)` and
 `Settings.bounds(day)` in `src/daymap/settings.py` are the only place a day is computed, and both
 bounds are converted to UTC before any comparison: in Europe/Madrid the day of 2027-03-27 has 23
-hours and the day of 2026-10-24 has 25.
+hours and the day of 2026-10-24 has 25. `day_of` returns the day whose bounds hold the moment, so
+the two agree where a clock change skips the start hour.
 
 ## Settings
 
@@ -143,9 +154,10 @@ python -m src.daymap disable
 python -m src.daymap open-repo add|remove|list [repository]
 ```
 
-Each takes `--state <dir>`, as `python -m src.daemon` does. `scan` saves the current day and
-`backfill` the last N days, the current one included (at most 30); both refuse while the day map is
-disabled. `coverage` reads the last N days (1 by default, at most 30). `threads` works while the day map is
+Each takes `--state <dir>` before the command, as in `python -m src.daymap --state <dir> threads`.
+`scan` saves the current day and `backfill` the last N days, the current one included (at most 30);
+both refuse while the day map is disabled. `coverage` reads the last N days (1 by default, at most 30).
+`threads` works while the day map is
 disabled; it refuses a state directory that does not exist, and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
 has no zone database of its own and none is found there, so on Windows run `pip install tzdata` in

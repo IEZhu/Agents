@@ -235,6 +235,9 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
     for phrase in ("read the published observations for that key from a `cooperation_read` with "
                    "`quota_keys` naming it",
                    "follow `next_snapshot_offset` until it is null",
+                   # A mail call can revive a claim between two pages at one revision, so
+                   # the claims are not paged (Copilot and CodeRabbit, round 3 of #924).
+                   "all of them on every page with `live` saying whether each still excludes other sessions",
                    # A later page read at a fresh time can drop an expired publisher and shift a
                    # live pause onto a page already read (CodeRabbit on #924).
                    "sending the first page's `snapshot_time` with every later page",

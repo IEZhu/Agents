@@ -48,9 +48,22 @@ class Settings:
         return local_zone()
 
     def day_of(self, now: datetime) -> date:
-        """The day ``now`` belongs to: before ``day_start_hour`` it is still the previous date."""
-        local = now.astimezone(self.zone())
-        return local.date() - timedelta(days=1) if local.hour < self.day_start_hour else local.date()
+        """The day whose ``bounds`` hold ``now``: before ``day_start_hour`` it is still the previous date.
+
+        The bounds decide, not the local hour: when a clock change skips the start hour, its UTC start
+        can lie after the change, and ``now`` between the two still belongs to the day before. A date
+        the zone skipped altogether (Pacific/Apia, 2011-12-30) has empty bounds and is passed over."""
+        day = now.astimezone(self.zone()).date()
+        moment = now.astimezone(timezone.utc)
+        for _ in range(4):  # each end is the next day's start, so this only moves one way
+            begin, end = self.bounds(day)
+            if moment < begin:
+                day -= timedelta(days=1)
+            elif moment >= end:
+                day += timedelta(days=1)
+            else:
+                return day
+        raise AssertionError("no day's bounds hold the moment")
 
     def bounds(self, day: date) -> tuple[datetime, datetime]:
         """The day's start and end in UTC; the end is the next day's start, so a day can have 23 or 25 hours."""
@@ -95,12 +108,12 @@ def _read_bytes(path: Path) -> bytes | None:
 
 
 def _parse(raw: dict) -> Settings:
-    defaults = Settings()
+    defaults = Settings().to_json()  # in the file's own shapes, so a missing key passes its check
     if not isinstance(raw, dict):
         raise SettingsError("settings.json is not an object")
 
     def pick(name, check):
-        value = raw.get(name, getattr(defaults, name))
+        value = raw.get(name, defaults[name])
         if not check(value):
             raise SettingsError(f"settings.json has an invalid {name}")
         return value
@@ -167,12 +180,18 @@ def _locked(state: Path):
 
 
 def update(state: Path, change) -> Settings:
-    """Load, apply ``change`` and save under one lock."""
-    from src.daemon.state import write_json
+    """Load, apply ``change`` and save under one lock.
+
+    The bytes are written as they were measured, so a result past the reader's ceiling is refused
+    here, before it replaces the file, and the saved settings stay loadable for the next command."""
+    from src.daemon.state import atomic_private
     with _locked(state) as folder:
         current = change(_load_unlocked(state))
+        data = (json.dumps(current.to_json(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(data) > MAX_FILE_BYTES:
+            raise SettingsError("the settings would be too large to load again; nothing was saved")
         _refuse_link(folder / SETTINGS_FILE)
-        write_json(folder / SETTINGS_FILE, current.to_json())
+        atomic_private(folder / SETTINGS_FILE, data)
         return current
 
 

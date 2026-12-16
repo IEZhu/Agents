@@ -1118,9 +1118,10 @@ def test_a_read_by_quota_keys_holds_only_what_concerns_that_allowance(h):
     assert full["events"] and full["artifacts"] and full["dependencies"]
     # The spelling another platform surface uses names the same allowance.
     narrow = h.read(quota_keys=["GitHub.com/IEZhu:CodeRabbitAI"])
-    assert [p["participant_id"] for p in narrow["participants"]] == [holder["participant_id"], observer["participant_id"]]
-    assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"]]
-    observed = narrow["participants"][1]
+    # Newest evidence first: the holder published nothing, so the publisher leads.
+    assert [p["participant_id"] for p in narrow["participants"]] == [observer["participant_id"], holder["participant_id"]]
+    assert [(c["participant_id"], c["live"]) for c in narrow["claims"]] == [(holder["participant_id"], True)]
+    observed = narrow["participants"][0]
     assert [(o["resource_key"], o["kind"]) for o in observed["external_quota"]] == [(rabbit["resource_key"], "paused")]
     # The pause of the other reviewer travelled in the same checkpoint.
     assert [o["resource_key"] for o in observed["checkpoint"]["external_quota"]] == [rabbit["resource_key"]]
@@ -1187,27 +1188,33 @@ def test_a_read_by_quota_keys_at_a_pause_end_and_on_equal_evidence_times(h):
         first["participant_id"]]
 
 
-def test_a_read_by_quota_keys_puts_the_live_holder_before_a_lapsed_one(h):
+def test_a_read_by_quota_keys_flags_the_live_claim_and_orders_holders_without_liveness(h):
     rabbit = _allowance("coderabbitai[bot]")
-    dead, live = h.register("dead", scope=[rabbit]), h.register("live", scope=[rabbit])
+    live = h.register("live", scope=[rabbit])
+    h.now += 1
+    dead = h.register("dead", scope=[rabbit])
     assert h.acquire(dead, rabbit)["status"] == "ok"
     for _ in range(PAST_WINDOW_MINUTES):
         h.now += 60
         assert h.apply(live, {"kind": "heartbeat"})["status"] == "ok"
     assert h.acquire(live, rabbit)["status"] == "ok"
     narrow = h.read(quota_keys=[rabbit["resource_key"]])
-    assert [(c["participant_id"], c["quarantined"]) for c in narrow["claims"]] == [
-        (live["participant_id"], False), (dead["participant_id"], True)]
-    assert [p["participant_id"] for p in narrow["participants"]] == [live["participant_id"], dead["participant_id"]]
+    assert [(c["participant_id"], c["quarantined"], c["live"]) for c in narrow["claims"]] == [
+        (live["participant_id"], False, True), (dead["participant_id"], True, False)]
+    # Registered later, the lapsed holder comes first: liveness moves without a
+    # revision, so the paged order does not use it.
+    assert [p["participant_id"] for p in narrow["participants"]] == [dead["participant_id"], live["participant_id"]]
+    # A read without quota_keys leaves the flag unset.
+    assert {c.get("live") for c in h.read()["claims"]} == {None}
 
 
-def test_a_read_by_quota_keys_puts_a_quarantined_holder_that_still_excludes_first(h):
+def test_a_read_by_quota_keys_flags_a_quarantined_claim_that_still_excludes_on_every_page(h):
     """A restart quarantines every claim, and an allowance claim keeps excluding until its holder lapses."""
     rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
     holder = h.register("holder", scope=[rabbit])
     assert h.acquire(holder, rabbit)["status"] == "ok"
     h.now += 10
-    # Registered later, so without the liveness rule it would come first.
+    # Registered later, so its holder's record comes first.
     lapsed = h.register("lapsed", scope=[copilot])
     short = {"trigger": "unit done", "max_interval_seconds": 60}
     assert h.acquire(lapsed, copilot, checkpoint=short)["status"] == "ok"
@@ -1220,14 +1227,58 @@ def test_a_read_by_quota_keys_puts_a_quarantined_holder_that_still_excludes_firs
     assert all(claim["quarantined"] for claim in narrow["claims"]), narrow["claims"]
     spender = h.register("spender", scope=[rabbit, copilot])
     assert h.acquire(spender, rabbit)["error"] == "claim_conflict"
-    assert [c["participant_id"] for c in narrow["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
-    first = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
-    assert [p["participant_id"] for p in first["participants"]] == [holder["participant_id"]]
+    assert [(c["participant_id"], c["live"]) for c in narrow["claims"]] == [
+        (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    # Paged one participant at a time, every page still carries the blocker's claim.
+    keys = [rabbit["resource_key"], copilot["resource_key"]]
+    first = h.read(quota_keys=keys, limit=1)
+    assert [p["participant_id"] for p in first["participants"]] == [lapsed["participant_id"]]
+    second = h.read(quota_keys=keys, limit=1, offset=1, snapshot_time=first["snapshot_time"])
+    assert [p["participant_id"] for p in second["participants"]] == [holder["participant_id"]]
+    for page in (first, second):
+        assert [(c["participant_id"], c["live"]) for c in page["claims"]] == [
+            (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    assert (first["next_snapshot_offset"], second["next_snapshot_offset"]) == (1, None)
     # An ID filter leaves both holders out of the snapshot, not out of the decision.
-    other = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]],
-                   participant_ids=[spender["participant_id"]])
-    assert [c["participant_id"] for c in other["claims"]] == [holder["participant_id"], lapsed["participant_id"]]
+    other = h.read(quota_keys=keys, participant_ids=[spender["participant_id"]])
+    assert [(c["participant_id"], c["live"]) for c in other["claims"]] == [
+        (holder["participant_id"], True), (lapsed["participant_id"], False)]
     assert other["participants"] == []
+
+
+def test_a_read_by_quota_keys_pages_by_the_participants_not_by_the_claims(h):
+    """The claims come whole, so they never ask for another page (review of d39fdf8)."""
+    rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
+    holder = h.register("holder", scope=[rabbit, copilot])
+    assert h.acquire(holder, rabbit, copilot)["status"] == "ok"
+    page = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
+    assert [p["participant_id"] for p in page["participants"]] == [holder["participant_id"]]
+    assert len(page["claims"]) == page["snapshot_counts"]["claims"] == 2
+    assert (page["next_snapshot_offset"], page["snapshot_truncated"]) == (None, False)
+
+
+def test_a_read_by_quota_keys_decides_live_at_its_snapshot_time(h):
+    """A later page keeps the first page's time; only a fresh read sees a holder lapse since."""
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+    holder = h.register("holder", scope=[rabbit])
+    publisher = h.register("publisher", scope=[rabbit])
+    assert h.checkpoint(publisher, external_quota=[_pause(h, "coderabbitai[bot]", wait=7200)])["status"] == "ok"
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(holder, rabbit, checkpoint=short)["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    keys = [rabbit["resource_key"]]
+    h.now = start + 30
+    first = h.read(quota_keys=keys, limit=1)
+    assert [(c["participant_id"], c["quarantined"], c["live"]) for c in first["claims"]] == [
+        (holder["participant_id"], True, True)]
+    # The holder's 120 seconds have run out by now, and it made no call.
+    h.now = start + 300
+    second = h.read(quota_keys=keys, limit=1, offset=1, snapshot_time=first["snapshot_time"])
+    assert second["revision"] == first["revision"]
+    assert [c["live"] for c in second["claims"]] == [True]
+    assert [c["live"] for c in h.read(quota_keys=keys)["claims"]] == [False]
 
 
 def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):
@@ -2468,7 +2519,7 @@ def test_a_revision_ahead_of_the_journal_is_refused(h):
 
 
 def test_a_stale_revision_refusal_says_how_to_retry(h):
-    """#797, option 4: the refusal names the revision to retry with and the rest of the contract."""
+    """#797, option 4: the refusal states the retry contract and names no revision number to resend."""
     holder, other = h.register("holder"), h.register("other")
     seen = h.read()["revision"]
     assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
