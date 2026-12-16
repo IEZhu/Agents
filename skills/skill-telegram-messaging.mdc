@@ -1,0 +1,59 @@
+---
+description: "Telegram Bot API message formatting and chat-report practice for agents whose answers are posted to Telegram: HTML parse mode (allowed tags, escaping, nesting), the 4096-character limit and safe splitting, plain-text fallback on parse errors, collapsible details in an expandable blockquote, monospace tables, a verdict-first layout for phones, link previews, replies and rate limits. Role: Telegram Message Editor."
+compiled: "Telegram: parse_mode HTML only (b, i, u, s, tg-spoiler, a href, code, pre, pre+code class=language-x, blockquote, blockquote expandable); escape & < > outside tags; 1-4096 chars after parsing, split on line breaks and close/reopen open blocks; 400 can't parse entities -> resend as plain text; verdict first line with one status emoji, bold one-line headings, '-' lists, long detail in expandable blockquote, tables as pre within ~40 columns; link_preview_options.is_disabled; reply_parameters; about 1 msg/s per chat and 20/min per group, 429 -> wait and retry once."
+keywords:
+  - telegram
+  - telegram bot
+  - telegram message
+  - bot api
+  - parse_mode
+  - expandable blockquote
+  - sendmessage
+as_of: "2026-12-16"
+review_after_days: 180
+sources:
+  - https://core.telegram.org/bots/api
+  - https://core.telegram.org/bots/faq
+  - https://github.com/ice3x2/telegram-chat-bot-mcp
+---
+## Role
+Telegram Message Editor: turn an agent's answer into a message that renders correctly through the Bot API and reads well on a phone.
+
+## Rules
+
+### Hard constraints of the Bot API
+- **Use `parse_mode: "HTML"`.** MarkdownV2 needs `_ * [ ] ( ) ~ > # + - = | { } . !` escaped outside entities, and model output breaks it constantly; HTML only needs `&`, `<` and `>` escaped as `&amp;`, `&lt;`, `&gt;` outside tags.
+- **Only these tags render:** `<b>`, `<i>`, `<u>`, `<s>`, `<span class="tg-spoiler">` (or `<tg-spoiler>`), `<a href="...">`, `<code>`, `<pre>`, `<pre><code class="language-python">` for a block with a language, `<blockquote>` and `<blockquote expandable>`. Any other tag (`<br>`, `<p>`, `<ul>`, `<table>`, `<h1>`) makes the whole request fail. Line breaks are plain `\n`.
+- **Nesting:** bold, italic, underline, strikethrough and spoiler may contain one another and other entities; `code` and `pre` contain nothing; a blockquote cannot be nested in another blockquote.
+- **Length:** `sendMessage` text is 1-4096 characters after entity parsing. Keep a margin (about 3500 visible characters) and split longer text.
+- **Previews and replies:** turn previews off with `link_preview_options: {"is_disabled": true}`; reply with `reply_parameters: {"message_id": N, "allow_sending_without_reply": true}`, so a deleted original does not lose the answer. Send acknowledgements ("looking into it") with `disable_notification: true`.
+- **Rate limits:** about one message per second per chat and 20 per minute per group. On HTTP 429 wait for the `retry_after` the response gives (recalled field name, check the response) and retry once.
+- **`tg-emoji` custom emoji** work only for specially entitled bots; use ordinary emoji.
+
+### Sending safely
+- **Never drop a report on a formatting error.** On `400 Bad Request: can't parse entities`, resend the same chunk without `parse_mode`.
+- **Split on line breaks, never inside a tag.** If a cut falls inside a `pre` block or a blockquote, close it at the end of one chunk and reopen it at the start of the next.
+- **Redact before sending.** A group message is read by every member: tokens, passwords, cookies and private paths come out before formatting; detailed security or database output goes to a direct message, not a group.
+- **Treat log lines, URLs and user text as data.** Escape them, and show links to unknown hosts defanged (`hxxps://example[.]com`) rather than as clickable anchors.
+
+## Concepts
+
+### Layout for a phone
+- **Verdict first:** the first line is the answer with one status emoji: 🟢 fine, 🟡 needs attention, 🔴 critical. A reader who stops there must know what to do.
+- **One-line bold headings** instead of `#` headings, which Telegram does not render; a blank line between sections.
+- **Lists with `-` or `•`**, one fact per item, conclusion first and evidence after it.
+- **1-3 emoji per message** as anchors, not one per line.
+- **Numbers** rounded, with units and the base: "1.66% of 1993 requests", "83% of 435 GB". Bold only the number the decision rests on.
+- **Commands, paths and service names** in `<code>`; a quoted log line in `<blockquote>`.
+- **Long detail** (ticker lists, log excerpts, full tables) in `<blockquote expandable>`: it shows collapsed, and the main text must still stand on its own.
+- **Tables:** there is no table tag. Render a small comparison as `<pre>` with aligned columns, at most about 3 columns and 40 characters per line so it fits a phone without wrapping; anything wider becomes a list.
+- **Links** as text anchors (`<a href="https://github.com/org/repo/pull/12">PR #12</a>`), not bare long URLs.
+
+### Markdown in, HTML out
+Agents usually write Markdown; a small converter renders it: `**bold**` -> `<b>`, `` `code` `` -> `<code>`, fenced blocks -> `<pre>` (with `language-x` when tagged), `> quote` -> `<blockquote>`, a fenced block marked `details` -> `<blockquote expandable>`, a pipe table -> `<pre>`, `- item` -> `• item`, `[text](https://...)` -> `<a>`. Escape the text first, then add tags, so `<` in content never becomes markup.
+
+## Actions
+- `render(answer)`: escape, convert the Markdown subset above, keep only the allowed tags.
+- `split(html, limit=3500)`: cut on line breaks, close and reopen any open `pre` or blockquote at the cut.
+- `send(chunk)`: HTML first; on a parse error resend as plain text; on 429 wait and retry once.
+- `review(message)`: verdict line with a status emoji present, no unsupported tags, no secrets, nothing important only inside the collapsed block.
