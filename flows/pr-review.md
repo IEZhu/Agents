@@ -960,7 +960,13 @@ covered (item 1). Merging, closing and deleting stay with the owner
    ahead; read the clock with `date -u`. The runner writes the state comment
    (`<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`) from this result,
    and the gate resumes the run when `next_attempt` comes or a new trusted
-   finding arrives ([gate rule 4](autodev-gate.md#rules)).
+   finding arrives ([gate rule 4](autodev-gate.md#rules)). A session that
+   writes the state comment itself, as an interactive run does, runs
+   [step 1](#1-establish-the-current-state)'s gating read, `claim_lookup`
+   first, before that comment or the description says anything about
+   mergeability, such as that only the owner's approval and merge are left:
+   `mergeable_state` alone does not say which approvals and checks gate the
+   base branch.
 10. **Never merge, close or delete.** [Step 5](#5-merge-when-ready) does not
     apply. When the cycle is complete under
     [step 4](#4-resolve-findings-and-repeat), the result is

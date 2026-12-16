@@ -242,6 +242,17 @@ def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
         assert phrase in review, phrase
 
 
+def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergeability():
+    """Report #844: a state comment stated mergeability from mergeable_state before the gating read."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("A session that writes the state comment itself, as an interactive run does, runs "
+                   "[step 1](#1-establish-the-current-state)'s gating read, `claim_lookup` first, before "
+                   "that comment or the description says anything about mergeability",
+                   "`mergeable_state` alone does not say which approvals and checks gate the base branch"):
+        assert phrase in autodev, phrase
+
+
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
     """#510: a queue was improvised once per item. Each step below had to be rediscovered."""
     catalog = FlowCatalog()
