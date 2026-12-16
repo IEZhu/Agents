@@ -253,7 +253,11 @@ invoking the helper again with the same repository, full source SHA, run ID,
 attempt and evidence directory. Do not start another invocation while the
 previous one is still running. Failed, skipped, cancelled, missing or
 inconsistent results and changed identities never establish success; assess
-optional skips explicitly under the project's rules.
+optional skips explicitly under the project's rules. A job cancelled because no
+runner picked it up (its annotation says the job was not acquired by a runner)
+says nothing about the change: re-run that run's failed and cancelled jobs
+(`gh run rerun <run-id> --failed`) in every round until the head's checks pass,
+and report a job still not acquired instead of calling the head ready.
 
 When the host watches the pull request itself, as the Claude desktop app's
 Auto-fix monitor does (it wakes the session on failing checks, merge conflicts
