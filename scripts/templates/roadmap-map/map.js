@@ -1335,24 +1335,40 @@
     return `Round ${round.n}: ${parts.length ? parts.join(", ") : "no finding"}` + (files.length ? ` in ${files.join(", ")}` : "");
   }
 
-  // The rounds in words, with the autodev round limit of a self-development pull request, and a tone.
+  // The round count the autodev limit of a self-development pull request is judged by, or null where it is
+  // not judged: the rounds its pipeline's own state names, which the gate compares with the limit, and only
+  // on a row whose reviews and review comments one page held, since beyond a page the rounds read may lack
+  // the newest. The rounds read, the heads the bots reviewed, are not the gate's count and judge nothing.
+  function limitRounds(row) {
+    return Number.isInteger(row.limit) && row.limit > 0 && row.complete === true
+      && Number.isInteger(row.pipeline_rounds) && row.pipeline_rounds >= 0 ? row.pipeline_rounds : null;
+  }
+
+  // The rounds in words, with the autodev round limit of a self-development pull request where it is judged,
+  // and a tone. The pipeline's own count is named where it differs from the rounds read or they may be cut.
   function roundsWords(row) {
     if (!Number.isInteger(row.count)) return ["reviews not read", ""];
-    const words = counted(row.count, "round", "rounds");
-    if (!Number.isInteger(row.limit)) return [words, ""];
-    if (row.count > row.limit) return [`${words}, past the autodev limit of ${row.limit}`, "danger"];
-    if (row.count === row.limit) return [`${words}, the autodev limit`, "warn"];
+    const read = `${row.complete ? "" : "at least "}${counted(row.count, "round", "rounds")}`;
+    const named = Number.isInteger(row.pipeline_rounds);
+    const words = named && (row.pipeline_rounds !== row.count || !row.complete)
+      ? `${read} read; the pipeline counts ${row.pipeline_rounds}` : read;
+    const judged = limitRounds(row);
+    if (judged === null) return [Number.isInteger(row.limit) ? `${words}, rounds left unknown` : words, ""];
+    if (judged > row.limit) return [`${words}, past the autodev limit of ${row.limit}`, "danger"];
+    if (judged === row.limit) return [`${words}, the autodev limit`, "warn"];
     return [`${words} of the autodev limit of ${row.limit}`, ""];
   }
 
   // A pull request's rounds as a strip: a column per round, its findings stacked by severity with the
   // highest at the foot, as tall as its share of the pull request's busiest round; a round without a
-  // finding is a short tick. A self-development pull request also gets an empty slot for each round left
-  // before the autodev round limit, and a dashed line after the limit's round. Drawn with attributes only.
+  // finding is a short tick. Where the autodev limit is judged (limitRounds), the strip also gets an empty
+  // slot for each round left before it and a dashed line after the limit's round, counted back from the
+  // newest round read, which stands for the pipeline's latest. Drawn with attributes only.
   function roundStrip(parent, row) {
     const rounds = asList(row.rounds);
-    const limit = Number.isInteger(row.limit) && row.limit > 0 ? row.limit : 0;
-    const slots = Math.max(rounds.length, limit);
+    const judged = limitRounds(row);
+    const left = judged === null ? 0 : Math.max(0, row.limit - judged);
+    const slots = rounds.length + left;
     if (!slots) return null;
     const cell = 16, bar = 12, height = 32, inset = (cell - bar) / 2;
     const width = slots * cell + 2;
@@ -1378,10 +1394,13 @@
         svgEl("rect", column, { class: `rm-sev-${severity}`, x, y: y.toFixed(2), width: bar, height: part.toFixed(2) });
       }
     });
-    for (let index = rounds.length; index < limit; index += 1) {
+    for (let index = rounds.length; index < slots; index += 1) {
       svgEl("rect", svg, { class: "rm-strip-slot", x: index * cell + inset + 0.5, y: 0.5, width: bar - 1, height: height - 1 });
     }
-    if (limit) svgEl("line", svg, { class: "rm-strip-limit", x1: limit * cell, x2: limit * cell, y1: 0, y2: height });
+    if (judged !== null) {
+      const at = Math.max(0, rounds.length + row.limit - judged) * cell;
+      svgEl("line", svg, { class: "rm-strip-limit", x1: at, x2: at, y1: 0, y2: height });
+    }
     return svg;
   }
 
@@ -1390,8 +1409,7 @@
     const rows = asList(data.rounds).filter((row) => row && typeof row === "object");
     const read = rows.filter((row) => row.read).length;
     const flagged = rows.filter((row) => row.repeat).length;
-    const limited = rows.filter((row) => Number.isInteger(row.limit) && Number.isInteger(row.count)
-      && row.count >= row.limit).length;
+    const limited = rows.filter((row) => limitRounds(row) !== null && limitRounds(row) >= row.limit).length;
     renderSummary({ crumbs: [["#map", "Map"], ["#rounds", "Review rounds"]], title: "Review rounds",
       flag: counted(rows.length, "pull request", "pull requests"),
       ids: `each head that CodeRabbit or Copilot reviewed is one round · data ${stamp(data.generated_at)}`, lists: null,
@@ -1449,7 +1467,9 @@
     el("p", card, "A round is a head that CodeRabbit or Copilot reviewed with a body or a finding. Its findings are " +
       "the threads a bot started on that head and the ones CodeRabbit states only in its review body, by each bot's " +
       "own severity: high is CodeRabbit's Critical or Major and Copilot's high. The map reads the reviews of the " +
-      "pull requests whose checks it reads, and never those of a draft.", "meta");
+      "pull requests whose checks it reads, and never those of a draft. The autodev round limit is judged by the " +
+      "rounds the pipeline's own state names, which its gate counts and which can differ from the rounds read, and " +
+      "only where one page held every review and review comment; elsewhere the rounds left are unknown.", "meta");
   }
 
   // --- routing ------------------------------------------------------------------------------------

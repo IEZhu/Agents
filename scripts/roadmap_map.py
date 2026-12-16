@@ -1703,9 +1703,12 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
 
     def rounds_view(pull: dict) -> dict:
         """An open pull request toward dev with its review rounds, from the reviews and review comments read
-        for it, and the autodev round limit when it is a self-development one."""
+        for it, and on a self-development one the autodev round limit and the rounds its pipeline's own state
+        names: the count the gate compares with that limit, which the rounds read can differ from."""
         number = pull["number"]
         known = pull_records[number]
+        state = known["autodev"] or {}
+        own = state.get("rounds") if known["self_development"] and not state.get("unreadable") else None
         read = number in checked
         found = review_rounds(source["reviews"].get(str(number)) if read else None,
                               source["review_comments"].get(str(number)) if read else None)
@@ -1722,7 +1725,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "read": found is not None, "complete": found is not None and not cut,
             "why": "" if found is not None else ("it is a draft, whose reviews the map does not read" if known["draft"]
                                                  else "its reviews were not read"),
-            "limit": round_limit(known["autodev"] or {})[0] if known["self_development"] else None,
+            "limit": round_limit(state)[0] if known["self_development"] else None,
+            "pipeline_rounds": own if _is_int(own) and own >= 0 else None,
             "count": None if found is None else len(found), "rounds": shown, "repeat": repeat,
         }
 

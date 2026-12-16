@@ -1910,7 +1910,7 @@ def test_every_opening_the_documentation_lists_records_a_decision():
 
 
 ROUND_FIELDS = {"number", "title", "url", "base", "stacked_on", "draft", "self_development", "autodev", "read",
-                "complete", "why", "limit", "count", "rounds", "repeat"}
+                "complete", "why", "limit", "pipeline_rounds", "count", "rounds", "repeat"}
 
 
 def test_a_review_rounds_row_takes_the_round_limit_its_state_names_as_rule_4_does():
@@ -1921,6 +1921,25 @@ def test_a_review_rounds_row_takes_the_round_limit_its_state_names_as_rule_4_doe
     assert all(row["limit"] is None for row in rows.values() if not row["self_development"])
     source = with_state(rm.read_fixture(FIXTURE), 870, rounds=2, max_bot_rounds=5)
     assert {row["number"]: row for row in build(source)["rounds"]}[870]["limit"] == 5
+
+
+def test_a_review_rounds_row_names_the_round_count_of_its_pipelines_own_state():
+    # The gate compares the rounds its pipeline's state names with the limit, and the rounds read, rebuilt from
+    # the bots' public reviews, can differ: #871's pipeline counts two where one was read (CodeRabbit on #962).
+    rows = {row["number"]: row for row in build()["rounds"]}
+    assert {number: (rows[number]["pipeline_rounds"], rows[number]["count"]) for number in (870, 871, 872, 873)} == {
+        870: (3, 3), 871: (2, 1), 872: (0, 0), 873: (None, 1)}
+    # A member's state on a pull request that is not a self-development one is no pipeline's count.
+    assert (rows[823]["autodev"]["rounds"], rows[823]["pipeline_rounds"]) == (2, None)
+
+    def named(**state):
+        source = with_state(rm.read_fixture(FIXTURE), 870, **state)
+        return {row["number"]: row for row in build(source)["rounds"]}[870]["pipeline_rounds"]
+
+    # The newest state its pipeline wrote counts, never another member's; a count that is not a whole number of
+    # zero or more names none.
+    assert (named(rounds=1), named(user=ANOTHER_MEMBER, rounds=1)) == (1, 3)
+    assert (named(rounds=-1), named(rounds="2"), named(rounds=2.0)) == (None, None, None)
 
 
 def test_review_rounds_count_each_head_a_review_bot_reviewed_with_its_findings_by_severity():
@@ -2103,21 +2122,30 @@ const document = { createElement: (tag) => new FakeNode(tag), createElementNS: (
 """
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
-def test_the_strip_draws_each_round_by_severity_and_the_autodev_limit():
-    rows = {str(row["number"]): row for row in build()["rounds"]}
-    past = dict(rows["870"], rounds=rows["870"]["rounds"] + [dict(rows["870"]["rounds"][2], n=4)], count=4)
-    run = FAKE_DOM + _page_constants("SVG_NS", "SEVERITIES") + _page_functions(
-        "svgEl", "asList", "counted", "roundWords", "roundsWords", "roundStrip") + f"""
-const rows = {json.dumps(rows)};
-const draw = (row) => {{
+STRIP_DRAW = """
+const draw = (row) => {
   const svg = roundStrip(new FakeNode("div"), row);
   if (!svg) return null;
   const kids = (node, tag) => node.childNodes.filter((child) => child.tagName === tag);
-  return {{ width: svg.width, columns: kids(svg, "g").map((group) => [kids(group, "rect").map((rect) => rect.class),
+  return { width: svg.width, columns: kids(svg, "g").map((group) => [kids(group, "rect").map((rect) => rect.class),
       kids(group, "title")[0].textContent]),
-    slots: kids(svg, "rect").length, limit: kids(svg, "line").map((line) => line.x1) }};
-}};
+    slots: kids(svg, "rect").length, limit: kids(svg, "line").map((line) => line.x1) };
+};
+"""
+
+
+def _strip_page():
+    return FAKE_DOM + _page_constants("SVG_NS", "SEVERITIES") + _page_functions(
+        "svgEl", "asList", "counted", "roundWords", "limitRounds", "roundsWords", "roundStrip") + STRIP_DRAW
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_strip_draws_each_round_by_severity_and_the_autodev_limit():
+    rows = {str(row["number"]): row for row in build()["rounds"]}
+    past = dict(rows["870"], rounds=rows["870"]["rounds"] + [dict(rows["870"]["rounds"][2], n=4)], count=4,
+                pipeline_rounds=4)
+    run = _strip_page() + f"""
+const rows = {json.dumps(rows)};
 process.stdout.write(JSON.stringify({{ held: draw(rows["870"]), moved: draw(rows["836"]), stacked: draw(rows["872"]),
   clean: draw(rows["835"]), past: draw({json.dumps(past)}), none: draw({{ rounds: [], limit: null }}),
   words: ["870", "871", "872", "836", "822"].map((number) => roundsWords(rows[number])),
@@ -2136,9 +2164,48 @@ process.stdout.write(JSON.stringify({{ held: draw(rows["870"]), moved: draw(rows
     # Past the limit, its line falls between the third and the fourth round.
     assert (result["past"]["width"], result["past"]["limit"], len(result["past"]["columns"])) == ("66", ["48"], 4)
     assert result["none"] is None
-    assert result["words"] == [["3 rounds, the autodev limit", "warn"], ["1 round of the autodev limit of 3", ""],
+    assert result["words"] == [["3 rounds, the autodev limit", "warn"],
+                               ["1 round read; the pipeline counts 2 of the autodev limit of 3", ""],
                                ["0 rounds of the autodev limit of 3", ""], ["3 rounds", ""], ["reviews not read", ""]]
     assert result["pastWords"] == ["4 rounds, past the autodev limit of 3", "danger"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_round_limit_is_judged_by_the_pipelines_count_on_a_row_read_whole_only():
+    # The rounds read are not the count the gate stops at, and past a page bound they may lack the newest, so the
+    # rounds left and the limit are drawn from the pipeline's own count on a complete row only (CodeRabbit on #962).
+    rows = {str(row["number"]): row for row in build()["rounds"]}
+    cases = {
+        # #871's pipeline counts two rounds where one was read: one round is left, after the one read.
+        "differ": rows["871"],
+        # Its pipeline is at the limit though no bot round was read: no round is left to draw.
+        "exhausted": dict(rows["872"], pipeline_rounds=3),
+        # The rounds read may be cut, or the pipeline names no count: the rounds left are unknown.
+        "cut": dict(rows["870"], complete=False),
+        "unnamed": dict(rows["870"], pipeline_rounds=None),
+        "cut_not_autodev": dict(rows["836"], complete=False),
+    }
+    run = _strip_page() + f"""
+const cases = {json.dumps(cases)};
+process.stdout.write(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([name, row]) =>
+  [name, {{ strip: draw(row), words: roundsWords(row), judged: limitRounds(row) }}]))));"""
+    result = _node(run)
+    assert result["differ"]["strip"] == {"width": "34", "slots": 1, "limit": ["32"],
+                                         "columns": [[["rm-strip-clean"], "Round 1: no finding"]]}
+    assert (result["differ"]["words"], result["differ"]["judged"]) == (
+        ["1 round read; the pipeline counts 2 of the autodev limit of 3", ""], 2)
+    assert result["exhausted"] == {"strip": None, "judged": 3,
+                                   "words": ["0 rounds read; the pipeline counts 3, the autodev limit", "warn"]}
+    assert (result["cut"]["strip"]["slots"], result["cut"]["strip"]["limit"], len(result["cut"]["strip"]["columns"]),
+            result["cut"]["judged"]) == (0, [], 3, None)
+    assert result["cut"]["words"] == ["at least 3 rounds read; the pipeline counts 3, rounds left unknown", ""]
+    assert (result["unnamed"]["strip"]["slots"], result["unnamed"]["strip"]["limit"], result["unnamed"]["judged"]) == (
+        0, [], None)
+    assert result["unnamed"]["words"] == ["3 rounds, rounds left unknown", ""]
+    assert (result["cut_not_autodev"]["words"], result["cut_not_autodev"]["judged"]) == (["at least 3 rounds", ""], None)
+    # The summary's at the round limit tile counts the rows judged at or past the limit, as the chip does.
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    assert "rows.filter((row) => limitRounds(row) !== null && limitRounds(row) >= row.limit)" in script
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
