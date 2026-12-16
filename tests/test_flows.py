@@ -265,6 +265,19 @@ def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
         assert phrase in completion, phrase
 
 
+def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
+    """Report #913: #912 let a relayed unit's window cover the parent, and item 4 still gave 120 seconds."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("**Heartbeat while you hold it.**")
+    heartbeat = review[start:review.index("**Publish and release when the round ends.**", start)]
+    for phrase in ("A unit you acquire by relay for a child counts as one of your own here",
+                   "an allowance you hold keeps excluding other sessions after you stop calling until "
+                   "that unit's `checkpoint_due` has passed as well, at most 300 seconds after the relayed "
+                   "`acquire`, so up to 180 seconds past the 120 seconds that call alone would give",
+                   "also when the child has released the unit or recovered meanwhile"):
+        assert phrase in heartbeat, phrase
+
+
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
     """#510: a queue was improvised once per item. Each step below had to be rediscovered."""
     catalog = FlowCatalog()

@@ -514,7 +514,13 @@ Register those keys in the scope passed to `cooperation_register`, then:
    snapshot, and when it shows you suspected, `recover`, then acquire again
    before the next request. The reverse also holds:
    let the claim lapse while still alive and another session may spend the
-   budget you were waiting on.
+   budget you were waiting on. A unit you acquire by relay for a child counts
+   as one of your own here: an allowance you hold keeps excluding other
+   sessions after you stop calling until that unit's `checkpoint_due` has
+   passed as well, at most 300 seconds after the relayed `acquire`, so up to
+   180 seconds past the 120 seconds that call alone would give, also when the
+   child has released the unit or recovered meanwhile
+   ([runtime guide](../docs/agent-cooperation/runtime.md#shared-external-allowances)).
 5. **Publish and release when the round ends.** Release each reviewer's claim,
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,
