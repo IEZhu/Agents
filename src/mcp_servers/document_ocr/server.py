@@ -34,6 +34,13 @@ from src import model_roles  # noqa: E402
 # The installation's models.json is located before the project .env loads, so no path set
 # there can redirect it. OCR only reads it (docs/model-roles.md).
 MODELS_ROOT = model_roles.standalone_root()
+# An explicit OCR model, read with that root and before .env loads: a setting of the server's own
+# environment (its MCP entry's env), never of a .env. Like any explicit choice it wins over the
+# role, is checked against the confirmed retirements, and keeps OCR working while models.json is
+# damaged.
+OCR_MODEL_ENV = "AGENTS_OCR_MODEL"
+OCR_MODEL = (os.environ.get(OCR_MODEL_ENV) or "").strip() or None
+OCR_ROUTE = f"an explicit model in {OCR_MODEL_ENV}, set in the server's environment, still works"
 
 from mcp.server.fastmcp import FastMCP  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
@@ -116,16 +123,21 @@ def preprocess_image(image, enhance: bool = True):
 def ocr_model() -> str:
     """The model that reads one image, or every page of one PDF: chosen once per document.
 
-    An Anthropic client names no non-secret scope, so a verified record of the role stays a
-    candidate and the built-in model reads (model_roles.choose); a retired model stops OCR
-    with its reason instead of a silent substitute. Through a gateway (ANTHROPIC_BASE_URL)
-    models.json does not apply.
+    An explicit model (OCR_MODEL, from AGENTS_OCR_MODEL) wins. Otherwise an Anthropic client
+    names no non-secret scope, so a verified record of the role stays a candidate and the
+    built-in model reads (model_roles.choose); a retired model stops OCR with its reason
+    instead of a silent substitute. Through a gateway (ANTHROPIC_BASE_URL) models.json does not
+    apply: neither a record nor a retirement of the direct API, so the explicit model is only
+    checked for its form there.
     """
     base_url = (os.getenv("ANTHROPIC_BASE_URL") or "").strip()
     parts = urlsplit(base_url)
     if base_url and not (parts.scheme == "https" and parts.hostname == "api.anthropic.com"):
-        return model_roles.ROLES[OCR_ROLE].builtin
-    return model_roles.choose(OCR_ROLE, scope=None, root=MODELS_ROOT).model
+        return model_roles.choose(OCR_ROLE, scope=None, snapshot=model_roles.load(None), explicit=OCR_MODEL).model
+    choice = model_roles.choose(OCR_ROLE, scope=None, root=MODELS_ROOT, explicit=OCR_MODEL, route=OCR_ROUTE)
+    if choice.note:
+        logger.warning(f"OCR model {choice.model}: {choice.note}")
+    return choice.model
 
 
 def page_text(message) -> str:

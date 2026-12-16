@@ -145,7 +145,13 @@ class TestLabelerModel:
         (service_state_dir / roles.FILE_NAME).write_text(json.dumps(
             {"schema_version": 1, "entries": {}, "retirements": {"anthropic": {"direct": {"claude-opus-4-8": retirement}}}}))
         assert mod.cmd_label(_ns(limit=0)) == 2
-        assert "was retired" in capsys.readouterr().err
+        error = capsys.readouterr().err
+        # A consumer without a scope takes no record: only its own route could replace the model.
+        assert "was retired" in error and error.strip().endswith(": the labeler takes no explicit model")
+        (service_state_dir / roles.FILE_NAME).write_text("{")
+        assert mod.cmd_label(_ns(limit=0)) == 2
+        error = capsys.readouterr().err
+        assert "is damaged" in error and error.strip().endswith("; the labeler takes no explicit model")
 
     def test_a_model_that_rejects_forced_tool_use_is_refused(self, monkeypatch):
         import pytest

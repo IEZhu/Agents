@@ -184,27 +184,30 @@ def resolve(client: str | None, tier: str, environ: Mapping[str, str] | None = N
         return _resolved(client, tier, Resolution(override, effort, "override", "environment"))
     if choice.alias:
         return Resolution(choice.model, effort, "alias")
+    # The routes that still work when the automatic choice stops: an override, which is checked
+    # against no unreadable retirements, and complexity high, which sets no model at all.
+    route = f"set AGENTS_SUBAGENT_MODEL_{key} or rate complexity high"
     # Without readable retirements no model can be checked against them; a damaged record of the
     # role, whose retirements are intact, leaves the client's own catalog to choose.
     if snapshot is not None and (problem := model_roles.retirements_problem(
             snapshot, *model_roles.provider_channel(choice.role))):
-        raise ModelUnavailable(f"{problem}; set AGENTS_SUBAGENT_MODEL_{key} or rate complexity high")
+        raise ModelUnavailable(f"{problem}; {route}")
     if catalog is not None:
         latest = _newest_fit(catalog, choice.family, effort, gone)
         if latest is not None:
             return _resolved(client, tier, Resolution(latest, effort, "catalog", f"{client} catalog"))
         if catalog.status == "read" and catalog.fresh(now):
             raise ModelUnavailable(f"the fresh {client} model list offers no {tier} model of its family with effort "
-                                   f"{effort}; set AGENTS_SUBAGENT_MODEL_{key} or rate complexity high")
+                                   f"{effort}; {route}")
         if client == "cursor" and "default" in catalog.models:
             # A list read without any Composer: the client's own Auto, not a model it does not offer.
             return _resolved(client, tier, Resolution("default", None, "catalog", "cursor list without composer"))
     if choice.role is None:
         return _resolved(client, tier, Resolution(choice.model, effort, "pinned", "built-in"))
     try:
-        picked = model_roles.choose(choice.role, scope=codex_scope(), snapshot=snapshot, now=now)
+        picked = model_roles.choose(choice.role, scope=codex_scope(), snapshot=snapshot, now=now, route=route)
     except model_roles.RoleError as error:
-        raise ModelUnavailable(f"{error}; set AGENTS_SUBAGENT_MODEL_{key} or rate complexity high") from None
+        raise ModelUnavailable(str(error)) from None
     source = "catalog" if picked.source == "models.json" else "pinned"
     return _resolved(client, tier, Resolution(picked.model, effort, source, picked.source))
 

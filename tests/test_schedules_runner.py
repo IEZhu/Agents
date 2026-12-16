@@ -288,6 +288,7 @@ def test_the_launch_copy_chooses_once_and_never_changes_the_configuration(servic
     launch, choice = autodev_config.for_launch(config, service_state_dir)
     assert review_of(launch)["model"] == POLICY and autodev_config.unresolved(review_of(launch)["model"])
     assert choice.model is None and choice.error.startswith("models.json is damaged")
+    assert choice.error.endswith(f"an explicit model ID in {autodev_config.REVIEW_FIELD} of autodev.json still works")
     review_of(explicit)["model"] = "gpt-6-sol"
     launch, choice = autodev_config.for_launch(explicit, service_state_dir)
     assert (review_of(launch)["model"], choice.source, choice.error) == ("gpt-6-sol", "explicit", None)

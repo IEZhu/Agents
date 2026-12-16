@@ -64,7 +64,8 @@ carry a command, a secret, a parameter or a destination address. Reading creates
 changes no permissions. A missing file means built-in values. A damaged file is not a missing
 one: it is never overwritten, and the automatic choice of every managed role stops with its
 reason, while explicit choices, unmanaged roles and the main chat keep working. A damaged record
-or retirement stops only the roles it concerns.
+or retirement stops only the roles it concerns. The error names the route its consumer really
+has ([Recovery](#recovery)).
 
 ## Roles
 
@@ -121,6 +122,9 @@ agent checks only whether its model is retired, and `update` answers `not_writte
 
 `resolve_model` in [`evals/runners/_providers.py`](../evals/runners/_providers.py) applies the eval
 roles once per run, and the OCR server applies `anthropic.direct.ocr` once per image or PDF.
+`--model` and `--judge-model` are the evals' explicit choices. The OCR server's is
+`AGENTS_OCR_MODEL`, read from its own environment (the MCP entry's `env`) before it loads `.env`,
+so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document_ocr/README.md#model)).
 
 - **Scope.** An OpenAI run's scope is `OPENAI_PROJECT_ID`, the project its SDK sends requests
   under, when it is set. An Anthropic client has no such identifier, so Anthropic evals, the
@@ -280,11 +284,16 @@ they record, until the owner decides (`approved=True`), which ends that hold.
 - A damaged file: repair it by hand and keep its `retirements`, whose IDs then stay forbidden.
   Moving it aside returns the built-in values but drops every confirmed retirement with it;
   record each one again with `retire` right away, from the moved file. Until then each managed
-  role's automatic choice stops with the reason, and explicit choices keep working.
+  role's automatic choice stops with the reason, and explicit choices keep working; the error
+  names the route of its consumer: `AGENTS_SUBAGENT_MODEL_*` or complexity high for delegated
+  Codex workers, an explicit ID in `delegates.code-review-pass.codex.model` for autodev,
+  `--model` and `--judge-model` for the evals, `AGENTS_OCR_MODEL` for OCR. The labeler takes no
+  explicit model, so only the repair restores it.
 - A model the lead agent needs to start: an agent cannot repair the model it cannot start on.
   Recover from a client that works, or through the manual settings: the
   `AGENTS_SUBAGENT_MODEL_*` and `AGENTS_SUBAGENT_EFFORT_*` variables for delegated workers, the
-  command-line flags and `JUDGE_*` settings of the evals, an explicit ID in `autodev.json`.
+  command-line flags and `JUDGE_*` settings of the evals, `AGENTS_OCR_MODEL` for OCR, an
+  explicit ID in `autodev.json`.
 - One role misbehaves after an update: roll that role back; the others keep their records. A
   rollback to a built-in model that no check confirmed, the case after the first update of a
   role, dates it `1970-01-01T00:00:00Z`, so `needs_check` asks for a check instead of passing it

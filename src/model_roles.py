@@ -534,14 +534,20 @@ class Choice:
     note: str | None = None
 
 
+# What a stopped choice tells a caller that names no route of its own (``choose``'s ``route``).
+EXPLICIT_ROUTE = "an explicit model still works"
+
+
 def choose(role: str, *, scope: str | None, root: Path | str | None = None, snapshot: Snapshot | None = None,
-           explicit: str | None = None, now: datetime | None = None) -> Choice:
+           explicit: str | None = None, now: datetime | None = None, route: str = EXPLICIT_ROUTE) -> Choice:
     """The model of ``role`` for one consumer in ``scope``, read afresh unless ``snapshot`` is given.
 
     An explicit model wins and is never replaced; a retired one is an error. Otherwise the role's
     record applies when it belongs to ``scope`` and its model is not retired; a record of another
     or an unknown scope leaves its model a candidate here. Without one the built-in model applies.
     A damaged file or record stops the automatic choice (``RoleError``); other roles keep working.
+    ``route`` is how this consumer chooses explicitly (a flag, a variable, a field), which the error
+    of a stopped choice names; a consumer that takes no explicit model says so there.
     """
     spec = _role(role)
     snapshot = load(root) if snapshot is None else snapshot
@@ -560,9 +566,9 @@ def choose(role: str, *, scope: str | None, root: Path | str | None = None, snap
         return Choice(role, explicit, profile, "explicit", f"retirements unchecked: {problem}" if problem else None)
     if snapshot.state == "damaged":
         raise RoleError(f"{snapshot.error}. The automatic choice of {role} stops until the file is repaired, "
-                        "keeping its retirements (docs/model-roles.md, Recovery); an explicit model still works")
+                        f"keeping its retirements (docs/model-roles.md, Recovery); {route}")
     if role in snapshot.problems:
-        raise RoleError(f"{snapshot.problems[role]}. Its automatic choice stops; an explicit model still works")
+        raise RoleError(f"{snapshot.problems[role]}. Its automatic choice stops; {route}")
     notes = []
     if record is not None:
         if scope is None or record["scope"] != scope:
@@ -573,8 +579,9 @@ def choose(role: str, *, scope: str | None, root: Path | str | None = None, snap
         else:
             return Choice(role, record["model"], record["profile"], "models.json", _record_note(record, now))
     if spec.builtin in gone:
-        raise RoleError(f"the built-in {spec.builtin} of {role} was retired on {gone[spec.builtin]}: update the "
-                        "role through the trusted writer or choose a model explicitly")
+        # A consumer without a scope takes no record, so only its explicit route replaces the model.
+        writer = "update the role through the trusted writer; " if scope is not None else ""
+        raise RoleError(f"the built-in {spec.builtin} of {role} was retired on {gone[spec.builtin]}: {writer}{route}")
     return Choice(role, spec.builtin, spec.profile, "built-in", "; ".join(notes) or None)
 
 

@@ -65,7 +65,14 @@ Its built-in model is `claude-sonnet-5-5`, Anthropic's replacement for the retir
 `claude-sonnet-4-20250514`. One model reads an image, or every page of a PDF, even if the
 role changes during the document. The server finds the installation's `models.json` before it
 loads `.env` and only reads it; a retired model stops OCR with its reason rather than a
-substitute. Each page:
+substitute.
+
+`AGENTS_OCR_MODEL` names an explicit model instead. The server reads it with the installation
+root, before it loads `.env`, so set it in the MCP entry's `env` (or the environment the server
+starts in); a line in `.env` does not set it. Like any explicit choice it wins over the role and
+is still checked against the confirmed retirements, and it is the route that keeps OCR working
+while `models.json` is damaged: the error of a damaged file names it. Through a gateway
+(`ANTHROPIC_BASE_URL`) it is sent as it is. Each page:
 
 - is resized to at most 2,576 px on its long edge, whether or not it is enhanced, and sent as
   JPEG within the API's 10 MB of base64; a PDF page that cannot be prepared within that limit
@@ -166,7 +173,8 @@ dpi: 300
 - Check that the root `.env` exists or that the MCP entry's `env` sets the key
 - Verify API key is correct
 - Only Anthropic is supported: `server.py` fixes the provider, and the model
-  comes from the role described under [Model](#model), so set `ANTHROPIC_API_KEY`;
+  comes from the role described under [Model](#model), or from `AGENTS_OCR_MODEL`,
+  so set `ANTHROPIC_API_KEY`;
   `check_dependencies` reports only whether it is non-empty, so the `sk-ant-...`
   placeholder from `env.example` also shows as set until you replace it
 

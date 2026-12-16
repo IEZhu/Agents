@@ -62,6 +62,8 @@ POLICY_PREFIX = "policy:"
 REVIEW_ROLE = "openai.codex.review"
 REVIEW_POLICY = POLICY_PREFIX + REVIEW_ROLE
 REVIEW_FIELD = "delegates.code-review-pass.codex.model"
+# The route a stopped choice of the role names (`src.model_roles.choose`): an explicit ID there.
+REVIEW_ROUTE = f"an explicit model ID in {REVIEW_FIELD} of autodev.json still works"
 
 DEFAULTS: dict[str, Any] = {
     "id": "autodev",
@@ -421,7 +423,7 @@ def for_launch(config: Mapping, root: str | Path | None, *,
     reference = requested == REVIEW_POLICY
     try:
         chosen = model_roles.choose(REVIEW_ROLE, scope=review_scope(config), root=root,
-                                    explicit=None if reference else requested, now=moment)
+                                    explicit=None if reference else requested, now=moment, route=REVIEW_ROUTE)
     except model_roles.RoleError as error:
         return launch, ModelChoice(requested, None, None, error=str(error))
     if reference:

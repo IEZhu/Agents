@@ -373,9 +373,12 @@ def test_a_retired_explicit_model_stops_the_run_on_the_direct_api_only(state):
 
 
 def test_a_damaged_file_stops_the_automatic_choice_but_not_an_explicit_one(state):
+    """The error names the flag of the stopped kind, which every eval script takes."""
     (state / roles.FILE_NAME).write_text("{not json", encoding="utf-8")
-    with pytest.raises(roles.RoleError, match="damaged"):
+    with pytest.raises(roles.RoleError, match="damaged.*an explicit --judge-model still works$"):
         _choice("judge")
+    with pytest.raises(roles.RoleError, match="damaged.*an explicit --model still works$"):
+        _choice("responder")
     explicit = _choice("judge", "gpt-6.2-sol")
     assert explicit.model == "gpt-6.2-sol" and "retirements unchecked" in explicit.note
 

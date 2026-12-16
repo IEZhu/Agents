@@ -70,7 +70,7 @@ def labeler_model(root: Path | None) -> str:
     """
     from evals.runners._providers import provider_channel, rejects_forced_tool_use
 
-    model = (model_roles.choose(LABELER_ROLE, scope=None, root=root).model
+    model = (model_roles.choose(LABELER_ROLE, scope=None, root=root, route="the labeler takes no explicit model").model
              if provider_channel("anthropic") == "direct" else LABELER_MODEL)
     if rejects_forced_tool_use(model):
         raise model_roles.RoleError(f"{model} rejects forced tool use, which the labeler needs")

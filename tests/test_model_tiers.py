@@ -223,8 +223,11 @@ def test_retired_models_are_never_chosen(monkeypatch, state):
 
 
 def test_a_damaged_models_json_stops_only_the_codex_tiers(state):
+    """A syntax error stops the automatic choice, and the error names the two routes Codex
+    delegation really has; both still work: an override and complexity high."""
     (state / model_roles.FILE_NAME).write_text("{not json", encoding="utf-8")
-    with pytest.raises(model_tiers.ModelUnavailable, match="AGENTS_SUBAGENT_MODEL_CODEX_LIGHT"):
+    with pytest.raises(model_tiers.ModelUnavailable,
+                       match="damaged.*set AGENTS_SUBAGENT_MODEL_CODEX_LIGHT or rate complexity high"):
         model_tiers.resolve("codex", "light", now=NOW)
     assert model_tiers.resolve("claude", "light").model == "haiku"
     assert model_tiers.resolve("cursor", "standard").model == "composer-2.5"

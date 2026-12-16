@@ -1405,6 +1405,8 @@ class ModelChoice:
 # The calls each kind of model makes: the responder answers and picks agents, the judge gives
 # pairwise verdicts and grades A/B answers.
 KIND_PURPOSES = {"responder": (GENERATION, PICKER), "judge": (PAIRWISE, GRADER)}
+# How each kind is chosen explicitly in every eval script, which a stopped choice names.
+EXPLICIT_ROUTES = {"responder": "an explicit --model still works", "judge": "an explicit --judge-model still works"}
 
 
 def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None, *,
@@ -1454,7 +1456,8 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
     else:
         scope = eval_scope(provider.name, environ)
         snapshot = model_roles.load(None) if snapshot is None else snapshot
-        picked = model_roles.choose(role, scope=scope, snapshot=snapshot, explicit=explicit)
+        picked = model_roles.choose(role, scope=scope, snapshot=snapshot, explicit=explicit,
+                                    route=EXPLICIT_ROUTES[kind])
         record = snapshot.entries.get(role)
         record = record if record is not None and record.get("scope") == scope else None
         # A role's own model follows its profile: the record's or the built-in model, also when
