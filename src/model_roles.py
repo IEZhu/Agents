@@ -86,7 +86,8 @@ ROLES: dict[str, Role] = {
     "openai.direct.eval.responder": Role("gpt-6-luna", {"openai_responder_none": ("generation", "picker")},
                                          _LUNA, paid=True),
     "openai.direct.eval.judge": Role("gpt-6.2-sol", {"openai_judge_low": ("pairwise", "grader")}, _SOL, paid=True),
-    # Anthropic: the evals keep their working models with forced tool_choice; OCR reads pages.
+    # Anthropic: the evals keep their working models, with forced tool_choice for the pairwise judge
+    # and the labeler (the A/B grader sends no tool); OCR reads pages.
     "anthropic.direct.eval.responder": Role("claude-sonnet-4-6", {"anthropic_messages": ("generation", "picker")},
                                             _SONNET, paid=True),
     "anthropic.direct.eval.judge": Role("claude-sonnet-4-6", {"anthropic_tool_judge": ("pairwise", "grader")},

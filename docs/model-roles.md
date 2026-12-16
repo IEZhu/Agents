@@ -76,7 +76,7 @@ or retirement stops only the roles it concerns.
 | `openai.direct.eval.responder` | eval answers and the agent picker over the OpenAI API | `gpt-6-luna` | `openai_responder_none`: generation, picker | `gpt-<version>-luna` |
 | `openai.direct.eval.judge` | the pairwise judge and the A/B grader over the OpenAI API | `gpt-6.2-sol` | `openai_judge_low`: pairwise, grader | `gpt-<version>-sol` |
 | `anthropic.direct.eval.responder` | eval answers over the Anthropic API | `claude-sonnet-4-6` | `anthropic_messages`: generation, picker | `claude-sonnet-<version>` |
-| `anthropic.direct.eval.judge` | the Anthropic judge, with forced `tool_choice` | `claude-sonnet-4-6` | `anthropic_tool_judge`: pairwise, grader | `claude-sonnet-<version>` |
+| `anthropic.direct.eval.judge` | the Anthropic judge: its pairwise mode forces `tool_choice`, the A/B grader sends no tool | `claude-sonnet-4-6` | `anthropic_tool_judge`: pairwise, grader | `claude-sonnet-<version>` |
 | `anthropic.direct.eval.labeler` | `evals/scripts/label_with_claude.py`, with forced `tool_choice` | `claude-opus-4-8` | `anthropic_tool_label`: label | `claude-opus-<version>` |
 | `anthropic.direct.ocr` | the document OCR server | `claude-sonnet-5-5` | `anthropic_vision`: page | `claude-sonnet-<version>` |
 
