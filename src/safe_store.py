@@ -28,7 +28,8 @@ except ImportError:  # Windows
 NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 # POSIX opens every component from its parent's descriptor, so neither a link nor a directory
 # swapped in between a check and an open can redirect the store. Windows has no dir_fd and checks
-# each component with lstat instead, which leaves that swap window open.
+# each component with lstat instead, which leaves that swap window open; a caller that must hold
+# its files to one directory there checks again once they are open (the decision store does).
 ANCHORED = (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
             and os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd)
 # What opening a link with O_NOFOLLOW, or a non-directory with O_DIRECTORY, answers.
@@ -188,10 +189,32 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
     A part that is empty, ``.``, ``..`` or holds a path separator raises ValueError.
     ``check`` is called with the root as it was opened (its descriptor on POSIX, so every component
     after it is of that directory; its path on Windows) before any component is opened or made, and
-    what it raises propagates.
+    what it raises propagates. When opening or making the root or a component fails because something
+    on the way is not found or is not a directory (FileNotFoundError, NotADirectoryError), ``check`` is
+    called once more with the root's path before that error propagates: a root that is gone or was
+    replaced is the check's to refuse, never an I/O error of the store's own. Without ``check`` every
+    error propagates as it is.
     """
     for name in parts:
         one_name(name)
+    opened: list[int] = []
+    try:
+        try:
+            found = _descend(root, parts, create=create, private=private, check=check, opened=opened)
+        except (FileNotFoundError, NotADirectoryError):
+            if check is not None:
+                check(root)
+            raise
+        yield found
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+
+
+def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
+             check: Callable[[int | Path], None] | None, opened: list[int]) -> int | Path | None:
+    """``root/<parts…>`` as ``store_directory`` yields it, every descriptor it opens kept in ``opened`` for the caller
+    to close; None for a reader that finds a component missing."""
     last = len(parts) - 1
     if not ANCHORED:
         if check is not None:
@@ -206,49 +229,41 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
                     if not plain_directory(os.lstat(path)):
                         raise not_plain(path)
                 except FileNotFoundError:
-                    yield None
-                    return
+                    return None
         if create:
             ignore_in_git(path)
-        yield path
-        return
+        return path
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    opened: list[int] = []
-    try:
-        current = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        opened.append(current)
-        if check is not None:
-            check(current)
-        path = root
-        for index, name in enumerate(parts):
-            path = path / name
+    current = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    opened.append(current)
+    if check is not None:
+        check(current)
+    path = root
+    for index, name in enumerate(parts):
+        path = path / name
+        try:
+            current = os.open(name, flags, dir_fd=current)
+        except FileNotFoundError:
+            if not create:
+                return None
+            with contextlib.suppress(FileExistsError):  # another process may create it first
+                os.mkdir(name, 0o700, dir_fd=current)
             try:
                 current = os.open(name, flags, dir_fd=current)
-            except FileNotFoundError:
-                if not create:
-                    yield None
-                    return
-                with contextlib.suppress(FileExistsError):  # another process may create it first
-                    os.mkdir(name, 0o700, dir_fd=current)
-                try:
-                    current = os.open(name, flags, dir_fd=current)
-                except OSError as error:
-                    if error.errno in REFUSED_KINDS:
-                        raise not_plain(path) from None
-                    raise
             except OSError as error:
                 if error.errno in REFUSED_KINDS:
                     raise not_plain(path) from None
                 raise
-            opened.append(current)
-            if private and index == last:
-                private_descriptor(current, path, 0o700)
-        if create:
-            ignore_in_git(current)
-        yield current
-    finally:
-        for descriptor in reversed(opened):
-            os.close(descriptor)
+        except OSError as error:
+            if error.errno in REFUSED_KINDS:
+                raise not_plain(path) from None
+            raise
+        opened.append(current)
+        if private and index == last:
+            private_descriptor(current, path, 0o700)
+    if create:
+        ignore_in_git(current)
+    return current
 
 
 def open_relative(directory: int | Path, name: str, flags: int) -> int:

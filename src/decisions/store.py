@@ -200,20 +200,44 @@ class DecisionStore:
         """Refuses (content_changed), before anything in it is read or made, a workspace root other than the directory
         whose mark ``trust`` was read with: ``root`` is the root a read or a write opened, its descriptor on POSIX,
         from which every file it reads or writes is then opened, so the fold, the head noted of it and the earlier ids
-        its statements are held to describe one directory, whatever stands at the path before or after; on Windows,
-        which opens by path, the directory at the path then. A trust without a mark holds nothing."""
+        its statements are held to describe one directory, whatever stands at the path before or after. Windows opens
+        by path: there ``root`` is the path, compared before anything is opened, and ``_still`` compares again once the
+        log is open. A root that is gone or no directory has no mark and is refused too. A trust without a mark holds
+        nothing."""
         if self.trust.directory is None:
             return
         from src.daemon import workspaces  # looked up at each call: the registry's own mark, as it reads it
         if workspaces.directory_mark(root) != self.trust.directory:
             raise directory_changed()
 
+    def _still(self, handle=None, info: os.stat_result | None = None) -> None:
+        """Where the log is opened by path (Windows, or a host without descriptor-relative opens), what was opened (the
+        open log ``handle``, or ``info``, the stat a look by path gave, or neither when nothing was there) is held to the
+        bound directory once more before it is used: the directory at the path still has the trust's mark, and the log
+        the path names now is that same file, or still nothing. A directory put at the path after ``_bound``'s check is
+        refused (content_changed) whether it is still there or was swapped back. Called after every path-based step of
+        the read or the write, the lock included, and before a byte is read or written. Where every open is relative to
+        the checked root's descriptor (POSIX) there is nothing to compare. Comparisons by path cannot rule out a
+        process that swaps directories at the path back and forth, each swap timed between two of them."""
+        if self.trust.directory is None or safe_store.ANCHORED:
+            return
+        found = os.fstat(handle.fileno()) if handle is not None else info
+        self._bound(self.root)
+        try:
+            now = os.lstat(self.path)
+        except (FileNotFoundError, NotADirectoryError):
+            now = None
+        if (now is None) != (found is None) or (found is not None and not os.path.samestat(found, now)):
+            raise directory_changed()
+
     def raw(self) -> bytes:
         """The file's bytes; empty while there is none."""
         with self._directory(create=False, private=False) as directory:
             if directory is None:
+                self._still()
                 return b""
             with safe_store.store_file(directory, STORE_FILE, os.O_RDONLY, "rb", private=False) as handle:
+                self._still(handle)
                 return b"" if handle is None else handle.read(MAX_STORE_BYTES + 1)
 
     def read(self) -> list:
@@ -225,6 +249,7 @@ class DecisionStore:
         names; None when there is none. The writers only append, so every write changes the size."""
         with self._directory(create=False, private=False) as directory:
             if directory is None:
+                self._still()
                 return None
             try:
                 if isinstance(directory, int):
@@ -232,8 +257,10 @@ class DecisionStore:
                 else:
                     info = os.lstat(Path(directory) / STORE_FILE)
             except FileNotFoundError:
-                return None
-            return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+                info = None
+            self._still(info=info)
+            return None if info is None else (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                                              info.st_ctime_ns)
 
     def state(self) -> Folded:
         """The folded queue. Through the cache it is shared: read it, never change it."""
@@ -311,6 +338,7 @@ class DecisionStore:
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
                 self._locked(handle):
+            self._still(handle)
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
             verifier = chain.Verifier(trust=self.trust)
@@ -324,13 +352,16 @@ class DecisionStore:
         runs under. A log that is not there gives its empty state, with nothing locked or created."""
         with self._directory(create=False, private=False) as directory:
             if directory is None:
+                self._still()
                 yield Folded(trust=self.trust)
                 return
             with safe_store.store_file(directory, STORE_FILE, os.O_RDONLY, "rb", private=False) as handle:
                 if handle is None:
+                    self._still()
                     yield Folded(trust=self.trust)
                     return
                 with self._locked(handle):
+                    self._still(handle)
                     handle.seek(0)
                     yield decisions_fold.fold(parse_lines(handle.read(MAX_STORE_BYTES + 1), tail_complete=False),
                                               trust=self.trust)

@@ -61,7 +61,10 @@ class Trust:
     knows none. ``directory``: that directory's mark, read when those ids were, under which the daemon's
     memory keeps the heads it saw of it; None when the reader knows none. A store that reads or writes
     with it opens that directory or nothing (``store.DecisionStore._bound``), so its fold, the head it
-    notes and these ids describe one directory."""
+    notes and these ids describe one directory: on POSIX it opens the log from the root's own descriptor,
+    which pins it; Windows opens by path, so there the root at the path is compared before and after the log
+    is opened (``store.DecisionStore._still``), which no single swap passes, while several swaps, each timed
+    between two of those comparisons, are not caught (docs/decisions.md, The store)."""
 
     enrolled: tuple[Enrolled, ...] | None = None
     workspaces: tuple[str, ...] = ()

@@ -41,7 +41,13 @@ a path from the request, behind the UI session and the page header.
 
 A read or a write opens a workspace's log through the directory whose mark it read with the workspace's earlier
 ids, or is refused with content_changed (``DecisionStore._bound``), so the queue it folds, the head it notes and
-the ids it holds statements to describe one directory.
+the ids it holds statements to describe one directory; so is a workspace whose mark could not be read with them,
+or whose directory is gone by the time it is opened. On POSIX the log is opened from that directory's own
+descriptor. Windows opens by path, so there the directory at the path is compared before the log is opened and
+again once it is open, with the open log held to the file the path names then (``DecisionStore._still``): a
+directory swapped in between, whether it stays or is swapped back, is refused, while a process that swaps
+directories at the path several times, each swap timed between two of those comparisons, is not caught by them
+(docs/decisions.md, The store).
 
 Every write holds the daemon's memory of heads (``heads.py``) from before its append, while its writer
 holds the log's lock, through the note of the head it produced, and is refused with memory_unavailable,
@@ -95,7 +101,8 @@ from src.decisions import webauthn
 from src.decisions.canonical import LINE_DEPTH, nesting
 from src.decisions.heads import HeadBook
 from src.decisions.signers import SignerBook
-from src.decisions.store import DecisionStore, Signed, opening_entries, origin_conflict, publish_entries
+from src.decisions.store import (DecisionStore, Signed, directory_changed, opening_entries, origin_conflict,
+                                 publish_entries)
 from src.decisions.trust import Trust
 from src.safe_store import StoreError
 from src.workmap import web
@@ -400,8 +407,12 @@ class DecisionsUI:
         """What the daemon's folds know beyond a log: the passkey enrolled here (its whole public key, the
         origins it signs at and its label), and the workspace's registry id with the ids the registry keeps
         for the directory at its path, one of which every statement in its log names, and that directory's
-        mark, under which the daemon remembers the heads it saw of it."""
+        mark, under which the daemon remembers the heads it saw of it. A workspace whose directory's mark could
+        not be read with those ids (it went, or another took its path, meanwhile) is refused (content_changed):
+        no route reads or writes a registered workspace without holding it to one directory."""
         mark, earlier, _ = self._lineage(identity) if lineage is None else lineage
+        if mark is None:
+            raise directory_changed()
         return Trust.of(self.signers.trusted(), identity, earlier, directory=mark)
 
     def _store(self, workspace: object) -> DecisionStore:

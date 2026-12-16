@@ -574,13 +574,22 @@ path when it reads, with the earlier ids recorded for that mark, and the log is 
 directory's own entry, and to its path's when that was seen of the same directory. Every
 read or write of a registered workspace, by the tab, `decision_view`, `decision_update`,
 `import`, `verify` and `export` (whatever `--workspace-id` names), then opens the log
-through the directory whose mark it took (by its descriptor on POSIX; on Windows, which
-opens by path, the directory at the path is compared again as the log is opened), or reads
-and writes nothing (`content_changed`: 409 from a route, exit 1 from the command line, and
-a listing shows that workspace as unreadable until its next read): another directory put at
-the path in between is never folded under the mark and the earlier ids read for the one
-that left, nor has its head noted under that mark. A checkout moved to another path,
-registered there
+through the directory whose mark it took, or reads and writes nothing (`content_changed`: 409
+from a route, exit 1 from the command line, and a listing shows that workspace as unreadable
+until its next read); so does one whose mark could not be read with its ids, or whose
+directory is gone by the time it is opened. On POSIX the log is opened from that
+directory's own descriptor, so another directory put at the path in between is never folded
+under the mark and the earlier ids read for the one that left, nor has its head noted under
+that mark, nor takes a write meant for it. Windows has no descriptor-relative open: there
+the directory at the path is compared with the mark before the log is opened and again once
+it is open (and, for a write or an acceptance, locked), and the open log must then be the
+file the path names. A directory put at the path after the first comparison is refused that
+way, whether it is still there at the second or was swapped back. What comparisons by path
+cannot rule out remains on Windows: a process that swaps directories at the path back and
+forth, each swap timed between two of those comparisons, can have another directory's log
+read or written under the mark, and a write refused there may already have made the log's
+directories, its empty file or its lock file in the directory swapped in. A checkout moved
+to another path, registered there
 or not, and moved back is held to the newest head seen of it at any of them, and what
 another directory at a path it left is accepted at or writes changes nothing it is held to.
 A directory with no entry of its own, a new one or the same one with another mark (restored

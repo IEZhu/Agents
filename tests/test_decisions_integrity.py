@@ -8118,3 +8118,149 @@ def test_b7_z8_an_action_saved_before_its_card_could_be_read_back_is_answered_as
     assert done["decision"] is None and done["refresh"].startswith("the action was saved")
     assert [line["body"]["text"] for line in lines_of(moved) if line["header"]["kind"] == "comment"] == ["kept"]
     assert not any(line["header"]["kind"] == "comment" for line in lines_of(setup.project))
+
+
+@pytest.mark.parametrize("swap", ["stays", "back"])
+@pytest.mark.parametrize("surface", ["listing", "one", "act", "decision_update", "import", "verify"])
+def test_b7_z5_by_path_a_directory_swapped_in_after_the_root_check_is_refused(setup, monkeypatch, capsys, surface,
+                                                                             swap):
+    """Z1 and Z5 of the seventh bot review of PR 935: Windows opens by path, and the store compared the directory at
+    the workspace's path with the mark once, before the log was opened; another directory put there after that
+    comparison had its log read, or written, under the checkout's mark and ids. The store compares again once the log
+    is open (and locked, for a write), and the open log must be the file the path names then, so a directory swapped in
+    after the first comparison is refused whether it stays or is swapped back as soon as the log is open. Played on
+    any host with the path-based opens Windows takes; the swap comes right before the log is opened, after every
+    comparison the store made before it."""
+    from src import safe_store
+    monkeypatch.setattr(safe_store, "ANCHORED", False)
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")
+    other, moved = b7_other(setup)
+    memory = setup.service.directory / "decision_heads.json"
+    before, mine, theirs = memory.read_bytes(), b7_log(setup.project).read_bytes(), b7_log(other).read_bytes()
+    real, log, calls = safe_store.open_store, b7_log(setup.project), []
+
+    def opened(path, flags, **named):
+        if Path(path) != log or calls:
+            return real(path, flags, **named)
+        calls.append(path)
+        b6_swap(setup, moved, other)  # after the root's comparison, before the log is opened by path
+        try:
+            return real(path, flags, **named)
+        finally:
+            if swap == "back":  # and back as soon as it is open
+                setup.project.rename(other)
+                moved.rename(setup.project)
+
+    monkeypatch.setattr(safe_store, "open_store", opened)
+    b7_refused(setup, capsys, surface, card)
+    assert calls and memory.read_bytes() == before
+    checkout, another = (moved, setup.project) if swap == "stays" else (setup.project, other)
+    assert b7_log(checkout).read_bytes() == mine and b7_log(another).read_bytes() == theirs
+
+
+@pytest.mark.parametrize("surface", ["act", "decision_update", "import"])
+def test_b7_by_path_a_write_refused_at_the_root_makes_nothing_in_the_other_directory(setup, monkeypatch, capsys,
+                                                                                    surface):
+    """Opened by path (Windows), the root is compared with the mark before anything is opened or made in it, as well as
+    after the log is open: a write to a workspace whose path another directory took after its lineage was read is
+    refused (content_changed) before it makes the log's directories, its file or its lock file there, so a directory
+    with no log stays empty. The comparison after the open alone would refuse such a write only once it had made them."""
+    from src import safe_store
+    monkeypatch.setattr(safe_store, "ANCHORED", False)
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    other.mkdir()  # another directory, with no log
+    real, calls = WorkspaceRegistry.lineage, []
+
+    def lineage(registry, identity):
+        found = real(registry, identity)
+        if identity == setup.workspace and not calls:
+            calls.append(identity)
+            b6_swap(setup, moved, other)
+        return found
+
+    monkeypatch.setattr(WorkspaceRegistry, "lineage", lineage)
+    b7_refused(setup, capsys, surface, card)
+    assert calls and list(setup.project.iterdir()) == []
+
+
+@pytest.mark.parametrize("what", ["nothing", "a_file"])
+@pytest.mark.parametrize("when", ["by_descriptor", "by_path", "by_path_after_its_check"])
+@pytest.mark.parametrize("surface", ["one", "act"])
+def test_b7_z6_a_root_gone_before_it_is_opened_is_a_workspace_conflict(setup, monkeypatch, surface, when, what):
+    """Z6 of the seventh bot review of PR 935: when the checkout left its path after its lineage was read and nothing,
+    or a file, stood there when the store opened the root by its descriptor, the open's FileNotFoundError or
+    NotADirectoryError came through as an I/O error (storage_error, 500) instead of the workspace conflict a
+    replacement there gets (content_changed, 409); by path a root that went after its comparison failed the same way
+    as a write made its directories. A bound store answers a root, or a component on its way, that is not found or is
+    no directory by comparing the root at the path again, which refuses it; a store held to no directory answers as
+    before."""
+    from src import safe_store
+    if when == "by_descriptor" and not safe_store.ANCHORED:
+        pytest.skip("POSIX descriptor-relative opens")
+    monkeypatch.setattr(safe_store, "ANCHORED", when == "by_descriptor")
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")
+    moved = setup.tmp / "moved"
+    mine = b7_log(setup.project).read_bytes()
+
+    def gone():
+        setup.project.rename(moved)
+        if what == "a_file":
+            setup.project.write_text("not a directory", encoding="utf-8")
+
+    with monkeypatch.context() as patched:
+        if when == "by_path_after_its_check":
+            real, calls = DecisionStore._bound, []
+
+            def bound(self, root):
+                real(self, root)
+                if not calls:
+                    calls.append(root)
+                    gone()
+
+            patched.setattr(DecisionStore, "_bound", bound)
+        else:
+            b6_after_lineage(setup, patched, gone)
+        with pytest.raises(StoreError) as raised:
+            if surface == "one":
+                setup.ui.one(setup.workspace, card["id"])
+            else:
+                setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "lost",
+                              **shown(card)}, SESSION)
+    assert raised.value.code == "content_changed" and b7_log(moved).read_bytes() == mine
+    nowhere = DecisionStore(setup.tmp / "nowhere", cache=None)  # held to no directory: answered as before
+    if when == "by_descriptor":
+        with pytest.raises(FileNotFoundError):
+            nowhere.state()
+    else:
+        assert nowhere.state().head["seq"] == 0  # by path a reader finds no log there
+
+
+@pytest.mark.parametrize("surface", ["listing", "act", "decision_view", "decision_update", "import"])
+def test_b7_z7_a_registered_workspace_whose_mark_could_not_be_read_is_neither_read_nor_written(setup, monkeypatch,
+                                                                                              capsys, surface):
+    """Z7 of the seventh bot review of PR 935: when the directory at a registered workspace's path could not be read
+    as its lineage was (it went, or another took its place, between the registry's look at the path and the mark's),
+    the trust carried no mark and the store opened whatever stood at the path unchecked: an unsigned write appended to
+    it, and a listing read it under the workspace's ids. Such a workspace is refused now (content_changed) by the tab,
+    the tools and the command line, so nothing reads or writes a registered workspace without holding it to one
+    directory."""
+    from src.daemon import workspaces
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")
+    memory = setup.service.directory / "decision_heads.json"
+    before, mine = memory.read_bytes(), b7_log(setup.project).read_bytes()
+    real, calls = workspaces.directory_mark, []
+
+    def mark(root):
+        if not calls:  # the lineage's look, as if the directory could not be read at that moment
+            calls.append(root)
+            return None
+        return real(root)
+
+    monkeypatch.setattr(workspaces, "directory_mark", mark)
+    b7_refused(setup, capsys, surface, card)
+    assert calls and memory.read_bytes() == before and b7_log(setup.project).read_bytes() == mine
