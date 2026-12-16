@@ -355,7 +355,8 @@ def test_the_budget_is_raised_once_and_a_verdict_cut_again_stays_invalid(state, 
                                         judge_sync_client=stub.sync_client(), query="q", vanilla_text="v",
                                         mcp_text="m", judge_model=choice.model, judge_max_tokens=call.budget,
                                         call=call))
-    assert [b["max_completion_tokens"] for b in stub.bodies] == [16_000, 32_000, 32_000]
+    # One raised retry: a verdict the raised budget cuts too is never sent again with that budget.
+    assert [b["max_completion_tokens"] for b in stub.bodies] == [16_000, 32_000]
 
 
 def _cut_anthropic(need: int, reached: dict | None):

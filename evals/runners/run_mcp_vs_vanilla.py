@@ -528,6 +528,14 @@ def _get_retryable() -> tuple[type[BaseException], ...]:
     return _RETRYABLE_CACHE
 
 
+class _NoRetry(Exception):
+    """Carries ``error`` past `_with_retries`, which would otherwise send its call again."""
+
+    def __init__(self, error: BaseException):
+        super().__init__(str(error))
+        self.error = error
+
+
 async def _with_retries(coro_factory, *, attempts: int = 3, base_delay: float = 2.0) -> Any:
     """Run an async coroutine factory with exponential backoff on transient API errors."""
     retryable = _get_retryable()
@@ -606,8 +614,9 @@ async def judge_with_swap(
     timeout from the judge provider does not fail the whole query: arms
     already retry, the judge must match that contract. Every answer, a
     malformed one included, is in `call.ledger` before it is parsed. A verdict
-    its budget cut (`JudgeTruncated`) is retried with `retry_budget`, once
-    raised and then kept, never again with the budget that cut it.
+    its budget cut (`JudgeTruncated`) is retried once with `retry_budget`; a
+    verdict that budget cuts too is final, never sent again with the budget
+    that cut it.
     """
 
     async def _position(left_text: str, right_text: str):
@@ -627,11 +636,16 @@ async def judge_with_swap(
                     max_tokens=budget,
                     call=call,
                 )
-            except JudgeTruncated:
+            except JudgeTruncated as cut:
+                if budget != judge_max_tokens:  # the one raised retry was cut too
+                    raise _NoRetry(cut) from cut
                 budget = retry_budget(judge_max_tokens)
                 raise
 
-        return await _with_retries(attempt)
+        try:
+            return await _with_retries(attempt)
+        except _NoRetry as final:
+            raise final.error from None
 
     pos1 = await _position(vanilla_text, mcp_text)
     pos2 = await _position(mcp_text, vanilla_text)
