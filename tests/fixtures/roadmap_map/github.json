@@ -1,5 +1,5 @@
 {
- "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head and reviews those of pulls/{number}/reviews by number. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
+ "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
  "now": "2026-12-06T12:00:00Z",
  "complete": false,
  "comments_since": "2026-11-22T12:00:00Z",
@@ -232,6 +232,57 @@
    "body": ""
   },
   {
+   "number": 548,
+   "title": "Cooperation: a commit must not be built by subtracting a peer's uncommitted text",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:in-progress"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/548",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-12-06T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 549,
+   "title": "Cooperation: replay liveness tests for ack and request_update",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:in-progress"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/549",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-12-06T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
+   "number": 599,
+   "title": "cooperation_register: list the allowed resource_type and access values and name the invalid field",
+   "state": "open",
+   "state_reason": null,
+   "labels": [
+    {
+     "name": "autodev:in-progress"
+    }
+   ],
+   "html_url": "https://github.com/IEZhu/Agents/issues/599",
+   "created_at": "2026-11-20T09:00:00Z",
+   "updated_at": "2026-12-06T09:00:00Z",
+   "closed_at": null,
+   "author_association": "OWNER",
+   "body": ""
+  },
+  {
    "number": 310,
    "title": "MCP proxy: upstream supervisor in the daemon",
    "state": "open",
@@ -415,7 +466,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 822,
@@ -437,7 +489,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 823,
@@ -459,7 +512,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 827,
@@ -481,7 +535,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 828,
@@ -503,7 +558,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 533,
@@ -525,7 +581,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 835,
@@ -547,7 +604,8 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T10:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
   },
   {
    "number": 836,
@@ -569,7 +627,121 @@
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T11:00:00Z",
-   "labels": []
+   "labels": [],
+   "author_association": "MEMBER"
+  },
+  {
+   "number": 870,
+   "title": "fix(cooperation): build a commit from the session's own text",
+   "state": "open",
+   "draft": false,
+   "body": "Part of #548",
+   "html_url": "https://github.com/IEZhu/Agents/pull/870",
+   "head": {
+    "ref": "claude/autodev-548-own-text",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T09:40:00Z",
+   "labels": [
+    {
+     "name": "autodev"
+    }
+   ],
+   "author_association": "MEMBER",
+   "user": {
+    "id": 4000
+   }
+  },
+  {
+   "number": 871,
+   "title": "test(cooperation): replay liveness for ack and request_update",
+   "state": "open",
+   "draft": false,
+   "body": "Stacked on #870: merge that one first.\n\nPart of #549",
+   "html_url": "https://github.com/IEZhu/Agents/pull/871",
+   "head": {
+    "ref": "claude/autodev-549-replay-liveness",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72"
+   },
+   "base": {
+    "ref": "claude/autodev-548-own-text"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T09:30:00Z",
+   "labels": [
+    {
+     "name": "autodev"
+    }
+   ],
+   "author_association": "MEMBER",
+   "user": {
+    "id": 4000
+   }
+  },
+  {
+   "number": 872,
+   "title": "fix(cooperation): list the allowed resource types and name the invalid field",
+   "state": "open",
+   "draft": false,
+   "body": "Stacked on #871: merge that one first.\n\nCloses #599",
+   "html_url": "https://github.com/IEZhu/Agents/pull/872",
+   "head": {
+    "ref": "claude/autodev-599-allowed-values",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83"
+   },
+   "base": {
+    "ref": "claude/autodev-549-replay-liveness"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T10:30:00Z",
+   "labels": [
+    {
+     "name": "autodev"
+    }
+   ],
+   "author_association": "MEMBER",
+   "user": {
+    "id": 4000
+   }
+  },
+  {
+   "number": 873,
+   "title": "feat(roadmap): draw a wave without issues of its own as capacity",
+   "state": "open",
+   "draft": false,
+   "body": "",
+   "html_url": "https://github.com/IEZhu/Agents/pull/873",
+   "head": {
+    "ref": "claude/issue-818-capacity-bar",
+    "repo": {
+     "full_name": "IEZhu/Agents"
+    },
+    "sha": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94"
+   },
+   "base": {
+    "ref": "dev"
+   },
+   "merged_at": null,
+   "closed_at": null,
+   "updated_at": "2026-12-06T11:20:00Z",
+   "labels": [],
+   "author_association": "MEMBER"
   }
  ],
  "closed_pulls": [
@@ -752,7 +924,55 @@
    "author_association": "MEMBER",
    "created_at": "2026-12-06T11:30:00Z",
    "updated_at": "2026-12-06T11:30:00Z",
-   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c\", \"next_attempt\": \"2026-12-06T14:00:00Z\", \"rounds\": 2, \"review_status\": \"complete\", \"findings\": {\"critical\": 0, \"high\": 0, \"medium\": 1}} -->\nGATE five_hour 0.12 seven_day 0.31 (max 0.85): go\nkit: agents-core 26.12.05 · flows autodev-implement, pr-review\n\nReview complete for this head; waiting for the owner."
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c\", \"next_attempt\": \"2026-12-06T14:00:00Z\", \"rounds\": 2, \"review_status\": \"complete\", \"findings\": {\"critical\": 0, \"high\": 0, \"medium\": 1}} -->\nGATE {\"five_hour\": 0.12, \"seven_day\": 0.31} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: agents-core 26.12.05 · flows autodev-implement, pr-review\n\nReview complete for this head; waiting for the owner."
+  },
+  {
+   "id": 9013,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/872",
+   "html_url": "https://github.com/IEZhu/Agents/pull/872#issuecomment-9013",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T10:40:00Z",
+   "updated_at": "2026-12-06T10:40:00Z",
+   "body": "<!-- autodev -->\n**Autodev: stack update held again** (cloud run). The branch below, #871, has a new head; merging it into this branch still conflicts in `src/cooperation/service.py`, so nothing was pushed here.\n",
+   "user": {
+    "id": 4000
+   }
+  },
+  {
+   "id": 9012,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/872",
+   "html_url": "https://github.com/IEZhu/Agents/pull/872#issuecomment-9012",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T10:00:00Z",
+   "updated_at": "2026-12-06T10:00:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83\", \"next_attempt\": null, \"rounds\": 0, \"review_status\": \"waiting_bots\", \"findings\": []} -->\n**Autodev: stack update held** (cloud run). The new head of #871 does not merge cleanly into this branch, so this branch was not updated.\n\nGATE {\"five_hour\": 0.1, \"seven_day\": 0.3} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: 5 user flows\n",
+   "user": {
+    "id": 4000
+   }
+  },
+  {
+   "id": 9010,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/870",
+   "html_url": "https://github.com/IEZhu/Agents/pull/870#issuecomment-9010",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T09:45:00Z",
+   "updated_at": "2026-12-06T09:45:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61\", \"next_attempt\": null, \"rounds\": 3, \"review_status\": \"blocked\", \"findings\": [\"review:7001\", \"comment:7002\", \"comment:7003\"]} -->\n**Autodev: blocked for the owner at the bot-round limit** (cloud run, round 3 of 3).\n\n- The fix of the high finding is a design decision; the options are in the description.\n\n`GATE {\"five_hour\": null, \"seven_day\": 0.29} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open`\nkit: 5 user flows\n",
+   "user": {
+    "id": 4000
+   }
+  },
+  {
+   "id": 9011,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/871",
+   "html_url": "https://github.com/IEZhu/Agents/pull/871#issuecomment-9011",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T09:35:00Z",
+   "updated_at": "2026-12-06T09:35:00Z",
+   "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72\", \"next_attempt\": null, \"rounds\": 2, \"review_status\": \"complete\", \"findings\": [\"review:7004\"]} -->\n**Autodev state** (cloud run): the review cycle is complete on this head.\n\nGATE {\"five_hour\": null, \"seven_day\": 0.28} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: 5 user flows\n",
+   "user": {
+    "id": 4000
+   }
   },
   {
    "id": 9005,
@@ -972,6 +1192,143 @@
      }
     }
    ]
+  },
+  "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61": {
+   "total_count": 4,
+   "check_runs": [
+    {
+     "name": "CodeRabbit",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+     "app": {
+      "slug": "coderabbitai"
+     }
+    },
+    {
+     "name": "tests (ubuntu-latest)",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "documentation",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "tests (windows-latest)",
+     "status": "completed",
+     "conclusion": "cancelled",
+     "head_sha": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+     "app": {
+      "slug": "github-actions"
+     }
+    }
+   ]
+  },
+  "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72": {
+   "total_count": 3,
+   "check_runs": [
+    {
+     "name": "CodeRabbit",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+     "app": {
+      "slug": "coderabbitai"
+     }
+    },
+    {
+     "name": "tests (ubuntu-latest)",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "documentation",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+     "app": {
+      "slug": "github-actions"
+     }
+    }
+   ]
+  },
+  "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83": {
+   "total_count": 2,
+   "check_runs": [
+    {
+     "name": "CodeRabbit",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83",
+     "app": {
+      "slug": "coderabbitai"
+     }
+    },
+    {
+     "name": "tests (ubuntu-latest)",
+     "status": "in_progress",
+     "conclusion": null,
+     "head_sha": "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83",
+     "app": {
+      "slug": "github-actions"
+     }
+    }
+   ]
+  },
+  "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94": {
+   "total_count": 4,
+   "check_runs": [
+    {
+     "name": "CodeRabbit",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+     "app": {
+      "slug": "coderabbitai"
+     }
+    },
+    {
+     "name": "tests (ubuntu-latest)",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "documentation",
+     "status": "completed",
+     "conclusion": "success",
+     "head_sha": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+     "app": {
+      "slug": "github-actions"
+     }
+    },
+    {
+     "name": "vulnerability-scan",
+     "status": "completed",
+     "conclusion": "skipped",
+     "head_sha": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+     "app": {
+      "slug": "github-actions"
+     }
+    }
+   ]
   }
  },
  "reviews": {
@@ -1004,6 +1361,198 @@
     "commit_id": "36a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6",
     "submitted_at": "2026-12-06T09:00:00Z",
     "body": "## Pull request overview\n\nThis pull request opens the map's GitHub links in a new tab."
+   }
+  ],
+  "870": [
+   {
+    "user": {
+     "login": "copilot-pull-request-reviewer[bot]"
+    },
+    "state": "COMMENTED",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "submitted_at": "2026-12-06T09:20:00Z",
+    "body": "## Pull request overview\n\nThe read keeps the session's own text apart."
+   }
+  ],
+  "871": [
+   {
+    "user": {
+     "login": "copilot-pull-request-reviewer[bot]"
+    },
+    "state": "COMMENTED",
+    "commit_id": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+    "submitted_at": "2026-12-06T09:10:00Z",
+    "body": "## Pull request overview\n\nThe tests replay acknowledgements."
+   }
+  ],
+  "872": [],
+  "873": [
+   {
+    "user": {
+     "login": "copilot-pull-request-reviewer[bot]"
+    },
+    "state": "COMMENTED",
+    "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "submitted_at": "2026-12-06T11:10:00Z",
+    "body": "## Pull request overview\n\nThe wave without issues is drawn dashed."
+   }
+  ]
+ },
+ "review_comments": {
+  "835": [],
+  "836": [],
+  "870": [
+   {
+    "id": 8701,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": null,
+    "original_line": 40,
+    "subject_type": "line",
+    "created_at": "2026-12-06T08:00:00Z"
+   },
+   {
+    "id": 8702,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": 231,
+    "original_line": 231,
+    "subject_type": "line",
+    "created_at": "2026-12-06T09:20:00Z"
+   },
+   {
+    "id": 8703,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": 189,
+    "original_line": 189,
+    "subject_type": "line",
+    "created_at": "2026-12-06T09:20:00Z"
+   },
+   {
+    "id": 8704,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": 213,
+    "original_line": 213,
+    "subject_type": "line",
+    "created_at": "2026-12-06T09:20:00Z"
+   },
+   {
+    "id": 8705,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": 98,
+    "original_line": 98,
+    "subject_type": "line",
+    "created_at": "2026-12-06T09:20:00Z"
+   },
+   {
+    "id": 8706,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": 231,
+    "original_line": 231,
+    "subject_type": "line",
+    "created_at": "2026-12-06T09:44:00Z",
+    "in_reply_to_id": 8702
+   },
+   {
+    "id": 8707,
+    "pull_request_review_id": 870,
+    "path": "src/cooperation/service.py",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "line": 189,
+    "original_line": 189,
+    "subject_type": "line",
+    "created_at": "2026-12-06T09:44:00Z",
+    "in_reply_to_id": 8703
+   }
+  ],
+  "871": [
+   {
+    "id": 8711,
+    "pull_request_review_id": 871,
+    "path": "tests/test_cooperation_service.py",
+    "commit_id": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+    "original_commit_id": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+    "line": null,
+    "original_line": 40,
+    "subject_type": "line",
+    "created_at": "2026-12-06T08:30:00Z"
+   },
+   {
+    "id": 8712,
+    "pull_request_review_id": 871,
+    "path": "tests/test_cooperation_service.py",
+    "commit_id": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+    "original_commit_id": "871b4d6f8a0c2e3b5d7f9a1c3e5b7d9f1a3c5e72",
+    "line": null,
+    "original_line": 40,
+    "subject_type": "line",
+    "created_at": "2026-12-06T08:30:00Z"
+   }
+  ],
+  "872": [
+   {
+    "id": 8721,
+    "pull_request_review_id": 872,
+    "path": "src/cooperation/service.py",
+    "commit_id": "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83",
+    "original_commit_id": "872c5e7a9b1d3f4c6e8a0b2d4f6c8e0a2b4d6f83",
+    "line": 52,
+    "original_line": 52,
+    "subject_type": "line",
+    "created_at": "2026-12-06T10:10:00Z"
+   }
+  ],
+  "873": [
+   {
+    "id": 8731,
+    "pull_request_review_id": 873,
+    "path": "scripts/templates/roadmap-map/map.js",
+    "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "original_commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "line": null,
+    "original_line": 40,
+    "subject_type": "line",
+    "created_at": "2026-12-06T10:50:00Z"
+   },
+   {
+    "id": 8732,
+    "pull_request_review_id": 873,
+    "path": "scripts/templates/roadmap-map/map.css",
+    "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "original_commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "line": 120,
+    "original_line": 120,
+    "subject_type": "line",
+    "created_at": "2026-12-06T11:10:00Z"
+   },
+   {
+    "id": 8733,
+    "pull_request_review_id": 873,
+    "path": "scripts/templates/roadmap-map/map.css",
+    "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "original_commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "line": 120,
+    "original_line": 120,
+    "subject_type": "line",
+    "created_at": "2026-12-06T11:15:00Z",
+    "in_reply_to_id": 8732
    }
   ]
  }
