@@ -69,7 +69,7 @@ text. Preserve the repository's client-compatible schema conventions.
 | `artifact_manifest` | Optional complete active manifest (`data` from `artifact_manifest_create` or `artifact_manifest_get`); pins exact inputs and adds required read instructions. Requires a valid workspace; omit `task_id` to inherit the manifest task or supply the same ID. |
 | `max_skills` | Default 3, range 0..5 |
 | `max_implants` | Default 0, range 0..2 |
-| `max_context_chars` | Default 16000, range 2000..64000; complete worker-context character budget |
+| `max_context_chars` | Default 24000, range 2000..64000; complete worker-context character budget |
 | `complexity` | Optional `low`, `standard` or `high`; returns `execution` with the worker's model tier ([model tiers](subagent-model-tiers.md)) |
 | `client` | Optional `claude`, `codex` or `cursor`, the parent's host; pass it with `complexity`, otherwise the server falls back to the `X-Agents-Client` header or, over stdio, MCP `clientInfo` |
 | `delivery` | Optional `file` (default) or `inline`; `file` stores the package and contract and returns a receipt, `inline` returns the full package ([compact exchange](#compact-exchange)); another value returns `invalid_delivery` |
