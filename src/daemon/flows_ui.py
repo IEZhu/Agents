@@ -311,8 +311,9 @@ class FlowsUI:
                 root = self.service.registry.resolve(workspace)
             except WorkspaceError as failure:
                 error = str(failure)
+        # The editor shows the personal library only: libraries=() keeps attached ones out of it.
         return FlowLibrary(FlowCatalog(), repo_root=root, repo_error=error or "workspace_required",
-                           repo_key=repo or None)
+                           repo_key=repo or None, libraries=())
 
     @staticmethod
     def _with_key(library: FlowLibrary, result: dict) -> dict:

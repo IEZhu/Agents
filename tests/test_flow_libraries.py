@@ -2,7 +2,11 @@
 that two libraries hold is applied from neither."""
 import hashlib
 import json
+from pathlib import Path
 import subprocess
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +14,7 @@ import src.server as server
 from src.engine import config
 from src.flows import FlowCatalog, FlowError
 from src.user_flows import LIBRARIES_ENV, FlowLibrary, attached_libraries
+from src.daemon.flows_ui import FlowsUI
 from src.user_sync import scope
 
 
@@ -104,6 +109,29 @@ def test_invalid_entries_are_listed_without_breaking_the_listing(install, repo, 
 
 
 # --- reading -------------------------------------------------------------------------------
+
+def test_an_unresolvable_path_is_an_issue_of_its_entry(tmp_path, monkeypatch):
+    primary, one = tmp_path / "personal", tmp_path / "one"
+    primary.mkdir()
+    one.mkdir()
+    expand = Path.expanduser
+
+    def ghost(self):
+        if str(self).startswith("~ghost"):
+            raise RuntimeError("Could not determine home directory.")
+        return expand(self)
+    monkeypatch.setattr(Path, "expanduser", ghost)
+    libraries, issues = attached_libraries(f"ghost=~ghost/library\none={one}", primary)
+    assert libraries == [("one", one.resolve())]
+    assert issues[0]["library"] == "ghost" and "cannot be resolved" in issues[0]["error"]
+
+
+def test_the_web_editor_shows_the_personal_library_alone(library, install, team, monkeypatch):
+    monkeypatch.setattr("src.daemon.flows_ui.FlowCatalog", lambda: FlowCatalog(install))
+    single(team, install).save("shared", "# Shared\n")
+    editor = FlowsUI._library(SimpleNamespace(service=None), None)
+    assert editor.attached == [] and "user:shared" not in [f["id"] for f in editor.list()["flows"]]
+
 
 def test_flows_of_both_libraries_are_listed_with_their_library(library, install, team):
     library.save("mine", "# Mine\n")
@@ -204,6 +232,101 @@ def test_versions_of_an_attached_library_are_found(library):
     old = versions[-1]["version"]
     assert library.get("team-only", old)["content"] == "# Team\n"
     assert library.get("user:team-only", old)["content"] == "# Team\n"
+
+
+def test_a_deleted_flow_keeps_its_versions_in_its_library(library):
+    library.save("team-only", "# Team\n", library="team")
+    library.save("team-only", "# Team v2\n", expected_revision=revision("# Team\n"))
+    library.delete("team-only", expected_revision=revision("# Team v2\n"))
+    for name in ("team-only", "user:team-only"):
+        versions = library.versions(name)
+        assert versions["id"] == "user:team-only" and len(versions["history"]) == 2
+    assert len(library.history("user", "team-only")) == 2
+    old = library.versions("team-only")["history"][-1]["version"]
+    assert library.get("team-only", old)["content"] == "# Team\n"
+
+
+def test_a_version_of_an_overlapping_flow_is_refused_unless_a_library_is_named(library, install, team):
+    library.save("deploy", "# Deploy mine\n")
+    team_view = single(team, install)
+    team_view.save("deploy", "# Deploy team\n")
+    team_view.save("deploy", "# Deploy team v2\n", expected_revision=revision("# Deploy team\n"))
+    version = team_view.history("user", "deploy")[0]["version"]  # the first text, kept on update
+    for name in ("deploy", "user:deploy"):
+        with pytest.raises(FlowError, match="flow_overlap"):
+            library.get(name, version)
+    assert library.get("deploy", version, library="team")["content"] == "# Deploy team\n"
+
+
+def test_a_named_library_resolves_a_bare_id_among_its_own_flows(library, install, team, repo):
+    library.save("deploy", "# Deploy mine\n")
+    FlowLibrary(FlowCatalog(install), user_dir=team, repo_root=repo).save("deploy", "# Team\n", scope="repo")
+    assert library.get("deploy", library="personal")["flow"]["id"] == "user:deploy"
+    deleted = library.delete("deploy", expected_revision=revision("# Deploy mine\n"), library="personal")
+    assert deleted["id"] == "user:deploy"
+    assert library.resolve("deploy").id == "repo:deploy"
+
+
+def test_a_persona_overlay_is_never_written_where_the_flow_is_gone(library, install, team, monkeypatch):
+    single(team, install).save("deploy", "# Team\n")
+    # The flow moved between choosing the holder and taking its lock: the stale holder is personal.
+    monkeypatch.setattr(FlowLibrary, "_owner", lambda self, scope, flow_id, library=None: self)
+    with pytest.raises(FlowError, match="flow_not_found"):
+        library.set_persona("deploy", None)
+    assert not (library.user_dir / "personas" / "common" / "deploy.json").exists()
+
+
+def test_an_overlap_marks_the_builtin_it_hides(library, install, team):
+    library.save("review", "# Mine\n", override=True)
+    single(team, install).save("review", "# Team\n", override=True)
+    builtin = next(flow for flow in library.list()["flows"] if flow["id"] == "review")
+    assert builtin["overridden_by"] == "user:review"
+
+
+def test_a_repository_key_of_an_attached_library_reaches_its_versions(library, install, team, repo):
+    team_view = FlowLibrary(FlowCatalog(install), user_dir=team, repo_root=repo)
+    team_view.save("release", "# Release\n", scope="repo")
+    team_view.save("release", "# Release v2\n", scope="repo", expected_revision=revision("# Release\n"))
+    keyed = FlowLibrary(FlowCatalog(install), repo_key=team_view.repo()[0])
+    old = keyed.versions("repo:release")["history"][-1]["version"]
+    assert keyed.get("release", old)["content"] == "# Release\n"
+    team_view.delete("repo:release", expected_revision=revision("# Release v2\n"))
+    assert library.get("release", old, library="team")["content"] == "# Release\n"
+
+
+def test_a_version_lookup_never_creates_a_missing_library(library, install, team):
+    team_view = single(team, install)
+    team_view.save("t", "# T\n")
+    team_view.save("t", "# T2\n", expected_revision=revision("# T\n"))
+    old = team_view.history("user", "t")[0]["version"]
+    assert not library.user_dir.exists()
+    assert library.get("t", old)["content"] == "# T\n"
+    assert not library.user_dir.exists()
+
+
+def test_creating_one_id_in_two_libraries_at_once_leaves_one_copy(library, monkeypatch):
+    choose = FlowLibrary._write_target
+
+    def slow(self, scope, flow_id, name):
+        target = choose(self, scope, flow_id, name)
+        time.sleep(0.3)  # both creators have checked; without the lock both would write
+        return target
+    monkeypatch.setattr(FlowLibrary, "_write_target", slow)
+    results = {}
+
+    def create(name):
+        try:
+            results[name] = library.save("same", f"# {name}\n", library=name)["status"]
+        except FlowError as error:
+            results[name] = str(error)
+    threads = [threading.Thread(target=create, args=(name,)) for name in ("personal", "team")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(value == "created" for value in results.values()) == [False, True]
+    assert any(value.startswith("flow_overlap:") for value in results.values())
+    assert "overlaps" not in library.list()
 
 
 # --- MCP tools and sync -------------------------------------------------------------------

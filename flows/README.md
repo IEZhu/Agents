@@ -375,17 +375,24 @@ flow names its `library`. Libraries must not overlap: a flow that two libraries
 hold is applied from neither. `list_flows` leaves it out of `flows` and lists it in
 `overlaps` with the libraries that hold it, `run_flow` and every tool without
 `library` refuse it with `flow_overlap`, and a bare ID that overlaps never falls
-back to a built-in of the same name. To resolve an overlap, read each copy with
+back to a built-in of the same name: the built-in is marked `overridden_by`. An ID
+under `overlaps` is ambiguous, not absent, so a named flow there is reported to the
+user rather than skipped. To resolve an overlap, read each copy with
 `get_flow(flow, library=...)` and delete or rename all copies but one with
 `delete_flow(flow, revision, library=...)`.
 
 A save, deletion or persona choice goes to the library that holds the flow, and is
 committed in that library's own Git repository. A new flow goes to the personal
 library unless `save_flow(..., library=...)` names another; saving an ID that
-another library already holds is refused with `flow_overlap`. Each library syncs
+another library already holds is refused with `flow_overlap`. Creating a flow locks
+every library of the set (`.tmp-libraries.lock`), so two processes cannot create one
+ID in two libraries at once. A deleted flow keeps its versions in its library, where
+`get_flow` still finds them. Each library syncs
 with its own remote: run sync with that library and its own state directory
-([Several libraries](../docs/user-sync.md#several-libraries)). The web editor shows
-the personal library only.
+([Several libraries](../docs/user-sync.md#several-libraries)). The web editor and
+the overview's counts show the personal library only. The revision a save or delete
+checks is the text's hash, which does not name a library: with several libraries
+attached, pass `library` to pin a change to the copy that was read.
 
 Ask in chat, for example "save this as my flow", "save it only for this
 repository", "change pr-review for me" or "restore the previous version". The

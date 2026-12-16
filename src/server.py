@@ -1065,7 +1065,9 @@ async def list_flows(
     changed since it was saved. sync_conflicts marks a flow whose versions from
     two machines library sync could not merge: tell the user. With libraries
     attached (AGENTS_FLOW_LIBRARIES), each flow names its library; overlaps lists
-    flows that several libraries hold, which are not applied: tell the user. No workspace is
+    flows that several libraries hold, which are not applied. An ID under overlaps exists but
+    is ambiguous, not absent: do not continue without it, tell the user which libraries hold
+    it (a built-in it hides is marked overridden_by). No workspace is
     needed except for repo flows. Over HTTP the registered workspace answers: a
     scope=repo listing for another one returns workspace_mismatch, and a wider
     scope lists what it can with that mismatch in repo.error.
