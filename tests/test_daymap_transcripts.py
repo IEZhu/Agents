@@ -684,6 +684,7 @@ def test_an_unlistable_subagent_directory_counts_only_for_days_its_session_is_li
 
     monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
     monkeypatch.setattr("src.daymap.transcripts.os.lstat", lstat)
-    together = Reader(UTC, [tmp_path], KEY).read_days([(d, *UTC.bounds(d)) for d in (before, DAY)])
-    assert [r.skipped_files for r in together] == [1, 0]
+    days = (before - timedelta(days=1), before, DAY)  # the session's newest main file is from the middle day
+    together = Reader(UTC, [tmp_path], KEY).read_days([(d, *UTC.bounds(d)) for d in days])
+    assert [r.skipped_files for r in together] == [1, 1, 0]
     assert read(tmp_path, day=DAY).skipped_files == 0

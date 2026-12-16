@@ -145,8 +145,8 @@ reads it with the stored bounds.
   remove the repository again with a version that has saved days.
 - **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved.
   A scan and `open-repo remove` also delete the temporary files of a write that was killed before it
-  finished, of a day file or of `settings.json`; one that cannot be deleted stays for the next sweep
-  and stops nothing.
+  finished, of a day file or of `settings.json`; one that cannot be deleted stays for the next sweep.
+  It stops no scan, and `open-repo remove` names its day or `settings.json` and exits with 1.
 - The files stay in the state directory, outside every user-sync group.
 
 `coverage` checks the store against a second, simpler count: per day, the threads with a line of

@@ -489,14 +489,37 @@ def test_coverage_takes_the_latest_title_across_a_threads_transcripts(tmp_path):
     assert report["waiting"]["missing"] == [] and report["waiting"]["extra"] == []
 
 
-def test_coverage_counts_a_thread_waiting_by_its_newest_transcript(tmp_path):
-    """#950: with ``--days`` reaching before the carry window, a thread's newest transcript decides the window."""
+@pytest.mark.parametrize("newer, older", [("-work-a", "-work-b"), ("-work-b", "-work-a")])
+def test_coverage_counts_a_thread_waiting_by_its_newest_transcript(tmp_path, newer, older):
+    """#950: with ``--days`` reaching before the carry window, a thread's newest transcript decides the window,
+    whichever of its transcripts is read first."""
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     old_day = DAY - timedelta(days=9)
-    write(config, "-work-a", sid(1), [titled(sid(1), "🙋 text", f"{DAY}T11:00:00.000Z")])
-    stale = write(config, "-work-b", sid(1), rows(sid(1), at=f"{old_day}T09"))  # read after the newer copy
+    write(config, newer, sid(1), [titled(sid(1), "🙋 text", f"{DAY}T11:00:00.000Z")])
+    stale = write(config, older, sid(1), rows(sid(1), at=f"{old_day}T09"))
     old = noon(old_day).timestamp()
     os.utime(stale, (old, old))
     run(state, config)
     report = coverage(state, 10, noon(DAY), config_dirs=[config])
     assert report["waiting"]["transcripts"] == 1
+
+
+def test_open_repo_remove_names_a_settings_copy_it_cannot_delete_without_its_path(tmp_path, monkeypatch, capsys):
+    """#950: a held temporary copy of ``settings.json`` is named as such, never by its path, and fails the removal."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    held = state / "daymap" / ".settings.jsonab12cd"
+    held.write_text(REPO, encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == held:
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1
+    line = [text for text in capsys.readouterr().err.splitlines() if text.startswith("error:")][-1]
+    assert line.endswith("may still name it: settings.json")
+    assert str(tmp_path) not in line and "daymap" not in line and ".settings" not in line
