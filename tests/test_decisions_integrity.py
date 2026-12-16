@@ -7841,3 +7841,25 @@ def test_b6_y9_a_signed_acceptance_is_refused_for_another_directory_than_its_cha
     assert setup.ui.accept_head({**body, "signed": owner.assertion(given)}, SESSION)["status"] == "accepted"
     moved_id = setup.registry.register(moved)
     assert b4_entry(setup, moved_id)["head_warning"]["reason"] == "head_lost"  # the checkout is still to be accepted
+
+
+# --- the seventh bot review of PR 935 ----------------------------------------------------------------------------
+
+
+def test_b7_z11_a_line_whose_body_and_salt_are_null_fails_its_shape(setup, capsys, genuine_export):
+    """Z11 of the seventh bot review of PR 935: the core (docs/decisions-spec/0000-core.md, Lines) holds an event line
+    to header and either both body, an object, and salt, 64 lowercase hexadecimal characters, or neither; any other line
+    fails. A line with "body": null and "salt": null had both members, passed the shape check, and was then read as a
+    line that left its body out, so an export with such a line verified. It fails its shape (line_shape) in an export,
+    and in a log too, which holds every body."""
+    found = genuine_export
+    last = json.loads(json.dumps(found.lines[-1]))
+    assert "body" not in last and "salt" not in last
+    nulled = {**last, "body": None, "salt": None}
+    code, out = verified(capsys, "--shared", str(written(setup.tmp / "nulled.jsonl", [*found.lines[:-1], nulled])))
+    assert code == 1 and f"failure at seq {last['header']['seq']}: line_shape" in out
+    previous = lines_of(setup.project)[-1]["header"]
+    append_lines(setup.project, [{**header_only(previous, kind="comment", uid=found.uid, visibility="closed",
+                                                signature=None), "body": None, "salt": None}])
+    code, out = verified(capsys, "--workspace", str(setup.project))
+    assert code == 1 and f"failure at seq {previous['seq'] + 1}: line_shape" in out

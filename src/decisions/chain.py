@@ -214,10 +214,11 @@ class Verifier:
         if set(record) - {"header", "body", "salt"} or ("body" in record) != ("salt" in record):
             raise self.fail("line_shape", "an event line holds header, and body with salt or neither")
         header, body, salt = record["header"], record.get("body"), record.get("salt")
+        # A body that is there is an object with its salt, null included: only a line without both members omits it.
+        if "body" in record and (not isinstance(body, dict) or not isinstance(salt, str) or not SALT.fullmatch(salt)):
+            raise self.fail("line_shape", "a body is an object and its salt 64 lowercase hexadecimal characters")
         if body is None and not self.shared:
             raise self.fail("body_missing", "the log holds every event's body and salt")
-        if body is not None and (not isinstance(body, dict) or not isinstance(salt, str) or not SALT.fullmatch(salt)):
-            raise self.fail("line_shape", "a body is an object and its salt 64 lowercase hexadecimal characters")
         # The header's version comes before its shape: a later version may shape its header otherwise.
         if not (_int(header.get("v")) and header["v"] == HEADER_VERSION):
             raise self.fail("unknown_version", "the header's v is not 1: a newer reader may know it")
