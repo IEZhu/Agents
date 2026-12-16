@@ -21,8 +21,12 @@ Provider selection:
     --judge-model or JUDGE_MODEL names one: on the direct OpenAI API the answers
     and the agent picker run gpt-6-luna and the judge gpt-6.2-sol, as long as the
     installation's models.json holds no verified update for the run's project
-    (OPENAI_PROJECT_ID); Anthropic runs keep claude-sonnet-4-6. Each run records
-    its choices, the answers' own model IDs and every answer's usage.
+    (OPENAI_PROJECT_ID); Anthropic runs keep claude-sonnet-4-6. Through a gateway
+    (OPENAI_BASE_URL naming another host) a run without --model or --judge-model
+    sends the same built-in models with the lowest effort they take, gpt-6-luna at
+    none and gpt-6.2-sol at low, where it sent gpt-4o before the roles existed; the
+    gateway has to serve them. Each run records its choices, the picker's budget,
+    the answers' own model IDs and every answer's usage.
 
 Usage:
     python -m evals.runners.run_mcp_vs_vanilla [--n 10] [--seed 42]

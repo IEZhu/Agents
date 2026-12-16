@@ -322,6 +322,16 @@ def test_the_tool_less_ab_grader_takes_a_model_that_rejects_forced_tool_use(mode
     assert request["max_tokens"] == 16_000 and not {"tools", "tool_choice", "thinking", "temperature"} & set(request)
 
 
+def test_a_gateway_run_without_a_model_sends_the_built_ins_at_their_lowest_effort():
+    """docs/model-roles.md: through a gateway, no record applies and the built-in models run."""
+    gateway = {"OPENAI_BASE_URL": "https://gateway.example/v1"}
+    responder, judge = _choice_plain("responder", environ=gateway), _choice_plain("judge", environ=gateway)
+    assert (responder.model, responder.effort, responder.source, responder.channel) == (
+        "gpt-6-luna", "none", "built-in", "gateway")
+    assert (judge.model, judge.effort, judge.source, judge.strict) == ("gpt-6.2-sol", "low", "built-in", False)
+    assert judge.facts()["budgets"] == {"grader": 4096}
+
+
 # --------------------------------------------------------------------------- #
 # Scopes, channels, retirements and damage
 # --------------------------------------------------------------------------- #
@@ -456,8 +466,9 @@ def test_gpt_6_3_astra_only_on_an_explicit_choice_and_never_at_none():
         assert (astra.source, astra.effort) == ("explicit", "low")
 
 
-def _choice_plain(kind, explicit=None):
-    return prov.resolve_model(prov.get_provider("openai"), kind, explicit, snapshot=roles.load(None), environ={})
+def _choice_plain(kind, explicit=None, environ=None):
+    return prov.resolve_model(prov.get_provider("openai"), kind, explicit, snapshot=roles.load(None),
+                              environ=environ or {})
 
 
 # --------------------------------------------------------------------------- #

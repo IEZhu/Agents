@@ -124,21 +124,46 @@ roles once per run, and the OCR server applies `anthropic.direct.ocr` once per i
 
 - **Scope.** An OpenAI run's scope is `OPENAI_PROJECT_ID`, the project its SDK sends requests
   under, when it is set. An Anthropic client has no such identifier, so Anthropic evals, the
-  labeler and OCR run their built-in models, and a record of any scope stays a candidate
-  there; a recorded retirement still stops them.
+  labeler and OCR choose with no scope: they run their built-in models, a record of any scope
+  stays a candidate there, and only a recorded retirement binds them. For these consumers
+  `needs_check` asks about retirements alone, and `update` without a valid scope answers
+  `not_written`: an Anthropic record cannot take effect until a non-secret scope exists, which
+  the lead agent's report states.
 - **Channel.** A role describes the direct API. With `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`
   naming another host, the requests reach a gateway: neither a record, a price nor a
   retirement of the direct API applies there, and the judge never gets the strict schema.
+  Without `--model` or `--judge-model` a gateway run sends the roles' built-in models with the
+  lowest effort they take: `gpt-6-luna` at none for answers and picks and `gpt-6.2-sol` at
+  low for verdicts and grades, where it sent `gpt-4o` without an effort before these roles,
+  and `claude-sonnet-4-6` on Anthropic. A gateway that does not serve them fails at its first
+  request; `scripts/eval.sh bench` and the `scripts/bench_*.sh` wrappers check both models at
+  a local proxy first.
 - **Calls.** A role's own model sends its profile: `openai_responder_none` is Chat Completions
-  with `reasoning_effort` none for answers and the 32-token agent picker;
-  `openai_judge_low` is `reasoning_effort` low, with a strict copy of the verdict schema for
-  pairwise verdicts and a 300-token PASS or FAIL reply for the A/B grader. An explicit model
-  sends the lowest effort it takes (none where it takes none, low for GPT-6.x Sol and
-  Astra), nothing when it has no reasoning, and the plain schema.
-- **Accounting.** A run records each role's provider, channel, model, source, profile, effort
-  and price, and the model IDs its answers reported. Costs count every answer, retries and
-  picks included; only a record's price is a confirmed tariff, the code's table is an
-  estimate, and an unknown price or a missing usage shows as unknown.
+  with `reasoning_effort` none for answers and the agent picker; `openai_judge_low` is
+  `reasoning_effort` low, with a strict copy of the verdict schema for pairwise verdicts and a
+  PASS or FAIL reply for the A/B grader. An explicit model sends the lowest effort it takes
+  (none where it takes none, low for GPT-6.x Sol and Astra), nothing when it has no
+  reasoning, and the plain schema. Forced `tool_choice` is required only where it is sent, by
+  the Anthropic pairwise judge and the labeler: the A/B grader sends no tool, so
+  `claude-sonnet-5-5` and `claude-opus-5-5` may grade.
+- **Budgets.** The picker's 32 tokens and the grader's 300 hold where the call cannot reason:
+  effort none or no reasoning, a local or OpenRouter model, a Claude model that does not
+  think by default. A reasoning call spends hidden reasoning from the same budget, so it gets
+  4,096 tokens at effort low or below, the pairwise judge's default, and 16,000 above it or on
+  a Claude model that thinks by default: Claude 5 and later and Mythos Preview
+  ([thinking](https://platform.claude.com/docs/en/build-with-claude/thinking)). Each role's
+  facts record its budgets, so a resumed `prompt_ab` run refuses a changed one.
+- **Accounting.** A run records each role's provider, channel, model, source, profile,
+  effort, schema mode, thinking, budgets, temperature and price, and the model IDs its
+  answers reported. Costs count every answer, retries and picks included, and bill cached
+  input and cache writes (`cache_write_tokens` on OpenAI, billed above input from GPT-5.6 on:
+  [prompt caching](https://developers.openai.com/api/docs/guides/prompt-caching)) at their
+  own rates. Only a record's price is a confirmed tariff: a cache rate the record does not
+  hold comes from the code's table and the basis says it is estimated, or unknown without a
+  row. The code's table is an estimate, and an unknown price or a missing usage shows as
+  unknown. `bench_significance` pairs two reports only when their judges match: provider,
+  channel, model and the IDs its answers reported, profile, effort, temperature, schema mode,
+  rubric version and scale.
 
 ## The rule for the lead agent
 

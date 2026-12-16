@@ -1418,7 +1418,10 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
     scope, else its built-in model (`model_roles.choose`); a retired model or a damaged file stops
     the run with `model_roles.RoleError`. The role's own model sends its profile's parameters; an
     explicit model the ones it takes. A gateway, a local server and OpenRouter serve their own
-    models: no record, price or retirement of the direct API applies there.
+    models: no record, price or retirement of the direct API applies there. Without an explicit
+    model a gateway gets the role's built-in model with the lowest effort it takes: gpt-6-luna at
+    none for the responder and gpt-6.2-sol at low for the judge on OpenAI (gpt-4o, without an
+    effort, before the roles existed), claude-sonnet-4-6 on Anthropic.
 
     `purposes` are the calls the run makes with the model, every call of `kind` by default. Forced
     tool use is required only where it is sent: an Anthropic model that rejects it may grade A/B
