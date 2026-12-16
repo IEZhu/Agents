@@ -75,9 +75,11 @@ CHANGE_KINDS = ("pull_merged", "pull_opened", "issue_opened", "issue_closed", "c
                 "decision")
 # The review statuses of a state comment that the Changes level reports when a pull request turns to one.
 PIPELINE_STATUSES = ("blocked", "waiting_bots", "complete", "complete_with_followups")
-# A member's comment records a decision when its first line opens with one of these phrases.
-DECISION = re.compile(r"(?:the\s+)?owner(?:['’]s|s['’]?)?\s+"
-                      r"(?:decisions?|decided|approved|accepted|rejected|declined|chose)\b"
+# A member's comment records a decision when its first line opens with one of these phrases, as
+# docs/roadmap-map.md lists them: the owner's decision ("Owner's decision", "The owner decided"), a verdict
+# alone or after the owner ("Approved", "The owner rejected"), or "Decision:" or "Decided:".
+DECISION = re.compile(r"(?:(?:the\s+)?owner(?:['’]s|s['’]?)?\s+)?(?:approved|accepted|rejected|declined|chose)\b"
+                      r"|(?:the\s+)?owner(?:['’]s|s['’]?)?\s+(?:decisions?|decided)\b"
                       r"|decisions?\s*:|decided\s*:", re.IGNORECASE)
 MENTION = re.compile(r"(?<![\w.])@[\w-]+(?:\[bot\])?")
 # The Review rounds level. The two review bots by their numeric account ids, which never change: GitHub names

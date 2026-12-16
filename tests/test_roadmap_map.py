@@ -1831,15 +1831,38 @@ def test_a_pipeline_change_is_a_state_comment_with_a_new_review_status():
      "The owner approved this on 2026-12-08 in the retrospective."),
     ("COLLABORATOR", "Decision: merge #924 before #930, @someone-else please rebase.",
      "Decision: merge #924 before #930, please rebase."),
+    # A verdict alone opens a decision as the documentation lists it (Copilot on #962).
+    ("MEMBER", "Approved: use option A", "Approved: use option A"),
+    ("OWNER", "**Rejected**, the second option breaks the stack.", "Rejected, the second option breaks the stack."),
+    ("MEMBER", "chose the first option in the description.", "chose the first option in the description."),
     ("MEMBER", "Thanks, this looks right.", None),
     ("MEMBER", "This waits for the owner's decision.", None),
+    ("MEMBER", "Approval waits for the bots.", None),
+    ("MEMBER", "Chosen by the selection, see above.", None),
+    ("MEMBER", "Decided to wait for the bots.", None),
     ("MEMBER", "@coderabbitai review", None),
     ("CONTRIBUTOR", "Owner's decision: none, since I do not own it.", None),
+    ("CONTRIBUTOR", "Approved: none, since I do not own it.", None),
     ("MEMBER", "<!-- autodev -->\nOwner's decision implemented.", None),
 ], ids=["owners-decision", "owner-decisions-in-bold", "owner-approved", "decision-colon-without-the-mention",
-        "thanks", "asks-for-a-decision", "bot-request", "not-a-member", "pipeline-comment"])
+        "bare-approved", "bare-rejected-in-bold", "bare-chose", "thanks", "asks-for-a-decision", "approval",
+        "chosen", "decided-without-a-colon", "bot-request", "not-a-member", "bare-verdict-not-a-member",
+        "pipeline-comment"])
 def test_a_members_comment_records_a_decision_by_its_first_line(association, body, text):
     assert rm.decision_text({"author_association": association, "body": body}) == text
+
+
+def test_every_opening_the_documentation_lists_records_a_decision():
+    # docs/roadmap-map.md is the contract of the openings a decision may start with (Copilot on #962).
+    doc = (ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8")
+    changes = rm._section(doc, "Changes")
+    item = re.search(r"^- \*\*Decisions\*\*: (.*?)\n(?=\S|\n)", changes, re.S | re.M).group(1)
+    openings = re.findall(r'"([^"]+)"', " ".join(item.split()))
+    assert {"owner's decision", "the owner decided", "approved", "chose", "decision:", "decided:"} <= {
+        opening.lower() for opening in openings}
+    missed = [opening for opening in openings
+              if rm.decision_text({"author_association": "MEMBER", "body": f"{opening} the first option."}) is None]
+    assert missed == []
 
 
 ROUND_FIELDS = {"number", "title", "url", "base", "stacked_on", "draft", "self_development", "autodev", "read",

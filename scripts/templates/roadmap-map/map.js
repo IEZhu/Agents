@@ -1318,7 +1318,7 @@
     }
     el("p", card, "Times are UTC. A pipeline change is a state comment whose review status differs from the one " +
       "before it on the same pull request; a decision is a member's comment that opens with the owner's decision, " +
-      "the owner approved, Decision: or the like.", "meta");
+      "a verdict such as Approved or the owner approved, Decision: or the like.", "meta");
   }
 
   // --- 8. review rounds ---------------------------------------------------------------------------

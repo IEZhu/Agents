@@ -243,10 +243,12 @@ and keeps a choice for the visit only. The kinds are:
   request, among those read; the first one read counts too. Its time is when the comment was
   written or last edited.
 - **Decisions**: a member's comment that is not a pipeline comment and whose first line, once
-  Markdown marks are set aside, opens with the owner's decision ("Owner's decision", "Owner
-  decisions", "The owner decided", "approved", "accepted", "rejected", "declined" or "chose") or
-  with "Decision:" or "Decided:". The map shows that first line without the mentions it holds; like
-  the rest of the map, it cannot tell the owner's account from another member's.
+  Markdown marks are set aside, opens in any case with the owner's decision ("Owner's decision",
+  "Owner decisions" or "The owner decided"), with a verdict alone or after the owner ("Approved",
+  "Accepted", "Rejected", "Declined" or "Chose", as in "Approved: option A" or "The owner
+  approved"), or with "Decision:" or "Decided:". The map shows that first line without the
+  mentions it holds; like the rest of the map, it cannot tell the owner's account from another
+  member's.
 
 The level makes no request of its own: it sees what the other reads hold, so the comments of the
 last 14 days, the newest pages of each list, and the issues closed since the snapshot or in the last
