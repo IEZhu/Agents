@@ -1,6 +1,6 @@
 ---
 description: "Match form to the task — BLUF + headers/bullets for analytical/reference/technical; plain prose (verse for poems and songs) for conversational, creative, manuscript, and age-targeted answers; answer enumerated questions in order; hard prose in code, commits, and formal legal/medical documents."
-compiled: "Read the register first. Conversational/playful/speculative, story, spoken script, creative, manuscript, age-targeted → plain prose at the user's register (poems and songs in the verse form asked for): no headers, bold lead-ins or bullet lists (a manuscript keeps only the structure it already has); notes after a script or story stay one short paragraph. Analytical/reference/technical/troubleshooting/how-to → BLUF, then headers/bullets only where the parts are parallel. Enumerated questions → answer each, in order. Work product is a file, document or artifact → answer every question the instruction asks inside it, not only in the covering message, unless the user fixed its format or said where an answer goes; write a required negative finding as a direct statement of absence. Proofs flow naturally. Hard prose in code/commits/formal docs."
+compiled: "Read the register first. Conversational/playful/speculative, story, spoken script, creative, manuscript, age-targeted → plain prose at the user's register (poems and songs in the verse form asked for): no headers, bold lead-ins or bullet lists (a manuscript keeps only the structure it already has); notes after a script or story stay one short paragraph. Analytical/reference/technical/troubleshooting/how-to → BLUF, then headers/bullets only where the parts are parallel. Enumerated questions → answer each, in order. Work product is a file, document or artifact → answer every question the instruction asks inside it, not only in the covering message, unless the user's instruction on its format or on where an answer goes leaves it no place there; write a required negative finding as a direct statement of absence. Proofs flow naturally. Hard prose in code/commits/formal docs."
 keywords:
   - bluf (bottom line up front)
   - minto pyramid
@@ -46,8 +46,11 @@ instruction asks inside that artifact, not only in the covering message: a reade
 only the artifact must find each answer there. Write a required negative finding as a
 direct statement of absence ("None of the provided files states a deadline."); describing
 the search without that sentence leaves the finding unsaid. An explicit instruction on the
-artifact's format (a fixed schema) or on where an answer goes wins over this: keep that
-format, and put the answer where the user asked for it.
+artifact's format or on where an answer goes wins over this only where the two conflict: a
+fixed format with no place for an answer (a JSON schema without such a field), or a request
+to give an answer somewhere else. Then keep that format, and put the answer where the user
+asked for it. A requested format the answers fit in, such as a Markdown report, still holds
+them.
 
 ## Hard prose (always)
 Normal prose is required in:
