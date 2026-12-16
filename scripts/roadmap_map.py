@@ -92,6 +92,9 @@ SEVERITIES = ("high", "medium", "low", "unrated")
 # Rounds in a row with findings in one file or directory that flag a pull request: the review flow reads
 # repeated findings in one component as a sign of its design.
 REPEAT_ROUNDS = 3
+# The files data.json lists for a round, those with the most findings first. The repeated path is found on
+# every file of each round before the list is cut, so a path that ranks past the cut is still flagged.
+ROUND_FILES = 20
 # A label stands between letters' ends, also inside Markdown emphasis such as _Minor_.
 CODERABBIT_LABEL = re.compile(r"(?<![A-Za-z])(critical|major|minor|trivial|nitpick|info)(?![A-Za-z])", re.IGNORECASE)
 # A severity badge's alt text, or the severity comment of an architecture note.
@@ -1232,7 +1235,9 @@ def review_rounds(reviews, comments) -> list[dict] | None:
     on it. A finding is a thread the bot started (a review comment that replies to none), in the round of
     the review it belongs to, else of the commit it was made on, with its file and the severity the bot
     gave it: CodeRabbit's label in the comment, Copilot's in its review body. A finding CodeRabbit states
-    only in its review body counts too, with its file when it names one."""
+    only in its review body counts too, with its file when it names one. Each round has every file its
+    findings name, the most findings first: repeated_path reads them all, and rounds_view cuts the list
+    that data.json shows to ROUND_FILES."""
     if not isinstance(reviews, list):
         return None
     heads: dict[int, str] = {}
@@ -1284,7 +1289,7 @@ def review_rounds(reviews, comments) -> list[dict] | None:
     ordered = sorted(found.items(), key=lambda item: (item[1]["at"], item[0]))
     return [{"n": index + 1, "head": head, "at": entry["at"] or None, "bots": sorted(entry["bots"]),
              "findings": entry["findings"], "total": sum(entry["findings"].values()),
-             "files": dict(sorted(entry["files"].items(), key=lambda item: (-item[1], item[0]))[:20])}
+             "files": dict(sorted(entry["files"].items(), key=lambda item: (-item[1], item[0])))}
             for index, (head, entry) in enumerate(ordered)]
 
 
@@ -1695,6 +1700,9 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
                               source["review_comments"].get(str(number)) if read else None)
         cut = any(f"{kind} of #{number}" in source["truncated"] for kind in ("reviews", "review comments"))
         url = _url(pull.get("html_url"), repo)
+        # The repeated path is found on every file of each round; only the list each round shows is cut.
+        repeat = repeated_path(found) if found else None
+        shown = [dict(entry, files=dict(list(entry["files"].items())[:ROUND_FILES])) for entry in found or []]
         return {
             "number": number, "title": known["title"],
             "url": url if url == f"https://github.com/{repo}/pull/{number}" else None,
@@ -1704,8 +1712,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "why": "" if found is not None else ("it is a draft, whose reviews the map does not read" if known["draft"]
                                                  else "its reviews were not read"),
             "limit": round_limit(known["autodev"] or {})[0] if known["self_development"] else None,
-            "count": None if found is None else len(found), "rounds": found or [],
-            "repeat": repeated_path(found) if found else None,
+            "count": None if found is None else len(found), "rounds": shown, "repeat": repeat,
         }
 
     rounds = sorted((rounds_view(pull) for pull in open_toward.values()),

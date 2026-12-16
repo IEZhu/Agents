@@ -1913,6 +1913,28 @@ def test_a_repeated_path_needs_three_rounds_in_a_row(files, expected):
     assert (found if found is None else (found["path"], found["kind"], found["first"], found["last"])) == expected
 
 
+def test_a_path_repeated_past_the_files_a_round_lists_is_still_flagged():
+    # data.json lists the ROUND_FILES files of a round with the most findings, but the repeated path is found on
+    # every file: here each round has that many files of its own before the repeated one (Copilot on #962).
+    coderabbit = {"id": 136622811, "type": "Bot"}
+    reviews, comments = [], []
+    for n in (1, 2, 3):
+        head, at = str(n) * 40, f"2026-12-0{n}T08:00:00Z"
+        reviews.append({"id": n, "user": coderabbit, "commit_id": head, "submitted_at": at, "body": "Review."})
+        paths = [f"round{n}/file{index:02}.py" for index in range(rm.ROUND_FILES)] + ["zz/repeated.py"]
+        comments += [{"id": 100 * n + index, "user": coderabbit, "pull_request_review_id": n, "path": path,
+                      "body": "_Potential issue_ | _Minor_", "created_at": at} for index, path in enumerate(paths)]
+    assert (rm.repeated_path(rm.review_rounds(reviews, comments)) or {}).get("path") == "zz/repeated.py"
+    source = rm.read_fixture(FIXTURE)
+    source["reviews"]["836"], source["review_comments"]["836"] = reviews, comments
+    row = {row["number"]: row for row in build(source)["rounds"]}[836]
+    assert row["repeat"] == {"path": "zz/repeated.py", "kind": "file", "rounds": 3, "findings": 3, "first": 1,
+                             "last": 3}
+    # Only the list each round shows is cut; its counts keep every finding.
+    assert [(len(item["files"]), "zz/repeated.py" in item["files"], item["total"]) for item in row["rounds"]] == [
+        (rm.ROUND_FILES, False, rm.ROUND_FILES + 1)] * 3
+
+
 def test_only_the_review_bots_count_and_a_reply_starts_no_finding():
     coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
     reviews = [{"id": 1, "user": coderabbit, "commit_id": SHA840, "submitted_at": "2026-12-06T08:00:00Z",
