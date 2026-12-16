@@ -206,10 +206,17 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
 ## The trusted writer
 
 `update`, `retire` and `rollback` run in the trusted installation, after the documentation check
-and never during it: in the installation's directory with its Python. Run from any other
-checkout they still write the installation's one file, never a second one: they take the state
-directory `installation_state_dir` names and refuse with `not_written` when it does not exist,
-creating none. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
+and never during it: in the installation's directory with its Python. Every reader of the
+installation's file runs the installation's code (its daemon, its autodev runner, the evals and
+OCR started from it), and the reader refuses any field, top-level key or `schema_version` its
+own code does not know, so only that code writes the file: run from a clone or a worktree, whose
+code may differ, the writer answers `not_written` and names the installation to run it in
+(`writer_refusal`). The owner is the installation the state directory's shared service records
+in `service.json`, else the installation whose default state directory it is; a directory no
+installation claims, such as a temporary `AGENTS_SERVICE_DIR`, is read by no installation's
+daemon or runner and stays writable. The writer takes the state directory
+`installation_state_dir` names and refuses with `not_written` when it does not exist, creating
+none, so no checkout starts a second file. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
 without one refuses the write), reads the file again and compares it with the snapshot taken
 before the check: changes of other roles are kept, and a change of the same role is decided
 again against what is there now. The new file is checked with the reader's own size and
@@ -236,8 +243,9 @@ check that is not valid, a scope of `None` included, answers `not_written`.
   points back at it (`data/.shared-service.json` names a state directory whose `service.json`
   names this checkout) or it is the installer's directory `~/.agents-core`; else that installer's
   directory. Its state directory is the one its shared service records, else the daemon's default
-  for it. A clone or a worktree is never an installation of its own here, so it reads and writes
-  the installation's file instead of deriving a second one.
+  for it. A clone or a worktree is never an installation of its own here, so it reads the
+  installation's file instead of deriving a second one, and its writer refuses
+  ([the trusted writer](#the-trusted-writer)).
 - An installation outside `~/.agents-core` without a shared service of its own is found only
   through `AGENTS_SERVICE_DIR`; without it, its programs keep the built-in values and its writer
   refuses.
@@ -329,8 +337,9 @@ roles, no inter-process lock, failures before and after `os.replace`, the read b
 retirement, a rollback to a retired ID, a rollback that holds over later checks and other
 candidates, a rollback to an unchecked built-in model, a consumer without a scope, a file at
 exactly 64 KiB and one byte over, every bound at once, two checkouts of one installation without
-`AGENTS_SERVICE_DIR`, a shared service that names another installation, a writer that may not
-create a state directory, a path set by a project `.env`, the main demonstration (a new
+`AGENTS_SERVICE_DIR`, a writer run from another checkout than the installation's (refused) and
+the installation's own writer, a shared service that names another installation, a writer that
+may not create a state directory, a path set by a project `.env`, the main demonstration (a new
 compatible ID that no source names, applied through the trusted function to the file alone, the
 next call taking it while a started run keeps its model, an explicit choice winning, neighbours
 and Git unchanged, one record rolled back) and the worked example above.

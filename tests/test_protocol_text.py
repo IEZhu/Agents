@@ -124,6 +124,8 @@ PINNED = {
         "verify only that role against the provider's official documentation, once per signal",
         "for a consumer without a scope, only its model's retirement",
         "apply only compatible, available, cost-safe updates through model_roles.update of the trusted installation",
+        # Only the installation's own code writes the file every one of its readers parses strictly.
+        "run in its directory (from another checkout it answers not_written)",
         "never over an explicit choice", "say the record was not updated")),
     ("progress", "compact"): (SHORT_SURFACES, (
         "carry no footer or time line and are not logged",

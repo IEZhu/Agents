@@ -309,10 +309,11 @@ def test_a_run_bound_to_no_installation_keeps_built_ins_and_writes_nowhere(tmp_p
 
 @pytest.mark.parametrize("shared_service", [False, True])
 def test_two_checkouts_of_one_installation_share_its_file(tmp_path, monkeypatch, home, shared_service):
-    """Without AGENTS_SERVICE_DIR, the installation, a clone and a worktree of it all read and write one
+    """Without AGENTS_SERVICE_DIR, the installation, a clone and a worktree of it all read one
     models.json: the installation's, at ~/.agents-core or where its shared service records it. No
-    checkout derives a state directory of its own, so a writer run from a worktree writes the file
-    the clone's evals then read."""
+    checkout derives a state directory of its own. Only the installation's code writes that file:
+    run from a worktree, which this test's own code is, the writer refuses and writes nothing; the
+    installation's writer records the check, which the clone's evals then read."""
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
     service = tmp_path / "service-state" if shared_service else None
     installed = installation(home / ".agents-core", service=service)
@@ -321,11 +322,48 @@ def test_two_checkouts_of_one_installation_share_its_file(tmp_path, monkeypatch,
     clone, worktree = installation(tmp_path / "clone"), installation(tmp_path / "worktree")
     assert {roles.installation_state_dir(installation=tree) for tree in (installed, clone, worktree)} == {root}
     assert roles.standalone_root(installation=clone) == root
-    written = roles.update(roles.installation_state_dir(installation=worktree), judge_check(), base=roles.load(root),
+    before = sorted(path.name for path in root.iterdir())
+    refused = roles.update(roles.installation_state_dir(installation=worktree), judge_check(), base=roles.load(root),
+                           now=NOW)
+    assert refused.status == "not_written" and f"run the writer in {installed} with its Python" in refused.message
+    assert sorted(path.name for path in root.iterdir()) == before  # no file, no lock
+    monkeypatch.setattr(roles.runtime_paths, "runtime_root", lambda: installed)  # the installation's own code
+    written = roles.update(roles.installation_state_dir(installation=installed), judge_check(), base=roles.load(root),
                            now=NOW)
     assert written.status == "written"
     assert judge(roles.standalone_root(installation=clone)).model == NEW_SOL
     assert not state.default_state_dir(clone).exists() and not state.default_state_dir(worktree).exists()
+
+
+def test_only_the_code_of_the_installation_that_owns_the_state_directory_writes(tmp_path, root):
+    """The installation a state directory's shared service records owns it: its code, which every
+    reader of the file runs, writes there, and any other code (another checkout, a version that may
+    read fields the installation's reader refuses) answers not_written for update, retire and
+    rollback alike, leaving the file as it was. A record that names no installation refuses too; a
+    directory no installation claims, such as the test's own, stays writable."""
+    record = root / roles.SERVICE_RECORD
+    record.write_text(json.dumps({"installation": str(ROOT)}), encoding="utf-8")  # this code's own service
+    assert roles.writer_refusal(root) is None
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    data = (root / roles.FILE_NAME).read_bytes()
+    elsewhere = tmp_path / "installed"
+    record.write_text(json.dumps({"installation": str(elsewhere)}), encoding="utf-8")
+    for outcome in (roles.update(root, judge_check(model="gpt-6.48-sol"), base=roles.load(root), now=NOW),
+                    roles.retire(root, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                                 base=roles.load(root), now=NOW),
+                    roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)):
+        assert outcome.status == "not_written", outcome
+        assert f"belongs to the installation in {elsewhere}" in outcome.message
+        assert f"run the writer in {elsewhere} with its Python" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    for broken, reason in (("{", "cannot be read"), (json.dumps({"installation": "relative/tree"}), "names no"),
+                           (json.dumps(["not", "an", "object"]), "names no")):
+        record.write_text(broken, encoding="utf-8")
+        refused = roles.update(root, judge_check(model="gpt-6.48-sol"), base=roles.load(root), now=NOW)
+        assert refused.status == "not_written" and reason in refused.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    record.unlink()
+    assert roles.writer_refusal(root) is None  # no installation claims it
 
 
 def test_a_shared_service_counts_only_for_the_installation_it_names(tmp_path, monkeypatch, home):

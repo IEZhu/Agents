@@ -213,6 +213,48 @@ def _checkout(path: Path) -> bool:
     return (path / ".git").exists() and (path / "scripts/init_repo.sh").is_file() and (path / "src/server.py").is_file()
 
 
+# The record in which a shared service names the installation it serves (src/daemon/control.py).
+SERVICE_RECORD = "service.json"
+
+
+def writer_refusal(root: Path | str, running: Path | str | None = None) -> str | None:
+    """Why the code of this process may not write the ``models.json`` under ``root``; None when it may.
+
+    Every reader of an installation's file runs that installation's code: its daemon, its autodev
+    runner, and the evals and OCR started from it. The reader refuses any field, top-level key or
+    schema_version its own code does not know, so only that code writes the file, never a clone or
+    a worktree whose code may differ. The owner is the installation the state directory's shared
+    service records (``service.json``), else the installation whose default state directory it is:
+    the running tree's or ``~/.agents-core``'s. A directory no installation claims, such as a
+    temporary ``AGENTS_SERVICE_DIR``, is read by no installation's daemon or runner, and may be
+    written. ``running`` is the code of this process (``runtime_paths.runtime_root``).
+    """
+    root = Path(root)
+    running = Path(running) if running is not None else runtime_paths.runtime_root()
+    try:
+        record = json.loads((root / SERVICE_RECORD).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        record = None
+    except (OSError, ValueError) as error:
+        return (f"the shared service's {SERVICE_RECORD} in {root} cannot be read ({error}), so its installation "
+                "is unknown")
+    if record is not None:
+        owner = record.get("installation") if isinstance(record, dict) else None
+        if not isinstance(owner, str) or not Path(owner).is_absolute():
+            return f"the shared service's {SERVICE_RECORD} in {root} names no installation by its absolute path"
+        owner = Path(owner)
+    else:
+        owner = next((tree for tree in (running, Path.home() / INSTALLER_DIR)
+                      if _same(state.default_state_dir(tree), root)), None)
+        if owner is None:
+            return None
+    if _same(owner, running):
+        return None
+    return (f"the state directory {root} belongs to the installation in {owner}, whose code every reader of "
+            f"{FILE_NAME} runs, but this process runs the code in {running}: run the writer in {owner} with its "
+            "Python")
+
+
 # --- reading -------------------------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -902,7 +944,8 @@ def _write(root: Path | str | None, base: Snapshot, role: str | None,
     """Apply ``change`` to the file under its inter-process lock, read back before the lock ends.
 
     The state directory must exist: the writer never creates one, so no checkout that is not the
-    installation can start a second file.
+    installation can start a second file. Only the code of the installation that owns it writes
+    there (``writer_refusal``).
     """
     if root is None:
         return Outcome("not_written", "no trusted installation here: the record was not updated")
@@ -916,6 +959,9 @@ def _write(root: Path | str | None, base: Snapshot, role: str | None,
             return Outcome("not_written", f"the state directory {root} does not exist, and the writer creates "
                                           "none: write from the installation (docs/model-roles.md, Trusted "
                                           "roots); the record was not updated")
+        if refusal := writer_refusal(root):
+            return Outcome("not_written", f"{refusal} (docs/model-roles.md, The trusted writer); the record was "
+                                          "not updated")
         root = state.private_dir(root)
     except (OSError, ValueError) as error:
         return Outcome("not_written", f"no trusted state directory ({error}): the record was not updated")

@@ -39,10 +39,10 @@ without a scope takes no record: when `needs_check` answers `retirements only`, 
 whether its model is retired. Preserve explicit choices. Apply only compatible, available,
 cost-safe updates through the trusted writer of the installation (`model_roles.update`, and
 `model_roles.retire` for a confirmed retirement), run in the installation's directory with its
-Python; from any other checkout the writer finds the same state directory
-(`model_roles.installation_state_dir`) and refuses when that directory does not exist. If
-verification or the write fails, keep the last allowed choice and report the limitation; a
-client that cannot reach the installation says that the record was not updated.
+Python: every reader of the file runs the installation's code, so from a clone or worktree,
+whose code may differ, the writer refuses (`not_written`). If verification or the write fails,
+keep the last allowed choice and report the limitation; a client that cannot reach the
+installation says that the record was not updated.
 
 ## Cooperating on intersecting work
 
