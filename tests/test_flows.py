@@ -305,6 +305,21 @@ def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
         assert phrase in heartbeat, phrase
 
 
+def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
+    """2026-12-16: heads stayed red on macOS jobs no runner picked up, and pull requests were reported
+    ready, and merged, with threads still open."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("A job cancelled because no runner picked it up",
+                   "`gh run rerun <run-id> --failed`) in every round until the head's checks pass",
+                   "report a job still not acquired instead of calling the head ready",
+                   "Run `pr_threads.py N` here (with `--mode autodev` for a self-development pull request",
+                   "after the last bot reply, and go on only when it lists no unresolved thread and no "
+                   "resolved thread whose last comment is not yours",
+                   "a thread that still needs work goes back to step 4",
+                   "A `no-merge` run makes the same check before it reports the pull request as ready to merge."):
+        assert phrase in review, phrase
+
+
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
     """#510: a queue was improvised once per item. Each step below had to be rediscovered."""
     catalog = FlowCatalog()
