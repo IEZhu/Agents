@@ -21,7 +21,9 @@ a path from the request, behind the UI session and the page header.
   origins it signs at and the origin of this page.
 - ``GET /ui/api/decisions/one?workspace=&id=``: one decision with its history (every card carries it).
 - ``POST /ui/api/decisions/act`` ``{workspace, id, action, …, revision, content_hash?, entries_hash?,
-  signed?}``: the user's answer, deferral, comment, reopening, outcome, opening or publish of one decision.
+  signed?}``: the user's answer, deferral, comment, reopening, outcome, opening or publish of one decision,
+  answered with its card, or with ``decision`` null and ``refresh`` when the card cannot be read back after
+  the write, which stands.
 - ``POST /ui/api/decisions/batch`` ``{workspace, action: accept_recommended, items: [{id, revision,
   content_hash?, entries_hash?}], signed?}``: each listed decision answered with its recommended option, all
   or none.
@@ -642,14 +644,23 @@ class DecisionsUI:
                       origin=self.origin, origin_proof=added if "statement" in added else None)
 
     def act(self, body: dict, session: str) -> dict:
+        """The action applied, and its decision's card as the log holds it now. The write stands once it is appended:
+        when the card cannot be read back after it (another directory took the workspace's path since, say), the answer
+        still says that it was applied, with ``decision`` null and ``refresh`` saying why, never a refusal that would
+        claim nothing was written."""
         ops = self._act_ops(body, extra=("signed",))
         store = self._store(body.get("workspace"))
         applied = self._apply(store, ops, body, session)
         result = applied["results"][0]
-        state = store.state()
-        return {"status": "applied", "workspace": body["workspace"], "result": result,
-                "decision": fold.card(state, state.decisions[result["id"]], self.clock()),
-                "head_warning": applied.get("head_warning")}
+        answer = {"status": "applied", "workspace": body["workspace"], "result": result,
+                  "head_warning": applied.get("head_warning")}
+        try:
+            state = store.state()
+            answer["decision"] = fold.card(state, state.decisions[result["id"]], self.clock())
+        except (StoreError, OSError, KeyError):
+            answer.update(decision=None, refresh="the action was saved, but its decision could not be read back "
+                                                 "after it; read the queue again")
+        return answer
 
     def batch(self, body: dict, session: str) -> dict:
         ops = self._batch_ops(body, extra=("signed",))

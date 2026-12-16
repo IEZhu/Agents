@@ -8094,3 +8094,27 @@ def test_b7_a_write_notes_its_head_under_its_directory_so_a_cut_after_a_move_is_
     b7_log(moved).write_bytes(before)  # the write is cut off at the new path
     warning = b4_entry(setup, moved_id)["head_warning"]
     assert warning is not None and warning["reason"] == "head_lost" and warning["seq"] == 3
+
+
+def test_b7_z8_an_action_saved_before_its_card_could_be_read_back_is_answered_as_saved(setup, monkeypatch):
+    """Z8 of the seventh bot review of PR 935: act appended the comment, then read the log again for its card through
+    the same bound store; when another directory had taken the path in between, that read refused (content_changed)
+    and the route answered 409 "nothing was read or written" for a comment that stood in the checkout's log. The
+    answer says the action was applied, with no card and a refresh note, when the card cannot be read back."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")
+    other, moved = b7_other(setup)
+    real = DecisionsUI._apply
+
+    def applied(self, *args, **named):
+        found = real(self, *args, **named)
+        b6_swap(setup, moved, other)  # after the append, before the card is read back
+        return found
+
+    monkeypatch.setattr(DecisionsUI, "_apply", applied)
+    done = setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "kept",
+                         **shown(card)}, SESSION)
+    assert done["status"] == "applied" and done["result"]["change"] == "commented"
+    assert done["decision"] is None and done["refresh"].startswith("the action was saved")
+    assert [line["body"]["text"] for line in lines_of(moved) if line["header"]["kind"] == "comment"] == ["kept"]
+    assert not any(line["header"]["kind"] == "comment" for line in lines_of(setup.project))
