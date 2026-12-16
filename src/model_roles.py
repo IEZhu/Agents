@@ -458,25 +458,38 @@ def _now(now: datetime | None) -> datetime:
     return datetime.now(timezone.utc) if now is None else _aware(now)
 
 
+# The rates a price may state beside input and output, named as the evals' price table names them
+# (evals/runners/_providers.py): cached input and cache writes.
+CACHE_RATES = ("cache_read", "cache_creation")
+
+
 @dataclass(frozen=True)
 class Price:
-    """A confirmed price in US dollars per million tokens."""
+    """A confirmed price in US dollars per million tokens: input and output, and the cache rates
+    (``CACHE_RATES``) where the documentation states them, None where it does not."""
     input: float
     output: float
+    cache_read: float | None = None
+    cache_creation: float | None = None
 
     def rises_over(self, other: Price) -> bool:
-        return self.input > other.input or self.output > other.output
+        """Whether a rate both prices state is higher here; a rate only one states compares nothing."""
+        pairs = [(self.input, other.input), (self.output, other.output),
+                 *((getattr(self, rate), getattr(other, rate)) for rate in CACHE_RATES)]
+        return any(mine is not None and theirs is not None and mine > theirs for mine, theirs in pairs)
 
 
 def price(value) -> Price:
-    _fields(value, {"input", "output", "unit", "checked_at"}, {"input", "output", "unit", "checked_at"})
+    _fields(value, {"input", "output", "unit", "checked_at"}, {"input", "output", "unit", "checked_at", *CACHE_RATES})
     if value["unit"] != PRICE_UNIT:
         raise ValueError(f"a price is in {PRICE_UNIT}")
     parse_time(value["checked_at"])
-    numbers = [value["input"], value["output"]]
+    rates = {rate: value.get(rate) for rate in CACHE_RATES}  # absent or null: not stated
+    numbers = [value["input"], value["output"], *(number for number in rates.values() if number is not None)]
     if not all(type(number) in (int, float) and math.isfinite(number) and number >= 0 for number in numbers):
         raise ValueError("a price is a finite number at least 0")
-    return Price(float(value["input"]), float(value["output"]))
+    return Price(float(value["input"]), float(value["output"]),
+                 **{rate: None if number is None else float(number) for rate, number in rates.items()})
 
 
 def retired(snapshot: Snapshot, provider: str, channel: str, now: datetime | None = None) -> dict[str, str]:
@@ -782,7 +795,8 @@ def _check(check: Check) -> Role:
         raise ValueError(f"{check.role} has no call modes {', '.join(sorted(unknown))}")
     for model, value in check.prices.items():
         model_id(model, provider, channel)
-        if not all(math.isfinite(number) and number >= 0 for number in (value.input, value.output)):
+        numbers = (value.input, value.output, *(getattr(value, rate) for rate in CACHE_RATES))
+        if not all(math.isfinite(number) and number >= 0 for number in numbers if number is not None):
             raise ValueError("a price is a finite number at least 0")
     return spec
 
@@ -867,7 +881,8 @@ def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_pro
 def _price_record(value: Price | None, now: datetime) -> dict | None:
     if value is None:
         return None
-    return {"input": value.input, "output": value.output, "unit": PRICE_UNIT, "checked_at": stamp(now)}
+    return {"input": value.input, "output": value.output, "unit": PRICE_UNIT, "checked_at": stamp(now),
+            **{rate: getattr(value, rate) for rate in CACHE_RATES if getattr(value, rate) is not None}}
 
 
 def _empty() -> dict:

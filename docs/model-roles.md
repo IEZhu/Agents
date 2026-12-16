@@ -49,7 +49,7 @@ catalog.
 | `source` | the official page read, for audit; it must be a page of that provider's documentation |
 | `candidate` | `null`, or a newer model and why it waits: it is never run |
 | `available_at` | when availability for `scope` was last confirmed, apart from the documentation date |
-| `price` | the confirmed price of a paid role, with its unit and date |
+| `price` | the confirmed price of a paid role, with its unit and date: `input` and `output`, and `cache_read` (cached input) and `cache_creation` (cache writes) where the documentation states them |
 | `previous` | the model, profile, date and source the record replaced, for a rollback |
 | `rolled_back` | absent, or up to 8 models a rollback took the role off: no check applies them again without the owner |
 

@@ -378,6 +378,32 @@ def test_a_check_without_a_change_of_model_moves_only_the_date(root):
     assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
 
 
+def test_a_price_may_state_the_cache_rates(root):
+    """A price may carry cached input (cache_read) and cache writes (cache_creation) beside input and
+    output, as the evals' price table names them: each a finite number at least 0, absent or null
+    when the documentation states none. The writer records the rates a check confirmed, and a cache
+    rate that rises holds a change like any other rate."""
+    stated = {"input": 2.0, "output": 10.0, "unit": roles.PRICE_UNIT, "checked_at": "2026-12-15T12:00:00Z",
+              "cache_read": 0.2, "cache_creation": None}
+    write(root, document({JUDGE: entry(price=stated)}))
+    snapshot = roles.load(root)
+    assert not snapshot.problems and judge(root).source == "models.json"
+    assert roles.price(snapshot.entries[JUDGE]["price"]) == roles.Price(2.0, 10.0, cache_read=0.2)
+    for bad in ({"cache_read": -0.1}, {"cache_creation": "0.5"}, {"cache_read": True}, {"cache_write": 1.0}):
+        write(root, document({JUDGE: entry(price={**stated, **bad})}))
+        assert JUDGE in roles.load(root).problems, bad
+    (root / roles.FILE_NAME).unlink()
+    cached = roles.Price(2.0, 10.0, cache_read=0.2, cache_creation=2.5)
+    check = judge_check(prices={"gpt-6.2-sol": cached, NEW_SOL: cached})
+    assert roles.update(root, check, base=roles.load(root), now=NOW).status == "written"
+    written = roles.load(root).entries[JUDGE]["price"]
+    assert (written["cache_read"], written["cache_creation"]) == (0.2, 2.5)
+    dearer = judge_check(model="gpt-6.48-sol", prices={NEW_SOL: cached,
+                                                       "gpt-6.48-sol": roles.Price(2.0, 10.0, cache_read=0.3)})
+    held = roles.update(root, dearer, base=roles.load(root), now=NOW)
+    assert "price rises" in held.message and judge(root).model == NEW_SOL
+
+
 @pytest.mark.parametrize("change,reason", [
     (dict(model="gpt-7-sol"), "another generation or series"),
     (dict(model="gpt-6.3-astra"), "another generation or series"),
@@ -697,7 +723,7 @@ def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
     return {"model": model(0), "profile": profile, "scope": "A" * 64, "checked_at": stamp, "source": source,
             "candidate": {"model": model(1), "reason": "\U0001F600" * 240}, "available_at": stamp,
             "price": {"input": 1.7976931348623157e308, "output": 1.7976931348623157e308, "unit": roles.PRICE_UNIT,
-                      "checked_at": stamp},
+                      "checked_at": stamp, **{rate: 1.7976931348623157e308 for rate in roles.CACHE_RATES}},
             "previous": {"model": model(2), "profile": profile, "checked_at": stamp, "source": source},
             "rolled_back": [model(10 + number) for number in range(roles.MAX_ROLLED_BACK)]}
 
