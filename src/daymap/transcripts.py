@@ -16,8 +16,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 import functools
-import hashlib
-import hmac
 import json
 import os
 from pathlib import Path
@@ -72,6 +70,10 @@ class Result:
     threads: list
     counted: dict
     skipped_files: int = 0
+    #: ``thread -> (status, status_at)`` of every session read that has a title by the day's end, with or
+    #: without activity in the day (status None when the title has no managed prefix); a saved day
+    #: updates its carried records from it (#916).
+    statuses: dict = field(default_factory=dict)
 
     def to_json(self) -> dict:
         return {"day": self.day.isoformat(), "threads": self.threads, "counted": self.counted,
@@ -158,7 +160,21 @@ class Reader:
         self.key = key
         self.git = git or _git_origin
         self.link_check = link_check
-        self.skipped = 0
+        self._skipped_at: list = []  # per skipped path its modification time, None when it is not known
+        #: Per listed file the latest moment a daily read would still list it from: a main file's
+        #: modification time, and a subagent file's capped at its session's newest main file (#950).
+        self._mtimes: dict = {}
+
+    @property
+    def skipped(self) -> int:
+        return len(self._skipped_at)
+
+    def _skip(self, path: Path | None = None, at: float | None = None) -> None:
+        self._skipped_at.append(self._mtimes.get(path) if path is not None else at)
+
+    def _skipped_since(self, start: float) -> int:
+        """Skips a read of the day alone would have made: a file modified before the day is not listed then."""
+        return sum(1 for moment in self._skipped_at if moment is None or moment >= start)
 
     # -- listing --------------------------------------------------------------------------------
 
@@ -171,7 +187,7 @@ class Reader:
         except FileNotFoundError:
             return False
         except OSError:
-            self.skipped += 1
+            self._skip()
             return False
 
     def _children(self, folder: Path):
@@ -184,7 +200,7 @@ class Reader:
         except FileNotFoundError:
             return []
         except OSError:
-            self.skipped += 1
+            self._skip()
             return []
 
     def _transcripts(self, since: float):
@@ -204,77 +220,127 @@ class Reader:
                     if self.link_check(item):
                         continue
                     try:
-                        fresh = os.lstat(item).st_mtime >= since
+                        modified = os.lstat(item).st_mtime
                     except OSError:
-                        self.skipped += 1
+                        self._skip()
                         continue
+                    fresh = modified >= since
+                    if fresh:
+                        self._mtimes[item] = modified
                     places.setdefault(item.stem, []).append((project, item, fresh))
         sessions: dict[str, tuple[list, list]] = {}
         for session_id, found in places.items():
             main = [item for _, item, fresh in found if fresh]
             if main:
+                # A daily read lists a subagent file only for a day its session has a main file from.
+                newest = max(self._mtimes[item] for item in main)
                 sessions[session_id] = (main, [path for project, _, _ in found
-                                               for path in self._subagent_files(project / session_id, since)])
+                                               for path in self._subagent_files(project / session_id, since, newest)])
         return sessions
 
-    def _walk_error(self, error: OSError) -> None:
-        """A subagent directory that cannot be listed counts as skipped; a vanished one does not."""
-        if not isinstance(error, FileNotFoundError):
-            self.skipped += 1
+    def _subagent_files(self, folder: Path, since: float, newest: float):
+        """The subagent files modified since ``since``, each listed until ``newest`` at the latest.
 
-    def _subagent_files(self, folder: Path, since: float):
-        if not self._directory(folder):
+        A directory or file that cannot be examined counts as skipped for the days up to ``newest``,
+        the days a daily read would have walked it; a vanished one does not count."""
+        def walk_error(error: OSError) -> None:
+            if not isinstance(error, FileNotFoundError):
+                self._skip(at=newest)
+
+        if self.link_check(folder):
+            return []
+        try:
+            if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                return []
+        except FileNotFoundError:
+            return []
+        except OSError:
+            self._skip(at=newest)
             return []
         found = []
-        for root, dirs, files in os.walk(folder, onerror=self._walk_error, followlinks=False):
+        for root, dirs, files in os.walk(folder, onerror=walk_error, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not self.link_check(Path(root) / d))
             for name in sorted(files):
                 path = Path(root) / name
                 if name.endswith(".jsonl") and not self.link_check(path):
                     try:
-                        if os.lstat(path).st_mtime >= since:
-                            found.append(path)
+                        modified = os.lstat(path).st_mtime
                     except OSError:
-                        self.skipped += 1
+                        self._skip(at=newest)
+                        continue
+                    if modified >= since:
+                        self._mtimes[path] = min(modified, newest)
+                        found.append(path)
         return found
 
     # -- reading --------------------------------------------------------------------------------
 
     def read(self, day: date) -> Result:
         start, end = self.settings.bounds(day)
-        records_out, counted = [], {"headless": {"threads": 0, "out_tokens": 0},
-                                    "scheduled": {"threads": 0, "out_tokens": 0}}
-        for session_id, (main, sub) in sorted(self._transcripts(start.timestamp()).items()):
-            state = _Session()
+        return self.read_days([(day, start, end)])[0]
+
+    def read_days(self, spans) -> list:
+        """One ``Result`` per ``(day, start, end)``, reading each transcript once (#916).
+
+        ``start`` and ``end`` are the day's UTC bounds; a saved day passes the bounds stored with it.
+        A file's rows reach only the days a read of that day alone would list the file for, so each
+        result equals a read of that day alone."""
+        spans = list(spans)
+        if not spans:
+            return []
+        self._skipped_at, self._mtimes = [], {}
+        since = min(start for _, start, _ in spans)
+        outputs = [([], {"headless": {"threads": 0, "out_tokens": 0},
+                         "scheduled": {"threads": 0, "out_tokens": 0}}, {}) for _ in spans]
+        for session_id, (main, sub) in sorted(self._transcripts(since.timestamp()).items()):
+            states = [_Session() for _ in spans]
             for path in main:
-                self._read_main(path, session_id, state, start, end)
+                listed = self._listed(path, states, spans)
+                for row, moment in self._open(path):
+                    for state, (_, start, end) in listed:
+                        try:
+                            self._own_row(row, moment, session_id, state, start, end)
+                        except ODD:
+                            continue
             for path in sub:
-                self._read_subagent(path, state, start, end)
-            if not state.day_activity:
-                continue
-            if state.prompted or state.status is not None:
-                records_out.append(records.validate(self._record(session_id, state)))
-            else:
-                bucket = "headless" if state.entrypoints and all(
-                    e.startswith("sdk") for e in state.entrypoints) else "scheduled"
-                counted[bucket]["threads"] += 1
-                counted[bucket]["out_tokens"] += self._tokens(state)
-        records_out.sort(key=lambda r: (r["first"], r["thread"]))
-        return Result(day, records_out, counted, self.skipped)
+                listed = self._listed(path, states, spans)
+                for row, moment in self._open(path):
+                    for state, (_, start, end) in listed:
+                        self._subagent_row(row, moment, state, start, end)
+            for state, (records_out, counted, statuses) in zip(states, outputs):
+                self._collect(session_id, state, records_out, counted, statuses)
+        results = []
+        for (day, start, _), (records_out, counted, statuses) in zip(spans, outputs):
+            records_out.sort(key=lambda r: (r["first"], r["thread"]))
+            results.append(Result(day, records_out, counted, self._skipped_since(start.timestamp()), statuses))
+        return results
+
+    def _listed(self, path: Path, states, spans) -> list:
+        """``(state, span)`` of each day a read of that day alone would list ``path`` for."""
+        moment = self._mtimes[path]
+        return [(state, span) for state, span in zip(states, spans) if moment >= span[1].timestamp()]
+
+    def _collect(self, session_id, state: _Session, records_out, counted, statuses):
+        thread = records.thread_id(session_id)
+        if state.title_key is not None:  # a title was seen: its status, None when it carries none now
+            statuses[thread] = (state.status, records.time_text(state.status_at)
+                                if state.status is not None and state.status_at else None)
+        if not state.day_activity:
+            return
+        if state.prompted or state.status is not None:
+            records_out.append(records.validate(self._record(session_id, state)))
+        else:
+            bucket = "headless" if state.entrypoints and all(
+                e.startswith("sdk") for e in state.entrypoints) else "scheduled"
+            counted[bucket]["threads"] += 1
+            counted[bucket]["out_tokens"] += self._tokens(state)
 
     def _open(self, path: Path):
         from src.memory.native import Refused
         try:
             yield from _rows(path, self.link_check)
         except (OSError, Refused):
-            self.skipped += 1
-
-    def _read_main(self, path, session_id, state: _Session, start, end):
-        for row, moment in self._open(path):
-            try:
-                self._own_row(row, moment, session_id, state, start, end)
-            except ODD:
-                continue
+            self._skip(path)
 
     def _own_row(self, row, moment, session_id, state: _Session, start, end):
         if row.get("sessionId") != session_id or row.get("isSidechain") is True or row.get("isCompactSummary") is True:
@@ -432,36 +498,32 @@ class Reader:
             elif via in ("clear", "resume"):
                 state.continues = thread
 
-    def _read_subagent(self, path, state: _Session, start, end):
+    def _subagent_row(self, row, moment, state: _Session, start, end):
         """Output tokens only: one response per ``message.id`` with its largest count, in the day."""
-        for row, moment in self._open(path):
-            try:
-                if _kind(row) != "assistant" or moment is None or not start <= moment < end:
-                    continue
-                message = row["message"]
-                usage = message.get("usage")
-                tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
-                if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
-                    key = message["id"]  # the same subagent file in two project directories counts once
-                    state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
-            except ODD:
-                continue
+        try:
+            if _kind(row) != "assistant" or moment is None or not start <= moment < end:
+                return
+            message = row["message"]
+            usage = message.get("usage")
+            tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+            if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+                key = message["id"]  # the same subagent file in two project directories counts once
+                state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
+        except ODD:
+            return
 
     # -- the record -----------------------------------------------------------------------------
-
-    def _digest(self, value: str) -> str:
-        return hmac.new(self.key, value.encode("utf-8", "surrogatepass"), hashlib.sha256).hexdigest()[:16]
 
     def _place(self, repo: str) -> dict:
         if repo in self.settings.open_repositories:
             return {"class": "open", "repo": repo}
-        return {"class": "private", "digest": self._digest(repo)}
+        return records.private_place(self.key, repo)
 
     def _workspace(self, folder: str | None) -> dict | None:
         if folder is None:
             return None
         repo = records.repository(self.git(folder) or "")
-        return self._place(repo) if repo else {"class": "private", "digest": self._digest(folder)}
+        return self._place(repo) if repo else records.private_place(self.key, folder)
 
     @staticmethod
     def _tokens(state: _Session) -> int:

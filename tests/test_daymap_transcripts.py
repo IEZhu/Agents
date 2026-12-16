@@ -616,3 +616,75 @@ def test_the_settings_ceiling_is_the_size_on_disk(tmp_path, monkeypatch):
     with pytest.raises(SettingsError, match="too large"):
         settings_module.update(state, lambda s: Settings(open_repositories=(exact + "n",)))
     assert path.read_bytes() == on_disk
+
+
+def test_a_multi_day_read_replays_each_file_only_into_the_days_it_is_listed_for(tmp_path):
+    """#950: a file a read of the later day alone does not list never changes that day in ``read_days``."""
+    before, day = DAY - timedelta(days=1), DAY
+    prompted = write(tmp_path, "a", SID, [_user(SID, sid(901), f"{before}T09:00:00Z", turnOrigin="human")])
+    stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
+    os.utime(prompted, (stamp, stamp))
+    write(tmp_path, "b", SID, [_assistant(SID, sid(902), f"{day}T09:00:00Z", "m-b", 7, entry="sdk-py")])
+    reader = Reader(UTC, [tmp_path], KEY)
+    spans = [(d, *UTC.bounds(d)) for d in (before, day)]
+    together = reader.read_days(spans)
+    assert together[1] == read(tmp_path, day=day)
+    assert together[0] == read(tmp_path, day=before)
+
+
+def test_a_subagent_file_counts_only_for_days_its_session_has_a_main_file_from(tmp_path, monkeypatch):
+    """#950: a subagent file newer than every main file of its session is listed only up to the newest one."""
+    from src.memory import native
+    before = DAY - timedelta(days=1)
+    main = write(tmp_path, "p", SID, rows(SID, at=f"{before}T09"))
+    stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
+    os.utime(main, (stamp, stamp))
+    sub = tmp_path / "projects" / "p" / SID / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(json.dumps(_assistant(SID, sid(903), f"{DAY}T09:30:00Z", "m-sub", 100)) + "\n")
+    spans = [(d, *UTC.bounds(d)) for d in (before, DAY)]
+    together = Reader(UTC, [tmp_path], KEY).read_days(spans)
+    assert together[1] == read(tmp_path, day=DAY)
+    assert together[1].threads == [] and together[1].counted["headless"]["out_tokens"] == 0
+    real_open = native.open_regular
+
+    def open_regular(path, *args, **kwargs):  # the subagent file cannot be read
+        if Path(path) == sub:
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(native, "open_regular", open_regular)
+    together = Reader(UTC, [tmp_path], KEY).read_days(spans)
+    assert [r.skipped_files for r in together] == [1, 0] and read(tmp_path, day=DAY).skipped_files == 0
+
+
+@pytest.mark.parametrize("failing", ["list", "folder", "file"])
+def test_an_unlistable_subagent_directory_counts_only_for_days_its_session_is_listed(tmp_path, monkeypatch, failing):
+    """#950: a subagent directory, folder or file that cannot be examined counts for the days a daily read walks it."""
+    before = DAY - timedelta(days=1)
+    main = write(tmp_path, "p", SID, rows(SID, at=f"{before}T09"))
+    stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
+    os.utime(main, (stamp, stamp))
+    nested = tmp_path / "projects" / "p" / SID / "subagents"
+    nested.mkdir(parents=True)
+    agent = nested / "agent-a1.jsonl"
+    agent.write_text(json.dumps(_assistant(SID, sid(904), f"{DAY}T09:30:00Z", "m-sub", 100)) + "\n")
+    real_scandir, real_lstat = os.scandir, os.lstat
+    target = {"folder": nested.parent, "file": agent}.get(failing)
+
+    def scandir(path):
+        if failing == "list" and Path(os.fspath(path)) == nested:
+            raise PermissionError(13, "cannot list", os.fspath(path))
+        return real_scandir(path)
+
+    def lstat(path, *args, **kwargs):
+        if target is not None and Path(os.fspath(path)) == target:
+            raise PermissionError(13, "cannot examine", os.fspath(path))
+        return real_lstat(path, *args, **kwargs)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    monkeypatch.setattr("src.daymap.transcripts.os.lstat", lstat)
+    days = (before - timedelta(days=1), before, DAY)  # the session's newest main file is from the middle day
+    together = Reader(UTC, [tmp_path], KEY).read_days([(d, *UTC.bounds(d)) for d in days])
+    assert [r.skipped_files for r in together] == [1, 1, 0]
+    assert read(tmp_path, day=DAY).skipped_files == 0
