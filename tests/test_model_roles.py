@@ -631,6 +631,75 @@ def test_other_roles_changed_during_a_check_are_kept(root):
     assert set(roles.load(root).entries) == {RESPONDER, JUDGE}
 
 
+def test_the_writer_never_writes_a_file_the_reader_would_refuse(tmp_path):
+    """The new file is checked with the reader's size and validation before it replaces the old one:
+    exactly MAX_BYTES is written and read back, one byte more is refused and the old file stays,
+    for an update and for a retirement, which then holds in this process only."""
+    check = judge_check(model="gpt-6.2-sol")  # no change of model: the record it writes is known
+
+    def run(length):
+        """An update over a file that keeps ``length`` bytes of an entry no role of this code reads."""
+        root = tmp_path / f"state-{length}"
+        root.mkdir(mode=0o700)
+        write(root, document({"vendor.direct.notes": "x" * length}))
+        before = (root / roles.FILE_NAME).read_bytes()
+        return root, before, roles.update(root, check, base=roles.load(root), now=NOW)
+    root, _, outcome = run(0)
+    assert outcome.status == "written"
+    exact = roles.MAX_BYTES - (root / roles.FILE_NAME).stat().st_size
+    root, _, outcome = run(exact)
+    assert outcome.status == "written" and (root / roles.FILE_NAME).stat().st_size == roles.MAX_BYTES
+    assert roles.load(root).state == "read" and judge(root).source == "models.json"
+    full = (root / roles.FILE_NAME).read_bytes()
+    retired = roles.retire(root, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                           base=roles.load(root), now=NOW)
+    assert retired.status == "not_written" and f"larger than {roles.MAX_BYTES} bytes" in retired.message
+    assert "holds in this process only" in retired.message and (root / roles.FILE_NAME).read_bytes() == full
+    with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
+        judge(root, explicit="gpt-4o")
+    root, before, outcome = run(exact + 1)
+    assert outcome.status == "not_written" and f"larger than {roles.MAX_BYTES} bytes" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == before and roles.load(root).state == "read"
+    assert sorted(path.name for path in root.iterdir()) == [roles.LOCK_NAME, roles.FILE_NAME]
+
+
+def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
+    """The largest record of ``key`` the reader accepts: every field at its longest."""
+    spec, (provider, channel) = roles.ROLES[key], roles.provider_channel(key)
+    profile = max(spec.profiles, key=len)
+
+    def model(number: int) -> str:
+        prefix = "claude-" if provider == "anthropic" else ""
+        return prefix + f"{number:03d}" + "a" * (64 - len(prefix) - 3)
+    source = "https://" + max(roles.DOC_HOSTS[provider], key=len) + "/" + "a" * 250
+    return {"model": model(0), "profile": profile, "scope": "A" * 64, "checked_at": stamp, "source": source,
+            "candidate": {"model": model(1), "reason": "\U0001F600" * 240}, "available_at": stamp,
+            "price": {"input": 1.7976931348623157e308, "output": 1.7976931348623157e308, "unit": roles.PRICE_UNIT,
+                      "checked_at": stamp},
+            "previous": {"model": model(2), "profile": profile, "checked_at": stamp, "source": source},
+            "rolled_back": [model(10 + number) for number in range(roles.MAX_ROLLED_BACK)]}
+
+
+def test_a_file_at_every_bound_still_fits(root):
+    """Every role's largest valid record and MAX_RETIREMENTS of the largest valid retirements fit in
+    MAX_BYTES, so the bound on retirements never lets a valid file outgrow the reader."""
+    channels = sorted(roles.CHANNEL_IDS)
+    retirements: dict = {}
+    for number in range(roles.MAX_RETIREMENTS):
+        provider, channel = channels[number % len(channels)]
+        prefix = "claude-" if provider == "anthropic" else ""
+        model = prefix + f"{100 + number:03d}" + "a" * (64 - len(prefix) - 3)
+        retirements.setdefault(provider, {}).setdefault(channel, {})[model] = {
+            "retires_at": "2027-01-14T00:00:00Z", "checked_at": "2026-12-15T12:00:00Z",
+            "source": "https://" + max(roles.DOC_HOSTS[provider], key=len) + "/" + "a" * 250}
+    data = roles._text(document({key: _largest_record(key) for key in roles.ROLES}, retirements)).encode("utf-8")
+    assert len(data) <= roles.MAX_BYTES, len(data)
+    (root / roles.FILE_NAME).write_bytes(data)
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and not snapshot.problems, snapshot.problems or snapshot.error
+    assert len(snapshot.retirements) == roles.MAX_RETIREMENTS and set(snapshot.entries) == set(roles.ROLES)
+
+
 _WRITER = """
 import sys
 from datetime import datetime, timedelta, timezone

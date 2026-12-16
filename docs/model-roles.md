@@ -55,6 +55,8 @@ catalog.
 
 `retirements` are kept per provider, channel and exact ID: replacing A with B never lifts A's
 retirement, and a date of the direct API never applies to a gateway or a CLI with the same ID.
+The file holds at most 64 of them, few enough that every role's largest valid record and that
+many of the largest valid retirements still fit in 64 KiB.
 
 Reading checks the version, the size (64 KiB), duplicate keys, types, UTC dates, the role, its
 profile and the IDs its channel allows, and refuses any field no code reads, so the file cannot
@@ -168,9 +170,12 @@ directory `installation_state_dir` names and refuse with `not_written` when it d
 creating none. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
 without one refuses the write), reads the file again and compares it with the snapshot taken
 before the check: changes of other roles are kept, and a change of the same role is decided
-again against what is there now. The update goes through `write_json` of `src/daemon/state.py`
-(a private temporary file, `fsync`, `os.replace`, `fsync` of the directory) and is read back
-before the lock is released. A failure before the replace keeps the old record. A failure after
+again against what is there now. The new file is checked with the reader's own size and
+validation first; a file the reader would call damaged, or a record or retirement of the change
+it could not use, is refused with `not_written` and the old file stays. The checked UTF-8 bytes
+go through `atomic_private`, the write of `write_json` in `src/daemon/state.py` (a private
+temporary file, `fsync`, `os.replace`, `fsync` of the directory), and are read back before the
+lock is released. A failure before the replace keeps the old record. A failure after
 it, a failed `fsync` of the directory included, leaves the new file possibly visible: the outcome
 says its durability is not confirmed and nothing is rolled back blindly; when the result cannot
 be told at all, the outcome says to stop the dependent choice until the file is checked. A

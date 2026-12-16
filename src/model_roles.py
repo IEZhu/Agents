@@ -37,7 +37,9 @@ LOCK_NAME = ".models.json.lock"
 SCHEMA_VERSION = 1
 MAX_BYTES = 64 * 1024
 MAX_ENTRIES = 64
-MAX_RETIREMENTS = 256
+# Small enough that a file with every role's largest valid record and this many of the largest
+# valid retirements still fits in MAX_BYTES (tests/test_model_roles.py computes it).
+MAX_RETIREMENTS = 64
 FRESH_FOR = timedelta(days=30)
 MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last
 PRICE_UNIT = "usd_per_1m_tokens"
@@ -871,8 +873,16 @@ def _write(root: Path | str | None, base: Snapshot, role: str | None,
             reevaluated = role is not None and base.entries.get(role) != current.entries.get(role)
             if reevaluated:
                 result += " (another writer changed this role during the check; decided again against its record)"
+            # The reader's own size and validation decide before the old file is replaced, and exactly
+            # the checked bytes are written: never a file the reader would call damaged.
+            data = _text(document).encode("utf-8")
+            if refusal := _refusal(data, current):
+                return Outcome("not_written", f"the reader would refuse the new {FILE_NAME} ({refusal}): the old "
+                                              "file is kept and nothing was written")
             try:
-                state.write_json(path, document)
+                # write_json's own atomic write, given the checked UTF-8 bytes: text mode could re-encode
+                # them or turn each newline into two bytes on Windows.
+                state.atomic_private(path, data)
             except (OSError, ValueError) as error:
                 return _after_failure(root, current.document, document, error, role)
             readback = load(root)
@@ -896,3 +906,21 @@ def _after_failure(root: Path, old: dict | None, new: dict, error: Exception, ro
                        found.entries.get(role) if role else None)
     return Outcome("unknown", f"the write failed ({error}) and its result cannot be determined: stop the "
                               "dependent choice until the file is checked")
+
+
+def _text(document: dict) -> str:
+    """The file's text for ``document``: indented JSON, which the writer stores as UTF-8."""
+    return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+
+
+def _refusal(data: bytes, current: Snapshot) -> str | None:
+    """Why the reader would call ``data`` damaged, or find a part of it unusable that ``current`` could
+    use; None when it reads as written. The writer checks this before it replaces the file."""
+    if len(data) > MAX_BYTES:
+        return f"it would be larger than {MAX_BYTES} bytes"
+    try:
+        _, problems, _ = _validate(json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys,
+                                              parse_constant=_no_constant))
+    except (ValueError, RecursionError) as error:
+        return str(error)
+    return next((problem for key, problem in problems.items() if current.problems.get(key) != problem), None)
