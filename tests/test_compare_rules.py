@@ -292,11 +292,22 @@ def test_full_ab_refuses_an_unpinned_openrouter_pool(monkeypatch):
     ("VERDICT: PASS|FAIL\nREASON: <one sentence>", "invalid"),  # the format echoed back
     ("VERDICT: PASS\nVERDICT: FAIL", "invalid"),
     ("", "invalid"),
+    # Markdown emphasis around the label and the colon, as graders that bold their labels write it
+    ("**VERDICT:** PASS\nREASON: fine", "PASS"),
+    ("**VERDICT**: FAIL\nREASON: invented a port", "FAIL"),
+    ("**Verdict:** **FAIL**\n**Reason:** invented a port", "FAIL"),
+    ("**VERDICT:** PASS|FAIL", "invalid"),  # the format echoed back, in bold
 ])
 def test_a_grade_is_pass_fail_or_invalid(reply, verdict):
     from evals.scripts.compare_rules import parse_grade
 
     assert parse_grade(reply)[0] == verdict
+
+
+def test_a_bold_reason_label_is_not_part_of_the_reason():
+    from evals.scripts.compare_rules import parse_grade
+
+    assert parse_grade("**Verdict:** **FAIL**\n**Reason:** invented a port") == ("FAIL", "invented a port")
 
 
 def _provider(replies_by_model, seen=None):

@@ -275,9 +275,14 @@ _GRADER_SYSTEM = (
 GRADER_MAX_TOKENS = 300
 GRADE_ATTEMPTS = 2  # a grade that holds no verdict is asked again once; the answer is kept
 ANSWER_ATTEMPTS = 2  # an answer refused, empty or cut off before any text is asked again once
-# A verdict line as the grader prompt asks for it, allowing Markdown emphasis and trailing words,
-# but not an echo of the format itself ("VERDICT: PASS|FAIL").
-_VERDICT_LINE = re.compile(r"^[\s*_`#>-]*VERDICT\s*:\s*[*_`]*(PASS|FAIL)\b(?![|/])", re.IGNORECASE | re.MULTILINE)
+# A verdict line as the grader prompt asks for it, allowing Markdown emphasis around the label, the
+# colon and the verdict ("**VERDICT:** PASS", "**Verdict**: **FAIL**") and trailing words, but not
+# an echo of the format itself ("VERDICT: PASS|FAIL").
+_EMPHASIS = r"[\s*_`]*"
+_VERDICT_LINE = re.compile(rf"^[\s*_`#>-]*VERDICT{_EMPHASIS}:{_EMPHASIS}(PASS|FAIL)\b(?![|/])",
+                           re.IGNORECASE | re.MULTILINE)
+_REASON = re.compile(rf"REASON{_EMPHASIS}:{_EMPHASIS}(.+)", re.IGNORECASE | re.DOTALL)
+
 
 
 def parse_grade(text: str) -> tuple[str, str]:
@@ -290,7 +295,7 @@ def parse_grade(text: str) -> tuple[str, str]:
     if len(verdicts) != 1:
         problem = "no VERDICT line" if not verdicts else "both PASS and FAIL"
         return "invalid", f"grader reply has {problem}: {(text or '').strip()[:160]!r}"
-    m = re.search(r"REASON:\s*(.+)", text, re.IGNORECASE | re.DOTALL)
+    m = _REASON.search(text)
     reason = m.group(1).strip().splitlines()[0] if m else text.strip()[:160]
     return verdicts.pop(), reason
 
