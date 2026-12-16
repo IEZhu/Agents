@@ -795,6 +795,8 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
                                           "stays a candidate there")
         gone = retired(current, *provider_channel(check.role), now)
         new, message = _decide(spec, record, check, gone, now)
+        if new is None:
+            return Outcome("not_written", message)
         document["entries"][check.role] = new
         return message
     return _write(root, base, check.role, change)
@@ -902,8 +904,9 @@ def _version(series: str | None, model: str) -> tuple[int, ...] | None:
 
 
 def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, str],
-            now: datetime) -> tuple[dict, str]:
-    """The role's next record for ``check`` and a sentence saying what changed."""
+            now: datetime) -> tuple[dict | None, str]:
+    """The role's next record for ``check`` and a sentence saying what changed; no record when the check of the
+    model in use verified neither its availability nor every mode of its profile."""
     in_use = record["model"] if record else spec.builtin
     in_use_profile = record["profile"] if record else spec.profile
     profile = check.profile or in_use_profile
@@ -915,6 +918,10 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
     if check.model in gone:
         message = f"{check.model} was retired on {gone[check.model]}; {check.role} keeps {in_use}"
     elif check.model == in_use and profile == in_use_profile:
+        if unverified := _unverified(spec, check, profile):
+            # Not a check of the model in use: its date would say the record holds for another 30 days.
+            return None, (f"the check of {check.role} did not verify {in_use}: {'; '.join(unverified)}; "
+                          "the record was not updated")
         message = f"{check.role} checked without a change of model: {in_use}"
     else:
         held = _held(spec, record, check, in_use, in_use_profile, profile)
@@ -976,11 +983,17 @@ def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_pro
                 held.append("price unconfirmed")
             elif offered.rises_over(current):
                 held.append("price rises")
+    return held + _unverified(spec, check, profile)
+
+
+def _unverified(spec: Role, check: Check, profile: str) -> list[str]:
+    """What ``check`` left unverified of its model in ``profile``: availability for the scope and each mode."""
+    unverified = []
     if not check.available:
-        held.append("availability for this scope unconfirmed")
+        unverified.append("availability for this scope unconfirmed")
     if missing := sorted(set(spec.profiles[profile]) - set(check.modes)):
-        held.append(f"modes not verified: {', '.join(missing)}")
-    return held
+        unverified.append(f"modes not verified: {', '.join(missing)}")
+    return unverified
 
 
 def _price_record(value: Price | None, now: datetime) -> dict | None:

@@ -449,6 +449,19 @@ def test_a_price_may_state_the_cache_rates(root):
 
 
 @pytest.mark.parametrize("change,reason", [
+    (dict(available=False), "availability for this scope unconfirmed"),
+    (dict(modes=frozenset({"pairwise"})), "modes not verified: grader"),
+])
+def test_a_check_of_the_model_in_use_that_verifies_less_moves_nothing(root, change, reason):
+    write(root, document({JUDGE: entry(checked=NOW - timedelta(days=40))}))
+    before = roles.load(root)
+    outcome = roles.update(root, judge_check(model="gpt-6.2-sol", **change), base=before, now=NOW)
+    assert outcome.status == "not_written" and reason in outcome.message
+    assert roles.load(root).entries[JUDGE] == before.entries[JUDGE]
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is not None
+
+
+@pytest.mark.parametrize("change,reason", [
     (dict(model="gpt-7-sol"), "another generation or series"),
     (dict(model="gpt-6.3-astra"), "another generation or series"),
     (dict(model="gpt-6.1-sol"), "not newer than the model in use"),
