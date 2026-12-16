@@ -157,7 +157,7 @@ def test_damage_is_never_read_as_absence(root, text, reason):
     before = path.read_bytes()
     snapshot = roles.load(root)
     assert snapshot.state == "damaged" and reason in snapshot.error
-    with pytest.raises(roles.RoleError, match="stops until the file is fixed or moved aside"):
+    with pytest.raises(roles.RoleError, match="stops until the file is repaired, keeping its retirements"):
         judge(root)
     assert judge(root, explicit="gpt-6.2-sol").note.startswith("retirements unchecked")  # manual setting works
     outcome = roles.update(root, judge_check(), base=snapshot, now=NOW)

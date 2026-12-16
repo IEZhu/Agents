@@ -252,8 +252,10 @@ they record, until the owner decides (`approved=True`), which ends that hold.
 
 ## Recovery
 
-- A damaged file: fix it, or move it aside so that the built-in values return. Until then each
-  managed role's automatic choice stops with the reason, and explicit choices keep working.
+- A damaged file: repair it by hand and keep its `retirements`, whose IDs then stay forbidden.
+  Moving it aside returns the built-in values but drops every confirmed retirement with it;
+  record each one again with `retire` right away, from the moved file. Until then each managed
+  role's automatic choice stops with the reason, and explicit choices keep working.
 - A model the lead agent needs to start: an agent cannot repair the model it cannot start on.
   Recover from a client that works, or through the manual settings: the
   `AGENTS_SUBAGENT_MODEL_*` and `AGENTS_SUBAGENT_EFFORT_*` variables for delegated workers, the

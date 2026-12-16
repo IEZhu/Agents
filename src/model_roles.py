@@ -545,8 +545,8 @@ def choose(role: str, *, scope: str | None, root: Path | str | None = None, snap
         profile = record["profile"] if record is not None and record["model"] == explicit else spec.profile
         return Choice(role, explicit, profile, "explicit", f"retirements unchecked: {problem}" if problem else None)
     if snapshot.state == "damaged":
-        raise RoleError(f"{snapshot.error}. The automatic choice of {role} stops until the file is fixed "
-                        "or moved aside; an explicit model still works")
+        raise RoleError(f"{snapshot.error}. The automatic choice of {role} stops until the file is repaired, "
+                        "keeping its retirements (docs/model-roles.md, Recovery); an explicit model still works")
     if role in snapshot.problems:
         raise RoleError(f"{snapshot.problems[role]}. Its automatic choice stops; an explicit model still works")
     notes = []
