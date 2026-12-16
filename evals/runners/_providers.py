@@ -110,6 +110,21 @@ GENERATION, PICKER, PAIRWISE, GRADER = "generation", "picker", "pairwise", "grad
 PURPOSES = (GENERATION, PICKER, PAIRWISE, GRADER)
 USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
 
+# The budgets of the two calls that answer in a few words: the agent picker names an agent, the
+# A/B grader gives PASS or FAIL and one sentence. They hold where the call cannot reason: effort
+# none or no reasoning on the OpenAI API, a local or OpenRouter model (their picks and grades never
+# think), a Claude model that does not think by default. The budgets of answers and pairwise
+# verdicts are the run's own (--max-tokens, --judge-max-tokens).
+SHORT_BUDGETS = {PICKER: 32, GRADER: 300}
+# A call that reasons spends hidden reasoning from the same budget (OpenAI counts reasoning tokens
+# in max_completion_tokens, Anthropic counts thinking in max_tokens) and can end before any visible
+# text, so it gets room for its effort: the pairwise judge's default 4096 at effort low or below,
+# and 16,000 above it, which covers a Claude model that thinks by default at its default effort
+# (high, medium on Opus 5.5 and Haiku 5.5: platform.claude.com effort, read 2026-12-16) and stays
+# below the Anthropic SDK's limit for a request that does not stream (about 21,333 tokens).
+LOW_EFFORT_BUDGET = 4096
+HIGH_EFFORT_BUDGET = 16_000
+
 
 @dataclass(frozen=True)
 class Call:
@@ -117,13 +132,15 @@ class Call:
 
     `effort` is the OpenAI `reasoning_effort` the request sends (None sends none), `strict`
     sends a pairwise verdict schema in strict mode, `ledger` receives every answer before its
-    text is parsed, and `label` names the arm a generation answer belongs to.
+    text is parsed, `label` names the arm a generation answer belongs to, and `thinks` marks a
+    Claude model that thinks by default, since the request sends no thinking field.
     """
     purpose: str
     effort: str | None = None
     strict: bool = False
     ledger: "Ledger | None" = None
     label: str | None = None
+    thinks: bool = False
 
     def __post_init__(self) -> None:
         if self.purpose not in PURPOSES:
@@ -133,6 +150,17 @@ class Call:
     def samples(self) -> bool:
         """Only answers sample; picks, grades and verdicts decode greedily."""
         return self.purpose == GENERATION
+
+    @property
+    def budget(self) -> int:
+        """max_tokens of a picker or grader call: its short budget unless the call can reason."""
+        if self.purpose not in SHORT_BUDGETS:
+            raise ValueError(f"a {self.purpose} call takes the run's own budget, not a picker's or grader's")
+        if self.thinks:
+            return HIGH_EFFORT_BUDGET
+        if self.effort in (None, "none"):
+            return SHORT_BUDGETS[self.purpose]
+        return LOW_EFFORT_BUDGET if self.effort in ("minimal", "low") else HIGH_EFFORT_BUDGET
 
 
 class Ledger:
@@ -517,6 +545,18 @@ _FORCED_TOOL_USE_REJECTED = re.compile(r"claude-(?:sonnet-5-5|opus-5-5|fable-5-[
 
 def rejects_forced_tool_use(model: str) -> bool:
     return bool(_FORCED_TOOL_USE_REJECTED.fullmatch(model.lower()))
+
+
+def thinks_by_default(model: str) -> bool:
+    """Whether a Claude model thinks when the request sends no thinking field.
+
+    platform.claude.com (thinking, read 2026-12-16): thinking is on by default on Claude 5 and later
+    models and on Claude Mythos Preview, and off on Claude Opus 4.8, Sonnet 4.6 and earlier models.
+    """
+    version = _claude_version(model)
+    if version is None:
+        return model.lower().startswith("claude-mythos-preview")
+    return version >= (5, 0)
 
 
 # --------------------------------------------------------------------------- #
@@ -1324,7 +1364,7 @@ class ModelChoice:
     `source` is explicit (a flag or JUDGE_MODEL), models.json (the role's verified record),
     built-in (the role's code value) or provider (LOCAL_LLM_* and OPENROUTER_*, or their defaults).
     `purposes` are the calls the run makes with it, which `resolve_model` checked the model can
-    serve.
+    serve; `thinks` marks a Claude model that thinks by default.
     """
     provider: str
     kind: str  # responder or judge
@@ -1340,21 +1380,26 @@ class ModelChoice:
     pricing: dict[str, Any] | None = None
     checked_at: str | None = None
     note: str | None = None
+    thinks: bool = False
     purposes: tuple[str, ...] = ()
 
     def call(self, purpose: str, *, ledger: Ledger | None = None, label: str | None = None) -> Call:
         if purpose not in self.purposes:
             raise ValueError(f"{self.model} was chosen for {', '.join(self.purposes) or 'no'} calls, not {purpose}")
         return Call(purpose, effort=self.effort, strict=self.strict and purpose == PAIRWISE, ledger=ledger,
-                    label=label)
+                    label=label, thinks=self.thinks)
 
     def facts(self) -> dict[str, Any]:
-        """What a report or a run manifest records about the choice: no key, address or secret."""
+        """What a report or a run manifest records about the choice: no key, address or secret.
+
+        `budgets` holds the max_tokens of its picker or grader calls, which follow the call.
+        """
         price = None if self.pricing is None else {key: self.pricing.get(key) for key in (*RATE_KEYS, "basis")}
+        budgets = {purpose: self.call(purpose).budget for purpose in self.purposes if purpose in SHORT_BUDGETS}
         return {"provider": self.provider, "channel": self.channel, "model": self.model, "source": self.source,
                 "role": self.role, "profile": self.profile, "effort": self.effort, "strict": self.strict,
-                "temperature": self.temperature, "scope": self.scope, "price": price,
-                "checked_at": self.checked_at, "note": self.note}
+                "thinks": self.thinks, "budgets": budgets, "temperature": self.temperature, "scope": self.scope,
+                "price": price, "checked_at": self.checked_at, "note": self.note}
 
 
 # The calls each kind of model makes: the responder answers and picks agents, the judge gives
@@ -1402,7 +1447,7 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
                              effort=openai_effort(model) if provider.name == "openai" else None,
                              temperature=anthropic_temperature(model) if provider.name == "anthropic" else None,
                              pricing=estimate, note="through a gateway: models.json does not apply",
-                             purposes=purposes)
+                             thinks=provider.name == "anthropic" and thinks_by_default(model), purposes=purposes)
     else:
         scope = eval_scope(provider.name, environ)
         snapshot = model_roles.load(None) if snapshot is None else snapshot
@@ -1424,7 +1469,9 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
                              temperature=anthropic_temperature(picked.model) if provider.name == "anthropic" else None,
                              scope=scope, pricing=pricing,
                              checked_at=record["checked_at"] if record is not None and picked.source == "models.json"
-                             else None, note=picked.note, purposes=purposes)
+                             else None, note=picked.note,
+                             thinks=provider.name == "anthropic" and thinks_by_default(picked.model),
+                             purposes=purposes)
     if provider.name == "anthropic" and PAIRWISE in purposes and rejects_forced_tool_use(choice.model):
         raise ModelChoiceError(f"{choice.model} rejects forced tool use, which the Anthropic pairwise judge needs "
                                "(tool_choice tool); choose another judge model")

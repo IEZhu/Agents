@@ -823,6 +823,53 @@ def test_the_manifest_refuses_a_changed_effort_or_price_but_not_a_newer_check(tm
         pab.check_manifest(legacy, {**_manifest(), "calls": {"judge": judge}})
 
 
+@pytest.mark.parametrize("provider_name, judge_model, grader, budget", [
+    ("openai", None, "gpt-6.2-sol", 4096),  # the judge role grades at effort low
+    ("anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5", 16_000),  # no tool is forced; it thinks by default
+])
+def test_a_run_pins_the_budgets_its_grades_and_picks_are_sent_with(tmp_path, monkeypatch, provider_name, judge_model,
+                                                                   grader, budget):
+    """The grader's budget follows its call and is part of the manifest's calls, so a resume that
+    would grade with another budget is refused."""
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_PROJECT_ID", "JUDGE_PROVIDER", "JUDGE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    stub = tmp_path / "stub_builder.py"
+    stub.write_text(
+        "import json, os, sys\n"
+        "a = dict(zip(sys.argv[1::2], sys.argv[2::2]))\n"
+        "rows = [json.loads(l) for l in open(a['--dataset']) if l.strip()]\n"
+        "json.dump({'embedding_model': os.environ.get('EMBEDDING_MODEL'),"
+        " 'prompts': {r['id']: {'system_prompt': 'p' + a['--implants'], 'meta': {}} for r in rows}},"
+        " open(a['--out'], 'w'))\n")
+    monkeypatch.setattr(pab, "BUILDER", stub)
+    seen = []
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
+        seen.append((call.purpose, model, max_tokens))
+        return ("VERDICT: PASS\nREASON: ok" if call.purpose == "grader" else "answer"), {}, 0
+
+    provider = SimpleNamespace(name=provider_name, complete=complete, make_async_client=lambda: None,
+                               env_key=f"{provider_name.upper()}_API_KEY")
+    monkeypatch.setattr("evals.runners._providers.get_provider", lambda name: provider)
+    agents = tmp_path / "agents.json"
+    agents.write_text(json.dumps({"c0": "universal_agent"}))
+    extra = ["--judge-model", judge_model] if judge_model else []
+    args = _run_args(tmp_path, "--provider", provider_name, "--implants", "CoV", "--agents", str(agents), *extra)
+    assert asyncio.run(pab.run(args)) == 0
+    assert {entry for entry in seen if entry[0] == "grader"} == {("grader", grader, budget)}
+    manifest_path = tmp_path / "out/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["calls"]["judge"]["budgets"] == {"grader": budget}
+    assert manifest["calls"]["responder"]["budgets"] == {"picker": 32}  # its built-in picks without reasoning
+    # Grades made with the old short budget are not resumed with the new one.
+    manifest["calls"]["judge"]["budgets"] = {"grader": 300}
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="calls"):
+        asyncio.run(pab.run(args))
+
+
 def test_picking_agents_patches_nothing_and_an_unusable_pick_leaves_the_case_without_agent(tmp_path, monkeypatch):
     from evals.runners import run_mcp_vs_vanilla as rmv
 

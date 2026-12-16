@@ -205,10 +205,12 @@ arm difference comes from the answers, not from evaluator or routing noise.
 - **Answer first, grade second, resumable.** Answers go to `answers.jsonl` and grades to
   `grades.jsonl` in `--out-dir`; a rerun skips what is already there. Each answer is
   recorded as valid or invalid (refused, empty, or cut off before any text), and each
-  grade as PASS, FAIL or invalid (no verdict line, for example when a reasoning grader
-  spent its 300 tokens). A rerun repeats only what is missing or invalid: an invalid
-  answer is asked again, and an invalid grade is graded again for the answer it belongs
-  to, which is kept. An invalid record is never a FAIL.
+  grade as PASS, FAIL or invalid (no verdict line, for example when a grader spent its
+  budget before the verdict: 300 tokens where it cannot reason, 4,096 or more where it
+  can, see [verified model roles](../docs/model-roles.md#evals-and-ocr)). A rerun repeats
+  only what is missing or invalid: an invalid answer is asked again, and an invalid grade
+  is graded again for the answer it belongs to, which is kept. An invalid record is never
+  a FAIL.
 - **Complete cases only.** A case is decided when one valid grade is FAIL, or when every
   required sample (`--samples`) PASSes. Comparisons use the cases decided in both arms;
   when any case is not, the report says "insufficient data" instead of a merge gate or a
@@ -237,8 +239,9 @@ python -m evals.scripts.local_ab -- prompt_ab implants --out-dir /abs/dir
   (`EMBEDDING_MODEL` from your shell, else `microsoft/harrier-oss-v1-270m`;
   `intfloat/multilingual-e5-large` before #178, 2026-10-04), request settings (reasoning effort, seed and seed scheme, grader temperature, local
   or SDK endpoint URL), how each role is called (`calls`: provider, channel, model,
-  profile, reasoning effort and price of the responder and the grader; a changed effort
-  or price under the same model is refused, a newer check date alone is not), the
+  profile, reasoning effort, the picker's and the grader's budgets and price of the
+  responder and the grader; a changed effort, budget or price under the same model is
+  refused, a newer check date alone is not), the
   engine variables set in your shell that
   `src/engine/config.py` reads (plus `AGENTS_MODEL_PATH`/`AGENTS_MODEL_ARTIFACT`),
   dataset, agents file, each arm's commit and a hash of the harness code (`prompt_ab.py`,

@@ -83,7 +83,8 @@ def _completion(model: str, content: str, usage=(100, 20)) -> dict:
 
 class StubOpenAI:
     """Serialized request bodies in, chat completions out: a verdict for a schema request, a PASS
-    grade for the grader prompt, an answer otherwise. The answer reports a dated ID."""
+    grade for the grader prompt, an agent for the picker, an answer otherwise. The answer reports a
+    dated ID."""
 
     def __init__(self):
         self.bodies: list[dict] = []
@@ -96,6 +97,8 @@ class StubOpenAI:
             content = json.dumps(VERDICT)
         elif "RUBRIC:" in body["messages"][-1]["content"]:
             content = "VERDICT: PASS\nREASON: fine"
+        elif "You are a router" in body["messages"][0]["content"]:
+            content = "data_analyst"
         else:
             content = "An answer."
         return http.Response(200, json=_completion(body["model"] + "-2026-12-01", content))
@@ -172,7 +175,8 @@ def test_a_new_judge_model_reaches_the_next_run_through_models_json_alone(state)
     # A model no price table names: only its record's input and output rates are confirmed.
     assert following.pricing["basis"].endswith("; unknown: cached input and cache writes")
     grader = _grader_body(following, stub)
-    assert (grader["model"], grader["reasoning_effort"], grader["max_completion_tokens"]) == (NEW_SOL, "low", 300)
+    # The grader reasons at effort low from its own budget: room for that, not the short 300.
+    assert (grader["model"], grader["reasoning_effort"], grader["max_completion_tokens"]) == (NEW_SOL, "low", 4096)
     assert "response_format" not in grader and "temperature" not in grader
 
     # The run that started before keeps its model; an explicit choice wins over the record.
@@ -223,12 +227,74 @@ def test_a_bench_run_sends_the_updated_judge_and_reports_what_ran(state, monkeyp
     assert (judge["model"], judge["source"], judge["profile"], judge["effort"], judge["channel"]) == (
         NEW_SOL, "models.json", "openai_judge_low", "low", "direct")
     assert data["config"]["models"]["arms"]["model"] == "gpt-6-luna" and data["config"]["rubric_version"]
+    assert data["config"]["models"]["arms"]["budgets"] == {"picker": 32}  # gpt-6-luna picks at effort none
     assert {a["model"] for a in data["answers"] if a["purpose"] == "pairwise"} == {NEW_SOL + "-2026-12-01"}
     assert data["coverage"] == {"queries": 1, "valid": 1, "invalid": 0}
     html = out.read_text()
     assert NEW_SOL + "-2026-12-01" in html and "confirmed: models.json" in html
     assert not (state / "spend.jsonl").exists() and sorted(p.name for p in state.iterdir()) == [
         ".models.json.lock", roles.FILE_NAME]  # the run read the file and wrote nothing
+
+
+def test_an_explicit_astra_responder_picks_with_room_to_reason(state, monkeypatch, tmp_path):
+    """SDK, serialized pick, answer and report: gpt-6.3-astra takes no effort below low, whose
+    reasoning tokens count against max_completion_tokens, so the pick gets a budget for that."""
+    pytest.importorskip("jinja2")
+    import dataclasses
+
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    stub = StubOpenAI()
+    fake = dataclasses.replace(prov.get_provider("openai"), make_async_client=stub.async_client,
+                               make_sync_client=stub.sync_client)
+    monkeypatch.setattr(rmv, "get_provider", lambda name: fake)
+    monkeypatch.setattr(rmv, "sample_queries", lambda dataset, n, seed: [(0, "Summarise this table.")])
+    router = SimpleNamespace(get_agent_catalog=lambda: [{"name": "data_analyst", "role": "data"},
+                                                        {"name": "universal_agent", "role": "any"}])
+    monkeypatch.setattr(rmv, "_get_router", lambda: router)
+
+    async def route_by_picker(query, pick_agent=None):
+        agent = await pick_agent(query)
+        return "sys", {"agent": agent, "tier": "lite", "routing_path": "llm_picker", "skills_loaded": [],
+                       "implants_loaded": [], "rules_loaded": []}
+
+    monkeypatch.setattr(rmv, "build_mcp_system_prompt", route_by_picker)
+    out = tmp_path / "report.html"
+    args = rmv.parse_args(["--n", "1", "--concurrency", "1", "--model", "gpt-6.3-astra", "--out", str(out),
+                           "--save-json"])
+    assert asyncio.run(rmv.main_async(args)) == 0
+
+    picks = [b for b in stub.bodies if "You are a router" in b["messages"][0]["content"]]
+    assert [(b["model"], b["reasoning_effort"], b["max_completion_tokens"]) for b in picks] == [
+        ("gpt-6.3-astra", "low", 4096)]
+    data = json.loads(out.with_suffix(".json").read_text())
+    assert data["coverage"] == {"queries": 1, "valid": 1, "invalid": 0}
+    assert data["runs"][0]["mcp"]["mcp_meta"]["agent"] == "data_analyst"
+    assert data["config"]["models"]["arms"]["budgets"] == {"picker": 4096}
+    assert "picker budget <code>4096</code> tokens" in out.read_text()
+
+
+@pytest.mark.parametrize("model, budget", [("claude-sonnet-5-5", 16_000), ("claude-opus-5-5", 16_000),
+                                           ("claude-sonnet-4-6", 32), ("claude-opus-4-8", 32)])
+def test_a_claude_responder_that_thinks_by_default_picks_with_room_to_think(model, budget):
+    """Claude 5 and later think when the request sends no thinking field, and thinking counts
+    toward max_tokens; Opus 4.8 and Sonnet 4.6 do not think by default and keep the 32 tokens."""
+    from evals.runners.run_mcp_vs_vanilla import AgentPicker
+
+    choice = prov.resolve_model(prov.get_provider("anthropic"), "responder", model, snapshot=roles.load(None),
+                                environ={})
+    reply = SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking="which agent?"),
+                                     SimpleNamespace(type="text", text="data_analyst")],
+                            stop_reason="end_turn", usage=None, model=model)
+    client = MagicMock()
+    client.messages.create = AsyncMock(return_value=reply)
+    picker = AgentPicker(prov.get_provider("anthropic"), client, choice.model, [{"name": "data_analyst"}],
+                         call=choice.call(prov.PICKER))
+    assert asyncio.run(picker.pick("q")) == "data_analyst"
+    request = client.messages.create.call_args.kwargs
+    assert request["max_tokens"] == budget and "thinking" not in request
+    assert choice.facts()["thinks"] is (budget == 16_000)
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5"])
@@ -241,7 +307,8 @@ def test_the_tool_less_ab_grader_takes_a_model_that_rejects_forced_tool_use(mode
         prov.resolve_model(anthropic, "judge", model, snapshot=roles.load(None), environ={}, purposes=(prov.PAIRWISE,))
     grader = prov.resolve_model(anthropic, "judge", model, snapshot=roles.load(None), environ={},
                                 purposes=(prov.GRADER,))
-    assert (grader.model, grader.source) == (model, "explicit")
+    assert (grader.model, grader.source, grader.thinks, grader.facts()["budgets"]) == (
+        model, "explicit", True, {"grader": 16_000})
     with pytest.raises(ValueError, match="not pairwise"):
         grader.call(prov.PAIRWISE)  # chosen to grade, never to give a forced-tool verdict
     reply = SimpleNamespace(content=[SimpleNamespace(type="text", text="VERDICT: FAIL\nREASON: invented")],
@@ -252,7 +319,7 @@ def test_the_tool_less_ab_grader_takes_a_model_that_rejects_forced_tool_use(mode
     assert asyncio.run(cr.llm_grade(anthropic, client, model, case, "an answer",
                                     call=grader.call(prov.GRADER))) == ("FAIL", "invented")
     request = client.messages.create.call_args.kwargs
-    assert not {"tools", "tool_choice", "thinking", "temperature"} & set(request)
+    assert request["max_tokens"] == 16_000 and not {"tools", "tool_choice", "thinking", "temperature"} & set(request)
 
 
 # --------------------------------------------------------------------------- #

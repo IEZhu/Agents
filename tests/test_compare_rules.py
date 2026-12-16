@@ -447,7 +447,8 @@ def test_full_ab_records_models_and_costs_of_every_answer(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("judge_model", ["claude-sonnet-5-5", "claude-opus-5-5"])
 def test_the_tool_less_grader_takes_a_model_that_rejects_forced_tool_use(tmp_path, monkeypatch, judge_model):
-    """The A/B grader sends no tool_choice, so a Claude model that rejects forced tool use grades."""
+    """The A/B grader sends no tool_choice, so a Claude model that rejects forced tool use grades; it
+    thinks by default, so its grades get room to think before the verdict."""
     import asyncio
     from types import SimpleNamespace
 
@@ -476,7 +477,8 @@ def test_the_tool_less_grader_takes_a_model_that_rejects_forced_tool_use(tmp_pat
                            candidate_rule="c", samples_per_case=1, out=str(out))
     assert asyncio.run(cr_mod.full_ab(_GATE_CASES, args)) == 0
     assert {(m, p, t) for m, p, t in seen} == {("claude-sonnet-4-6", "generation", 800),
-                                              (judge_model, "grader", 300)}
+                                              (judge_model, "grader", 16_000)}
     report = out.read_text()
     assert "Merge gate: PASS" in report
-    assert f"- grader: `anthropic/{judge_model}`, channel direct, source explicit" in report
+    assert f"- grader: `anthropic/{judge_model}`, channel direct, source explicit, thinks by default, grader budget " \
+           "16000 tokens" in report

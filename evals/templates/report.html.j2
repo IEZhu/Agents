@@ -78,6 +78,7 @@
   <div class="meta">{{ role }}: <code>{{ f.provider }}/{{ f.model }}</code> · channel <code>{{ f.channel }}</code> ·
     source <code>{{ f.source }}</code>{% if f.profile %} · profile <code>{{ f.profile }}</code>{% endif %}
     {% if f.effort %} · reasoning effort <code>{{ f.effort }}</code>{% endif %}{% if f.strict %} · strict verdict schema{% endif %}
+    {% if f.thinks %} · thinks by default{% endif %}{% for purpose, tokens in (f.budgets or {}).items() %} · {{ purpose }} budget <code>{{ tokens }}</code> tokens{% endfor %}
     {% if f.note %} · {{ f.note }}{% endif %}</div>
   {% endfor %}
   {% if answer_models %}<div class="meta">Model IDs the answers reported:

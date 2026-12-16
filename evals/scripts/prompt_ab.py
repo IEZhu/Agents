@@ -39,8 +39,8 @@ temperature, dataset, each arm's resolved commit and a hash of the harness code
 (HARNESS_FILES); a rerun with different settings, or after any edit to that
 code, is refused, while new arms may be added to an existing run. It also pins
 how each role is called (`calls`: provider, channel, model, profile, reasoning
-effort and price): a changed effort or price under the same model is refused,
-a newer check date alone is not.
+effort, the picker's and the grader's budgets and price): a changed effort,
+budget or price under the same model is refused, a newer check date alone is not.
 
 Every answer and grade is recorded as valid or invalid. A rerun repeats only
 what is missing or invalid: an invalid answer is asked again, an invalid grade
@@ -54,7 +54,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
@@ -483,8 +483,7 @@ async def answer_all(cases, arms, prompts, provider, client, model, samples: int
             # a missing sample with its own seed, not a finished sample's.
             try:
                 text = (await provider.complete(client, model, case["query"], prompt, max_tokens,
-                                                call=Call(GENERATION, effort=call.effort, ledger=call.ledger,
-                                                          label=arm.label),
+                                                call=replace(call, label=arm.label),
                                                 seed_key=f"{arm.label}:{case['id']}:{i}"))[0]
             except InvalidAnswer as error:
                 record(arm, case["id"], i, None, None, status="invalid", reason=str(error))
@@ -754,7 +753,7 @@ async def run(args) -> int:
             # A generated agent map is pinned too, once it exists (see below).
             "agents_sha256": agents_pin(out, agents_file),
             # How each role is called: the picker and the answers are the responder, the grader
-            # the judge. A changed effort or price under the same model is not resumed.
+            # the judge. A changed effort, budget or price under the same model is not resumed.
             "calls": {"responder": answering.facts(), "judge": grading.facts()},
             "arms": [{**asdict(a), "sha": shas[a.label]} for a in arms]})
         first = trees.get(shas[arms[0].label])

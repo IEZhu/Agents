@@ -269,10 +269,10 @@ _GRADER_SYSTEM = (
 )
 
 
-# The grader's budget. It is the judge role's text grader mode: the judge's model with its PASS
-# or FAIL reply, never the pairwise schema. A reasoning model spends part of the budget thinking,
-# so a reply cut off before its verdict line is invalid, never a FAIL.
-GRADER_MAX_TOKENS = 300
+# The grader is the judge role's text grader mode: the judge's model with its PASS or FAIL reply,
+# never the pairwise schema. Its budget follows its call (`Call.budget`): 300 tokens where the
+# model cannot reason, room for the reasoning where it can. A reply cut off before its verdict line
+# is invalid, never a FAIL.
 GRADE_ATTEMPTS = 2  # a grade that holds no verdict is asked again once; the answer is kept
 ANSWER_ATTEMPTS = 2  # an answer refused, empty or cut off before any text is asked again once
 # A verdict line as the grader prompt asks for it, allowing Markdown emphasis around the label, the
@@ -282,7 +282,6 @@ _EMPHASIS = r"[\s*_`]*"
 _VERDICT_LINE = re.compile(rf"^[\s*_`#>-]*VERDICT{_EMPHASIS}:{_EMPHASIS}(PASS|FAIL)\b(?![|/])",
                            re.IGNORECASE | re.MULTILINE)
 _REASON = re.compile(rf"REASON{_EMPHASIS}:{_EMPHASIS}(.+)", re.IGNORECASE | re.DOTALL)
-
 
 
 def parse_grade(text: str) -> tuple[str, str]:
@@ -307,9 +306,9 @@ async def llm_grade(provider, client, model: str, case: dict[str, Any], answer: 
         f"QUERY:\n{case['query']}\n\nREFERENCE:\n{case['reference']}\n\n"
         f"RUBRIC:\n{case['rubric']}\n\nANSWER:\n{answer}\n"
     )
+    call = call or Call(GRADER)
     try:
-        text, _usage, _latency = await provider.complete(client, model, user, _GRADER_SYSTEM, GRADER_MAX_TOKENS,
-                                                         call=call or Call(GRADER))
+        text, _usage, _latency = await provider.complete(client, model, user, _GRADER_SYSTEM, call.budget, call=call)
     except InvalidAnswer as error:
         return "invalid", str(error)
     return parse_grade(text)
@@ -465,6 +464,9 @@ def render_run_facts(cfg: dict) -> list[str]:
             lines.append(f"- {role}: `{f['provider']}/{f['model']}`, channel {f['channel']}, source {f['source']}"
                          + (f", profile {f['profile']}" if f.get("profile") else "")
                          + (f", reasoning effort {f['effort']}" if f.get("effort") else "")
+                         + (", thinks by default" if f.get("thinks") else "")
+                         + "".join(f", {purpose} budget {tokens} tokens"
+                                   for purpose, tokens in (f.get("budgets") or {}).items())
                          + (f"; {f['note']}" if f.get("note") else ""))
     if cfg.get("costs"):
         lines += ["", "## Costs", "", "Every answer received is counted, retries and invalid ones included; a cost "

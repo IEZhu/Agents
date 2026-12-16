@@ -1457,6 +1457,35 @@ class TestAgentPicker:
             # The second run's catalog has no data_analyst; the first run's pick does not leak in.
             self._run(second.pick("same query"), monkeypatch)
 
+    @pytest.mark.parametrize("explicit, model, effort, budget", [
+        ("gpt-6.2-sol", "gpt-6.2-sol", "low", 4096),
+        ("gpt-6.3-astra", "gpt-6.3-astra", "low", 4096),
+        (None, "gpt-6-luna", "none", 32),  # the responder role: effort none, nothing to reason with
+        ("gpt-4o", "gpt-4o", None, 32),  # no reasoning at all
+    ])
+    def test_the_picker_budget_leaves_room_for_the_arm_model_s_reasoning(self, monkeypatch, explicit, model, effort,
+                                                                         budget):
+        """An explicit Sol or Astra responder picks at effort low, whose reasoning counts against
+        max_completion_tokens: 32 tokens would end the pick before the agent's name."""
+        from types import SimpleNamespace
+        from unittest.mock import AsyncMock, MagicMock
+
+        from evals.runners._providers import PICKER, complete_openai
+        from evals.runners.run_mcp_vs_vanilla import AgentPicker
+
+        choice = _openai_choice("responder", explicit)
+        message = MagicMock(content="data_analyst", refusal=None)
+        response = MagicMock(choices=[MagicMock(message=message, finish_reason="stop")], model=model,
+                             usage=FakeOpenAIUsage(prompt_tokens=300, completion_tokens=3))
+        client = MagicMock()
+        client.chat.completions.create = AsyncMock(return_value=response)
+        picker = AgentPicker(SimpleNamespace(complete=complete_openai), client, choice.model, self.CATALOG,
+                             call=choice.call(PICKER))
+        assert self._run(picker.pick("q"), monkeypatch) == "data_analyst"
+        kwargs = client.chat.completions.create.call_args.kwargs
+        assert (kwargs["model"], kwargs.get("reasoning_effort"), kwargs["max_completion_tokens"]) == (model, effort, budget)
+        assert choice.facts()["budgets"] == {"picker": budget}  # the run records it with the arms' model
+
     def test_picks_are_counted_as_picker_answers(self, monkeypatch):
         from unittest.mock import AsyncMock, MagicMock
 

@@ -302,9 +302,6 @@ class PickerError(RuntimeError):
     name, or naming none or several. Retried like a malformed verdict; never universal_agent."""
 
 
-PICKER_MAX_TOKENS = 32  # an agent name; the answer model's own effort decides how much is left for it
-
-
 def picker_system(catalog: list[dict[str, Any]]) -> str:
     listing = "\n".join(f"- {c['name']}: {c.get('role', '')}" for c in catalog)
     return (
@@ -346,16 +343,15 @@ class AgentPicker:
     process (another catalog, model or channel) never sees its picks. Only a valid pick is
     cached; an unusable answer is retried and then raised, never cached and never turned into
     universal_agent. Each pick is a tiny completion that the ledger counts as a picker answer,
-    apart from the arms' answers.
+    apart from the arms' answers. Its budget follows the call: an agent name in 32 tokens where the
+    model cannot reason, room for its reasoning where it can (`Call.budget`).
     """
 
     def __init__(self, provider: ProviderImpl, client, model: str,
-                 catalog: list[dict[str, Any]] | Callable[[], list[dict[str, Any]]], *,
-                 call: Call, max_tokens: int = PICKER_MAX_TOKENS):
+                 catalog: list[dict[str, Any]] | Callable[[], list[dict[str, Any]]], *, call: Call):
         if call.purpose != PICKER:
             raise ValueError(f"the agent picker sends picker calls, not {call.purpose}")
         self.provider, self.client, self.model, self.call = provider, client, model, call
-        self.max_tokens = max_tokens
         self._catalog = catalog  # a list, or a function read once at the first pick
         self.names: list[str] = []
         self.system = ""
@@ -372,7 +368,7 @@ class AgentPicker:
     async def _pick_once(self, query: str) -> str:
         try:
             text, _usage, _latency_ms = await self.provider.complete(
-                self.client, self.model, query, self.system, self.max_tokens, call=self.call)
+                self.client, self.model, query, self.system, self.call.budget, call=self.call)
         except InvalidAnswer as error:
             raise PickerError(str(error)) from error
         return parse_pick(text, self.names)
@@ -1103,13 +1099,13 @@ async def main_async(args: argparse.Namespace) -> int:
             "commit_sha": _git_sha(),
             "max_tokens": args.max_tokens,
             "judge_max_tokens": args.judge_max_tokens,
-            "picker_max_tokens": PICKER_MAX_TOKENS,
             "judge_score_max": JUDGE_SCORE_MAX,
             "rubric_version": rubric_version(judge_user_prompt("{query}", "{left}", "{right}")),
             "concurrency": args.concurrency,
             # What each role ran with, for the report and for bench_significance's
             # comparability check: provider, channel, model, source, profile, effort,
-            # schema mode, temperature, scope and price, never a key or an address.
+            # schema mode, thinking, the picker's budget, temperature, scope and price,
+            # never a key or an address.
             "models": {"arms": arms.facts(), "judge": judge.facts()},
         },
         runs=runs,
