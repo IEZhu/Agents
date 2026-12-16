@@ -1846,6 +1846,16 @@ ROUND_FIELDS = {"number", "title", "url", "base", "stacked_on", "draft", "self_d
                 "complete", "why", "limit", "count", "rounds", "repeat"}
 
 
+def test_a_review_rounds_row_takes_the_round_limit_its_state_names_as_rule_4_does():
+    # Rule 4 and the Review rounds level read the same limit: the max_bot_rounds a self-development pull
+    # request's state comment names, else the default the map assumes.
+    rows = {row["number"]: row for row in build()["rounds"]}
+    assert rows[870]["limit"] == rm.BOT_ROUND_LIMIT
+    assert all(row["limit"] is None for row in rows.values() if not row["self_development"])
+    source = with_state(rm.read_fixture(FIXTURE), 870, rounds=2, max_bot_rounds=5)
+    assert {row["number"]: row for row in build(source)["rounds"]}[870]["limit"] == 5
+
+
 def test_review_rounds_count_each_head_a_review_bot_reviewed_with_its_findings_by_severity():
     data = build()
     rows = {row["number"]: row for row in data["rounds"]}

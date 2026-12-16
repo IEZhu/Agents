@@ -1703,7 +1703,7 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
             "read": found is not None, "complete": found is not None and not cut,
             "why": "" if found is not None else ("it is a draft, whose reviews the map does not read" if known["draft"]
                                                  else "its reviews were not read"),
-            "limit": BOT_ROUND_LIMIT if known["self_development"] else None,
+            "limit": round_limit(known["autodev"] or {})[0] if known["self_development"] else None,
             "count": None if found is None else len(found), "rounds": found or [],
             "repeat": repeated_path(found) if found else None,
         }

@@ -283,8 +283,8 @@ the finding's thread.
 The strip draws a column per round, its findings stacked by severity with the highest at the foot,
 each column as tall as its share of the pull request's busiest round; a round without findings is a
 short tick. On a self-development pull request the strip also has an empty slot for each round left
-before the autodev round limit, `max_bot_rounds` taken at 3 as for [rule 4](#stages), and a dashed
-line after the limit's round.
+before the autodev round limit, the `max_bot_rounds` its state comment names or else the default 3,
+as for [rule 4](#stages), and a dashed line after the limit's round.
 
 A pull request is flagged when three or more rounds in a row have findings in the same file, or,
 failing that, in the same folder: a file's own folder, never the repository's root. The review flow
@@ -388,7 +388,7 @@ view the levels above describe, `data.json` holds:
 | `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |
 | `autodev.risks[].created_at` | When each risk issue was opened |
 | `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline` or `decision`), `at`, `number`, `title`, `url` and `pull`, and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes) or `text` (decisions) |
-| `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (3 on a self-development pull request, else null), `count`, `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file) |
+| `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (on a self-development pull request the `max_bot_rounds` its state comment names, else 3; null on any other), `count`, `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file) |
 
 The fields read from a state comment, under `autodev.latest`, `autodev.state` and the `autodev` of
 a linked pull request in `issues.N.prs[]`, also have `findings_open`: whether its `findings` list
