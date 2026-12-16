@@ -583,3 +583,18 @@ def test_settings_without_a_key_take_its_default(tmp_path, saved, expected):
     (folder / "settings.json").write_text(json.dumps({**saved, "open_repositories": "github.com/o/n"}))
     with pytest.raises(SettingsError):
         settings_module.load(tmp_path / "state")
+
+
+def test_a_change_the_store_could_not_load_again_is_not_saved(tmp_path, monkeypatch, capsys):
+    """The writer keeps the reader's ceiling: a result past it is refused, the file stays loadable."""
+    monkeypatch.setattr(settings_module, "MAX_FILE_BYTES", 4096)  # the reader's ceiling, kept small here
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "add", "github.com/owner/name"]) == 0
+    saved = (state / "daymap" / "settings.json").read_bytes()
+    capsys.readouterr()
+    too_long = "github.com/owner/" + "n" * settings_module.MAX_FILE_BYTES
+    assert cli.main(["--state", str(state), "open-repo", "add", too_long]) == 2
+    assert "too large" in capsys.readouterr().err
+    assert (state / "daymap" / "settings.json").read_bytes() == saved
+    assert cli.main(["--state", str(state), "open-repo", "remove", "github.com/owner/name"]) == 0
+    assert settings_module.load(state) == Settings()
