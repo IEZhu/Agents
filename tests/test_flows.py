@@ -495,7 +495,11 @@ def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
 def test_autodev_push_check_reads_the_head_from_the_branch():
     """Report #932: the broker's change check ran first on a typed head id that named no commit."""
     autodev = FlowCatalog().load("autodev").content
-    assert '.venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse <branch>)" <label>...' in autodev
+    assert ('.venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse --verify refs/heads/<branch>)" '
+            '<label>...') in autodev
+    assert "rev-parse <branch>" not in autodev
+    assert ("It names the branch as `refs/heads/<branch>`, so a tag or another ref with the same short name "
+            "cannot stand in for it") in " ".join(autodev.split())
     assert "<checkout> <pinned> <head> <label>..." not in autodev
     assert ("the snippet reads `<head>` from the run's branch with `git rev-parse` instead of taking an id "
             "typed by hand") in " ".join(autodev.split())

@@ -141,10 +141,11 @@ With the owner present, in a checkout of Agents-Core:
    `<pinned>` and the issue's labels. The installation's code runs the check,
    never the branch's, and the snippet reads `<head>` from the run's branch
    with `git rev-parse` instead of taking an id typed by hand, which can name
-   another commit or none:
+   another commit or none. It names the branch as `refs/heads/<branch>`, so a
+   tag or another ref with the same short name cannot stand in for it:
 
    ```bash
-   .venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse <branch>)" <label>... <<'PY'
+   .venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse --verify refs/heads/<branch>)" <label>... <<'PY'
    import sys
    from src.schedules import paths
    repo, base, head, *labels = sys.argv[1:]
