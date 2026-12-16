@@ -114,9 +114,10 @@ the client's catalog still chooses and only the fallback to that record stops.
 `source` says which applied: `alias`, `catalog`, `pinned`, `override`, `inherit` or
 `disabled`; a model from `models.json` reports `catalog`, and the server log names its
 origin, so the contract and the closed `source` values stay as they were. Catalog reads
-are read-only and cached for 10 minutes per path, apart from the freshness of the list,
-which is judged when the tier resolves. Cursor's database is opened with SQLite `mode=ro`
-and a short timeout.
+are read-only and cached for 10 minutes per path while the file keeps its modification time
+and size, so a list the client rewrites is read again at once; the freshness of the list is
+judged apart, when the tier resolves. Cursor's database is opened with SQLite `mode=ro` and a
+short timeout.
 
 ### Client detection
 
@@ -286,10 +287,11 @@ model, `spawn` arguments and escalation target are in the response.
 
 - Resolution: newest-version selection (`6.10` over `6.9`), hidden Codex entries,
   supported efforts, missing, unreadable and malformed catalogs, the freshness of a list
-  apart from the process cache, the refusal before spawn, the Cursor database read and a
-  list without Composer, pinned fallbacks and the verified role behind them, retired
-  models, a damaged `models.json`, overrides and their efforts, invalid overrides, the
-  disable switch, unknown clients.
+  apart from the process cache, a list rewritten inside the cache window, the refusal before
+  spawn, the Cursor database read and a list without Composer, pinned fallbacks and the
+  verified role behind them, the scope per Codex home, retired models, a damaged `models.json`
+  and a damaged record beside a fitting catalog, overrides and their efforts, a hidden
+  override, invalid overrides, the disable switch, unknown clients.
 - Floors: each `inherit` and `standard` trigger, no lowering, reasons reported.
 - Preparation: no `complexity` keeps the package and contract byte-identical in
   shape to before; `execution` in the contract and the package; revision changes

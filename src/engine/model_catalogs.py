@@ -6,8 +6,9 @@ reasoning efforts and the date of the list, and never written. A ``Catalog`` tel
 was read from one that is missing or unreadable, so a caller falls back to pinned models only
 when no list could be read.
 
-Three clocks stay apart: this process keeps a list it read for ``CACHE_SECONDS``; a list is
-fresh while its client would still use it without fetching it again (``Catalog.fresh``,
+Three clocks stay apart: this process keeps a list it read for ``CACHE_SECONDS`` while the file
+keeps its modification time and size, so a list the client rewrites is read again at once; a
+list is fresh while its client would still use it without fetching it again (``Catalog.fresh``,
 evaluated at the moment of use, unknown without the client's date); and a verified model role
 of src/model_roles.py holds for 30 days.
 """
@@ -79,7 +80,8 @@ class Catalog:
         return effort is None or levels is None or effort in levels
 
 
-_cache: dict[str, tuple[float, Catalog]] = {}
+# Per key: when the list was read, the file's (st_mtime_ns, st_size) then, and the list.
+_cache: dict[str, tuple[float, tuple[int, int] | None, Catalog]] = {}
 _lock = threading.Lock()
 
 
@@ -102,11 +104,25 @@ def clear_cache() -> None:
         _cache.clear()
 
 
-def _cached(key: str, loader: Callable[[], Catalog]) -> Catalog:
+def _signature(path: Path) -> tuple[int, int] | None:
+    """The file's modification time in nanoseconds and its size; None when it cannot be examined."""
+    try:
+        status = path.stat()
+    except OSError:
+        return None
+    return status.st_mtime_ns, status.st_size
+
+
+def _cached(key: str, path: Path, loader: Callable[[], Catalog]) -> Catalog:
+    """The list read from ``path``, kept for ``CACHE_SECONDS`` while the file stays as it was.
+
+    The file is examined before it is read, so a rewrite during the read is seen by the next call.
+    """
+    signature = _signature(path)
     with _lock:
         hit = _cache.get(key)
-        if hit is not None and time.monotonic() - hit[0] < CACHE_SECONDS:
-            return hit[1]
+        if hit is not None and hit[1] == signature and time.monotonic() - hit[0] < CACHE_SECONDS:
+            return hit[2]
     try:
         catalog = loader()
     except FileNotFoundError:
@@ -115,7 +131,7 @@ def _cached(key: str, loader: Callable[[], Catalog]) -> Catalog:
         logger.debug("Model catalog %s is unreadable: %r", key, error)
         catalog = Catalog("unreadable")
     with _lock:
-        _cache[key] = (time.monotonic(), catalog)
+        _cache[key] = (time.monotonic(), signature, catalog)
     return catalog
 
 
@@ -161,7 +177,7 @@ def codex_catalog(path: Path | str | None = None) -> Catalog:
                                                    if isinstance(level, dict) and isinstance(level.get("effort"), str))
         return Catalog("read", tuple(visible), frozenset(hidden), efforts, _fetched_at(data.get("fetched_at")),
                        CODEX_CACHE_TTL)
-    return _cached(f"codex:{path}", load)
+    return _cached(f"codex:{path}", path, load)
 
 
 def codex_models(path: Path | str | None = None) -> list[str]:
@@ -200,7 +216,7 @@ def cursor_catalog(path: Path | str | None = None) -> Catalog:
             raise ValueError("not a Cursor model list")
         return Catalog.listing(model["serverModelName"] for model in models
                                if isinstance(model, dict) and isinstance(model.get("serverModelName"), str))
-    return _cached(f"cursor:{path}", load)
+    return _cached(f"cursor:{path}", path, load)
 
 
 def cursor_models(path: Path | str | None = None) -> list[str]:

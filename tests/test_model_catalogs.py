@@ -1,6 +1,7 @@
 """Client model catalogs: read-only, newest-version selection, failures read as empty."""
 from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
 import sqlite3
 
@@ -80,13 +81,25 @@ def test_cursor_failures_read_as_empty(tmp_path, value):
     assert model_catalogs.cursor_models(tmp_path / "garbage.vscdb") == []
 
 
-def test_reads_are_cached_per_path(tmp_path, monkeypatch):
+def test_reads_are_cached_per_path_while_the_file_is_unchanged(tmp_path, monkeypatch):
+    """Changed deliberately: a list rewritten inside the 600 seconds is read again at once, keyed by
+    the file's st_mtime_ns and st_size, where the copy cached by path alone was kept until then."""
     path = write_codex(tmp_path / "models_cache.json", [{"slug": "gpt-6-luna", "visibility": "list"}])
-    assert model_catalogs.codex_models(path) == ["gpt-6-luna"]
-    write_codex(path, [{"slug": "gpt-7-luna", "visibility": "list"}])
-    assert model_catalogs.codex_models(path) == ["gpt-6-luna"]
-    monkeypatch.setattr(model_catalogs, "CACHE_SECONDS", 0)
+    first = model_catalogs.codex_catalog(path)
+    assert model_catalogs.codex_catalog(path) is first  # unchanged: served from the process cache
+    moment = path.stat().st_mtime_ns + 1_000_000
+    write_codex(path, [{"slug": "gpt-7-luna", "visibility": "list"}])  # the same size
+    os.utime(path, ns=(moment, moment))
     assert model_catalogs.codex_models(path) == ["gpt-7-luna"]
+    write_codex(path, [{"slug": "gpt-7.1-luna", "visibility": "list"}])  # another size, the same time
+    os.utime(path, ns=(moment, moment))
+    assert model_catalogs.codex_models(path) == ["gpt-7.1-luna"]
+    path.unlink()
+    assert model_catalogs.codex_catalog(path).status == "missing"
+    write_codex(path, [{"slug": "gpt-7.2-luna", "visibility": "list"}])
+    assert model_catalogs.codex_models(path) == ["gpt-7.2-luna"]  # a list that appears is read too
+    monkeypatch.setattr(model_catalogs, "CACHE_SECONDS", 0)
+    assert model_catalogs.codex_models(path) == ["gpt-7.2-luna"]
 
 
 @pytest.mark.parametrize("platform,variable,expected", [
