@@ -8128,7 +8128,9 @@ def test_b7_z8_an_action_saved_before_its_card_could_be_read_back_is_answered_as
     assert not any(line["header"]["kind"] == "comment" for line in lines_of(setup.project))
 
 
-@pytest.mark.parametrize("swap", ["stays", "back"])
+@pytest.mark.parametrize("swap", ["stays", pytest.param("back", marks=pytest.mark.skipif(
+    os.name == "nt", reason="Windows refuses to rename a directory while a file in it is open (WinError 5), so there "
+                            "the checkout cannot be swapped back while the store holds its log open"))])
 @pytest.mark.parametrize("surface", ["listing", "one", "act", "decision_update", "import", "verify"])
 def test_b7_z5_by_path_a_directory_swapped_in_after_the_root_check_is_refused(setup, monkeypatch, capsys, surface,
                                                                              swap):
