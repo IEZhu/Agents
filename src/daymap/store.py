@@ -376,8 +376,8 @@ def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
 
     Returns ``(rewritten, refused, superseded)``: the number of files rewritten; the days whose file
     could not be read or written, which keep their content (every other file is rewritten all the
-    same), the days whose name a link or another non-regular entry holds, which ``_read`` refuses
-    and nothing here follows, together with the copies whose temporary file of a killed write could
+    same), the days whose name a link, a directory or another non-regular entry holds, which are
+    never opened or followed, together with the copies whose temporary file of a killed write could
     not be deleted (``_remove_leftovers``), since any of them may still name the repository; and
     whether ``repo``, the repository removed, is on the open list again, added back since its
     removal, so the saved days still name it."""
@@ -386,7 +386,10 @@ def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
         open_repositories = _load_unlocked(state).open_repositories
         days = folder / DAYS
         _refuse_link(days)
-        for day, _ in _named(days):
+        for day, regular in _named(days):
+            if not regular:
+                refused.append(day.isoformat())
+                continue
             try:
                 value = _read(days / f"{day.isoformat()}.json")
                 changed = {**value, "records": [_privatized(r, open_repositories, key) for r in value["records"]]}

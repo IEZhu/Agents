@@ -143,8 +143,9 @@ says so for that day, and the next scan reads it with the stored bounds.
   later, as a re-read or a backfill of that day changes it, so a status the day set stays once no
   scan reads its transcript; the carried status follows only the day's own titles.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
-  saved file it can read, names the days whose file it could not rewrite, any day whose name a link
-  or a directory holds in the days directory (never followed), and any day or
+  saved file it can read, names the days whose file it could not rewrite, any day whose name a link,
+  a directory or another entry that is not a regular file holds in the days directory (never opened
+  or followed), and any day or
   `settings.json` whose temporary copy of a killed write it could not delete, and then exits with 1; when
   another command added the repository back before the days were rewritten, it says so and exits
   with 1, since the days still name it. Every save also replaces a repository that is no longer on

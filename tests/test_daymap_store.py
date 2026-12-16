@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -319,6 +320,9 @@ def test_open_repo_remove_names_a_linked_or_other_entry_with_a_days_name(tmp_pat
     run(state, config, earlier, git=lambda folder: REPO)
     run(state, config, git=lambda folder: REPO)
     days = state / "daymap" / "days"
+    named = [before, DAY + timedelta(days=1)]
+    for day in named:
+        (days / f"{day}.json").mkdir()
     outside = tmp_path / "outside"
     outside.mkdir()
     target = outside / f"{earlier}.json"
@@ -326,35 +330,35 @@ def test_open_repo_remove_names_a_linked_or_other_entry_with_a_days_name(tmp_pat
     (days / f"{earlier}.json").unlink()
     try:
         (days / f"{earlier}.json").symlink_to(target)
+        named.append(earlier)
     except OSError:
-        pytest.skip("symlinks are not available")
-    (days / f"{before}.json").mkdir()
-    (days / f"{DAY + timedelta(days=1)}.json").mkdir()
+        pass  # without symlinks the directories are still checked
     linked = target.read_bytes()
     assert b"owner/name" in linked
     assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1
     output = capsys.readouterr()
-    assert "rewritten: 1" in output.out and str(earlier) in output.err and str(before) in output.err
-    assert str(DAY + timedelta(days=1)) in output.err
+    assert "rewritten: 1" in output.out and all(str(day) in output.err for day in named)
     assert target.read_bytes() == linked and (days / f"{before}.json").is_dir()
     assert "owner/name" not in (days / f"{DAY}.json").read_text(encoding="utf-8")
     assert store.newest(state)["day"] == str(DAY)  # the other readers still skip such an entry
 
 
-def test_a_scan_still_reading_when_the_day_map_is_disabled_saves_nothing(tmp_path, monkeypatch, capsys):
+def test_a_scan_still_reading_when_the_day_map_is_disabled_saves_nothing(tmp_path, monkeypatch):
+    """``disable`` returns just before the save takes the lock: the setting is read under it."""
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     write(config, "-work-a", sid(1), rows(sid(1)))
     run(state, config)
     before = saved(state)
     write(config, "-work-b", sid(2), rows(sid(2)))
-    real = Reader.read_days
+    real = store._locked
 
-    def read_then_disable(self, spans):
-        results = real(self, spans)
+    @contextmanager
+    def disable_then_lock(state_dir):
         assert cli.main(["--state", str(state), "disable"]) == 0
-        return results
+        with real(state_dir) as folder:
+            yield folder
 
-    monkeypatch.setattr(Reader, "read_days", read_then_disable)
+    monkeypatch.setattr(store, "_locked", disable_then_lock)
     with pytest.raises(SettingsError) as refused:
         run(state, config, hour=13)
     assert "disabled" in str(refused.value) and saved(state) == before
