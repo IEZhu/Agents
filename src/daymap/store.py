@@ -119,8 +119,9 @@ def _read(path: Path) -> dict | None:
     return validated
 
 
-def _saved(folder: Path) -> list:
-    """The dates of the saved day files, oldest first; a link or a directory is not a saved day."""
+def _named(folder: Path) -> list:
+    """``(day, regular)`` for each entry named as a saved day, oldest first, ``regular`` false for a
+    link, a directory or another non-regular entry; none in a linked or missing folder."""
     if is_link(folder) or not folder.is_dir():
         return []
     found = []
@@ -128,9 +129,14 @@ def _saved(folder: Path) -> list:
         for entry in entries:
             match = DAY_NAME.fullmatch(entry.name)
             day = _parse_day(match.group(1)) if match else None
-            if day is not None and not is_link(Path(entry.path)) and entry.is_file(follow_symlinks=False):
-                found.append(day)
+            if day is not None:
+                found.append((day, not is_link(Path(entry.path)) and entry.is_file(follow_symlinks=False)))
     return sorted(found)
+
+
+def _saved(folder: Path) -> list:
+    """The dates of the saved day files, oldest first; a link or a directory is not a saved day."""
+    return [day for day, regular in _named(folder) if regular]
 
 
 def load_days(state: Path, days) -> dict:
@@ -282,14 +288,19 @@ class Saved(list):
 def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
     """Merge each day's ``Result`` into its file, oldest day first, under one lock; returns the files.
 
-    The lock is held only here, never while transcripts are read. The open list is read again
-    under the lock, so a repository removed meanwhile is saved only as a digest. A day whose file
+    The lock is held only here, never while transcripts are read. The settings are read again under
+    the lock: a day map disabled meanwhile saves nothing (``SettingsError``), so no file is written
+    once ``disable`` has returned, and a repository removed from the open list meanwhile is saved
+    only as a digest. A day whose file
     another scan saved meanwhile with other bounds (the time zone changed between the two) is left
     as it is and listed in ``left`` instead: its result was read for another window, and the next
     scan reads the day with the bounds stored in its file."""
     written = Saved()
     with _locked(state) as folder:
-        open_repositories = _load_unlocked(state).open_repositories
+        current = _load_unlocked(state)
+        if not current.enabled:
+            raise SettingsError("the day map was disabled while the transcripts were read; nothing was saved")
+        open_repositories = current.open_repositories
         days = _days_folder(folder)
         for result, (day, start, end) in zip(results, spans):
             old = _read(days / f"{day.isoformat()}.json")
@@ -365,16 +376,17 @@ def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
 
     Returns ``(rewritten, refused, superseded)``: the number of files rewritten; the days whose file
     could not be read or written, which keep their content (every other file is rewritten all the
-    same), together with the copies whose temporary file of a killed write could not be deleted
-    (``_remove_leftovers``), since either may still name the repository; and whether ``repo``, the
-    repository removed, is on the open list again, added back since its removal, so the saved days
-    still name it."""
+    same), the days whose name a link or another non-regular entry holds, which ``_read`` refuses
+    and nothing here follows, together with the copies whose temporary file of a killed write could
+    not be deleted (``_remove_leftovers``), since any of them may still name the repository; and
+    whether ``repo``, the repository removed, is on the open list again, added back since its
+    removal, so the saved days still name it."""
     rewritten, refused = 0, []
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
         days = folder / DAYS
         _refuse_link(days)
-        for day in _saved(days):
+        for day, _ in _named(days):
             try:
                 value = _read(days / f"{day.isoformat()}.json")
                 changed = {**value, "records": [_privatized(r, open_repositories, key) for r in value["records"]]}

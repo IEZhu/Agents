@@ -143,7 +143,8 @@ says so for that day, and the next scan reads it with the stored bounds.
   later, as a re-read or a backfill of that day changes it, so a status the day set stays once no
   scan reads its transcript; the carried status follows only the day's own titles.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
-  saved file it can read, names the days whose file it could not rewrite, and any day or
+  saved file it can read, names the days whose file it could not rewrite, any day whose name a link
+  or a directory holds in the days directory (never followed), and any day or
   `settings.json` whose temporary copy of a killed write it could not delete, and then exits with 1; when
   another command added the repository back before the days were rewritten, it says so and exits
   with 1, since the days still name it. Every save also replaces a repository that is no longer on
@@ -185,7 +186,9 @@ python -m src.daymap open-repo add|remove|list [repository]
 
 Each takes `--state <dir>` before the command, as in `python -m src.daymap --state <dir> threads`.
 `scan` saves the current day and `backfill` the last N days, the current one included (at most 30);
-both refuse while the day map is disabled. `coverage` reads the last N days (1 by default, at most 30).
+both refuse while the day map is disabled, and one that was already reading the transcripts when
+`disable` ran saves nothing: the save reads the setting again under the lock that `disable` takes,
+so no day file is written once `disable` has returned. `coverage` reads the last N days (1 by default, at most 30).
 `threads` works while the day map is
 disabled; it refuses a state directory that does not exist, and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows

@@ -311,6 +311,55 @@ def test_open_repo_remove_rewrites_every_readable_day_and_names_the_others(tmp_p
     assert "owner/name" not in (state / "daymap" / "days" / f"{DAY}.json").read_text(encoding="utf-8")
 
 
+def test_open_repo_remove_names_a_linked_or_other_entry_with_a_days_name(tmp_path, capsys):
+    """A link or a directory under a saved day's name may still name the repository: remove names it."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    earlier, before = DAY - timedelta(days=1), DAY - timedelta(days=2)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{earlier}T09") + rows(sid(1), at=f"{DAY}T09", uuid_prefix="c1c1c1c1"))
+    run(state, config, earlier, git=lambda folder: REPO)
+    run(state, config, git=lambda folder: REPO)
+    days = state / "daymap" / "days"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / f"{earlier}.json"
+    target.write_bytes((days / f"{earlier}.json").read_bytes())
+    (days / f"{earlier}.json").unlink()
+    try:
+        (days / f"{earlier}.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    (days / f"{before}.json").mkdir()
+    (days / f"{DAY + timedelta(days=1)}.json").mkdir()
+    linked = target.read_bytes()
+    assert b"owner/name" in linked
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1
+    output = capsys.readouterr()
+    assert "rewritten: 1" in output.out and str(earlier) in output.err and str(before) in output.err
+    assert str(DAY + timedelta(days=1)) in output.err
+    assert target.read_bytes() == linked and (days / f"{before}.json").is_dir()
+    assert "owner/name" not in (days / f"{DAY}.json").read_text(encoding="utf-8")
+    assert store.newest(state)["day"] == str(DAY)  # the other readers still skip such an entry
+
+
+def test_a_scan_still_reading_when_the_day_map_is_disabled_saves_nothing(tmp_path, monkeypatch, capsys):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config)
+    before = saved(state)
+    write(config, "-work-b", sid(2), rows(sid(2)))
+    real = Reader.read_days
+
+    def read_then_disable(self, spans):
+        results = real(self, spans)
+        assert cli.main(["--state", str(state), "disable"]) == 0
+        return results
+
+    monkeypatch.setattr(Reader, "read_days", read_then_disable)
+    with pytest.raises(SettingsError) as refused:
+        run(state, config, hour=13)
+    assert "disabled" in str(refused.value) and saved(state) == before
+
+
 def test_coverage_counts_neither_carried_records_nor_waiting_threads_older_than_the_window(tmp_path):
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     yesterday = DAY - timedelta(days=1)
