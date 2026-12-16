@@ -451,17 +451,21 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
     # above, while the review comments say which threads are open on the lines of whatever head the pull
     # request had when they were read. So the open pull requests are read again, one page, newest update
     # first, where a pull request pushed since leads; one whose head there is not the head read for, or that
-    # the page does not hold, is not ready to merge (build_data).
-    data["heads_after"] = {}
+    # the page does not hold, is not ready to merge (build_data). The same page gives each one's base again:
+    # a pull request retargeted during the reads keeps its head, and one no longer into dev is not ready either.
+    data["heads_after"], data["bases_after"] = {}, {}
     if candidates:
         listed, _ = github.pages(f"{base}/pulls", {"state": "open", "sort": "updated", "direction": "desc",
                                                    "per_page": 100}, 1)
-        heads = {}
+        heads, bases = {}, {}
         for pull in listed:
             sha = (pull.get("head") or {}).get("sha") if isinstance(pull, dict) else None
             if isinstance(sha, str) and HEAD_SHA.fullmatch(sha) and _is_int(pull.get("number")):
                 heads.setdefault(pull["number"], sha)
+                ref = (pull.get("base") or {}).get("ref")
+                bases.setdefault(pull["number"], ref if isinstance(ref, str) and ref else None)
         data["heads_after"] = {str(pull["number"]): heads.get(pull["number"]) for pull in candidates}
+        data["bases_after"] = {str(pull["number"]): bases.get(pull["number"]) for pull in candidates}
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -480,9 +484,10 @@ def read_fixture(path: Path) -> dict:
     data["check_runs"] = dict(fixture.get("check_runs", {}))
     data["reviews"] = dict(fixture.get("reviews", {}))
     data["review_comments"] = dict(fixture.get("review_comments", {}))
-    # The heads read again after those reads, by number; without them the fixture is one moment, whose heads
-    # are the ones its answers were given for.
+    # The heads and bases read again after those reads, by number; without them the fixture is one moment,
+    # whose heads and bases are the ones its answers were given for.
     data["heads_after"] = fixture.get("heads_after")
+    data["bases_after"] = fixture.get("bases_after")
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -1284,8 +1289,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     # The open pull requests toward dev, each with its checks, bots and threads when they were read.
     candidates, unchecked = checked_pull_candidates(source, repo)
     checked = {pull["number"] for pull in candidates}
-    # Their heads read again once all of them were read; None for a fixture, which is one moment.
-    heads_after = source.get("heads_after")
+    # Their heads and bases read again once all of them were read; None for a fixture, which is one moment.
+    heads_after, bases_after = source.get("heads_after"), source.get("bases_after")
     if unchecked:
         notes.append(f"The map reads the checks, reviews and threads of only {CHECKED_PULLS} open pull requests "
                      f"toward dev, the self-development ones first, then the most recently updated; {unchecked} "
@@ -1302,6 +1307,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         head = (pull.get("head") or {}).get("sha")
         head = head if isinstance(head, str) and HEAD_SHA.fullmatch(head) else ""
         after = heads_after.get(str(number)) if isinstance(heads_after, dict) else head
+        base = (pull.get("base") or {}).get("ref")
+        base_after = bases_after.get(str(number)) if isinstance(bases_after, dict) else base
         stage, decided = derive_stage({"state": "open"}, [{
             "number": number, "kind": "closes", "state": "open", "draft": known["draft"],
             "owner_review": known["owner_review"], "owner_review_url": known["owner_review_url"],
@@ -1322,6 +1329,11 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         elif after != head:
             ready, why = False, (f"its head moved to {after[:7]} while the map read it" if after
                                  else "its head was not confirmed after its reads")
+        elif base_after != base or base_after != "dev":
+            # One that is not stacked went into dev when listed (pulls_toward_dev). Retargeted since, it keeps
+            # its head, but it no longer goes into dev itself and merges after the one it now stacks on.
+            ready, why = False, (f"its base changed to {_text(base_after, 120)} while the map read it" if base_after
+                                 else "its base was not confirmed after its reads")
         elif known["self_development"] and (known["autodev"] is None or known["autodev"].get("unreadable")):
             # Without a readable state comment of its pipeline the map cannot tell a hold from none.
             ready, why = False, "no readable state comment of its pipeline was read, so a hold cannot be ruled out"

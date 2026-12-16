@@ -139,8 +139,8 @@ issues, as `PR #N` links to the pull requests on GitHub.
 ### Ready to merge
 
 A checked pull request is ready to merge when it is not a draft, goes into `dev` itself (a stacked
-one waits for the one below it), the pipeline does not hold it for a decision, its head did not
-move while the map read it, and on that head:
+one waits for the one below it), the pipeline does not hold it for a decision, neither its head nor
+its base changed while the map read it, and on that head:
 
 - at least one check run ran, and every check run concluded `success` or `skipped`. A `cancelled`,
   `neutral`, `failure`, `queued` or `in_progress` one is not green, and a head with more check runs
@@ -167,7 +167,10 @@ read, so a push during the reads would put one head's checks and reviews next to
 Once every checked pull request is read, the build therefore reads the open pull requests again,
 one page with the most recently updated first, where a pull request pushed since comes first. One
 whose head there is not the head read for, or that the page does not hold, is not ready, and its
-reason says so.
+reason says so. The same page gives each one's base again: a pull request retargeted during the
+reads, such as onto the branch of the one it now stacks on, keeps its head, so one whose base
+there is not `dev`, or is not given, is not ready either, and its reason names the new base. This
+costs no request of its own.
 
 A self-development pull request is ready only when the map read a state comment of its pipeline
 and could parse it: a hold older than the comments read, or one in a state that does not parse,

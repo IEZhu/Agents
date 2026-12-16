@@ -917,6 +917,52 @@ def test_a_pull_request_whose_head_moves_while_the_map_reads_it_is_not_ready():
     assert (pull["ready"], pull["why"]) == (False, "its head was not confirmed after its reads")
 
 
+def test_a_pull_request_retargeted_while_the_map_reads_it_is_not_ready():
+    # The list gives #840 into dev with a ready head. Once its reviews are read, it is retargeted onto the
+    # branch of #839, which now merges first; a retarget keeps the head (CodeRabbit on #960).
+    def opener(retarget, calls):
+        moved = []
+
+        def answer(request, timeout):
+            url = request.full_url
+            calls.append(url)
+            if url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            if "/pulls?" in url and "state=open" in url:
+                return FakeResponse([open_pull(840, SHA840, base={"ref": "agent/change-839" if moved else "dev"})])
+            if "/check-runs?" in url:
+                return FakeResponse(green_runs(SHA840))
+            if "/reviews?" in url:
+                moved.extend([True] if retarget else [])
+                return FakeResponse([copilot_review(SHA840)])
+            return FakeResponse([])
+        return answer
+
+    def read(retarget):
+        calls = []
+        source = rm.read_live(rm.GitHub("token", opener=opener(retarget, calls)), REPO, "2026-12-04", NOW)
+        data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+        # The base comes from the same read again: the repository twice, one page of each list, three reads
+        # for #840 and the open pull requests again, as before.
+        assert source["requests"] == len(calls) == 2 + len(rm.PAGE_BOUNDS) + 3 + 1
+        return source, data, next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+
+    source, data, pull = read(retarget=True)
+    assert (pull["ready"], pull["head"], pull["base"], pull["why"]) == (
+        False, SHA840, "dev", "its base changed to agent/change-839 while the map read it")
+    assert data["owner"]["ready"] == [] and source["bases_after"] == {"840": "agent/change-839"}
+    source, data, pull = read(retarget=False)
+    assert pull["ready"] and [pull["number"] for pull in data["owner"]["ready"]] == [840]
+    assert source["bases_after"] == {"840": "dev"}
+    # A base no longer dev, or not given on the page read again, is not confirmed either.
+    for after, why in (("main", "its base changed to main while the map read it"),
+                       (None, "its base was not confirmed after its reads")):
+        source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+        source["heads_after"], source["bases_after"] = {"840": SHA840}, {"840": after}
+        pull = next(pull for pull in build(source)["owner_pulls"] if pull["number"] == 840)
+        assert (pull["ready"], pull["why"]) == (False, why)
+
+
 def _page_constants(*names):
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
     return "\n".join(re.search(rf"  const {name} = .*?;\n", script, re.S).group(0) for name in names)
