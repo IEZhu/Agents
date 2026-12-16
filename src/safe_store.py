@@ -178,7 +178,7 @@ def one_name(name: str) -> None:
 
 @contextlib.contextmanager
 def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
-                    check: Callable[[int | Path], None] | None = None):
+                    check: Callable[[int | Path], None] | None = None, above: list[int] | None = None):
     """Yield ``root/<parts…>``: a descriptor on POSIX, the path on Windows, None when missing.
 
     On POSIX each component is opened from its parent's descriptor with ``O_NOFOLLOW``; the
@@ -194,6 +194,9 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
     called once more with the root's path before that error propagates: a root that is gone or was
     replaced is the check's to refuse, never an I/O error of the store's own. Without ``check`` every
     error propagates as it is.
+    ``above``, when given, receives on POSIX the descriptors of the root and of every component but the
+    last, as this walk opened them and open while the context is: a caller that must make the names
+    below them durable synchronizes these, never their paths.
     """
     for name in parts:
         one_name(name)
@@ -205,6 +208,8 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
             if check is not None:
                 check(root)
             raise
+        if above is not None and isinstance(found, int):
+            above.extend(opened[:-1])
         yield found
     finally:
         for descriptor in reversed(opened):

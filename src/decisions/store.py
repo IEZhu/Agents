@@ -192,9 +192,11 @@ class DecisionStore:
 
     # --- reading -------------------------------------------------------------------------------
 
-    def _directory(self, *, create: bool, private: bool):
-        """The log's directory, opened from the workspace root this store is held to (``_bound``)."""
-        return safe_store.store_directory(self.root, DIRECTORY, create=create, private=private, check=self._bound)
+    def _directory(self, *, create: bool, private: bool, above: list[int] | None = None):
+        """The log's directory, opened from the workspace root this store is held to (``_bound``); ``above`` receives
+        the descriptors of the directories over it, as ``safe_store.store_directory`` describes."""
+        return safe_store.store_directory(self.root, DIRECTORY, create=create, private=private, check=self._bound,
+                                          above=above)
 
     def _bound(self, root: int | Path) -> None:
         """Refuses (content_changed), before anything in it is read or made, a workspace root other than the directory
@@ -334,13 +336,14 @@ class DecisionStore:
         """The open file under its exclusive lock, the state it held when the lock was taken, the
         verifier that checked it, ready to check what comes next, and whether the file ends with a
         record that lost only its newline."""
-        with self._directory(create=True, private=True) as directory, \
+        above: list[int] = []
+        with self._directory(create=True, private=True, above=above) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
                 self._locked(handle):
             self._still(handle)
             if not os.fstat(handle.fileno()).st_size:
-                self._synchronize_names(directory)
+                self._synchronize_names(directory, above)
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
             verifier = chain.Verifier(trust=self.trust)
@@ -443,14 +446,16 @@ class DecisionStore:
             result["head_warning"] = warning
         return result
 
-    def _synchronize_names(self, directory: int | Path) -> None:
-        """Before a first write is answered, the log's name in its directory, which this open may have just made, or a
-        crash could take the whole log and the write with it; run again while the log is empty, so a first write after
-        an interrupted one synchronizes it too. The directories above it are synchronized where they are made
-        (``safe_store.store_directory``), through the descriptors this open holds, never again by path. Windows has
-        no directory descriptor to synchronize."""
+    def _synchronize_names(self, directory: int | Path, above: list[int]) -> None:
+        """Before a first write is answered, every name the log depends on, or a crash could take the whole log and the
+        write with it: the log's own in its directory, which this open may have just made, and those of the
+        directories up to the workspace root, which another writer may have made and not yet synchronized, or failed
+        to. All go through the descriptors this open holds (``above``), never again by path, and run again while the
+        log is empty, so a first write after an interrupted one synchronizes them too. Windows has no directory
+        descriptor to synchronize."""
         if isinstance(directory, int):
-            safe_store.synchronize(directory)
+            for descriptor in (directory, *reversed(above)):
+                safe_store.synchronize(descriptor)
 
     def _append(self, handle, data: bytes, written: Written, note, *, grows: int) -> dict | None:
         """``data`` appended under the writer's lock once the daemon's memory of heads holds the head it produces

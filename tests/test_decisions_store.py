@@ -502,6 +502,24 @@ def test_a_write_is_answered_applied_only_once_its_bytes_reach_storage(tmp_path,
     assert [stat.S_ISREG(info.st_mode) for info in synced] == [True]  # an existing log: its file only
 
 
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no directory descriptor to synchronize")
+def test_a_first_write_synchronizes_directories_another_writer_made(tmp_path, clock, monkeypatch):
+    # Another writer made data/decisions and has not synchronized their names yet; this one answers first.
+    (tmp_path / "data" / "decisions").mkdir(parents=True)
+    store = DecisionStore(tmp_path, cache=None, clock=clock)
+    synced = []
+    real = store_module.safe_store.synchronize
+
+    def synchronize(descriptor):
+        synced.append(os.fstat(descriptor))
+        real(descriptor)
+
+    monkeypatch.setattr(store_module.safe_store, "synchronize", synchronize)
+    assert store.apply([ask(key="a")], origin="agent")["status"] == "applied"
+    names = {(info.st_dev, info.st_ino) for info in map(os.stat, (store.path.parent, tmp_path / "data", tmp_path))}
+    assert names <= {(info.st_dev, info.st_ino) for info in synced if stat.S_ISDIR(info.st_mode)}
+
+
 def test_a_write_whose_bytes_cannot_be_synchronized_is_not_answered_applied(store, monkeypatch):
     store.apply([ask(key="a")], origin="agent")
 
