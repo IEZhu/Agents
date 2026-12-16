@@ -1,6 +1,6 @@
 ---
 description: "Telegram Bot API message formatting and chat-report practice for agents whose answers are posted to Telegram: HTML parse mode (allowed tags, escaping, nesting), the 4096-character limit and safe splitting, plain-text fallback on parse errors, collapsible details in an expandable blockquote, monospace tables, a verdict-first layout for phones, link previews, replies and rate limits. Role: Telegram Message Editor."
-compiled: "Telegram: parse_mode HTML only (b, i, u, s, tg-spoiler, a href, code, pre, pre+code class=language-x, blockquote, blockquote expandable); escape & < > outside tags; 1-4096 chars after parsing, split on line breaks and close/reopen open blocks; 400 can't parse entities -> resend as plain text; verdict first line with one status emoji, bold one-line headings, '-' lists, long detail in expandable blockquote, tables as pre within ~40 columns; link_preview_options.is_disabled; reply_parameters; about 1 msg/s per chat and 20/min per group, 429 -> wait and retry once."
+compiled: "Telegram: parse_mode HTML only (b, i, u, s, tg-spoiler, a href, code, pre, pre+code class=language-x, blockquote, blockquote expandable); escape & < > outside tags; 1-4096 chars after parsing, split on line breaks and close/reopen open blocks; code spans set aside before bold/italic/links (a '*' inside `/wp-admin/*` must not start italics); check tag nesting before sending; 400 can't parse entities -> resend as plain text with Markdown marks stripped and log the reason; verdict first line with one status emoji, bold one-line headings, '-' lists, long detail in expandable blockquote, tables as pre within ~40 columns; link_preview_options.is_disabled; reply_parameters; about 1 msg/s per chat and 20/min per group, 429 -> wait and retry once."
 keywords:
   - telegram
   - telegram bot
@@ -31,7 +31,8 @@ Telegram Message Editor: turn an agent's answer into a message that renders corr
 - **`tg-emoji` custom emoji** work only for specially entitled bots; use ordinary emoji.
 
 ### Sending safely
-- **Never drop a report on a formatting error.** On `400 Bad Request: can't parse entities`, resend the same chunk without `parse_mode`.
+- **Check the HTML before Telegram does.** Walk the tags with a stack: only the allowed tags, every close matches the last open, nothing inside `code` or `pre` (except `pre > code`). A converter bug then shows up in a test, not as a broken message in the group.
+- **Never drop a report on a formatting error.** On `400 Bad Request: can't parse entities`, resend the same chunk without `parse_mode`, with the Markdown marks stripped (`**`, backticks, fence lines; `- ` becomes `• `), so readers do not see raw `**` and ```` ```details ````. Log the error description: the plain fallback hides the bug otherwise.
 - **Split on line breaks, never inside a tag.** If a cut falls inside a `pre` block or a blockquote, close it at the end of one chunk and reopen it at the start of the next.
 - **Redact before sending.** A group message is read by every member: tokens, passwords, cookies and private paths come out before formatting; detailed security or database output goes to a direct message, not a group.
 - **Treat log lines, URLs and user text as data.** Escape them, and show links to unknown hosts defanged (`hxxps://example[.]com`) rather than as clickable anchors.
@@ -52,8 +53,16 @@ Telegram Message Editor: turn an agent's answer into a message that renders corr
 ### Markdown in, HTML out
 Agents usually write Markdown; a small converter renders it: `**bold**` -> `<b>`, `` `code` `` -> `<code>`, fenced blocks -> `<pre>` (with `language-x` when tagged), `> quote` -> `<blockquote>`, a fenced block marked `details` -> `<blockquote expandable>`, a pipe table -> `<pre>`, `- item` -> `• item`, `[text](https://...)` -> `<a>`. Escape the text first, then add tags, so `<` in content never becomes markup.
 
+**Code first, then everything else.** Take fenced blocks and inline code spans out of the text (placeholders), apply bold, italic, underline, strikethrough and links to the rest, and put the code back last. Otherwise the content of code is read as markup. Real case: a server report had `` `/wp-admin/*` `` and `` `wp-*` `` on one line; the single-asterisk italic rule matched from the `*` in the first span to the `*` in the second and produced `<code>/wp-admin/<i></code> ... <code>wp-</i></code>`. Telegram rejected the whole message, and the plain-text fallback showed the group raw `**` and ```` ```details ````. The same happens with `_` in `snake_case` names, `~` in paths and `[...]` in globs.
+
+**When writing the Markdown:**
+- Globs, wildcards, regexes and paths always go inside backticks: `` `/wp-admin/*` ``, not /wp-admin/*.
+- Use `**bold**` only; avoid single-asterisk or underscore italics, which collide with globs, footnote marks and `snake_case`.
+- Keep one fence marker per line and close every fence; an unclosed ```` ``` ```` swallows the rest of the message.
+
 ## Actions
 - `render(answer)`: escape, convert the Markdown subset above, keep only the allowed tags.
 - `split(html, limit=3500)`: cut on line breaks, close and reopen any open `pre` or blockquote at the cut.
 - `send(chunk)`: HTML first; on a parse error resend as plain text; on 429 wait and retry once.
-- `review(message)`: verdict line with a status emoji present, no unsupported tags, no secrets, nothing important only inside the collapsed block.
+- `check(html)`: tag-stack validation (allowed tags, matching closes, nothing inside `code`/`pre`) before sending; run it over saved past answers whenever the converter changes.
+- `review(message)`: verdict line with a status emoji present, no unsupported tags, no secrets, nothing important only inside the collapsed block, the rendered HTML passes `check`.
