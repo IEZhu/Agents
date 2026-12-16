@@ -388,11 +388,15 @@ class ModelChoice:
 def review_scope(config: Mapping) -> str | None:
     """The access a verified record of `REVIEW_ROLE` must belong to (the ``scope`` of
     `src.model_roles.choose`): the keychain item ``codex.login`` names, which holds the API key of
-    autodev's own OpenAI project (Q8), never the key itself; None without such a login. A record
-    verified for another item, or for the interactive Codex sign-in, stays a candidate here."""
+    autodev's own OpenAI project (Q8), never the key itself; None without such a login. An item
+    name a record cannot hold as it is (a space, another sign, a name like a key) becomes
+    ``keychain-`` and a short hash of it, the same for the same name. A record verified for another
+    item, or for the interactive Codex sign-in, stays a candidate here."""
     login = (config.get("codex") or {}).get("login")
     service = login[len("keychain:"):].strip() if isinstance(login, str) and login.startswith("keychain:") else ""
-    return service or None
+    if not service:
+        return None
+    return service if model_roles.valid_scope(service) else model_roles.opaque_scope("keychain", service)
 
 
 def for_launch(config: Mapping, root: str | Path | None, *,

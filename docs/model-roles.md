@@ -89,7 +89,9 @@ next compatible ID of a role needs no new line of Python: only a new profile doe
 `policy:openai.codex.review`, the default of `delegates.code-review-pass.codex.model`. The
 scope of that role's record is the keychain item `codex.login` names, which holds the API key of
 autodev's own OpenAI project, so a record verified for the interactive Codex sign-in or for
-another project's key stays a candidate there ([autodev guide](autodev.md#codex-optional)).
+another project's key stays a candidate there ([autodev guide](autodev.md#codex-optional)). An
+item name a scope cannot hold as it is, such as one with a space, becomes `keychain-` and the
+first 12 hex digits of its SHA-256, the same for the same name.
 
 ## How a program chooses
 

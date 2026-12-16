@@ -19,6 +19,7 @@ import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import errno
+import hashlib
 import json
 import math
 import os
@@ -402,6 +403,21 @@ def _scope(value) -> str:
     if not isinstance(value, str) or not _SCOPE.fullmatch(value) or value.lower().startswith(("sk-", "sk_")):
         raise ValueError("scope must be a short identifier of the access, never a secret or an address")
     return value
+
+
+def valid_scope(value) -> bool:
+    """Whether a record may name ``value`` as its scope."""
+    try:
+        _scope(value)
+    except ValueError:
+        return False
+    return True
+
+
+def opaque_scope(kind: str, identifier: str) -> str:
+    """A scope for a non-secret ``identifier`` of an access that may not appear in the file itself, such
+    as a path or a name with spaces: ``kind``, a dash and the first 12 hex digits of its SHA-256."""
+    return _scope(f"{kind}-{hashlib.sha256(identifier.encode('utf-8')).hexdigest()[:12]}")
 
 
 def _source(value, provider: str) -> str:

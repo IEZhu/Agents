@@ -140,9 +140,11 @@ routing protocol says when the lead agent verifies it before the first run of a 
   settings page each choose the model once from the role: its record in `models.json` when the
   record was verified for this autodev's access, else the role's built-in `gpt-6.2-sol`. The
   access, the record's `scope`, is the keychain item that `codex.login` names
-  (`autodev-codex-api-key` in the example below), so a record verified for the interactive
-  Codex sign-in or for another project's key stays a candidate here. A run keeps the model it
-  started with; an update applies from the next run, with no commit and no daemon restart.
+  (`autodev-codex-api-key` in the example below; a name a scope cannot hold as it is, such as
+  one with a space, becomes `keychain-` and a short hash of it), so a record verified for the
+  interactive Codex sign-in or for another project's key stays a candidate here. A run keeps
+  the model it started with; an update applies from the next run, with no commit and no daemon
+  restart.
   `autodev.json` keeps the reference itself: the settings page, `enable`, `disable` and the
   tripwire never write the chosen model back. The run report shows the requested reference,
   the chosen model and its source, and the model each attempt actually ran.

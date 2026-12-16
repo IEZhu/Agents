@@ -239,6 +239,25 @@ def test_a_null_follow_up_effort_keeps_the_first_and_the_inactive_reference_stay
     assert autodev_config.canonical(json.loads(path.read_text())) == loaded
 
 
+def test_a_keychain_item_a_record_cannot_name_gets_a_stable_short_scope(service_state_dir):
+    """codex.login may name any keychain item; one a record cannot hold as it is (a space, a slash, a
+    name like a key) is the scope keychain- and a short hash of it, the same every time, never the
+    raw name, so its review can be verified and recorded like any other."""
+    from src import model_roles
+    names = ("Autodev Codex Key", "team/autodev", "sk-proj-autodev")
+    scopes = {name: autodev_config.review_scope({"codex": {"login": f"keychain:{name}"}}) for name in names}
+    for name, scope in scopes.items():
+        assert scope.startswith("keychain-") and name not in scope and model_roles.valid_scope(scope), name
+        assert autodev_config.review_scope({"codex": {"login": f"keychain: {name} "}}) == scope
+    assert len(set(scopes.values())) == len(names)
+    config = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": "keychain:Autodev Codex Key"}}
+    verified(service_state_dir, "gpt-6.3-sol", scope=scopes["Autodev Codex Key"])
+    launch, choice = autodev_config.for_launch(config, service_state_dir)
+    assert (review_of(launch)["model"], choice.source) == ("gpt-6.3-sol", "models.json")
+    assert model_roles.needs_check(autodev_config.REVIEW_ROLE, scope=autodev_config.review_scope(config),
+                                   root=service_state_dir) is None
+
+
 def test_the_launch_copy_chooses_once_and_never_changes_the_configuration(service_state_dir):
     from src import model_roles
     config = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": LOGIN}}
