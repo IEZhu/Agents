@@ -39,6 +39,7 @@ MAX_BYTES = 64 * 1024
 MAX_ENTRIES = 64
 MAX_RETIREMENTS = 256
 FRESH_FOR = timedelta(days=30)
+MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last
 PRICE_UNIT = "usd_per_1m_tokens"
 # The reason a rollback gives the model it rolled back: a later check keeps it a candidate.
 ROLLED_BACK = "rolled back; applying it again needs the owner's decision"
@@ -107,7 +108,8 @@ _SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _PATH = re.compile(r"/[A-Za-z0-9._~/%#-]{0,250}")
 _REASON = re.compile(r"[^\x00-\x1f\x7f]{1,240}")
-_RECORD_FIELDS = {"model", "profile", "scope", "checked_at", "source", "candidate", "available_at", "price", "previous"}
+_RECORD_FIELDS = {"model", "profile", "scope", "checked_at", "source", "candidate", "available_at", "price", "previous",
+                  "rolled_back"}
 _REQUIRED = {"model", "profile", "scope", "checked_at", "source"}
 
 _local_retirements: dict[tuple[str, str, str, str], dict] = {}
@@ -353,6 +355,11 @@ def _record(key: str, value) -> dict:
             raise ValueError(f"the previous profile {previous['profile']!r} is not one the code implements")
         parse_time(previous["checked_at"])
         _source(previous["source"], provider)
+    if (held := value.get("rolled_back")) is not None:
+        if not isinstance(held, list) or len(held) > MAX_ROLLED_BACK or len(set(map(str, held))) != len(held):
+            raise ValueError(f"rolled_back is a list of at most {MAX_ROLLED_BACK} different model IDs")
+        for model in held:
+            model_id(model, provider, channel)
     return value
 
 
@@ -677,8 +684,9 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
     """Return one role to its previous allowed model and profile, keeping every retirement.
 
     The previous model is the record's ``previous``, or the built-in model when the record replaced
-    it; a retired one is refused. The rolled-back model stays a candidate that a later check does
-    not apply again without the owner's decision.
+    it; a retired one is refused. The rolled-back model joins the record's ``rolled_back`` and stays
+    its candidate: no later check applies it again without the owner's decision
+    (``Check.approved``), however many checks follow and whatever candidate they record.
     """
     spec = _role(role)
     now = _now(now)
@@ -695,11 +703,12 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
         if previous["model"] in gone:
             return Outcome("not_written", f"{previous['model']} was retired on {gone[previous['model']]}: "
                                           f"{role} cannot roll back to it")
+        held = [model for model in record.get("rolled_back") or [] if model != record["model"]]
         document["entries"][role] = {
             "model": previous["model"], "profile": previous["profile"], "scope": scope,
             "checked_at": previous["checked_at"], "source": previous["source"],
             "candidate": {"model": record["model"], "reason": ROLLED_BACK}, "available_at": None,
-            "price": None, "previous": None}
+            "price": None, "previous": None, "rolled_back": [*held, record["model"]][-MAX_ROLLED_BACK:]}
         return f"{role} rolled back from {record['model']} to {previous['model']}"
     return _write(root, base, role, change)
 
@@ -741,6 +750,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
     candidate = record.get("candidate") if record else None
     if candidate is not None and candidate["model"] in gone:
         candidate = None
+    rolled_back = list((record or {}).get("rolled_back") or [])
     held: list[str] = []
     if check.model in gone:
         message = f"{check.model} was retired on {gone[check.model]}; {check.role} keeps {in_use}"
@@ -754,9 +764,12 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
         else:
             previous = ({key: record[key] for key in ("model", "profile", "checked_at", "source")}
                         if record else None)
+            # Only the owner's decision applies a rolled-back model again, and it ends that hold.
+            rolled_back = [model for model in rolled_back if model != check.model]
             return ({"model": check.model, "profile": profile, "scope": check.scope, "checked_at": stamp(now),
                      "source": check.source, "candidate": None, "available_at": stamp(now),
-                     "price": _price_record(check.prices.get(check.model), now), "previous": previous},
+                     "price": _price_record(check.prices.get(check.model), now), "previous": previous,
+                     **({"rolled_back": rolled_back} if rolled_back else {})},
                     f"{check.role} now runs {check.model} instead of {in_use}")
     known = check.prices.get(in_use)
     return ({"model": in_use, "profile": in_use_profile, "scope": check.scope, "checked_at": stamp(now),
@@ -764,7 +777,8 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
              "available_at": stamp(now) if check.available and check.model == in_use
              else (record or {}).get("available_at"),
              "price": _price_record(known, now) if known else (record or {}).get("price"),
-             "previous": (record or {}).get("previous")}, message)
+             "previous": (record or {}).get("previous"), **({"rolled_back": rolled_back} if rolled_back else {})},
+            message)
 
 
 def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_profile: str,
@@ -783,9 +797,8 @@ def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_pro
             held.append(f"needs the profile {profile}")
         if not check.stable:
             held.append("not a stable release")
-        candidate = record.get("candidate") if record else None
-        if candidate == {"model": check.model, "reason": ROLLED_BACK}:
-            held.append("rolled back earlier")
+        if record and check.model in (record.get("rolled_back") or ()):
+            held.append("rolled back earlier, so only the owner's decision applies it again")
         if spec.paid:
             current = check.prices.get(in_use) or (price(record["price"]) if record and record.get("price") else None)
             offered = check.prices.get(check.model)

@@ -51,6 +51,7 @@ catalog.
 | `available_at` | when availability for `scope` was last confirmed, apart from the documentation date |
 | `price` | the confirmed price of a paid role, with its unit and date |
 | `previous` | the model, profile, date and source the record replaced, for a rollback |
+| `rolled_back` | absent, or up to 8 models a rollback took the role off: no check applies them again without the owner |
 
 `retirements` are kept per provider, channel and exact ID: replacing A with B never lifts A's
 retirement, and a date of the direct API never applies to a gateway or a CLI with the same ID.
@@ -224,9 +225,10 @@ print(outcome.message)
 ```
 
 A role goes back to its previous allowed model with
-`roles.rollback(root, role, scope=scope, base=roles.load(root))`; retirements stay, a retired
-target is refused, and the rolled-back model waits as a candidate that a later check does not
-apply again without the owner.
+`roles.rollback(root, role, scope=scope, base=roles.load(root))`; retirements stay and a retired
+target is refused. The rolled-back model joins the record's `rolled_back` and waits as its
+candidate: no later check applies it again, however many follow and whatever other candidate
+they record, until the owner decides (`approved=True`), which ends that hold.
 
 ## Recovery
 

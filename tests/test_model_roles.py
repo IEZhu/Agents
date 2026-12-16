@@ -446,6 +446,27 @@ def test_a_retirement_outlives_the_replacement_and_blocks_its_rollback(root):
     assert "retired" in later.message and judge(root).model == NEW_SOL  # the documentation cannot revive it
 
 
+def test_a_rollback_holds_over_later_checks_and_other_candidates_until_the_owner_decides(root):
+    """A rolled-back model is never applied again by a check, however many follow and whatever other
+    candidate one of them records; only the owner's decision applies it, and that ends the hold."""
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    for days in (31, 62, 93):
+        later = NOW + timedelta(days=days)
+        again = roles.update(root, judge_check(), base=roles.load(root), now=later)
+        assert again.status == "written" and "rolled back earlier" in again.message, days
+        assert judge(root, now=later).model == "gpt-6.2-sol"
+    other = "gpt-6.48-sol"
+    preview = roles.update(root, judge_check(model=other, stable=False), base=roles.load(root), now=NOW)
+    record = roles.load(root).entries[JUDGE]
+    assert "not a stable release" in preview.message and record["candidate"]["model"] == other
+    assert record["rolled_back"] == [NEW_SOL]
+    still = roles.update(root, judge_check(), base=roles.load(root), now=NOW + timedelta(days=124))
+    assert "rolled back earlier" in still.message and judge(root).model == "gpt-6.2-sol"
+    decided = roles.update(root, judge_check(approved=True), base=roles.load(root), now=NOW)
+    assert f"now runs {NEW_SOL}" in decided.message and "rolled_back" not in roles.load(root).entries[JUDGE]
+
+
 def test_a_scheduled_retirement_binds_from_its_date(root):
     retires = NOW + timedelta(days=30)
     roles.retire(root, "openai", "direct", "gpt-4o", retires_at=retires, source=OPENAI_DOCS + "gpt-4o",
