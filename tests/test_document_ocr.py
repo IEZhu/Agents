@@ -163,6 +163,33 @@ def test_one_model_reads_every_page_of_a_pdf(ocr, tmp_path, monkeypatch):
         "## Page 3\n\nPage three"]
 
 
+def test_a_page_too_large_for_the_api_is_an_error_of_that_page_alone(ocr, tmp_path, monkeypatch):
+    """The conversion of a page runs inside its own try: an oversized page keeps the pages read before
+    and after it, as a refused page does."""
+    pdf2image = pytest.importorskip("pdf2image")
+    pages = [Image.new("RGB", (300, 400), "white") for _ in range(3)]
+    monkeypatch.setattr(pdf2image, "convert_from_path", lambda *a, **k: pages)
+    real = ocr.image_to_base64
+    calls = []
+
+    def image_to_base64(image):
+        calls.append(image)
+        if len(calls) == 2:
+            raise ValueError(f"the image is 12000000 bytes in base64, above the API's {ocr.MAX_IMAGE_BASE64}")
+        return real(image)
+
+    monkeypatch.setattr(ocr, "image_to_base64", image_to_base64)
+    FakeAnthropic.replies = [_message(("text", "Page one")), _message(("text", "Page three"))]
+    pdf = tmp_path / "doc.pdf"
+    pdf.write_bytes(b"%PDF-1.4 stub")
+    result = asyncio.run(ocr.extract_text_from_pdf(str(pdf)))
+    assert result.split("\n\n---\n\n") == [
+        "## Page 1\n\nPage one",
+        f"## Page 2\n\n[Error: the image is 12000000 bytes in base64, above the API's {ocr.MAX_IMAGE_BASE64}]",
+        "## Page 3\n\nPage three"]
+    assert len(FakeAnthropic.requests) == 2  # the oversized page was never sent
+
+
 def test_a_retired_ocr_model_stops_without_a_substitute(ocr, tmp_path, service_state_dir):
     retirement = {"retires_at": "2026-12-01T00:00:00Z", "checked_at": "2026-12-01T00:00:00Z",
                   "source": "https://platform.claude.com/docs/en/about-claude/model-deprecations"}

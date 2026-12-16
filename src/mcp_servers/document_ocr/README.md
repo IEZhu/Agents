@@ -68,7 +68,8 @@ loads `.env` and only reads it; a retired model stops OCR with its reason rather
 substitute. Each page:
 
 - is resized to at most 2,576 px on its long edge, whether or not it is enhanced, and sent as
-  JPEG within the API's 10 MB of base64;
+  JPEG within the API's 10 MB of base64; a PDF page that cannot be prepared within that limit
+  is an error for that page alone, and the other pages are still read;
 - may take up to 16,000 output tokens, since the model thinks before it writes by default;
 - returns every text block of the reply, after any thinking. A refusal, a reply without text,
   or a budget spent before any text is an error for that page; a reply cut off after some text

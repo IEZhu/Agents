@@ -391,14 +391,11 @@ async def extract_text_from_pdf(
             page_num = specific_pages[i-1] if specific_pages else (first_page or 1) + i - 1
             logger.info(f"Processing page {page_num}...")
 
-            # Preprocess
-            image = preprocess_image(image, enhance=True)
-
-            # Convert to base64
-            image_b64 = image_to_base64(image)
-
-            # Call Vision API
+            # Each page is prepared and read on its own: a page too large for the API, like a
+            # refused one, reports its own error and keeps the pages already read.
             try:
+                image = preprocess_image(image, enhance=True)
+                image_b64 = image_to_base64(image)
                 text = await call_vision_api(image_b64, prompt, VISION_PROVIDER, model)
                 results.append(f"## Page {page_num}\n\n{text}")
             except Exception as e:
