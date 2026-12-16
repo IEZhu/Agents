@@ -28,6 +28,8 @@ JUDGE, RESPONDER, OCR = "openai.direct.eval.judge", "openai.direct.eval.responde
 DELEGATE = "openai.codex.delegate.standard"
 OPENAI_DOCS = "https://developers.openai.com/api/docs/models/"
 PRICE = roles.Price(2.0, 10.0)
+# The owner's decision an approved check carries: who decided and their words, quoted.
+OWNER = {"approved": True, "approved_by": "the owner", "decision": "Yes, switch the judge to the new Sol."}
 # A compatible ID that no source file names, built at run time so this file does not name it either.
 NEW_SOL = "gpt-6." + str(40 + 7) + "-sol"
 
@@ -466,12 +468,44 @@ def test_a_change_the_rules_do_not_allow_waits_as_the_candidate(root, change, re
 
 def test_the_owner_s_decision_applies_a_held_candidate_through_data_alone(root):
     roles.update(root, judge_check(model="gpt-7-sol"), base=roles.load(root), now=NOW)
-    approved = judge_check(model="gpt-7-sol", approved=True, prices={})
+    approved = judge_check(model="gpt-7-sol", prices={}, **OWNER)
     assert roles.update(root, approved, base=roles.load(root), now=NOW).status == "written"
     assert judge(root).model == "gpt-7-sol"
-    unavailable = roles.update(root, judge_check(model="gpt-7.1-sol", approved=True, available=False),
+    unavailable = roles.update(root, judge_check(model="gpt-7.1-sol", available=False, **OWNER),
                                base=roles.load(root), now=NOW)
     assert "availability" in unavailable.message and judge(root).model == "gpt-7-sol"
+
+
+def test_an_approval_carries_the_owner_s_words_which_the_record_keeps(root):
+    """approved=True is the agent's own flag: without the owner's decision as text, who decided and
+    their words quoted, it answers not_written. With it the record keeps the decision and its time,
+    the choice shows it, and the model replaced stays the previous one, so the owner can roll back."""
+    first = roles.update(root, judge_check(model="gpt-6.3-sol", prices={"gpt-6.2-sol": PRICE, "gpt-6.3-sol": PRICE}),
+                         base=roles.load(root), now=NOW)
+    assert first.status == "written" and "approval" not in roles.load(root).entries[JUDGE]
+    data = (root / roles.FILE_NAME).read_bytes()
+    for options, reason in (({"approved": True}, "approved=True needs the owner's decision as text"),
+                            ({**OWNER, "decision": "   "}, "decision quotes the owner's words"),
+                            ({**OWNER, "approved_by": "line one\nline two"}, "approved_by names who decided"),
+                            ({**OWNER, "decision": "x" * (roles.DECISION_BYTES + 1)}, "at most 400 bytes"),
+                            ({**OWNER, "decision": "use sk-proj-0123456789abcdef as the key"}, "like a key"),
+                            ({"approved_by": "the owner", "decision": "yes"}, "which needs approved=True")):
+        refused = roles.update(root, judge_check(model="gpt-7-sol", prices={}, **options), base=roles.load(root),
+                               now=NOW)
+        assert refused.status == "not_written" and reason in refused.message, (options, refused.message)
+        assert (root / roles.FILE_NAME).read_bytes() == data
+    decided = roles.update(root, judge_check(model="gpt-7-sol", prices={}, **OWNER), base=roles.load(root), now=NOW)
+    assert decided.status == "written" and decided.message.endswith(", as the owner decided")
+    record = roles.load(root).entries[JUDGE]
+    assert record["approval"] == {"approved_by": "the owner", "decision": OWNER["decision"],
+                                  "approved_at": "2026-12-15T12:00:00Z"}
+    assert record["previous"]["model"] == "gpt-6.3-sol"
+    assert judge(root).approval == record["approval"] and judge(root, scope="project-b").approval is None
+    later = roles.update(root, judge_check(model="gpt-7-sol"), base=roles.load(root), now=NOW + timedelta(days=31))
+    assert "without a change of model" in later.message and roles.load(root).entries[JUDGE]["approval"]
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    back = roles.load(root).entries[JUDGE]
+    assert back["model"] == "gpt-6.3-sol" and "approval" not in back and judge(root).approval is None
 
 
 def test_a_rollback_to_the_built_in_asks_for_a_new_check(root):
@@ -565,7 +599,7 @@ def test_a_rollback_holds_over_later_checks_and_other_candidates_until_the_owner
     assert record["rolled_back"] == [NEW_SOL]
     still = roles.update(root, judge_check(), base=roles.load(root), now=NOW + timedelta(days=124))
     assert "rolled back earlier" in still.message and judge(root).model == "gpt-6.2-sol"
-    decided = roles.update(root, judge_check(approved=True), base=roles.load(root), now=NOW)
+    decided = roles.update(root, judge_check(**OWNER), base=roles.load(root), now=NOW)
     assert f"now runs {NEW_SOL}" in decided.message and "rolled_back" not in roles.load(root).entries[JUDGE]
 
 
@@ -763,7 +797,9 @@ def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
             "price": {"input": 1.7976931348623157e308, "output": 1.7976931348623157e308, "unit": roles.PRICE_UNIT,
                       "checked_at": stamp, **{rate: 1.7976931348623157e308 for rate in roles.CACHE_RATES}},
             "previous": {"model": model(2), "profile": profile, "checked_at": stamp, "source": source},
-            "rolled_back": [model(10 + number) for number in range(roles.MAX_ROLLED_BACK)]}
+            "rolled_back": [model(10 + number) for number in range(roles.MAX_ROLLED_BACK)],
+            "approval": {"approved_by": "\U0001F600" * (roles.APPROVER_BYTES // 4),
+                         "decision": "\U0001F600" * (roles.DECISION_BYTES // 4), "approved_at": stamp}}
 
 
 def test_a_file_at_every_bound_still_fits(root):

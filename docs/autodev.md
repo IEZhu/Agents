@@ -147,7 +147,10 @@ routing protocol says when the lead agent verifies it before the first run of a 
   restart.
   `autodev.json` keeps the reference itself: the settings page, `enable`, `disable` and the
   tripwire never write the chosen model back. The run report shows the requested reference,
-  the chosen model and its source, and the model each attempt actually ran.
+  the chosen model and its source, and the model each attempt actually ran. When the owner's
+  decision applied the record's model (another generation, a higher price), `status` and the run
+  report also show that decision as the record keeps it: who decided, their words and when
+  ([known limits](model-roles.md#known-limits)).
 - **An explicit ID stays as written.** Any other model there is explicit and is not replaced
   by the role; only a retirement the installation confirmed stops it. When the model cannot be
   chosen (a damaged `models.json`, a retired model), `codex-probe` refuses with

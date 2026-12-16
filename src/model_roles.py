@@ -115,8 +115,15 @@ _SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
 _PATH = re.compile(r"/[A-Za-z0-9._~/%#-]{0,250}")
 _REASON = re.compile(r"[^\x00-\x1f\x7f]{1,240}")
+# The owner's decision a record keeps: who decided and their words, quoted, each one line of at
+# most these many bytes as the file stores them, so that every role's largest record still fits
+# beside MAX_RETIREMENTS retirements (tests/test_model_roles.py computes it).
+APPROVER_BYTES, DECISION_BYTES = 80, 400
+_LINE = re.compile(r"[^\x00-\x1f\x7f]+")
+_KEY_LIKE = re.compile(r"(?i)(?<![A-Za-z0-9])sk[-_][A-Za-z0-9_-]{8,}")
+_APPROVAL_FIELDS = {"approved_by", "decision", "approved_at"}
 _RECORD_FIELDS = {"model", "profile", "scope", "checked_at", "source", "candidate", "available_at", "price", "previous",
-                  "rolled_back"}
+                  "rolled_back", "approval"}
 _REQUIRED = {"model", "profile", "scope", "checked_at", "source"}
 
 _local_retirements: dict[tuple[str, str, str, str], dict] = {}
@@ -409,7 +416,26 @@ def _record(key: str, value) -> dict:
             raise ValueError(f"rolled_back is a list of at most {MAX_ROLLED_BACK} different model IDs")
         for model in held:
             model_id(model, provider, channel)
+    if (approval := value.get("approval")) is not None:
+        _fields(approval, _APPROVAL_FIELDS, _APPROVAL_FIELDS)
+        approval_text(approval["approved_by"], approval["decision"])
+        parse_time(approval["approved_at"])
     return value
+
+
+def approval_text(approved_by, decision) -> tuple[str, str]:
+    """The owner's decision as a record keeps it, stripped: who decided and their words, quoted,
+    each one line of at most ``APPROVER_BYTES`` and ``DECISION_BYTES`` as stored; never a key."""
+    found = []
+    for name, text, limit, what in (("approved_by", approved_by, APPROVER_BYTES, "names who decided"),
+                                    ("decision", decision, DECISION_BYTES, "quotes the owner's words")):
+        text = text.strip() if isinstance(text, str) else ""
+        if not _LINE.fullmatch(text) or len(json.dumps(text, ensure_ascii=False).encode("utf-8")) - 2 > limit:
+            raise ValueError(f"{name} {what}, in one line of at most {limit} bytes")
+        if _KEY_LIKE.search(text):
+            raise ValueError(f"{name} holds something like a key, which an approval never holds")
+        found.append(text)
+    return found[0], found[1]
 
 
 def _retirements(provider, channel, models) -> dict:
@@ -568,12 +594,15 @@ class Choice:
 
     ``source``: explicit (the user's choice), models.json (the role's record) or built-in.
     ``note`` says why a record did not apply, which candidate waits, or how old the record is.
+    ``approval`` is the owner's decision that applied the record's model, as the record keeps it
+    (who decided, their words and when), for the reports that show the choice.
     """
     role: str
     model: str
     profile: str
     source: str
     note: str | None = None
+    approval: dict | None = None
 
 
 # What a stopped choice tells a caller that names no route of its own (``choose``'s ``route``).
@@ -619,7 +648,8 @@ def choose(role: str, *, scope: str | None, root: Path | str | None = None, snap
         elif record["model"] in gone:
             notes.append(f"the record's {record['model']} was retired on {gone[record['model']]}")
         else:
-            return Choice(role, record["model"], record["profile"], "models.json", _record_note(record, now))
+            return Choice(role, record["model"], record["profile"], "models.json", _record_note(record, now),
+                          record.get("approval"))
     if spec.builtin in gone:
         # A consumer without a scope takes no record, so only its explicit route replaces the model.
         writer = "update the role through the trusted writer; " if scope is not None else ""
@@ -709,7 +739,13 @@ class Check:
     modes: frozenset[str] = frozenset()  # the call modes verified for the model
     prices: Mapping[str, Price] = field(default_factory=dict)  # confirmed prices, by model
     explicit: bool = False  # an explicit choice pins this role where the check was made
-    approved: bool = False  # the owner decided a change of generation, series, profile or price
+    # The owner decided a change of generation, series, profile or price. It needs the decision as
+    # text: who decided (approved_by) and their words, quoted (decision), which the record keeps
+    # with the time and autodev status and its run report show. Nothing here proves that the owner
+    # said it: binding approval to an act only the owner performs is not part of this module.
+    approved: bool = False
+    approved_by: str | None = None
+    decision: str | None = None
 
 
 @dataclass(frozen=True)
@@ -734,10 +770,11 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
     role's change since then is kept, and a change of the same role is decided again against what is
     there now. The model changes only inside the role's stable series and profile, to a stable,
     available, not retired, not more expensive model verified in every mode of its profile, when no
-    explicit choice pins the role, or after the owner's decision (``approved``); otherwise the role
-    keeps its model and the newer one waits as the candidate. A successful check moves
-    ``checked_at`` even when the model stays. A record of another scope is never replaced. A check
-    that is not valid, a scope of None included, answers not_written.
+    explicit choice pins the role, or after the owner's decision (``approved`` with its text, which
+    the record keeps as ``approval``); otherwise the role keeps its model and the newer one waits as
+    the candidate. A successful check moves ``checked_at`` even when the model stays. A record of
+    another scope is never replaced. A check that is not valid, a scope of None or an approval
+    without the owner's words included, answers not_written.
     """
     try:
         spec = _check(check)
@@ -848,6 +885,13 @@ def _check(check: Check) -> Role:
         numbers = (value.input, value.output, *(getattr(value, rate) for rate in CACHE_RATES))
         if not all(math.isfinite(number) and number >= 0 for number in numbers if number is not None):
             raise ValueError("a price is a finite number at least 0")
+    if check.approved:
+        if check.approved_by is None or check.decision is None:
+            raise ValueError("approved=True needs the owner's decision as text: approved_by, who decided, and "
+                             "decision, their words quoted")
+        approval_text(check.approved_by, check.decision)
+    elif check.approved_by is not None or check.decision is not None:
+        raise ValueError("approved_by and decision record the owner's decision, which needs approved=True")
     return spec
 
 
@@ -877,22 +921,32 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
             candidate = {"model": check.model, "reason": "; ".join(held)[:240]}
             message = f"{check.role} keeps {in_use}; {check.model} waits as the candidate: {candidate['reason']}"
         else:
+            # The model it replaces becomes ``previous``, so the owner can roll the role back to it.
             previous = ({key: record[key] for key in ("model", "profile", "checked_at", "source")}
                         if record else None)
             # Only the owner's decision applies a rolled-back model again, and it ends that hold.
             rolled_back = [model for model in rolled_back if model != check.model]
+            approval = None
+            if check.approved:  # the record keeps who decided, their words and when
+                approved_by, decision = approval_text(check.approved_by, check.decision)
+                approval = {"approved_by": approved_by, "decision": decision, "approved_at": stamp(now)}
             return ({"model": check.model, "profile": profile, "scope": check.scope, "checked_at": stamp(now),
                      "source": check.source, "candidate": None, "available_at": stamp(now),
                      "price": _price_record(check.prices.get(check.model), now), "previous": previous,
-                     **({"rolled_back": rolled_back} if rolled_back else {})},
-                    f"{check.role} now runs {check.model} instead of {in_use}")
+                     **({"rolled_back": rolled_back} if rolled_back else {}),
+                     **({"approval": approval} if approval else {})},
+                    f"{check.role} now runs {check.model} instead of {in_use}"
+                    + (f", as {approval['approved_by']} decided" if approval else ""))
     known = check.prices.get(in_use)
+    # A model that stays keeps the decision that applied it.
+    approval = (record or {}).get("approval")
     return ({"model": in_use, "profile": in_use_profile, "scope": check.scope, "checked_at": stamp(now),
              "source": check.source, "candidate": candidate,
              "available_at": stamp(now) if check.available and check.model == in_use
              else (record or {}).get("available_at"),
              "price": _price_record(known, now) if known else (record or {}).get("price"),
-             "previous": (record or {}).get("previous"), **({"rolled_back": rolled_back} if rolled_back else {})},
+             "previous": (record or {}).get("previous"), **({"rolled_back": rolled_back} if rolled_back else {}),
+             **({"approval": approval} if approval else {})},
             message)
 
 

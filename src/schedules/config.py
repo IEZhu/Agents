@@ -371,12 +371,15 @@ class ModelChoice:
     ``models.json`` or ``built-in`` (`src.model_roles.Choice`); ``note`` says why a record did not
     apply or how old it is; ``error`` why the choice stopped (a damaged ``models.json``, a retired
     model). A stopped choice never becomes another model: a Codex step then runs the Claude worker
-    with ``model_unavailable`` and this reason."""
+    with ``model_unavailable`` and this reason. ``approval`` is the owner's decision that applied
+    the record's model (who decided, their words and when), which ``status`` and the run report
+    show with the choice."""
     requested: str
     model: str | None
     source: str | None
     note: str | None = None
     error: str | None = None
+    approval: dict | None = None
 
     @property
     def reference(self) -> bool:
@@ -384,7 +387,7 @@ class ModelChoice:
 
     def to_dict(self) -> dict:
         return {"field": REVIEW_FIELD, "requested": self.requested, "model": self.model, "source": self.source,
-                "note": self.note, "error": self.error}
+                "note": self.note, "error": self.error, **({"approval": self.approval} if self.approval else {})}
 
 
 def review_scope(config: Mapping) -> str | None:
@@ -428,7 +431,7 @@ def for_launch(config: Mapping, root: str | Path | None, *,
         return launch, ModelChoice(requested, None, None, error=str(error))
     if reference:
         codex["model"] = chosen.model
-    return launch, ModelChoice(requested, codex["model"], chosen.source, chosen.note)
+    return launch, ModelChoice(requested, codex["model"], chosen.source, chosen.note, approval=chosen.approval)
 
 
 def unresolved(model: Any) -> bool:

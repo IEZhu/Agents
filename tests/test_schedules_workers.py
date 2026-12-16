@@ -835,7 +835,8 @@ def verify_review(world: World, model: str) -> None:
     from src import model_roles
     check = model_roles.Check(role="openai.codex.review", scope=MODE.removeprefix("keychain:"), model=model,
                               source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
-                              modes=frozenset({"first", "followup"}), approved=True)
+                              modes=frozenset({"first", "followup"}), approved=True, approved_by="the owner",
+                              decision=f"Run the autodev review on {model}.")
     assert model_roles.update(world.state, check, base=model_roles.load(world.state)).status == "written"
 
 

@@ -166,7 +166,8 @@ def verified(root, model, *, scope="autodev-codex-api-key"):
     from src import model_roles
     check = model_roles.Check(role="openai.codex.review", scope=scope, model=model,
                               source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
-                              modes=frozenset({"first", "followup"}), approved=True)
+                              modes=frozenset({"first", "followup"}), approved=True, approved_by="the owner",
+                              decision=f"Run the autodev review on {model}.")
     outcome = model_roles.update(root, check, base=model_roles.load(root))
     assert outcome.status == "written", outcome.message
 
@@ -303,9 +304,13 @@ def test_the_switch_keeps_the_reference_and_status_shows_the_choice(ctx):
     stored = json.loads(autodev_config.config_path(ctx.directory).read_text())
     assert review_of(stored) == {"model": POLICY, "effort": "high"}
     code, result = call(ctx, "autodev", "status")
+    # The owner's decision that applied the record's model shows with the choice: who, their words, when.
+    from src import model_roles
+    approval = model_roles.load(ctx.directory).entries["openai.codex.review"]["approval"]
+    assert (approval["approved_by"], approval["decision"]) == ("the owner", "Run the autodev review on gpt-6.3-sol.")
     assert code == 0 and result["models"] == {"delegates.code-review-pass.codex.model": {
         "field": "delegates.code-review-pass.codex.model", "requested": POLICY, "model": "gpt-6.3-sol",
-        "source": "models.json", "note": None, "error": None, "hint": None}}
+        "source": "models.json", "note": None, "error": None, "approval": approval, "hint": None}}
 
 
 # --- run records ----------------------------------------------------------------------------------

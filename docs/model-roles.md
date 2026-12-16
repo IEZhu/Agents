@@ -52,6 +52,7 @@ catalog.
 | `price` | the confirmed price of a paid role, with its unit and date: `input` and `output`, and `cache_read` (cached input) and `cache_creation` (cache writes) where the documentation states them |
 | `previous` | the model, profile, date and source the record replaced, for a rollback |
 | `rolled_back` | absent, or up to 8 models a rollback took the role off: no check applies them again without the owner |
+| `approval` | absent, or the owner's decision that applied the model: `approved_by` (who decided, at most 80 bytes), `decision` (their words, quoted, at most 400 bytes) and `approved_at`; autodev `status` and its run report show it |
 
 `retirements` are kept per provider, channel and exact ID: replacing A with B never lifts A's
 retirement, and a date of the direct API never applies to a gateway or a CLI with the same ID.
@@ -60,7 +61,8 @@ many of the largest valid retirements still fit in 64 KiB.
 
 Reading checks the version, the size (64 KiB), duplicate keys, types, UTC dates, the role, its
 profile and the IDs its channel allows, and refuses any field no code reads, so the file cannot
-carry a command, a secret, a parameter or a destination address. Reading creates nothing and
+carry a command, a secret, a parameter or a destination address; the only free text, an
+approval's, is shown and never acted on, and holds no key. Reading creates nothing and
 changes no permissions. A missing file means built-in values. A damaged file is not a missing
 one: it is never overwritten, and the automatic choice of every managed role stops with its
 reason, while explicit choices, unmanaged roles and the main chat keep working. A damaged record
@@ -206,7 +208,10 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
   model verified in every mode of its profile, and never over an explicit choice. A model of
   unknown compatibility, price or access, another generation or a preview waits as the
   `candidate` with its reason. After the owner decides, `approved=True` applies it through data
-  alone when the consumer already implements its profile.
+  alone when the consumer already implements its profile. It needs the owner's decision as
+  text, `approved_by` (who decided) and `decision` (their words, quoted), or the writer answers
+  `not_written`; the record keeps both with the time and the model it replaced, for a rollback
+  ([known limits](#known-limits)).
 - Without network the date stays and the last allowed choice holds. 401, 403, 429, timeouts and
   5xx do not prove that a model was withdrawn; a 404 needs the documentation. A confirmed
   retirement is recorded with `retire` and forbids that exact ID, a fallback included.
@@ -294,7 +299,18 @@ A role goes back to its previous allowed model with
 `roles.rollback(root, role, scope=scope, base=roles.load(root))`; retirements stay and a retired
 target is refused. The rolled-back model joins the record's `rolled_back` and waits as its
 candidate: no later check applies it again, however many follow and whatever other candidate
-they record, until the owner decides (`approved=True`), which ends that hold.
+they record, until the owner decides (`approved=True` with the owner's words), which ends that
+hold.
+
+## Known limits
+
+- **The approval records the owner's decision; it does not prove it.** `approved=True` skips the
+  holds of generation, series, profile, stability, price and an earlier rollback, and only the
+  lead agent sets it. The writer requires the decision as text and keeps it in the record, where
+  autodev `status` and its run report show who decided, their words and when, so a change no one
+  approved is visible and can be rolled back. An agent that writes such text itself is not
+  stopped. Binding approval to an act only the owner performs, such as the settings page or a
+  file only the owner writes, is not part of this change.
 
 ## Recovery
 
@@ -345,7 +361,8 @@ of A after A to B, another working directory, two processes writing the same and
 roles, no inter-process lock, failures before and after `os.replace`, the read back, a concurrent
 retirement, a rollback to a retired ID, a rollback that holds over later checks and other
 candidates, a rollback to an unchecked built-in model, a consumer without a scope, a file at
-exactly 64 KiB and one byte over, every bound at once, two checkouts of one installation without
+exactly 64 KiB and one byte over, every bound at once, an approval without the owner's words
+(refused) and one with them, which the record keeps, two checkouts of one installation without
 `AGENTS_SERVICE_DIR`, a writer run from another checkout than the installation's (refused) and
 the installation's own writer, a shared service that names another installation, a writer that
 may not create a state directory, a path set by a project `.env`, the main demonstration (a new

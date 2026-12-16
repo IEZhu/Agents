@@ -697,7 +697,8 @@ def verified(ctx, role, model, *, scope="autodev-codex-api-key", when=None):
     from src import model_roles
     modes = {"openai.codex.review": {"first", "followup"}, "openai.direct.eval.judge": {"pairwise", "grader"}}[role]
     check = model_roles.Check(role=role, scope=scope, model=model, available=True, modes=frozenset(modes),
-                              source=f"https://developers.openai.com/api/docs/models/{model}", approved=True)
+                              source=f"https://developers.openai.com/api/docs/models/{model}", approved=True,
+                              approved_by="the owner", decision=f"Run {role} on {model}.")
     outcome = model_roles.update(ctx.directory, check, base=model_roles.load(ctx.directory), now=when)
     assert outcome.status == "written", outcome.message
 

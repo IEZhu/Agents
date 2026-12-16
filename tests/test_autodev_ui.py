@@ -829,7 +829,8 @@ def verified(state, model, *, when=None):
     from src import model_roles
     check = model_roles.Check(role="openai.codex.review", scope="autodev-codex-api-key", model=model,
                               source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
-                              modes=frozenset({"first", "followup"}), approved=True)
+                              modes=frozenset({"first", "followup"}), approved=True, approved_by="the owner",
+                              decision=f"Run the autodev review on {model}.")
     outcome = model_roles.update(state, check, base=model_roles.load(state), now=when)
     assert outcome.status == "written", outcome.message
 

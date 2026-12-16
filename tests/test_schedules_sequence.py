@@ -451,7 +451,8 @@ def test_a_run_chooses_the_review_model_once_and_keeps_it(service_state_dir):
     def verify(model):
         check = model_roles.Check(role="openai.codex.review", scope="autodev-codex-api-key", model=model,
                                   source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
-                                  modes=frozenset({"first", "followup"}), approved=True)
+                                  modes=frozenset({"first", "followup"}), approved=True, approved_by="the owner",
+                                  decision=f"Run the autodev review on {model}.")
         outcome = model_roles.update(service_state_dir, check, base=model_roles.load(service_state_dir))
         assert outcome.status == "written", outcome.message
 
@@ -464,6 +465,14 @@ def test_a_run_chooses_the_review_model_once_and_keeps_it(service_state_dir):
     started = sequence.Sequence(ctx, config, records.new_run_id(NOW), "run", pr=None, now=NOW)
     assert review(started.config) == "gpt-6.3-sol" and review(config) == POLICY
     assert (started.review_model.requested, started.review_model.source) == (POLICY, "models.json")
+    # The run record and its report keep the owner's decision that applied the model.
+    approval = started.review_model.to_dict()["approval"]
+    assert (approval["approved_by"], approval["decision"]) == ("the owner", "Run the autodev review on gpt-6.3-sol.")
+    from src.schedules import report
+
+    models = {autodev_config.REVIEW_FIELD: started.review_model.to_dict()}
+    built = report.build_report({"run_id": started.run_id, "mode": "run", "status": "completed", "models": models})
+    assert built["models"][autodev_config.REVIEW_FIELD]["approval"] == approval
     verify("gpt-6.4-sol")
     assert review(started.config) == "gpt-6.3-sol"  # a started run keeps its model
     later = sequence.Sequence(ctx, config, records.new_run_id(NOW), "run", pr=None, now=NOW)

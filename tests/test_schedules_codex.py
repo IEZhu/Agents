@@ -1824,7 +1824,8 @@ def test_the_review_reference_from_the_settings_page_to_the_probe_and_its_argv(w
     def verify(model):
         check = model_roles.Check(role="openai.codex.review", scope=SERVICE, model=model, available=True,
                                   source=f"https://developers.openai.com/api/docs/models/{model}",
-                                  modes=frozenset({"first", "followup"}), approved=True)
+                                  modes=frozenset({"first", "followup"}), approved=True, approved_by="the owner",
+                                  decision=f"Run the autodev review on {model}.")
         assert model_roles.update(world.state, check, base=model_roles.load(world.state)).status == "written"
 
     def probe():
