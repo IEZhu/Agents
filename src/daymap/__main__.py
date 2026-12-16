@@ -122,7 +122,11 @@ def _open_repo(state: Path, arguments) -> int:
     settings_module.update(state, lambda s: settings_module.with_repository(s, repo, present=arguments.action == "add"))
     if arguments.action == "remove":
         from .store import forget_repository
-        rewritten, refused = forget_repository(state, settings_module.digest_key(state))
+        rewritten, refused, superseded = forget_repository(state, settings_module.digest_key(state), repo)
+        if superseded:
+            print(f"error: {repo} was added to the open list again before the saved days were rewritten; "
+                  "they still name it", file=sys.stderr)
+            return 1
         print(f"removed {repo}; saved days rewritten: {rewritten}")
         if refused:
             print("error: these saved days could not be rewritten and may still name it: " + ", ".join(refused),

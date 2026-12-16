@@ -161,14 +161,16 @@ class Reader:
         self.git = git or _git_origin
         self.link_check = link_check
         self._skipped_at: list = []  # per skipped path its modification time, None when it is not known
+        #: Per listed file the latest moment a daily read would still list it from: a main file's
+        #: modification time, and a subagent file's capped at its session's newest main file (#950).
         self._mtimes: dict = {}
 
     @property
     def skipped(self) -> int:
         return len(self._skipped_at)
 
-    def _skip(self, path: Path | None = None) -> None:
-        self._skipped_at.append(self._mtimes.get(path) if path is not None else None)
+    def _skip(self, path: Path | None = None, at: float | None = None) -> None:
+        self._skipped_at.append(self._mtimes.get(path) if path is not None else at)
 
     def _skipped_since(self, start: float) -> int:
         """Skips a read of the day alone would have made: a file modified before the day is not listed then."""
@@ -230,20 +232,33 @@ class Reader:
         for session_id, found in places.items():
             main = [item for _, item, fresh in found if fresh]
             if main:
+                # A daily read lists a subagent file only for a day its session has a main file from.
+                newest = max(self._mtimes[item] for item in main)
                 sessions[session_id] = (main, [path for project, _, _ in found
-                                               for path in self._subagent_files(project / session_id, since)])
+                                               for path in self._subagent_files(project / session_id, since, newest)])
         return sessions
 
-    def _walk_error(self, error: OSError) -> None:
-        """A subagent directory that cannot be listed counts as skipped; a vanished one does not."""
-        if not isinstance(error, FileNotFoundError):
-            self._skip()
+    def _subagent_files(self, folder: Path, since: float, newest: float):
+        """The subagent files modified since ``since``, each listed until ``newest`` at the latest.
 
-    def _subagent_files(self, folder: Path, since: float):
-        if not self._directory(folder):
+        A directory or file that cannot be examined counts as skipped for the days up to ``newest``,
+        the days a daily read would have walked it; a vanished one does not count."""
+        def walk_error(error: OSError) -> None:
+            if not isinstance(error, FileNotFoundError):
+                self._skip(at=newest)
+
+        if self.link_check(folder):
+            return []
+        try:
+            if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                return []
+        except FileNotFoundError:
+            return []
+        except OSError:
+            self._skip(at=newest)
             return []
         found = []
-        for root, dirs, files in os.walk(folder, onerror=self._walk_error, followlinks=False):
+        for root, dirs, files in os.walk(folder, onerror=walk_error, followlinks=False):
             dirs[:] = sorted(d for d in dirs if not self.link_check(Path(root) / d))
             for name in sorted(files):
                 path = Path(root) / name
@@ -251,10 +266,10 @@ class Reader:
                     try:
                         modified = os.lstat(path).st_mtime
                     except OSError:
-                        self._skip()
+                        self._skip(at=newest)
                         continue
                     if modified >= since:
-                        self._mtimes[path] = modified
+                        self._mtimes[path] = min(modified, newest)
                         found.append(path)
         return found
 
@@ -268,7 +283,8 @@ class Reader:
         """One ``Result`` per ``(day, start, end)``, reading each transcript once (#916).
 
         ``start`` and ``end`` are the day's UTC bounds; a saved day passes the bounds stored with it.
-        Every row is applied to each day's own state, so each result equals a read of that day alone."""
+        A file's rows reach only the days a read of that day alone would list the file for, so each
+        result equals a read of that day alone."""
         spans = list(spans)
         if not spans:
             return []
@@ -279,15 +295,17 @@ class Reader:
         for session_id, (main, sub) in sorted(self._transcripts(since.timestamp()).items()):
             states = [_Session() for _ in spans]
             for path in main:
+                listed = self._listed(path, states, spans)
                 for row, moment in self._open(path):
-                    for state, (_, start, end) in zip(states, spans):
+                    for state, (_, start, end) in listed:
                         try:
                             self._own_row(row, moment, session_id, state, start, end)
                         except ODD:
                             continue
             for path in sub:
+                listed = self._listed(path, states, spans)
                 for row, moment in self._open(path):
-                    for state, (_, start, end) in zip(states, spans):
+                    for state, (_, start, end) in listed:
                         self._subagent_row(row, moment, state, start, end)
             for state, (records_out, counted, statuses) in zip(states, outputs):
                 self._collect(session_id, state, records_out, counted, statuses)
@@ -296,6 +314,11 @@ class Reader:
             records_out.sort(key=lambda r: (r["first"], r["thread"]))
             results.append(Result(day, records_out, counted, self._skipped_since(start.timestamp()), statuses))
         return results
+
+    def _listed(self, path: Path, states, spans) -> list:
+        """``(state, span)`` of each day a read of that day alone would list ``path`` for."""
+        moment = self._mtimes[path]
+        return [(state, span) for state, span in zip(states, spans) if moment >= span[1].timestamp()]
 
     def _collect(self, session_id, state: _Session, records_out, counted, statuses):
         thread = records.thread_id(session_id)

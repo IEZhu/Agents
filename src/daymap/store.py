@@ -27,8 +27,10 @@ RETENTION_DAYS = 400
 CARRY_DAYS = 7
 MAX_DAY_BYTES = 16 << 20
 DAY_NAME = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})\.json")
-#: A temporary file ``atomic_private`` leaves behind when a write is killed before its replace.
+#: A temporary file ``atomic_private`` leaves behind when a write is killed before its replace: of a
+#: saved day in the days directory, and of ``settings.json`` in the day-map directory above it.
 LEFTOVER = re.compile(r"\.[0-9]{4}-[0-9]{2}-[0-9]{2}\.json.+")
+SETTINGS_LEFTOVER = re.compile(r"\.settings\.json.+")
 DAY_FIELDS = ("schema", "day", "start", "end", "scanned", "records", "scheduled", "headless", "unreadable")
 BUCKETS = ("scheduled", "headless")
 BUCKET_FIELDS = ("sessions", "out_tokens")
@@ -151,10 +153,10 @@ def newest(state: Path) -> dict | None:
 
 
 def _readable(path: Path) -> dict | None:
-    """The saved day, or None when it cannot be read: an earlier day only feeds the carry."""
+    """The saved day, or None when it cannot be read or opened: an earlier day only feeds the carry."""
     try:
         return _read(path)
-    except SettingsError:
+    except (SettingsError, OSError):
         return None
 
 
@@ -202,8 +204,10 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
     the transcript carries by the day's end. A record saved with an open repository keeps it while
     the repository is still open and the scan finds none, as when the folder can no longer be read.
     A scan that read the transcripts before the saved file's last scan (two scans that overlap) only
-    adds the threads the file lacks, so it never replaces newer records, counts or ``scanned``."""
-    stale = old is not None and moment(old["scanned"]) > scanned
+    adds the threads the file lacks, so it never replaces newer records, counts or ``scanned``. The
+    file keeps whole seconds, so a scan that started in the same second as its last one counts as
+    older: which of the two read later cannot be told, and the next scan replaces both."""
+    stale = old is not None and moment(old["scanned"]) >= scanned.replace(microsecond=0)
     by_thread: dict = {}
     if previous is not None:
         horizon = start - timedelta(days=CARRY_DAYS)
@@ -270,13 +274,18 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
     """Merge each day's ``Result`` into its file, oldest day first, under one lock; returns the files.
 
     The lock is held only here, never while transcripts are read. The open list is read again
-    under the lock, so a repository removed meanwhile is saved only as a digest."""
+    under the lock, so a repository removed meanwhile is saved only as a digest. A day whose file
+    another scan saved meanwhile with other bounds (the time zone changed between the two) is left
+    as it is and not returned: its result was read for another window, and the next scan reads the
+    day with the bounds stored in its file."""
     written = []
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
         days = _days_folder(folder)
         for result, (day, start, end) in zip(results, spans):
             old = _read(days / f"{day.isoformat()}.json")
+            if old is not None and (old["start"], old["end"]) != (records.time_text(start), records.time_text(end)):
+                continue
             earlier = [d for d in _saved(days) if d < day]
             # An earlier file that cannot be read is left as it is and carries nothing, so it never
             # stops later days from being saved; the day's own file is still never overwritten.
@@ -286,22 +295,38 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
             written.append(value)
         if written:
             _prune(days, date.fromisoformat(written[-1]["day"]))
+        _remove_leftovers(folder)
     return written
 
 
-def _remove_leftovers(days: Path) -> None:
-    """Delete temporary files a killed write left; under the lock no write is running."""
-    with os.scandir(days) as entries:
-        leftovers = [Path(e.path) for e in entries if LEFTOVER.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
-    for path in leftovers:
-        if not is_link(path):
-            path.unlink()
+def _remove_leftovers(folder: Path) -> None:
+    """Delete the temporary files killed writes left in the day-map directory and its days directory.
+
+    Under the lock no write is running. A file that cannot be deleted (another program holds it
+    open on Windows) stays for the next sweep and never stops the caller; a link is never followed."""
+    days = folder / DAYS
+    for place, pattern in ((folder, SETTINGS_LEFTOVER), (days, LEFTOVER)):
+        if is_link(place) or not place.is_dir():
+            continue
+        try:
+            with os.scandir(place) as entries:
+                leftovers = [Path(e.path) for e in entries
+                             if pattern.fullmatch(e.name) and e.is_file(follow_symlinks=False)]
+        except OSError:
+            continue
+        for path in leftovers:
+            if is_link(path):
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+            except OSError:
+                continue
 
 
 def _prune(days: Path, newest_day: date) -> None:
-    """Delete saved days more than ``RETENTION_DAYS`` before ``newest_day``, and a killed write's
-    temporary files; a link is never followed."""
-    _remove_leftovers(days)
+    """Delete saved days more than ``RETENTION_DAYS`` before ``newest_day``; a link is never followed."""
     for day in _saved(days):
         if day < newest_day - timedelta(days=RETENTION_DAYS):
             path = days / f"{day.isoformat()}.json"
@@ -309,18 +334,18 @@ def _prune(days: Path, newest_day: date) -> None:
                 path.unlink()
 
 
-def forget_repository(state: Path, key: bytes) -> tuple:
+def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
     """Replace every repository no longer on the open list by its digest in every saved day.
 
-    Returns ``(rewritten, refused)``: the number of files rewritten, and the days whose file could not
-    be read or written, which keep their content; every other file is rewritten all the same."""
+    Returns ``(rewritten, refused, superseded)``: the number of files rewritten, the days whose file
+    could not be read or written, which keep their content (every other file is rewritten all the
+    same), and whether ``repo``, the repository removed, is on the open list again, added back since
+    its removal, so the saved days still name it."""
     rewritten, refused = 0, []
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
         days = folder / DAYS
         _refuse_link(days)
-        if days.is_dir():
-            _remove_leftovers(days)
         for day in _saved(days):
             try:
                 value = _read(days / f"{day.isoformat()}.json")
@@ -330,4 +355,5 @@ def forget_repository(state: Path, key: bytes) -> tuple:
                     rewritten += 1
             except (SettingsError, records.InvalidRecord, OSError):
                 refused.append(day.isoformat())
-    return rewritten, refused
+        _remove_leftovers(folder)
+    return rewritten, refused, repo in open_repositories

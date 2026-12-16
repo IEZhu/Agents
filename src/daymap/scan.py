@@ -16,7 +16,7 @@ from src.thread_status import managed_status
 
 from . import records, settings as settings_module, store
 from .settings import SettingsError
-from .transcripts import Reader, _rows, parse_time
+from .transcripts import EARLIEST, Reader, _rows, parse_time
 
 MAX_DAYS = 30
 
@@ -108,9 +108,10 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
              link_check=is_link) -> dict:
     """Per day the prompted threads by the second method against the stored ones, and the waiting threads.
 
-    A transcript ends waiting when its last ``custom-title`` row carries ``needs_user`` or ``review``;
-    those modified within the newest saved day's carry window are compared, by thread, with the
-    records of that day that show the same."""
+    A thread ends waiting when its latest ``custom-title`` row, by time across all its transcripts as
+    the reader orders them, carries ``needs_user`` or ``review``; the threads with a transcript
+    modified within the newest saved day's carry window are compared, by thread, with the records of
+    that day that show the same."""
     from src.memory.native import Refused
     now = now or datetime.now(timezone.utc)
     current = settings_module.load(state)
@@ -120,16 +121,19 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
     since = min(start for _, start, _ in spans)
     waiting_since = store.bounds(newest)[0] - timedelta(days=store.CARRY_DAYS) if newest else since
     prompted = {day: set() for day, _, _ in spans}
-    waiting, unreadable = set(), 0
+    titles, newest_change, unreadable = {}, {}, 0  # thread -> (order, status); thread -> newest mtime
     for thread, path, modified in _transcripts(_config_dirs(state, config_dirs), min(since, waiting_since).timestamp(),
                                      link_check):
-        session_id, last_status = path.stem, None
+        session_id = path.stem
+        newest_change[thread] = max(newest_change.get(thread, modified), modified)
         try:
-            for row, _ in _rows(path, link_check):
+            for row, moment in _rows(path, link_check):
                 if row.get("sessionId") != session_id:
                     continue
                 if row.get("type") == "custom-title" and isinstance(row.get("customTitle"), str):
-                    last_status = managed_status(row["customTitle"])
+                    order = moment or EARLIEST
+                    if thread not in titles or order >= titles[thread][0]:
+                        titles[thread] = (order, managed_status(row["customTitle"]))
                 at = parse_time(row.get("timestamp"))
                 if at is None or not _human(row):
                     continue
@@ -138,9 +142,8 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
                         prompted[day].add(thread)
         except (OSError, Refused):
             unreadable += 1
-            continue
-        if last_status in store.WAITING and modified >= waiting_since.timestamp():
-            waiting.add(thread)
+    waiting = {thread for thread, (_, status) in titles.items()
+               if status in store.WAITING and newest_change[thread] >= waiting_since.timestamp()}
     days_out = []
     for day, _, _ in spans:
         # A carried record (first null) shows no activity in the day, so it does not count as stored.

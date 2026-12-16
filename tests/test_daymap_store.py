@@ -12,7 +12,7 @@ import pytest
 from src.daymap import __main__ as cli, settings as settings_module, store
 from src.daymap.scan import coverage, scan
 from src.daymap.settings import SettingsError
-from src.daymap.transcripts import Result
+from src.daymap.transcripts import Reader, Result
 from tests.test_daymap_transcripts import PLANT, rows, sid, write
 
 DAY = date(2026, 12, 8)
@@ -50,7 +50,7 @@ def test_saved_day_round_trips(tmp_path):
     first = run(state, config)
     assert [r["thread"] for r in first[0]["records"]] == ["claude:" + sid(1)]
     path.unlink()
-    second = run(state, config)
+    second = run(state, config, hour=13)
     assert second[0]["records"] == first[0]["records"]
     assert store.load_days(state, [DAY])[DAY] == second[0]
     assert set(second[0]) == set(store.DAY_FIELDS) and second[0]["schema"] == store.SCHEMA
@@ -118,7 +118,7 @@ def test_open_repo_remove_leaves_the_name_in_no_file_and_the_next_scan_saves(tmp
     assert run(state, config, git=lambda folder: REPO)[0]["records"][0]["workspace"] == {"class": "open", "repo": REPO}
     assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
     assert "rewritten: 1" in capsys.readouterr().out
-    after = run(state, config, git=lambda folder: REPO)[0]
+    after = run(state, config, git=lambda folder: REPO, hour=13)[0]
     assert after["records"][0]["workspace"]["class"] == "private"
     for path in (state / "daymap").rglob("*"):
         if path.is_file():
@@ -129,7 +129,7 @@ def test_an_open_workspace_stays_open_when_its_folder_cannot_be_read(tmp_path):
     state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
     write(config, "-work-a", sid(1), rows(sid(1)))
     run(state, config, git=lambda folder: REPO)
-    assert run(state, config)[0]["records"][0]["workspace"] == {"class": "open", "repo": REPO}
+    assert run(state, config, hour=13)[0]["records"][0]["workspace"] == {"class": "open", "repo": REPO}
 
 
 def test_a_saved_day_keeps_its_bounds_and_old_days_are_pruned(tmp_path):
@@ -140,7 +140,7 @@ def test_a_saved_day_keeps_its_bounds_and_old_days_are_pruned(tmp_path):
     first = run(state, config)[-1]
     assert f"{old}.json" not in saved(state)
     settings_module.update(state, lambda s: settings_module.enable(s, "Europe/Madrid"))
-    again = scan(state, 1, noon(DAY), config_dirs=[config])[-1]
+    again = scan(state, 1, noon(DAY, 13), config_dirs=[config])[-1]
     assert (again["start"], again["end"]) == (first["start"], first["end"]) == (f"{DAY}T04:00:00Z", f"{DAY + timedelta(days=1)}T04:00:00Z")
 
 
@@ -363,3 +363,126 @@ def test_a_killed_write_leaves_no_temporary_file_behind(tmp_path, capsys):
     leftover.write_text(REPO, encoding="utf-8")
     run(state, config)
     assert sorted(p.name for p in days.iterdir()) == [f"{DAY}.json"]
+
+
+def test_an_earlier_day_that_cannot_be_opened_never_stops_today_from_being_saved(tmp_path, monkeypatch):
+    """#950: an earlier day file that raises an ``OSError`` only stops the carry, like an invalid one."""
+    from src.memory import native
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T09"))
+    write(config, "-work-b", sid(2), rows(sid(2)))
+    run(state, config, yesterday)
+    real_open = native.open_regular
+
+    def open_regular(path, *args, **kwargs):
+        if Path(path).name == f"{yesterday}.json":
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(native, "open_regular", open_regular)
+    assert store.newest_before(state, DAY) is None
+    files = run(state, config)
+    assert [f["day"] for f in files] == [str(DAY)]
+    assert [r["thread"] for r in files[0]["records"]] == ["claude:" + sid(2)]
+
+
+def test_a_scan_from_the_same_second_as_the_saved_one_only_adds(tmp_path):
+    """#950: the file keeps whole seconds, so a scan of the same second cannot replace the saved one."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    later = noon(DAY).replace(microsecond=900000)
+    saved_first = scan(state, 1, later, config_dirs=[config])[-1]
+    record = saved_first["records"][0]
+    older = Result(DAY, [{**record, "prompts": 99}], {"headless": {"threads": 5, "out_tokens": 5},
+                                                      "scheduled": {"threads": 0, "out_tokens": 0}})
+    after = store.save(state, [older], [(DAY, *store.bounds(saved_first))], noon(DAY).replace(microsecond=100000),
+                       b"k" * 32)[-1]
+    assert after["records"] == [record] and after["headless"] == saved_first["headless"]
+
+
+def test_a_day_saved_meanwhile_with_other_bounds_is_left_for_the_next_scan(tmp_path):
+    """#950: a result read for other bounds than the ones a concurrent scan saved is not merged."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    madrid = settings_module.Settings(timezone="Europe/Madrid").bounds(DAY)
+    first = store.save(state, [Result(DAY, [], {"headless": {"threads": 0, "out_tokens": 0},
+                                                 "scheduled": {"threads": 0, "out_tokens": 0}})],
+                       [(DAY, *madrid)], noon(DAY), b"k" * 32)[-1]
+    utc_spans = [(DAY, *settings_module.Settings(timezone="UTC").bounds(DAY))]
+    results = Reader(settings_module.load(state), [config], b"k" * 32).read_days(utc_spans)
+    assert store.save(state, results, utc_spans, noon(DAY, 13), b"k" * 32) == []
+    assert saved(state)[f"{DAY}.json"] == first
+    again = run(state, config, hour=14)[-1]
+    assert (again["start"], again["end"]) == (first["start"], first["end"]) and len(again["records"]) == 1
+
+
+def test_open_repo_remove_rewrites_the_days_when_a_leftover_cannot_be_deleted(tmp_path, monkeypatch, capsys):
+    """#950: the sweep of temporary files runs after the rewrite and never stops it."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    held = state / "daymap" / "days" / f".{DAY}.jsonab12cd"
+    held.write_text(REPO, encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == held:
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert "rewritten: 1" in capsys.readouterr().out
+    assert "owner/name" not in (state / "daymap" / "days" / f"{DAY}.json").read_text(encoding="utf-8")
+    assert held.exists()
+    assert run(state, config, hour=13)[-1]["day"] == str(DAY)
+
+
+def test_a_killed_settings_write_leaves_no_temporary_file_behind(tmp_path, capsys):
+    """#950: ``open-repo remove`` and a scan also sweep the temporary copies of ``settings.json``."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    leftover = state / "daymap" / ".settings.jsonab12cd"
+    leftover.write_text(REPO, encoding="utf-8")
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert not leftover.exists()
+    leftover.write_text(REPO, encoding="utf-8")
+    run(state, config, hour=13)
+    assert not leftover.exists()
+
+
+def test_open_repo_remove_reports_a_repository_added_again_before_the_rewrite(tmp_path, monkeypatch, capsys):
+    """#950: a removal whose repository is back on the open list when the days are rewritten fails."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    run(state, config, git=lambda folder: REPO)
+    real_forget = store.forget_repository
+
+    def forget(state_dir, key, repo):  # another command adds it back between the two locks
+        settings_module.update(state_dir, lambda s: settings_module.with_repository(s, repo, present=True))
+        return real_forget(state_dir, key, repo)
+
+    monkeypatch.setattr(store, "forget_repository", forget)
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 1
+    output = capsys.readouterr()
+    assert "added to the open list again" in output.err and "rewritten" not in output.out
+
+
+def test_coverage_takes_the_latest_title_across_a_threads_transcripts(tmp_path):
+    """#950: an older copy that ends waiting does not make a thread closed in a newer copy waiting."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    lines = rows(sid(1))
+    lines[5]["customTitle"] = "🙋 text"
+    write(config, "-work-a", sid(1), [titled(sid(1), "✅ text", f"{DAY}T11:00:00.000Z")])
+    write(config, "-work-b", sid(1), lines)  # read after the newer title, so its own last title is older
+    closed = rows(sid(2))
+    closed[5]["customTitle"] = "✅ text"
+    write(config, "-work-c", sid(2), closed)
+    write(config, "-work-d", sid(2), [titled(sid(2), "🙋 text", f"{DAY}T11:00:00.000Z")])
+    shown = {r["thread"]: r["status"] for r in run(state, config)[-1]["records"]}
+    assert shown == {"claude:" + sid(1): "closed", "claude:" + sid(2): "needs_user"}
+    report = coverage(state, 1, noon(DAY), config_dirs=[config])
+    assert report["waiting"]["transcripts"] == 1
+    assert report["waiting"]["missing"] == [] and report["waiting"]["extra"] == []

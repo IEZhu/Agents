@@ -616,3 +616,64 @@ def test_the_settings_ceiling_is_the_size_on_disk(tmp_path, monkeypatch):
     with pytest.raises(SettingsError, match="too large"):
         settings_module.update(state, lambda s: Settings(open_repositories=(exact + "n",)))
     assert path.read_bytes() == on_disk
+
+
+def test_a_multi_day_read_replays_each_file_only_into_the_days_it_is_listed_for(tmp_path):
+    """#950: a file a read of the later day alone does not list never changes that day in ``read_days``."""
+    before, day = DAY - timedelta(days=1), DAY
+    prompted = write(tmp_path, "a", SID, [_user(SID, sid(901), f"{before}T09:00:00Z", turnOrigin="human")])
+    stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
+    os.utime(prompted, (stamp, stamp))
+    write(tmp_path, "b", SID, [_assistant(SID, sid(902), f"{day}T09:00:00Z", "m-b", 7, entry="sdk-py")])
+    reader = Reader(UTC, [tmp_path], KEY)
+    spans = [(d, *UTC.bounds(d)) for d in (before, day)]
+    together = reader.read_days(spans)
+    assert together[1] == read(tmp_path, day=day)
+    assert together[0] == read(tmp_path, day=before)
+
+
+def test_a_subagent_file_counts_only_for_days_its_session_has_a_main_file_from(tmp_path, monkeypatch):
+    """#950: a subagent file newer than every main file of its session is listed only up to the newest one."""
+    from src.memory import native
+    before = DAY - timedelta(days=1)
+    main = write(tmp_path, "p", SID, rows(SID, at=f"{before}T09"))
+    stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
+    os.utime(main, (stamp, stamp))
+    sub = tmp_path / "projects" / "p" / SID / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text(json.dumps(_assistant(SID, sid(903), f"{DAY}T09:30:00Z", "m-sub", 100)) + "\n")
+    spans = [(d, *UTC.bounds(d)) for d in (before, DAY)]
+    together = Reader(UTC, [tmp_path], KEY).read_days(spans)
+    assert together[1] == read(tmp_path, day=DAY)
+    assert together[1].threads == [] and together[1].counted["headless"]["out_tokens"] == 0
+    real_open = native.open_regular
+
+    def open_regular(path, *args, **kwargs):  # the subagent file cannot be read
+        if Path(path) == sub:
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(native, "open_regular", open_regular)
+    together = Reader(UTC, [tmp_path], KEY).read_days(spans)
+    assert [r.skipped_files for r in together] == [1, 0] and read(tmp_path, day=DAY).skipped_files == 0
+
+
+def test_an_unlistable_subagent_directory_counts_only_for_days_its_session_is_listed(tmp_path, monkeypatch):
+    """#950: the skip of a subagent directory is attributed to the days a daily read would walk it."""
+    before = DAY - timedelta(days=1)
+    main = write(tmp_path, "p", SID, rows(SID, at=f"{before}T09"))
+    stamp = datetime(2026, 12, 7, 10, tzinfo=timezone.utc).timestamp()
+    os.utime(main, (stamp, stamp))
+    nested = tmp_path / "projects" / "p" / SID / "subagents"
+    nested.mkdir(parents=True)
+    real_scandir = os.scandir
+
+    def scandir(path):
+        if Path(os.fspath(path)) == nested:
+            raise PermissionError(13, "cannot list", os.fspath(path))
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    together = Reader(UTC, [tmp_path], KEY).read_days([(d, *UTC.bounds(d)) for d in (before, DAY)])
+    assert [r.skipped_files for r in together] == [1, 0]
+    assert read(tmp_path, day=DAY).skipped_files == 0

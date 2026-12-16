@@ -103,14 +103,19 @@ Claude Code deletes old transcripts, so the day map saves each day in
 the `scheduled` and `headless` counts (`sessions`, `out_tokens`) and `unreadable`, the files the
 last scan could not read. `store.validate_day` refuses any other key or value, every record passes
 `records.validate` before a file is written, and a file that does not validate is refused, never
-overwritten; an earlier day's file that cannot be read is left as it is and carries nothing, so it
-never stops a later day from being saved. A day that has a file keeps the bounds stored in it when the time zone or the day's
-start hour changes later.
+overwritten; an earlier day's file that cannot be read or opened (another program holds it, for
+example) is left as it is and carries nothing, so it never stops a later day from being saved. A day
+that has a file keeps the bounds stored in it when the time zone or the day's start hour changes
+later; when another scan saves the day with other bounds while this one reads the transcripts, as
+when the time zone changed between the two, this scan leaves the day as it is and the next scan
+reads it with the stored bounds.
 
 - **One pass, several days.** `scan` (`src/daymap/scan.py`) reads each transcript modified since the
-  start of its first day once (`Reader.read_days`) and sorts every row into each day's own state, so
-  one scan of three days gives the same files as three daily scans, apart from `scanned`. A file
-  that could not be read counts in `unreadable` for each day it would have been listed on.
+  start of its first day once (`Reader.read_days`) and sorts every row into each day's own state,
+  only for the days a daily scan would have listed its file on (a subagent file only for the days
+  its session has a main transcript from), so one scan of three days gives the same files as three
+  daily scans, apart from `scanned`. A file that could not be read counts in `unreadable` for each
+  day it would have been listed on.
   Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
   replace the day files. When the newest earlier day's last scan ended before that day did and the
   day ended at most 7 days before the scan's first day, `scan` reads that day again first, so its
@@ -120,24 +125,34 @@ start hour changes later.
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be
   read. The counts and `unreadable` are the last scan's. A scan that read the transcripts before the
-  saved file's last scan, as when two scans overlap, only adds the threads the file lacks.
+  saved file's last scan, as when two scans overlap, only adds the threads the file lacks; `scanned`
+  keeps whole seconds, so a scan that started in the same second as the saved one counts as older.
 - **Carried threads.** A day's file also holds every record of the newest earlier day file whose
   status is not `closed` and whose `last` is at most 7 days before the day's start, with `first`
   null, the day's counters at zero and `last` unchanged. Such a record takes the status that its
   transcript's title carries by the day's end, none when the title lost its prefix, so a thread that
   became `needs_user` overnight shows it the next morning; a thread active in the day replaces it.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
-  saved file it can read, names the days whose file it could not rewrite and then exits with 1; every save also replaces a repository that is no longer on the open list, read again
-  under the lock. `open-repo add` affects later scans only, since a digest cannot be reversed.
-- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved,
-  and, like `open-repo remove`, the temporary files of a write that was killed before it finished.
+  saved file it can read, names the days whose file it could not rewrite and then exits with 1; when
+  another command added the repository back before the days were rewritten, it says so and exits
+  with 1, since the days still name it. Every save also replaces a repository that is no longer on
+  the open list, read again under the lock. `open-repo add` affects later scans only, since a digest
+  cannot be reversed. A version from before saved days does not rewrite them: after going back to
+  one, its `open-repo remove` changes only the open list, so delete `<state dir>/daymap/days` or
+  remove the repository again with a version that has saved days.
+- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved.
+  A scan and `open-repo remove` also delete the temporary files of a write that was killed before it
+  finished, of a day file or of `settings.json`; one that cannot be deleted stays for the next sweep
+  and stops nothing.
 - The files stay in the state directory, outside every user-sync group.
 
 `coverage` checks the store against a second, simpler count: per day, the threads with a line of
 their own transcript that has the file's own session id, a time inside the day and a human
 `turnOrigin` or a human `queued_command`, against how many of them the day's file stores with
-activity in the day (a carried record does not count), naming the missing ones; and the transcripts modified within the newest saved day's carry window whose last
-title is `needs_user` or `review`, against the records of that day that show so, compared by thread.
+activity in the day (a carried record does not count), naming the missing ones; and the threads with
+a transcript modified within the newest saved day's carry window whose latest title, by time across
+all their transcripts as the reader orders them, is `needs_user` or `review`, against the records of
+that day that show so, compared by thread.
 The window goes by the transcript's modification time and the carry by the record's `last`, so a
 thread idle for longer whose transcript later gets only a title change is reported as not shown.
 
