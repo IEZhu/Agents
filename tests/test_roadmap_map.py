@@ -1879,14 +1879,36 @@ def test_only_its_pipelines_state_makes_a_pipeline_change_and_any_other_is_an_un
     # The pipeline's own newer state is a pipeline change from its blocked one, and it lifts the hold.
     with_state(source, 870, comment_id=9951, when="2026-12-06T11:10:00Z", review_status="complete", rounds=3)
     assert turns(source, "pipeline")[0] == (870, "complete", "blocked") and not held(source)
-    # Nor can a marked state be tied to a pipeline on a pull request the map did not read, or on an issue.
+    # Nor can a marked state be tied to a pipeline on a pull request the map did not read, or on an issue, though
+    # the comment's own link still says which of the two it is on.
     source["comments"] += [state_comment(9952, 999, "2026-12-06T08:00:00Z", user=PIPELINE),
-                           state_comment(9953, 640, "2026-12-06T08:10:00Z", user=PIPELINE)]
+                           dict(state_comment(9953, 640, "2026-12-06T08:10:00Z", user=PIPELINE),
+                                html_url=f"https://github.com/{REPO}/issues/640#issuecomment-9953")]
     reports = {event["number"]: event for event in build(source)["changes"]["events"] if event["kind"] == "state_report"}
     assert {number: (reports[number]["status"], reports[number]["pull"]) for number in (999, 640)} == {
-        999: ("waiting_bots", False), 640: ("waiting_bots", False)}
+        999: ("waiting_bots", True), 640: ("waiting_bots", False)}
     assert {event["number"] for event in build(source)["changes"]["events"] if event["kind"] == "pipeline"} == {
         870, 871, 872}
+
+
+def test_a_decision_on_a_pull_request_the_feed_does_not_list_is_still_on_a_pull_request():
+    # The feed lists the pull requests toward dev and those closed into dev or main, so neither an open promotion
+    # into main nor #533 into another branch. A decision there is still on a pull request, as the comment's own
+    # link says, and the page names it PR #N, not as if it were on an issue; one on an issue stays on an issue.
+    source = rm.read_fixture(FIXTURE)
+    source["open_pulls"].append(open_pull(880, "88" * 20, base={"ref": "main"},
+                                          head={"ref": "dev", "repo": {"full_name": REPO}, "sha": "88" * 20}))
+
+    def decision(comment_id, number, page):
+        return {"id": comment_id, "issue_url": f"https://api.github.com/repos/{REPO}/issues/{number}",
+                "html_url": f"https://github.com/{REPO}/{page}/{number}#issuecomment-{comment_id}",
+                "author_association": "OWNER", "created_at": "2026-12-06T11:00:00Z",
+                "updated_at": "2026-12-06T11:00:00Z", "body": "Approved: promote after this round."}
+
+    source["comments"] += [decision(9970, 880, "pull"), decision(9971, 533, "pull"), decision(9972, 640, "issues")]
+    events = build(source)["changes"]["events"]
+    assert {event["number"]: event["pull"] for event in events if event["kind"] == "decision"} == {
+        880: True, 533: True, 640: False, 870: True}
 
 
 @pytest.mark.parametrize(("association", "body", "text"), [

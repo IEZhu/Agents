@@ -1445,6 +1445,12 @@ def change_feed(source: dict, repo: str, now: dt.datetime, pipeline: list[tuple[
         if item.get("state") == "closed" and within(closed):
             feed.append(dict(common, kind="issue_closed", at=_iso(closed), reason=_text(item.get("state_reason"), 30)))
 
+    def on_pull(url, number) -> bool:
+        # Whether a comment is on a pull request: one of those above, or any other that the comment's own link
+        # names, as GitHub links a comment on a pull request under /pull/ and one on an issue under /issues/.
+        return number in pulls or (_is_int(number) and isinstance(url, str)
+                                   and url.startswith(f"https://github.com/{repo}/pull/{number}#"))
+
     # A state comment turns a pull request to a new review status when the one before it on the same pull
     # request, among those read from the same source, said another; the first one read counts as a turn. A
     # pipeline change is a turn of the state comments its pipeline wrote on a self-development pull request read
@@ -1464,8 +1470,9 @@ def change_feed(source: dict, repo: str, now: dt.datetime, pipeline: list[tuple[
             status, written = event["state"].get("review_status") or "", _moment(event.get("updated_at"))
             if status != before and status in PIPELINE_STATUSES and within(written):
                 feed.append({"kind": "pipeline" if own else "state_report", "at": _iso(written), "number": number,
-                             "title": titles.get(number, ""), "url": event["url"], "pull": number in pulls,
-                             "status": status, "from": before or None, "rounds": event["state"].get("rounds")})
+                             "title": titles.get(number, ""), "url": event["url"],
+                             "pull": on_pull(event["url"], number), "status": status, "from": before or None,
+                             "rounds": event["state"].get("rounds")})
             before = status
 
     for comment in source["comments"]:
@@ -1473,9 +1480,9 @@ def change_feed(source: dict, repo: str, now: dt.datetime, pipeline: list[tuple[
         made = _moment(comment.get("created_at"))
         if text is None or not within(made):
             continue
-        number = _number_from_url(comment.get("issue_url"))
+        number, url = _number_from_url(comment.get("issue_url")), _url(comment.get("html_url"), repo)
         feed.append({"kind": "decision", "at": _iso(made), "number": number, "title": titles.get(number, ""),
-                     "url": _url(comment.get("html_url"), repo), "pull": number in pulls, "text": text})
+                     "url": url, "pull": on_pull(url, number), "text": text})
 
     order = {kind: index for index, kind in enumerate(CHANGE_KINDS)}
     feed.sort(key=lambda event: (event["at"], -order[event["kind"]], event.get("number") or 0), reverse=True)
