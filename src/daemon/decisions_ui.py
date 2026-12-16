@@ -13,7 +13,8 @@ a path from the request, behind the UI session and the page header.
   them is the enrolled passkey), the log's head, whether its chain verifies and, when the log no longer
   holds the newest head the daemon saw of it, that head (``head_warning``), and the workspace's earlier
   registry ids, which its statements may name too (``earlier_ids``), or why none is known when the registry's
-  lineage cannot be read (``lineage_warning``). ``status`` is ``open``
+  lineage cannot be read (``lineage_warning``). The warning, the head and the cards of an entry come
+  from one fold of its log. ``status`` is ``open``
   (the default, with the deferred decisions now due), ``answered``, ``deferred``, ``withdrawn``,
   ``review_due`` or ``all``. Beside them ``waiting``, the Also waiting strip (work-map nodes that need
   attention, counts only), and ``signing``: whether a passkey is enrolled, its fingerprint, the
@@ -484,12 +485,12 @@ class DecisionsUI:
         trust = self._trust(identity, lineage)
         store = DecisionStore(root, trust=trust)
         state = store.state()
-        empty = not (state.decisions or state.head["seq"])
-        if empty:
-            # Asked without noting, so a workspace with no queue gets no entry in the memory.
-            gone = self.heads.check(identity, state, note=False, reread=store.state, directory=trust.directory)
-            if gone is None:
-                return None
+        # A log with no queue is asked without noting, so a workspace with no queue gets no entry in the memory. The
+        # entry is built from the fold the warning was checked against, which a write that overtook the first read
+        # makes a second one.
+        warning, state = self._checked(identity, store, state, note=bool(state.decisions or state.head["seq"]))
+        if not (state.decisions or state.head["seq"]) and warning is None:
+            return None
         decisions = state.decisions
         unvouched = fold.unvouched(state)
         shown = fold.ordered([item for item in decisions.values() if fold.listed(item, status, now)])
@@ -504,23 +505,37 @@ class DecisionsUI:
                 "omitted": max(0, len(shown) - CARDS_MAX),
                 "review": [fold.card(state, item, now) for item in review[:CARDS_MAX]],
                 "stats": fold.stats(decisions.values()), "signers": self._log_signers(state),
-                "chain_head": dict(state.head), "integrity": dict(state.integrity),
-                "head_warning": gone if empty else self.heads.check(identity, state, reread=store.state,
-                                                                    directory=trust.directory),
+                "chain_head": dict(state.head), "integrity": dict(state.integrity), "head_warning": warning,
                 # What an export would share that the owner did not open, as the export lists it, and how many
                 # events of writes that did not apply the log holds (the product's own writers write none).
                 "unvouched": [{**item, "text": fold.unvouched_text(item)} for item in unvouched[:UNVOUCHED_MAX]],
                 "unvouched_total": len(unvouched), "not_applied": len(state.not_applied)}
 
+    def _checked(self, identity: str, store: DecisionStore, state: fold.Folded, *,
+                 note: bool = True) -> tuple[dict | None, fold.Folded]:
+        """The head warning for the workspace's log as ``state`` holds it, and the fold it was checked against: a fold a
+        write overtook is read again before it warns (``HeadBook.check``), and then that second fold is the one an
+        answer is built from, so its warning, its chain_head and its cards describe one log state, as decision_view's
+        do (``_decision_head_warning`` in src/server.py)."""
+        folds = [state]
+
+        def reread() -> fold.Folded:
+            folds.append(store.state())
+            return folds[-1]
+
+        warning = self.heads.check(identity, state, note=note, reread=reread, directory=store.trust.directory)
+        return warning, folds[-1]
+
     def one(self, workspace: str, decision_id: str) -> dict:
         store = self._store(workspace)
         state = store.state()
-        found = state.decisions.get(v.decision_ref("id", decision_id))
+        wanted = v.decision_ref("id", decision_id)
+        warning, state = self._checked(workspace, store, state)
+        found = state.decisions.get(wanted)
         if found is None:
             raise StoreError("unknown_decision", "no decision has this id")
         return {"workspace": workspace, "name": store.root.name, "decision": fold.record(state, found, self.clock()),
-                "head_warning": self.heads.check(workspace, state, reread=store.state,
-                                                 directory=store.trust.directory)}
+                "head_warning": warning}
 
     # --- the user's actions --------------------------------------------------------------------------
 

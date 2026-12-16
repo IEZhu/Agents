@@ -7902,3 +7902,64 @@ def test_b7_z10_the_body_buffer_never_holds_more_than_its_bound(monkeypatch):
             asyncio.run(DecisionsUI._body(request(pieces)))
         assert raised.value.status == 413 and max(sizes, default=0) <= BODY_MAX
     assert asyncio.run(DecisionsUI._body(request([b"{}" + b" " * (BODY_MAX - 2)]))) == {}
+
+
+def b7_log(where: Path) -> Path:
+    return where / "data" / "decisions" / "decisions.jsonl"
+
+
+def b7_rewritten(setup, prefix: bytes, op: dict | None) -> bytes:
+    """The bytes of a log that is ``prefix`` and then one write: an ask of an agent, or an action of the page."""
+    scratch = setup.tmp / "scratch"
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    (scratch / "data" / "decisions").mkdir(parents=True)
+    b7_log(scratch).write_bytes(prefix)
+    store = DecisionStore(scratch, cache=None)
+    if op is None:
+        store.apply([ask("three")], origin="agent")
+    else:
+        store.apply([op], origin="ui")
+    return b7_log(scratch).read_bytes()
+
+
+@pytest.mark.parametrize("where", ["queue", "empty_queue", "one"])
+def test_b7_z9_an_answer_takes_its_warning_head_and_cards_from_one_fold(setup, monkeypatch, where):
+    """Z9 of the seventh bot review of PR 935: when the listing's first fold no longer held the remembered head and the
+    log changed again before the head memory read it once more, the warning came from that second fold while the
+    entry's chain_head and cards came from the first; so in the listing's branch for a log with no queue, and in
+    one(). Each answer is built from the fold its warning was checked against, as decision_view's is."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    log = b7_log(setup.project)
+    prefix = log.read_bytes()
+    store_of(setup).apply([ask("two")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")  # the longer head, noted
+    if where == "empty_queue":
+        log.rename(setup.tmp / "aside.jsonl")  # moved aside: the first fold is empty
+        again = b7_rewritten(setup, b"", None)  # and a new log is begun before the second read
+    else:
+        log.write_bytes(prefix)  # cut back: the first fold has lost the second ask
+        comment = {"op": "comment", "id": card["id"], "text": "meanwhile", **shown(card)}
+        again = b7_rewritten(setup, prefix, comment if where == "one" else None)
+    real, reads = DecisionStore.state, []
+
+    def state(self):
+        reads.append(self.root)
+        if len(reads) == 2:  # the head memory's second read: the log changed once more
+            log.write_bytes(again)
+        return real(self)
+
+    monkeypatch.setattr(DecisionStore, "state", state)
+    if where == "one":
+        found = setup.ui.one(setup.workspace, card["id"])
+        warning, kinds = found["head_warning"], [entry["kind"] for entry in found["decision"]["history"]]
+        assert warning["reason"] == "head_lost" and kinds == ["ask", "comment"]
+        assert warning["now"] == digest(canonical(lines_of(setup.project)[warning["seq"] - 1]["header"]))
+        return
+    entry = listed(setup)
+    warning, head = entry["head_warning"], entry["chain_head"]
+    assert len(reads) == 2 and warning["reason"] == "head_lost"
+    assert head == store_of(setup).state().head  # the head of the log the warning was checked against
+    assert warning["now"] == (head["hash"] if head["seq"] == warning["seq"] else None)
+    keys = sorted(card["key"] for card in entry["decisions"])
+    assert keys == (["three"] if where == "empty_queue" else ["one", "three"])
