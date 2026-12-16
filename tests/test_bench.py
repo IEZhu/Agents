@@ -96,17 +96,20 @@ class FakeAnthropicUsage:
 
 
 class FakeOpenAIPromptDetails:
-    def __init__(self, cached_tokens: int):
+    def __init__(self, cached_tokens: int, cache_write_tokens: int | None = None):
         self.cached_tokens = cached_tokens
+        if cache_write_tokens is not None:
+            self.cache_write_tokens = cache_write_tokens
 
 
 class FakeOpenAIUsage:
-    def __init__(self, prompt_tokens: int, completion_tokens: int, cached_tokens: int | None = None):
+    def __init__(self, prompt_tokens: int, completion_tokens: int, cached_tokens: int | None = None,
+                 cache_write_tokens: int | None = None):
         self.prompt_tokens = prompt_tokens
         self.completion_tokens = completion_tokens
         self.total_tokens = prompt_tokens + completion_tokens
         if cached_tokens is not None:
-            self.prompt_tokens_details = FakeOpenAIPromptDetails(cached_tokens)
+            self.prompt_tokens_details = FakeOpenAIPromptDetails(cached_tokens, cache_write_tokens)
 
 
 class TestUsageNormalisation:
@@ -160,6 +163,21 @@ class TestUsageNormalisation:
             "cache_read_input_tokens": 600,
         }
 
+    def test_openai_cache_writes_are_counted_apart_and_billed_at_their_rate(self):
+        """prompt_tokens holds the tokens written to the cache too; GPT-6 bills them above input."""
+        from evals.runners._providers import get_pricing, normalise_usage_openai, spend
+
+        d = normalise_usage_openai(FakeOpenAIUsage(prompt_tokens=1000, completion_tokens=200, cached_tokens=100,
+                                                   cache_write_tokens=700))
+        assert d == {"input_tokens": 200, "output_tokens": 200, "cache_creation_input_tokens": 700,
+                     "cache_read_input_tokens": 100}
+        written = spend([_answer("generation", {**_usage(), "cache_creation_input_tokens": 1_000_000})],
+                        get_pricing("gpt-6-luna"))
+        assert abs(written["total_usd"] - 0.125) < 1e-9  # gpt-6-luna: $0.125 per 1M cache writes
+        assert get_pricing("gpt-6.2-sol")["cache_creation"] == 2.50 and get_pricing("gpt-6.3-astra")["cache_creation"] == 10.0
+        # Before GPT-5.6 a written token costs the input rate: never less than the input it was.
+        assert all(get_pricing(m)["cache_creation"] == get_pricing(m)["input"] for m in ("gpt-5.5", "gpt-4o"))
+
 
 # --------------------------------------------------------------------------- #
 # Provider dispatch
@@ -208,6 +226,25 @@ class TestCostAccounting:
 
         assert spend([_answer("pairwise", _usage(1000, 10))], None)["total_usd"] is None
         assert spend([_answer("pairwise", _usage(1000, 10))], LOCAL_PRICING)["total_usd"] == 0.0
+
+    def test_a_confirmed_price_labels_the_cache_rates_it_does_not_hold(self):
+        """A record confirms input and output; cache rates it lacks are estimates, or unknown."""
+        from evals.runners._providers import confirmed_pricing
+
+        price = {"input": 2.0, "output": 10.0, "unit": "usd_per_1m_tokens", "checked_at": "2026-12-16T00:00:00Z"}
+        mixed = confirmed_pricing({"model": "gpt-6.2-sol", "price": price}, "gpt-6.2-sol")
+        assert (mixed["input"], mixed["output"], mixed["cache_read"], mixed["cache_creation"]) == (2.0, 10.0, 0.10, 2.50)
+        assert mixed["basis"] == ("confirmed: models.json for input and output, usd_per_1m_tokens, checked "
+                                  "2026-12-16T00:00:00Z; estimated: the code's price table for cached input and "
+                                  "cache writes")
+        new = confirmed_pricing({"model": "gpt-6.9-sol", "price": price}, "gpt-6.9-sol")
+        assert (new["cache_read"], new["cache_creation"]) == (None, None)
+        assert new["basis"].endswith("; unknown: cached input and cache writes")
+        whole = confirmed_pricing({"model": "gpt-6.9-sol", "price": {**price, "cache_read": 0.2, "cache_creation": 2.5}},
+                                  "gpt-6.9-sol")
+        assert (whole["cache_read"], whole["cache_creation"]) == (0.2, 2.5)
+        assert whole["basis"] == "confirmed: models.json, usd_per_1m_tokens, checked 2026-12-16T00:00:00Z"
+        assert confirmed_pricing({"model": "gpt-6.2-sol", "price": price}, "gpt-6-luna") is None
 
     def test_cost_rows_count_purposes_apart_and_total_only_when_every_row_is_known(self):
         from evals.runners._providers import cost_rows

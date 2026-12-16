@@ -168,6 +168,8 @@ def test_a_new_judge_model_reaches_the_next_run_through_models_json_alone(state)
     assert (pairwise["model"], pairwise["reasoning_effort"]) == (NEW_SOL, "low")
     assert pairwise["response_format"]["json_schema"]["strict"] is True
     assert pairwise["response_format"]["json_schema"]["schema"]["additionalProperties"] is False
+    # A model no price table names: only its record's input and output rates are confirmed.
+    assert following.pricing["basis"].endswith("; unknown: cached input and cache writes")
     grader = _grader_body(following, stub)
     assert (grader["model"], grader["reasoning_effort"], grader["max_completion_tokens"]) == (NEW_SOL, "low", 300)
     assert "response_format" not in grader and "temperature" not in grader

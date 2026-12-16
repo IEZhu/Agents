@@ -24,9 +24,11 @@ Usage normalisation:
   runner / report does not need to know which provider produced them:
     {input_tokens, output_tokens, cache_creation_input_tokens, cache_read_input_tokens}
 
-  For OpenAI, `cache_creation_input_tokens` is always 0 (OpenAI does not bill
-  cache creation separately) and `cache_read_input_tokens` mirrors
-  `usage.prompt_tokens_details.cached_tokens` when present.
+  For OpenAI, `prompt_tokens` counts every input token, so the cached tokens it
+  reports (`prompt_tokens_details.cached_tokens`) and the tokens it wrote to the
+  cache (`prompt_tokens_details.cache_write_tokens`) are taken out of
+  `input_tokens` and become `cache_read_input_tokens` and
+  `cache_creation_input_tokens`, each billed at its own rate.
 """
 
 from __future__ import annotations
@@ -208,14 +210,18 @@ def normalise_usage_anthropic(usage) -> dict[str, int]:
 
 
 def normalise_usage_openai(usage) -> dict[str, int]:
+    # prompt_tokens holds the cached tokens and those written to the cache, each billed at its own
+    # rate: the input that remains is billed at the input rate (prompt caching guide,
+    # developers.openai.com, read 2026-12-16).
     prompt = getattr(usage, "prompt_tokens", 0) or 0
     completion = getattr(usage, "completion_tokens", 0) or 0
     details = getattr(usage, "prompt_tokens_details", None)
     cached = (getattr(details, "cached_tokens", 0) if details else 0) or 0
+    written = (getattr(details, "cache_write_tokens", 0) if details else 0) or 0
     return {
-        "input_tokens": max(0, prompt - cached),
+        "input_tokens": max(0, prompt - cached - written),
         "output_tokens": completion,
-        "cache_creation_input_tokens": 0,
+        "cache_creation_input_tokens": written,
         "cache_read_input_tokens": cached,
     }
 
@@ -230,18 +236,21 @@ def normalise_usage_openai(usage) -> dict[str, int]:
 # --------------------------------------------------------------------------- #
 
 
-# Per-model pricing (USD per 1M tokens), an estimate. Cache write rates for Anthropic follow
-# the standard 1.25x input pattern (reasoned, not verified for each model).
+# Per-model pricing (USD per 1M tokens), an estimate. `cache_creation` is the rate of a token
+# written to the cache. Cache write rates for Anthropic follow the standard 1.25x input pattern
+# (reasoned, not verified for each model).
 MODEL_PRICING: dict[str, dict[str, float]] = {
     # OpenAI: gpt-6-luna, gpt-6.2-sol, gpt-6.3-astra, gpt-5.5 and gpt-4o read on their
-    # developers.openai.com model pages on 2026-12-15; the others earlier.
-    "gpt-6-luna": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_creation": 0.0},
-    "gpt-6.2-sol": {"input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_creation": 0.0},
-    "gpt-6.3-astra": {"input": 8.00, "output": 40.00, "cache_read": 0.40, "cache_creation": 0.0},
-    "gpt-4o": {"input": 2.50, "output": 10.00, "cache_read": 1.25, "cache_creation": 0.0},
-    "gpt-4o-mini": {"input": 0.15, "output": 0.60, "cache_read": 0.075, "cache_creation": 0.0},
-    "gpt-5.5": {"input": 5.00, "output": 30.00, "cache_read": 0.50, "cache_creation": 0.0},
-    "gpt-5.5-pro": {"input": 30.00, "output": 180.00, "cache_read": 3.00, "cache_creation": 0.0},
+    # developers.openai.com model pages on 2026-12-15, and the GPT-6 cache writes (the default
+    # 30-minute retention) on 2026-12-16; the others earlier. A model before GPT-5.6 bills a token
+    # written to the cache at its input rate (prompt caching guide, read 2026-12-16).
+    "gpt-6-luna": {"input": 0.10, "output": 0.50, "cache_read": 0.01, "cache_creation": 0.125},
+    "gpt-6.2-sol": {"input": 2.00, "output": 10.00, "cache_read": 0.10, "cache_creation": 2.50},
+    "gpt-6.3-astra": {"input": 8.00, "output": 40.00, "cache_read": 0.40, "cache_creation": 10.00},
+    "gpt-4o": {"input": 2.50, "output": 10.00, "cache_read": 1.25, "cache_creation": 2.50},
+    "gpt-4o-mini": {"input": 0.15, "output": 0.60, "cache_read": 0.075, "cache_creation": 0.15},
+    "gpt-5.5": {"input": 5.00, "output": 30.00, "cache_read": 0.50, "cache_creation": 5.00},
+    "gpt-5.5-pro": {"input": 30.00, "output": 180.00, "cache_read": 3.00, "cache_creation": 30.00},
 
     # Anthropic: input and output of claude-sonnet-5-5, claude-sonnet-4-6 and claude-opus-4-8,
     # and the Sonnet 5.5 cache read rate, read on platform.claude.com on 2026-12-15.
@@ -255,19 +264,19 @@ MODEL_PRICING: dict[str, dict[str, float]] = {
 
     # Google Gemini, from ai.google.dev/gemini-api/docs/pricing (standard tier, prompts up to 200K).
     # Routed through OPENAI_BASE_URL when a local proxy exposes an OpenAI-compatible /v1 endpoint;
-    # `cache_creation` is 0: Gemini doesn't bill cache creation separately, matching OpenAI.
+    # Gemini doesn't bill cache creation separately, so a token written to a cache costs the input rate.
     #
     # Some local proxies expose their own aliases (e.g. `gemini-3-pro-high`) that map to Google
     # models with specific reasoning-effort tiers. Pricing below uses Google's published Pro / Flash
     # rates as estimates; costs through a subscription-relaying proxy are phantom anyway.
-    "gemini-3.1-pro-preview": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 0.0},
-    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50, "cache_read": 0.025, "cache_creation": 0.0},
-    "gemini-3-pro-high": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 0.0},
-    "gemini-3-pro-low": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 0.0},
-    "gemini-3.1-pro-low": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 0.0},
-    "gemini-3.1-pro-high": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 0.0},
-    "gemini-3.5-flash-low": {"input": 0.25, "output": 1.50, "cache_read": 0.025, "cache_creation": 0.0},
-    "gemini-3-flash": {"input": 0.25, "output": 1.50, "cache_read": 0.025, "cache_creation": 0.0},
+    "gemini-3.1-pro-preview": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 2.00},
+    "gemini-3.1-flash-lite": {"input": 0.25, "output": 1.50, "cache_read": 0.025, "cache_creation": 0.25},
+    "gemini-3-pro-high": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 2.00},
+    "gemini-3-pro-low": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 2.00},
+    "gemini-3.1-pro-low": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 2.00},
+    "gemini-3.1-pro-high": {"input": 2.00, "output": 12.00, "cache_read": 0.20, "cache_creation": 2.00},
+    "gemini-3.5-flash-low": {"input": 0.25, "output": 1.50, "cache_read": 0.025, "cache_creation": 0.25},
+    "gemini-3-flash": {"input": 0.25, "output": 1.50, "cache_read": 0.025, "cache_creation": 0.25},
 }
 RATE_KEYS = ("input", "output", "cache_read", "cache_creation")
 
@@ -296,18 +305,41 @@ def get_pricing(model: str, provider: str | None = None) -> dict[str, Any] | Non
     return None
 
 
-def confirmed_pricing(record: Mapping[str, Any] | None, model: str) -> dict[str, Any] | None:
-    """The confirmed input and output rates a verified role record carries for `model`.
+_CACHE_RATE_NAMES = {"cache_read": "cached input", "cache_creation": "cache writes"}
 
-    Cache rates come from the code's table, still an estimate, and are None when it has no row.
+
+def confirmed_pricing(record: Mapping[str, Any] | None, model: str) -> dict[str, Any] | None:
+    """The rates a verified role record carries for `model`, with the basis of each, or None.
+
+    A record confirms input and output, and a cache rate (`cache_read` for cached input,
+    `cache_creation` for a cache write) only when it holds one. A cache rate it lacks comes from the
+    code's table, labelled an estimate, or is unknown where the table has no row: a mixed set never
+    reads as confirmed as a whole.
     """
     price = (record or {}).get("price") if (record or {}).get("model") == model else None
     if not price:
         return None
     estimate = get_pricing(model) or {}
-    return {"input": float(price["input"]), "output": float(price["output"]),
-            "cache_read": estimate.get("cache_read"), "cache_creation": estimate.get("cache_creation"),
-            "basis": f"confirmed: models.json, {price['unit']}, checked {price['checked_at']}"}
+    rates: dict[str, Any] = {"input": float(price["input"]), "output": float(price["output"])}
+    confirmed, estimated, unknown = ["input", "output"], [], []
+    for key, name in _CACHE_RATE_NAMES.items():
+        if price.get(key) is not None:
+            rates[key] = float(price[key])
+            confirmed.append(name)
+        else:
+            rates[key] = estimate.get(key)
+            (estimated if rates[key] is not None else unknown).append(name)
+    checked = f"{price['unit']}, checked {price['checked_at']}"
+    if not (estimated or unknown):
+        return {**rates, "basis": f"confirmed: models.json, {checked}"}
+    basis = [f"confirmed: models.json for {_listing(confirmed)}, {checked}"]
+    basis += [f"estimated: the code's price table for {_listing(estimated)}"] if estimated else []
+    basis += [f"unknown: {_listing(unknown)}"] if unknown else []
+    return {**rates, "basis": "; ".join(basis)}
+
+
+def _listing(names: list[str]) -> str:
+    return names[0] if len(names) == 1 else f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def spend(answers: list[Mapping[str, Any]], pricing: Mapping[str, Any] | None) -> dict[str, Any]:
