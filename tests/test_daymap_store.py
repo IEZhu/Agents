@@ -10,7 +10,6 @@ from pathlib import Path
 import pytest
 
 from src.daymap import __main__ as cli, settings as settings_module, store
-from src.daymap.records import time_text
 from src.daymap.scan import coverage, scan
 from src.daymap.settings import SettingsError
 from src.daymap.transcripts import Reader, Result

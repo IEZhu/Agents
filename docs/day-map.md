@@ -123,9 +123,11 @@ says so for that day, and the next scan reads it with the stored bounds.
   not read a file of it (`unreadable` above 0), and the day ended at most 7 days before the scan's
   first day, `scan` reads that day again first, so its records and the status carried from it
   include what happened between that scan and the day's end; an older day is not rewritten, since
-  its transcripts may be gone. A file or folder that stays unreadable, such as a project folder that
-  cannot be listed, counts in every day, so every scan reads the previous day again until it is
-  readable or the day leaves that window.
+  its transcripts may be gone. What stays unreadable without a modification time, such as a project
+  folder that cannot be listed, counts in every day, so every scan reads the previous day again, and
+  that day takes its counts and found records from each such scan, until it is readable or the day
+  leaves that window; a transcript that cannot be opened counts only in the days up to its last
+  modification, so its day is read again only while it is the newest earlier day.
 - **Merge.** A thread the scan finds replaces its record of that day; one it does not find stays, so
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be
