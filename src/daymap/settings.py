@@ -180,12 +180,18 @@ def _locked(state: Path):
 
 
 def update(state: Path, change) -> Settings:
-    """Load, apply ``change`` and save under one lock."""
-    from src.daemon.state import write_json
+    """Load, apply ``change`` and save under one lock.
+
+    The bytes are written as they were measured, so a result past the reader's ceiling is refused
+    here, before it replaces the file, and the saved settings stay loadable for the next command."""
+    from src.daemon.state import atomic_private
     with _locked(state) as folder:
         current = change(_load_unlocked(state))
+        data = (json.dumps(current.to_json(), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        if len(data) > MAX_FILE_BYTES:
+            raise SettingsError("the settings would be too large to load again; nothing was saved")
         _refuse_link(folder / SETTINGS_FILE)
-        write_json(folder / SETTINGS_FILE, current.to_json())
+        atomic_private(folder / SETTINGS_FILE, data)
         return current
 
 
