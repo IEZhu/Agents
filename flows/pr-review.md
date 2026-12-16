@@ -794,8 +794,10 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required project checks pass, and relevant local validation has passed.
 - Every actionable finding is fixed or moved to the PR's Follow-ups; each
   declined finding has an explanation.
-- Threads have been answered and resolved. Run `pr_threads.py N` here, after the
-  last bot reply, and go on only when it lists no unresolved thread and no
+- Threads have been answered and resolved. Run `pr_threads.py N` here (with
+  `--mode autodev` for a self-development pull request, where only the agent's
+  marked reply answers a thread), after the last bot reply, and go on only when
+  it lists no unresolved thread and no
   resolved thread whose last comment is not yours. Resolve a thread that was
   answered but left open (a cloud autodev run cannot resolve one) once you have
   checked that its answer stands, in autodev mode only the threads its item 6
