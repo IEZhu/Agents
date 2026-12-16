@@ -629,7 +629,9 @@ now (its own state, never an event of the log). The dialog names the directory t
 read the log from, and the acceptance and its challenge are refused (`content_changed`)
 when another stands at the path: another directory that took the path after the dialog
 opened, even with the same log and the same warning, is never accepted for the one the
-owner looked at. The acceptance reads the log again, under its lock too, through the
+owner looked at, except on Windows, where these comparisons are made by path and the timed
+swaps described above for reads and writes can slip another directory past them here too.
+The acceptance reads the log again, under its lock too, through the
 directory whose warning it read (`content_changed` when another stands at the path by
 then), and a signed acceptance takes only the directory its challenge was given for
 (`statement_mismatch` for another); such a directory is left to be accepted on its own.

@@ -480,6 +480,37 @@ def test_a_batch_torn_part_way_applies_none_of_its_events(store):
     assert state.skipped == [{"seq": 1, "reason": "torn", "events": 3}]
 
 
+def test_a_write_is_answered_applied_only_once_its_bytes_reach_storage(store, monkeypatch):
+    synced = []
+    real = os.fsync
+
+    def fsync(descriptor):
+        synced.append(os.fstat(descriptor))
+        real(descriptor)
+
+    monkeypatch.setattr(store_module.os, "fsync", fsync)
+    assert store.apply([ask(key="a")], origin="agent")["status"] == "applied"
+    size = store.path.stat().st_size
+    # The log itself, already holding the write, before the write was answered.
+    assert any(stat.S_ISREG(info.st_mode) and info.st_size == size for info in synced)
+    if os.name == "posix":  # a new log's name is synchronized with its directory; Windows has no descriptor for it
+        assert any(stat.S_ISDIR(info.st_mode) for info in synced)
+    synced.clear()
+    assert store.apply([ask(key="b")], origin="agent")["status"] == "applied"
+    assert [stat.S_ISREG(info.st_mode) for info in synced] == [True]  # an existing log: its file only
+
+
+def test_a_write_whose_bytes_cannot_be_synchronized_is_not_answered_applied(store, monkeypatch):
+    store.apply([ask(key="a")], origin="agent")
+
+    def fsync(descriptor):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(store_module.os, "fsync", fsync)
+    with pytest.raises(OSError):
+        store.apply([ask(key="b")], origin="agent")
+
+
 def test_two_concurrent_writers_lose_nothing(tmp_path):
     errors = []
 

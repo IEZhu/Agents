@@ -339,6 +339,11 @@ class DecisionStore:
                                       private=True) as handle, \
                 self._locked(handle):
             self._still(handle)
+            if isinstance(directory, int) and not os.fstat(handle.fileno()).st_size:
+                # A log this open may have created: its name is synchronized with its directory before a first write
+                # is answered, or a crash could take the whole file and the write with it. Windows has no directory
+                # descriptor to synchronize.
+                os.fsync(directory)
             handle.seek(0)
             raw = handle.read(MAX_STORE_BYTES + 1)
             verifier = chain.Verifier(trust=self.trust)
@@ -448,13 +453,17 @@ class DecisionStore:
         memory does not hold, or one answered as applied while it does not. A full log is refused before the note. An
         append that fails with fewer than ``grows`` new bytes in the file (the write's lines, or the one newline that
         finishes a record; a newline put before the lines is not counted, so a doubt keeps the note) takes the note
-        back (``Held.undo``): what it put in the file is a torn write that counts for nothing. Answers the note's
-        warning: the log, with this write, no longer holds the remembered head."""
+        back (``Held.undo``): what it put in the file is a torn write that counts for nothing. The appended bytes are
+        synchronized to storage before the write is answered, as the memory of heads synchronizes its own file, so a
+        write answered as applied survives a machine or storage crash; a failed synchronization is a failed append,
+        whose bytes are already in the file and keep the note. Answers the note's warning: the log, with this write,
+        no longer holds the remembered head."""
         safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.path)
         size = os.fstat(handle.fileno()).st_size
         warning = note(written) if note is not None else None
         try:
             safe_store.append_line(handle, data, MAX_STORE_BYTES, self.path)
+            os.fsync(handle.fileno())
         except BaseException:
             if note is not None and not _grown(handle, size + grows):
                 note.undo()
