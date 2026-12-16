@@ -8264,3 +8264,34 @@ def test_b7_z7_a_registered_workspace_whose_mark_could_not_be_read_is_neither_re
     monkeypatch.setattr(workspaces, "directory_mark", mark)
     b7_refused(setup, capsys, surface, card)
     assert calls and memory.read_bytes() == before and b7_log(setup.project).read_bytes() == mine
+
+
+@pytest.mark.parametrize("route", ["act", "batch"])
+def test_b7_a_signed_answer_is_written_only_in_the_directory_its_challenge_was_given_for(setup, route):
+    """The sign challenge of the seventh bot review's class: an answer's challenge named the workspace, the operations
+    and the log's head but not the directory, so another directory that took the path after the challenge, holding
+    the same log (the same decision, revision and head), took the owner's signed answer while the checkout the owner
+    had looked at never got it. The challenge keeps the mark of the directory it was given for, and its act or batch
+    is refused in another (statement_mismatch) with nothing written; a challenge given for the directory there now is
+    taken."""
+    store_of(setup).apply([ask("one")], origin="agent")
+    owner = Authenticator(counter=False)
+    enroll(setup.ui, owner)
+    card = card_of(setup.ui.listing("all"), "one")
+    if route == "act":
+        body, take = {"workspace": setup.workspace, "id": card["id"], "action": "answer", "option": "a",
+                      **shown(card)}, setup.ui.act
+    else:
+        body, take = {"workspace": setup.workspace, "action": "accept_recommended",
+                      "items": [{"id": card["id"], **shown(card)}]}, setup.ui.batch
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)
+    b6_swap(setup, moved, other)
+    theirs, mine = b7_log(setup.project).read_bytes(), b7_log(moved).read_bytes()
+    with pytest.raises(StoreError) as raised:
+        take({**body, "signed": owner.assertion(given)}, SESSION)
+    assert raised.value.code == "statement_mismatch"
+    assert b7_log(setup.project).read_bytes() == theirs and b7_log(moved).read_bytes() == mine
+    given = setup.ui.sign_challenge(dict(body), SESSION)
+    assert take({**body, "signed": owner.assertion(given)}, SESSION)["status"] == "applied"

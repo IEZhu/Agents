@@ -30,7 +30,9 @@ a path from the request, behind the UI session and the page header.
 - ``GET /ui/api/decisions/enroll-challenge`` and ``POST /ui/api/decisions/enroll``: a passkey enrolled
   with navigator.credentials.create, while none is.
 - ``POST /ui/api/decisions/sign-challenge``: the statement an action would sign, and its challenge for
-  navigator.credentials.get; with ``action: origin``, the statement that adds this page's origin.
+  navigator.credentials.get, kept with the directory it was given for, the only one whose act or batch takes
+  it (``statement_mismatch`` for another that took the path since); with ``action: origin``, the statement
+  that adds this page's origin.
 - ``POST /ui/api/decisions/origin`` ``{signed}``: the enrolled passkey adds this page's origin, after
   the daemon's port moved.
 - ``POST /ui/api/decisions/accept-head`` ``{workspace, seen, head, signed?}``: the owner accepts a log
@@ -174,8 +176,8 @@ class DecisionsUIError(Exception):
 @dataclass
 class Pending:
     """A challenge handed to one UI session: for an enrollment, or for a statement and the operations
-    it signs; for an acceptance of a log, with the mark of the directory whose log and remembered head it
-    was given for (``directory``)."""
+    it signs, or for an acceptance of a log; the last two with the mark of the directory whose log (and
+    remembered head) it was given for (``directory``), the only one that takes it."""
 
     kind: str
     session: str
@@ -601,7 +603,7 @@ class DecisionsUI:
             # Whether a passkey is enrolled is looked at, and the write appended, with no first enrollment between.
             with self._enrollment.unsigned():
                 return store.apply(ops, origin="ui", signature_required=self.signers.enrolled(), memory=memory)
-        context = self._verified(signed, workspace, ops, session)
+        context = self._verified(signed, workspace, ops, session, store)
         return store.apply(ops, origin="ui", signed=context, signature_required=True, memory=memory)
 
     def _asserted(self, signed: object, session: str, kind: str) -> tuple[Pending, dict, dict]:
@@ -640,12 +642,17 @@ class DecisionsUI:
             raise StoreError("origin_unrecorded", f"your passkey has not signed at {self.origin} before; add this "
                                                   "address in the Decisions tab first")
 
-    def _verified(self, signed: object, workspace: object, ops: list[dict], session: str) -> Signed:
+    def _verified(self, signed: object, workspace: object, ops: list[dict], session: str,
+                  store: DecisionStore) -> Signed:
         """The assertion checked against the challenge this session was given for exactly these
-        operations, and the enrolled signer's key, which must sign at this daemon's origin."""
+        operations, in the directory ``store`` is held to, and the enrolled signer's key, which must sign at
+        this daemon's origin."""
         pending, signer, material = self._asserted(signed, session, "sign")
         if pending.workspace != workspace or pending.ops != self._parsed(ops):
             raise StoreError("statement_mismatch", "the action is not the one the challenge was given for")
+        if pending.directory != store.trust.directory:  # another directory took the path since the challenge
+            raise StoreError("statement_mismatch", "the directory at the workspace's path is not the one the challenge "
+                                                   "was given for; nothing was saved")
         self._origin_recorded([signer])
         added = {entry["origin"]: entry for entry in signer["origins"]}[self.origin]
         return Signed(signature=material, statement=pending.statement, items=pending.items,
@@ -778,9 +785,11 @@ class DecisionsUI:
                     extra[flag] = True
         statement = statements.build(action, body["workspace"], items, state.head, v.iso(self.clock()), extra)
         challenge = statements.challenge(statement)
+        # The challenge keeps the directory it was given for: the act takes it only there (_verified).
         identity = self.challenges.issue(Pending("sign", session, challenge, self.clock() + CHALLENGE_SECONDS,
                                                  workspace=body["workspace"], ops=parsed, statement=statement,
-                                                 items={entry["decision_id"]: entry for entry in items}))
+                                                 items={entry["decision_id"]: entry for entry in items},
+                                                 directory=store.trust.directory))
         return {"challenge_id": identity, "challenge": webauthn.b64url_encode(challenge), "statement": statement,
                 "rp_id": webauthn.RP_ID, "allow_credentials": [record["credential_id"] for record in signers],
                 "timeout": CHALLENGE_SECONDS * 1000}
