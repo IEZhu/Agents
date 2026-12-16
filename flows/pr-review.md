@@ -358,6 +358,13 @@ successfully. On GitHub, inspect commit statuses as well as check runs; a bot
 may use either. For a bot without a separate run status, a substantive completed
 review of the whole PR, including an explicit no-findings result, is sufficient.
 
+Where the Agents-Core validated-claims store is available, call `claim_lookup`
+for that bot's completion signal before deciding its completion from a check
+run or a summary (for CodeRabbit, how a clean round shows on the head), and
+record what you observed with `claim_record` afterwards, naming the check run or
+comment as its evidence. A `supported` claim says how the signal behaved when it
+was last checked; it never replaces reading the current head's evidence above.
+
 For CodeRabbit, verify its successful current-head status or check, completed
 walkthrough and reviewed commit range. A `pending` / `in_progress` status for
 the current run or a walkthrough saying review is still in progress requires

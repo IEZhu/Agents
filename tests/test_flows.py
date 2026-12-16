@@ -253,6 +253,18 @@ def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergea
         assert phrase in autodev, phrase
 
 
+def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
+    """Report #963: a round's completion was decided from CodeRabbit's check run before claim_lookup."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("### Verify completion evidence")
+    completion = review[start:review.index("### Quota, rate limits and errors", start)]
+    for phrase in ("call `claim_lookup` for that bot's completion signal before deciding its completion "
+                   "from a check run or a summary",
+                   "record what you observed with `claim_record` afterwards",
+                   "it never replaces reading the current head's evidence above"):
+        assert phrase in completion, phrase
+
+
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
     """#510: a queue was improvised once per item. Each step below had to be rediscovered."""
     catalog = FlowCatalog()
