@@ -15,6 +15,15 @@ Layout (``AGENTS_USER_FLOWS_DIR`` overrides the root)::
       .agents-library.json, .gitignore, .gitattributes
                                      library marker and git settings (src.user_library)
 
+``AGENTS_FLOW_LIBRARIES`` attaches more libraries of the same layout, for example a
+team's, each with its own Git repository and sync: ``name=/abs/path`` entries
+separated by ``;`` or new lines. Their ``user:`` and ``repo:`` flows join the
+personal ones under the same IDs. A flow that two libraries hold is not applied
+from either: listings report it in ``overlaps`` and every other tool refuses it
+with ``flow_overlap`` until all copies but one are deleted or renamed (``library``
+selects one copy to read, edit or delete). New flows go to the personal library
+unless ``library`` names another.
+
 Git ignores every dot-directory in this repository, so nothing here can dirty a
 branch, and fast-forward updates of the installation leave it untouched.
 Writes are recoverable transactions under one lock; every overwrite or
@@ -44,6 +53,9 @@ from src.user_sync.scope import CONFLICTS_DIR
 SCOPES = ("builtin", "user", "repo")
 _REFERENCE = re.compile(r"(?:(builtin|user|repo):)?(?:flows/)?([a-z0-9]+(?:-[a-z0-9]+)*)(?:\.md)?")
 _REPO_KEY = re.compile(r"[a-z0-9_][a-z0-9._-]*")  # what repo_key() can generate
+LIBRARIES_ENV = "AGENTS_FLOW_LIBRARIES"
+PRIMARY_LIBRARY = "personal"
+_LIBRARY_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _VERSION = re.compile(r"(?:git-[0-9a-f]{40}|\d{8}T\d{12}Z-[0-9a-f]{12}(?:-deleted)?)")
 # What a flow's metadata carries of a sync conflict record (src.user_sync.merge.conflict_record).
 SYNC_CONFLICT_FIELDS = ("path", "kind", "kept", "reason", "overlaps", "machine", "time",
@@ -98,6 +110,52 @@ def repo_key(root: Path) -> tuple[str, str | None]:
     return f"{name[:60]}-{hashlib.sha256(str(root).encode()).hexdigest()[:8]}", None
 
 
+def attached_libraries(value: str | None, primary: Path) -> tuple[list[tuple[str, Path]], list[dict]]:
+    """The usable ``name=path`` entries of ``AGENTS_FLOW_LIBRARIES`` and an issue for each other one.
+
+    An entry is refused when its name is not a lowercase ID or repeats one (``personal`` is the
+    personal library's), its path is relative or missing, or it is, contains or lies inside
+    another library: one directory must never be two libraries.
+    """
+    libraries, issues = [], []
+    taken = {PRIMARY_LIBRARY: primary}
+    for raw in re.split(r"[;\n]", value or ""):
+        entry = raw.strip()
+        if not entry:
+            continue
+        name, separator, location = entry.partition("=")
+        name, location = name.strip(), location.strip()
+        problem = None
+        if not separator or not _LIBRARY_NAME.fullmatch(name):
+            problem = "expected name=/absolute/path with a lowercase name"
+        elif name in taken:
+            problem = f"the name {name} is already used"
+        else:
+            path = Path(location).expanduser()
+            if not path.is_absolute():
+                problem = "the path must be absolute"
+            else:
+                path = path.resolve()
+                if not path.is_dir():
+                    problem = f"{path} is not a directory"
+                else:
+                    clash = next((other for other, root in taken.items()
+                                  if path == root or path.is_relative_to(root) or root.is_relative_to(path)), None)
+                    if clash:
+                        problem = f"{path} overlaps the directory of library {clash}"
+        if problem:
+            issues.append({"library": name or entry, "error": f"library_invalid: {LIBRARIES_ENV}: {problem}"})
+            continue
+        taken[name] = path
+        libraries.append((name, path))
+    return libraries, issues
+
+
+def _known_group(library: Path, key: str) -> bool:
+    known = library / "repos" / key
+    return known.is_dir() and not known.is_symlink()
+
+
 def _validate_content(content: str) -> bytes:
     if not isinstance(content, str) or not content.strip():
         raise FlowError("flow_invalid: flow is empty")
@@ -136,11 +194,16 @@ def repo_group_meta(directory: Path) -> dict:
 
 
 class FlowLibrary:
-    """Built-in, personal (``user:``) and per-repository (``repo:``) flows."""
+    """Built-in, personal (``user:``) and per-repository (``repo:``) flows.
+
+    Without ``user_dir`` the personal library also reads the libraries that
+    ``AGENTS_FLOW_LIBRARIES`` attaches (``libraries`` replaces that setting, ``()``
+    attaches none); an explicit ``user_dir`` is that one library alone, as sync uses it.
+    """
 
     def __init__(self, catalog: FlowCatalog | None = None, *, user_dir: str | Path | None = None,
                  repo_root: str | Path | None = None, repo_error: str | None = None,
-                 repo_key: str | None = None):
+                 repo_key: str | None = None, libraries=None, name: str = PRIMARY_LIBRARY):
         self.catalog = catalog or FlowCatalog()
         configured = user_dir or os.environ.get("AGENTS_USER_FLOWS_DIR")
         self.user_dir = Path(configured).expanduser().resolve() if configured \
@@ -148,15 +211,96 @@ class FlowLibrary:
         self.repo_root = Path(repo_root).resolve() if repo_root else None
         self.repo_error = repo_error if self.repo_root is None else None
         self._repo = None
+        self.name = name
+        self._grouped = False  # one library of several: flows name it in "library"
         # An existing repository's flows can be reached by key alone (the web UI lists
         # every key); only creating one needs a workspace to derive the key from.
         if repo_key is not None and not (isinstance(repo_key, str) and _REPO_KEY.fullmatch(repo_key)):
             raise FlowError("flow_invalid: unknown repository")
         self._key = repo_key if self.repo_root is None else None
-        if self._key:
-            known = self.user_dir / "repos" / self._key
-            if known.is_symlink() or not known.is_dir():
-                raise FlowError("flow_not_found: unknown repository")
+        self.library_issues: list[dict] = []
+        if libraries is None:
+            libraries, self.library_issues = attached_libraries(
+                os.environ.get(LIBRARIES_ENV), self.user_dir) if user_dir is None else ([], [])
+        self.attached: list[FlowLibrary] = []
+        for library_name, path in libraries:
+            key = self._key if self._key and _known_group(Path(path), self._key) else None
+            member = FlowLibrary(
+                self.catalog, user_dir=path, repo_root=self.repo_root, libraries=(), name=library_name,
+                repo_error=self.repo_error or ("workspace_required" if self._key and not key else None),
+                repo_key=key)
+            member._grouped = True
+            self.attached.append(member)
+        if self._key and not _known_group(self.user_dir, self._key) \
+                and not any(member._key for member in self.attached):
+            raise FlowError("flow_not_found: unknown repository")
+
+    # --- libraries -----------------------------------------------------------------
+
+    @staticmethod
+    def _single(member: FlowLibrary) -> FlowLibrary:
+        """``member`` alone, without the libraries attached to it, for an operation on one copy."""
+        if not member.attached:
+            return member
+        view = FlowLibrary(member.catalog, user_dir=member.user_dir, repo_root=member.repo_root,
+                           repo_error=member.repo_error, repo_key=member._key, libraries=(), name=member.name)
+        view._grouped = True
+        return view
+
+    def _members(self) -> list[FlowLibrary]:
+        return [self, *self.attached]
+
+    def _library(self, name: str) -> FlowLibrary:
+        for member in self._members():
+            if member.name == name:
+                return member
+        known = ", ".join(member.name for member in self._members())
+        raise FlowError(f"flow_invalid: unknown library {name!r}; libraries: {known}")
+
+    def _owners(self, scope: str, flow_id: str) -> list[FlowLibrary]:
+        return [member for member in self._members() if member._exists_here(scope, flow_id)]
+
+    def _overlap(self, scope: str, flow_id: str, owners: list[FlowLibrary]) -> FlowError:
+        names = ", ".join(owner.name for owner in owners)
+        return FlowError(f"flow_overlap: {scope}:{flow_id} is in the libraries {names}; a flow that "
+                         "several libraries hold is not applied from any of them: delete or rename "
+                         "all copies but one (library= selects one copy to read, edit or delete)")
+
+    def _owner(self, scope: str, flow_id: str, library: str | None = None) -> FlowLibrary:
+        """The library that holds the flow: ``library`` when named, else the only holder.
+
+        Built-ins and a flow no library holds yet belong to the personal library.
+        """
+        if library is not None:
+            return self._library(library)
+        if scope == "builtin" or not self.attached:
+            return self
+        owners = self._owners(scope, flow_id)
+        if len(owners) > 1:
+            raise self._overlap(scope, flow_id, owners)
+        return owners[0] if owners else self
+
+    def _write_target(self, scope: str, flow_id: str, library: str | None) -> FlowLibrary:
+        """Where a save goes: the holder, or for a new flow ``library`` (default personal).
+
+        Saving a flow into a library while another one holds it would create an overlap.
+        """
+        owners = self._owners(scope, flow_id) if self.attached else []
+        if library is None:
+            if len(owners) > 1:
+                raise self._overlap(scope, flow_id, owners)
+            return owners[0] if owners else self
+        target = self._library(library)
+        others = [owner for owner in owners if owner is not target]
+        if others and target not in owners:
+            raise FlowError(f"flow_overlap: {scope}:{flow_id} is already in the library {others[0].name}; "
+                            f"saving it in {target.name} would make two copies: choose another ID")
+        return target
+
+    def libraries(self) -> list[dict]:
+        """The personal library and the attached ones, with the entries that could not be attached."""
+        return ([{"name": member.name, "path": str(member.user_dir)} for member in self._members()]
+                + [dict(issue) for issue in self.library_issues])
 
     # --- locations -----------------------------------------------------------------
 
@@ -260,7 +404,10 @@ class FlowLibrary:
         except (OSError, ValueError):
             return {}
 
-    def _load(self, scope: str, flow_id: str) -> Flow:
+    def _load(self, scope: str, flow_id: str, library: str | None = None) -> Flow:
+        owner = self._owner(scope, flow_id, library)
+        if owner is not self:
+            return owner._load(scope, flow_id)
         if scope == "builtin":
             flow = self.catalog.load(flow_id)
             return self._with_persona(scope, flow_id, Flow(
@@ -281,6 +428,8 @@ class FlowLibrary:
                 details.append(("upstream_changed", True))
         if scope == "repo":
             details.append(("repo", self.repo()[1] or str(self.repo_root or self.repo()[0])))
+        if self._grouped or self.attached:
+            details.append(("library", self.name))
         conflicts = self._sync_conflicts(scope, flow_id)
         if conflicts:
             details.append(("sync_conflicts", conflicts))
@@ -314,6 +463,11 @@ class FlowLibrary:
         return found
 
     def _exists(self, scope: str, flow_id: str) -> bool:
+        if scope == "builtin" or not self.attached:
+            return self._exists_here(scope, flow_id)
+        return any(member._exists_here(scope, flow_id) for member in self._members())
+
+    def _exists_here(self, scope: str, flow_id: str) -> bool:
         if scope == "builtin":
             return flow_id in self.catalog.ids()
         try:
@@ -336,6 +490,11 @@ class FlowLibrary:
         raise FlowError("flow_not_found: use list_flows to discover available flows")
 
     def _ids(self, scope: str) -> list[str]:
+        if self.attached:
+            return sorted({flow_id for member in self._members() for flow_id in member._ids_here(scope)})
+        return self._ids_here(scope)
+
+    def _ids_here(self, scope: str) -> list[str]:
         try:
             directory = self._directory(scope)
         except FlowError:
@@ -348,7 +507,7 @@ class FlowLibrary:
     def list(self, scope: str = "all", *, with_content: bool = False) -> dict:
         if scope not in ("all", *SCOPES):
             raise FlowError("flow_invalid: scope must be all, builtin, user or repo")
-        flows, issues = [], []
+        flows, issues, overlaps = [], [], []
         wanted = SCOPES if scope == "all" else (scope,)
         repo_info = None
         if "repo" in wanted:
@@ -364,6 +523,13 @@ class FlowLibrary:
                 continue
             ids = self.catalog.ids() if current == "builtin" else self._ids(current)
             for flow_id in ids:
+                if current != "builtin" and self.attached:
+                    owners = self._owners(current, flow_id)
+                    if len(owners) > 1:
+                        overlaps.append({"id": f"{current}:{flow_id}",
+                                         "libraries": [owner.name for owner in owners],
+                                         "error": str(self._overlap(current, flow_id, owners))})
+                        continue
                 try:
                     flow = self._load(current, flow_id)
                     entry = flow.metadata()
@@ -388,6 +554,10 @@ class FlowLibrary:
             result["repo"] = repo_info
         if issues:
             result["issues"] = issues
+        if self.attached or self.library_issues:
+            result["libraries"] = self.libraries()
+        if overlaps:
+            result["overlaps"] = overlaps
         return result
 
     def repositories(self, *, with_content: bool = False) -> list[dict]:
@@ -416,7 +586,10 @@ class FlowLibrary:
         groups.sort(key=lambda group: group["label"].lower())
         return groups
 
-    def history(self, scope: str, flow_id: str) -> list[dict]:
+    def history(self, scope: str, flow_id: str, library: str | None = None) -> list[dict]:
+        owner = self._owner(scope, flow_id, library)
+        if owner is not self:
+            return owner.history(scope, flow_id)
         if scope == "builtin" or not self.user_dir.exists():
             return []
         path = self._version_path(scope, flow_id)
@@ -457,12 +630,29 @@ class FlowLibrary:
                 return []
             raise
 
-    def get(self, name: str, version: str | None = None, *, with_history: bool = True) -> dict:
-        """A flow's text and metadata; ``with_history=False`` leaves out its versions (see ``versions``)."""
+    def get(self, name: str, version: str | None = None, *, with_history: bool = True,
+            library: str | None = None) -> dict:
+        """A flow's text and metadata; ``with_history=False`` leaves out its versions (see ``versions``).
+
+        ``library`` reads the copy in that library, also of a flow several libraries hold.
+        """
         scope, flow_id = parse_reference(name)
+        if library is not None:
+            member = self._library(library)
+            if member is not self or self.attached:
+                if scope is None:
+                    scope = next((s for s in ("repo", "user") if member._exists_here(s, flow_id)), "user")
+                return FlowLibrary._single(member).get(f"{scope}:{flow_id}", version, with_history=with_history)
         if version:
             if not _VERSION.fullmatch(version):
                 raise FlowError("flow_invalid: unknown version")
+            if self.attached:
+                for candidate in ((scope,) if scope else ("repo", "user")):
+                    for member in (() if candidate == "builtin" else self._members()):
+                        if FlowLibrary._single(member)._history_has(candidate, flow_id, version):
+                            return FlowLibrary._single(member).get(f"{candidate}:{flow_id}", version,
+                                                                    with_history=with_history)
+                raise FlowError("flow_not_found: version not found")
             if scope is None:
                 scope = next((s for s in ("repo", "user") if self._history_has(s, flow_id, version)), None)
             if scope in (None, "builtin"):
@@ -576,12 +766,20 @@ class FlowLibrary:
                     changed.append(relative)
 
     def save(self, name: str, content: str, *, scope: str | None = None,
-             expected_revision: str | None = None, override: bool = False) -> dict:
-        """Create (``expected_revision=None``) or update a ``user:`` or ``repo:`` flow."""
+             expected_revision: str | None = None, override: bool = False,
+             library: str | None = None) -> dict:
+        """Create (``expected_revision=None``) or update a ``user:`` or ``repo:`` flow.
+
+        It goes to the library that holds it; a new flow to ``library`` (default personal).
+        """
         named_scope, flow_id = parse_reference(name)
         scope = named_scope or scope or "user"
         if scope not in ("user", "repo"):
             self._relative(scope)  # Raises the read-only error for built-ins.
+        target = self._write_target(scope, flow_id, library)
+        if target is not self or (self.attached and library is not None):
+            return FlowLibrary._single(target).save(f"{scope}:{flow_id}", content,
+                                                     expected_revision=expected_revision, override=override)
         raw = _validate_content(content)
         flow_persona.check_known(flow_persona.declared(content))
         builtin = self._exists("builtin", flow_id)
@@ -622,12 +820,18 @@ class FlowLibrary:
         return {"status": "created" if current is None else "saved",
                 "flow": self._load(scope, flow_id).metadata()}
 
-    def delete(self, name: str, *, expected_revision: str, scope: str | None = None) -> dict:
+    def delete(self, name: str, *, expected_revision: str, scope: str | None = None,
+               library: str | None = None) -> dict:
+        """Delete a ``user:`` or ``repo:`` flow; ``library`` picks the copy of an overlapping one."""
         named_scope, flow_id = parse_reference(name)
         scope = named_scope or scope
         if scope is None:
-            scope = next((s for s in ("repo", "user") if self._exists(s, flow_id)), "user")
+            holder = self._library(library) if library is not None else self
+            scope = next((s for s in ("repo", "user") if holder._exists(s, flow_id)), "user")
         self._relative(scope)
+        target = self._owner(scope, flow_id, library)
+        if target is not self or (self.attached and library is not None):
+            return FlowLibrary._single(target).delete(f"{scope}:{flow_id}", expected_revision=expected_revision)
         persona_path = self._persona_path(scope, flow_id)  # Validated before any change.
         if persona_path.is_dir() and not persona_path.is_symlink():
             raise FlowError(f"flow_invalid: {persona_path} is a directory; remove it, then delete the flow")
@@ -666,6 +870,9 @@ class FlowLibrary:
         scope = next((c for c in candidates if self._exists(c, flow_id)), None)
         if scope is None:
             raise FlowError("flow_not_found: use list_flows to discover available flows")
+        target = self._owner(scope, flow_id)
+        if target is not self:
+            return target.set_persona(f"{scope}:{flow_id}", persona, reset=reset)
         spec = None
         if not reset:
             spec = flow_persona.normalize(persona)

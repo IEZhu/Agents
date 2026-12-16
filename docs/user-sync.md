@@ -273,6 +273,24 @@ A stdio MCP server runs one cycle about ten seconds after a write to the library
 persona or a switch) while sync is set up, started and not paused, and no other runner holds the
 sync lock; a run that finds it busy is tried again a few seconds later. The command never blocks the request that saved.
 
+### Several libraries
+
+A library attached with `AGENTS_FLOW_LIBRARIES` ([attached libraries](../flows/README.md#attached-libraries))
+syncs with its own remote and its own private state directory, which every command names before
+the command name:
+
+```bash
+python -m src.user_sync --state ~/.agents-core-sync/team --library /srv/team-library setup \
+    --github owner/team-library --name "Team" --email team@example.com
+python -m src.user_sync --state ~/.agents-core-sync/team --library /srv/team-library run
+```
+
+The state directory records its library, so a run against another library stops with
+`library_mismatch`. The daemon's loop, the scheduled job and the cycle a stdio server starts after
+a save sync the personal library only; run an attached library's cycle from a timer of its own.
+Files under `memory/` sync like flows and are scanned for secrets before every upload; Agents-Core
+itself only syncs them, the tools that keep them write them.
+
 ## Installers
 
 `scripts/init_repo.sh` and `scripts/init_repo.bat` run `python -m src.user_sync installer`
@@ -390,9 +408,10 @@ waiting for the deploy key is not an error.
 | `common/**` (personal flows), `personas/**`, `components.json`, permitted Git flow versions | `.lock`, `.tmp-*`, `__pycache__`, `*.pyc`, `.DS_Store` and other file-manager junk |
 | `mcp/servers/<alias>.json`, `mcp/machines/<id>.json` ([MCP connections](mcp-proxy.md)) | MCP credentials, private confirmation state, runtime catalogs and other files under `mcp/` |
 | `repos/<key>/**` for keys derived from an `origin`, with their personas, flow history and [repository history](#repository-history) | repository groups without an `origin` (machine-local), `**/.repo.local.json` |
+| `memory/**`: files agents keep in the library, such as a team's shared notes | |
 | `.agents-library.json`, `.gitignore`, `.gitattributes`, `.agents-sync/**` | symlinks, files over 5 MiB, names some platform cannot store, anything else at the root |
 
-Scope groups are `common`, `personas`, `history`, `components`, `mcp` and `repos/<key>`; a repository's
+Scope groups are `common`, `personas`, `history`, `components`, `mcp`, `memory` and `repos/<key>`; a repository's
 shared history segments (`repos/<key>/history/**`) belong to both `history` and `repos/<key>`.
 These segments and flow-version metadata are neither named in commit messages nor counted by
 the mass-deletion guard. Exclusions live

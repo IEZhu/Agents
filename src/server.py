@@ -1048,6 +1048,10 @@ async def delete_user_rule(rule_id: str, expected_revision: str) -> str:
     return await _user_rule_call("delete", rule_id, expected_revision)
 
 
+LIBRARY_DESC = ("Optional library name from list_flows (personal, or one AGENTS_FLOW_LIBRARIES "
+                "attaches): the copy to use when several libraries hold the flow, or where a new flow goes.")
+
+
 @mcp.tool(**TOOL_HINTS["list_flows"])
 async def list_flows(
     scope: str = "all", ctx: Context | None = None, workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -1059,7 +1063,9 @@ async def list_flows(
     repo:<id> (only the caller's repository). overridden_by marks a built-in
     replaced by a local copy; upstream_changed marks a copy whose built-in has
     changed since it was saved. sync_conflicts marks a flow whose versions from
-    two machines library sync could not merge: tell the user. No workspace is
+    two machines library sync could not merge: tell the user. With libraries
+    attached (AGENTS_FLOW_LIBRARIES), each flow names its library; overlaps lists
+    flows that several libraries hold, which are not applied: tell the user. No workspace is
     needed except for repo flows. Over HTTP the registered workspace answers: a
     scope=repo listing for another one returns workspace_mismatch, and a wider
     scope lists what it can with that mismatch in repo.error.
@@ -1074,22 +1080,24 @@ async def list_flows(
 
 @mcp.tool(**TOOL_HINTS["get_flow"], meta=FLOW_RESULT_META)
 async def get_flow(flow: str, version: ta.opt_str("Optional version id of the flow; defaults to the current one.") = None, ctx: Context | None = None,
-                   workspace: ta.opt_str(ta.WORKSPACE_DESC) = None) -> str:
+                   workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+                   library: ta.opt_str(LIBRARY_DESC) = None) -> str:
     """Read a flow's Markdown, revision and saved versions before editing it.
 
     flow: a bare ID or builtin:/user:/repo:<id>. version: an entry from history,
     to view or restore older text (restore = save_flow with that content).
     For a local copy of a built-in, upstream holds the current built-in text.
     flow.sync_conflicts: library sync could not merge two machines' versions
-    (reason, local_version); tell the user before editing.
+    (reason, local_version); tell the user before editing. flow_overlap: several
+    libraries hold the flow; library reads one copy.
     A workspace outside this session's grant leaves repo: flows unavailable: the result is
     then an error carrying workspace_mismatch with both roots and the remedy, while
     builtin: and user: flows still answer.
     """
     mismatch = None
     try:
-        library, mismatch = await _flow_library(ctx, workspace)
-        return json.dumps(await asyncio.to_thread(library.get, flow, version), ensure_ascii=False)
+        flows, mismatch = await _flow_library(ctx, workspace)
+        return json.dumps(await asyncio.to_thread(flows.get, flow, version, library=library), ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
 
@@ -1103,6 +1111,7 @@ async def save_flow(
     override: bool = False,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    library: ta.opt_str(LIBRARY_DESC) = None,
 ) -> str:
     """Create or update a personal flow when the user asks to save or change one.
 
@@ -1113,16 +1122,19 @@ async def save_flow(
     expected_revision: omit to create; to update, pass the revision from get_flow
     (a mismatch returns flow_conflict: reload and reapply instead of overwriting).
     Built-in flows are read-only: to change one for this user, save the same ID
-    with override=true. Previous text stays in history.
+    with override=true. Previous text stays in history. A flow stays in the library
+    that holds it; a new one goes to library (default personal). flow_overlap: the
+    ID is in another library; choose another ID or tell the user.
     A workspace outside this session's grant leaves repo: flows unavailable: the result is
     then an error carrying workspace_mismatch with both roots and the remedy, while
     builtin: and user: flows still answer.
     """
     mismatch = None
     try:
-        library, mismatch = await _flow_library(ctx, workspace)
-        result = await asyncio.to_thread(library.save, flow, content, scope=scope,
-                                         expected_revision=expected_revision, override=override)
+        flows, mismatch = await _flow_library(ctx, workspace)
+        result = await asyncio.to_thread(flows.save, flow, content, scope=scope,
+                                         expected_revision=expected_revision, override=override,
+                                         library=library)
         return json.dumps(result, ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
@@ -1130,7 +1142,8 @@ async def save_flow(
 
 @mcp.tool(**TOOL_HINTS["delete_flow"])
 async def delete_flow(flow: str, expected_revision: str, ctx: Context | None = None,
-                      workspace: ta.opt_str(ta.WORKSPACE_DESC) = None) -> str:
+                      workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+                      library: ta.opt_str(LIBRARY_DESC) = None) -> str:
     """Delete a personal flow (user:/repo:) on explicit request; its text stays in history.
 
     Deleting a local copy of a built-in makes the built-in effective again.
@@ -1140,8 +1153,9 @@ async def delete_flow(flow: str, expected_revision: str, ctx: Context | None = N
     """
     mismatch = None
     try:
-        library, mismatch = await _flow_library(ctx, workspace)
-        result = await asyncio.to_thread(library.delete, flow, expected_revision=expected_revision)
+        flows, mismatch = await _flow_library(ctx, workspace)
+        result = await asyncio.to_thread(flows.delete, flow, expected_revision=expected_revision,
+                                         library=library)
         return json.dumps(result, ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
