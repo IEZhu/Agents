@@ -1086,11 +1086,15 @@ class Syncer:
         return frozenset(groups), frozenset(files)
 
     def _holds_memory(self, trees) -> bool:
-        """Files under ``memory/`` here or in a tree: they upload only after ``scope --approve memory``."""
-        if any(path.startswith("memory/") for tree in trees for path in tree):
+        """Files of the ``memory`` group here or in a tree: they upload only after ``scope --approve
+        memory``. Paths the group never syncs (a lock, file-manager junk) do not count."""
+        def memory(path: str) -> bool:
+            return "memory" in (scope.groups(path) or ())
+        if any(memory(path) for tree in trees for path in tree):
             return True
         try:
-            return any(entry.is_file() for entry in (self.library / "memory").rglob("*"))
+            return any(entry.is_file() and memory(entry.relative_to(self.library).as_posix())
+                       for entry in (self.library / "memory").rglob("*"))
         except OSError:
             return True
 
@@ -2131,13 +2135,16 @@ class Syncer:
         held_groups, held_files = self._held(settings, state, effective, committed, current, remote_tree)
         snap = scope.snapshot(self.library, effective, held_groups=held_groups, held_files=held_files)
         local_files.update({blob: path for path, blob in snap.files.items()})
-        if "memory" in held_groups:
-            # While memory waits for approval here, the committed files are the library's: one
-            # missing here (an older version received it without writing it) is written back, so
-            # the approval cannot upload its absence as a deletion.
+        approved_memory = "memory" in settings.approved_groups
+        if "memory" in held_groups or (approved_memory and not state.get("memory_restored")):
+            # While memory waits for approval here, and in the first cycle after it, the committed
+            # files are the library's: one missing here (an older version received it without
+            # writing it, or it was deleted before the approval) is written back, so the approval
+            # cannot upload its absence as a deletion.
             missing = {path for path in current if path.startswith("memory/") and path not in snap.files
                        and snap.local_blob(path) is None and not snap.hides(path)}
             state["held_remote"] = sorted(set(state.get("held_remote", ())) | missing)
+        state["memory_restored"] = approved_memory and "memory" not in held_groups
         desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files,
                                 held_groups=held_groups)
         if SCOPES_PATH not in desired and SCOPES_PATH in current:
@@ -2688,6 +2695,10 @@ class Syncer:
             user_library.atomic_write(target, data)
         rules = self._rules_for(new, lambda blob: self._read_blobs(git, [blob])[blob],
                                 plan.held_groups, plan.held_files)
+        # Memory waiting for approval still takes deletions of unchanged copies: a stale copy kept
+        # here would upload again once memory is approved.
+        deletions = rules if "memory" not in plan.held_groups else self._rules_for(
+            new, lambda blob: self._read_blobs(git, [blob])[blob], plan.held_groups - {"memory"}, plan.held_files)
         held_remote = set(state.get("held_remote", []))
         failed_writes = dict(state.get("failed_writes", {}))
         failed_targets = dict(state.get("failed_targets", {}))
@@ -2711,7 +2722,7 @@ class Syncer:
             if target is None or self._current_blob(target) != local:
                 held_remote.add(path)
                 continue
-            if after is None and (rules.reason(path) is not None or local is None):
+            if after is None and (deletions.reason(path) is not None or local is None):
                 continue
             try:
                 _retrying(self._replace, path, local, None if after is None else contents[after])

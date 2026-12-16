@@ -11,12 +11,12 @@ NOTE = "memory/team.json"
 def write(m, path, text):
     target = m.lib / path
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(text, encoding="utf-8")
+    target.write_bytes(text.encode("utf-8"))  # write_text would add \r on Windows
 
 
-def approve(m):
+def approve(m, *, uploads=(NOTE,)):
     asked = m.sync.change_scopes(approve=["memory"])
-    assert asked["status"] == "confirmation_needed" and NOTE in asked["upload"]
+    assert asked["status"] == "confirmation_needed" and asked["upload"] == list(uploads)
     assert m.sync.change_scopes(approve=["memory"], confirm=asked["hash"])["status"] == "saved"
 
 
@@ -55,6 +55,45 @@ def test_a_machine_without_approval_receives_memory_but_never_deletes_it(pair):
 
 def test_a_library_without_memory_files_waits_for_nothing(pair):
     a, _ = pair
+    a.save("user:shared", "# Shared\n\nsecond text\n")
+    assert a.run()["status"] == "synced"
+    assert a.sync.status().get("pending_groups", []) == []
+
+
+def test_an_approval_before_any_cycle_never_uploads_a_deletion(pair):
+    a, b = pair
+    write(a, NOTE, '{"m1": 1}\n')
+    approve(a)
+    a.run()
+    b.run()
+    (b.lib / NOTE).unlink()  # deleted, then approved, with no cycle in between
+    approve(b, uploads=())
+    b.run()
+    assert NOTE in remote_files(a.remote)
+    assert b.text(NOTE) == '{"m1": 1}\n'
+    (b.lib / NOTE).unlink()  # after that first cycle a deletion is this machine's own
+    b.run()
+    assert NOTE not in remote_files(a.remote)
+
+
+def test_a_deletion_reaches_a_machine_that_has_not_approved_memory(pair):
+    a, b = pair
+    write(a, NOTE, '{"m1": 1}\n')
+    approve(a)
+    a.run()
+    b.run()
+    (a.lib / NOTE).unlink()
+    a.run()
+    b.run()
+    assert not (b.lib / NOTE).exists()  # an unchanged copy follows the deletion
+    approve(b, uploads=())
+    b.run()
+    assert NOTE not in remote_files(a.remote)
+
+
+def test_files_memory_never_syncs_hold_nothing(pair):
+    a, _ = pair
+    write(a, "memory/.DS_Store", "junk")
     a.save("user:shared", "# Shared\n\nsecond text\n")
     assert a.run()["status"] == "synced"
     assert a.sync.status().get("pending_groups", []) == []

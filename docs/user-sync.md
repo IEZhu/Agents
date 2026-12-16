@@ -300,8 +300,9 @@ a save sync the personal library only; run an attached library's cycle from a ti
 Files under `memory/` are written by the tools that keep them, not by Agents-Core. They upload
 from a machine only after `scope --approve memory` there, so a connection made before this group
 existed gains no authority over notes already in the library. Until then the machine receives
-them, never uploads its own changes, and writes back a committed file missing on its disk (as a
-`deletion_undone` record) instead of deleting it. Uploads are scanned for secrets like flows.
+them and the deletions of unchanged copies, never uploads its own changes, and writes back a
+committed file missing on its disk (as a `deletion_undone` record) instead of deleting it, which
+the first cycle after the approval also does. Uploads are scanned for secrets like flows.
 Keep the group out by not approving it: excluding `memory` in the shared `scopes.json` stops
 sync with `scopes_invalid` on machines whose version does not know the group yet.
 
