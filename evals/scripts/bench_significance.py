@@ -31,9 +31,10 @@ every count, the score-based ones included.
 
 Paired results need comparable reports. Before any gain or p-value, both
 reports must record the same judge facts: provider, channel, model (and the
-model IDs its answers reported), profile, reasoning effort, rubric version and
-scale. A report that lacks them, such as one written before they were recorded,
-or one whose judge differs, is read on its own and marked not comparable.
+model IDs its answers reported), profile, reasoning effort, temperature, schema
+mode (strict or not), rubric version and scale. A report that lacks them, such
+as one written before they were recorded, or one whose judge differs, is read
+on its own and marked not comparable.
 
 Usage:
     python -m evals.scripts.bench_significance
@@ -338,8 +339,11 @@ def judge_facts(report: dict[str, Any]) -> dict[str, Any] | None:
     if not judge or "rubric_version" not in cfg or "judge_score_max" not in cfg:
         return None
     answered = sorted({a["model"] for a in report.get("answers", []) if a.get("purpose") == "pairwise" and a.get("model")})
+    # The temperature depends on the installed SDK too (anthropic below 2 sends 0, 2.x sends none),
+    # and strict decides whether the verdict schema is enforced: either one changes the judge.
     return {"provider": judge.get("provider"), "channel": judge.get("channel"), "model": judge.get("model"),
             "answered as": answered or None, "profile": judge.get("profile"), "effort": judge.get("effort"),
+            "temperature": judge.get("temperature"), "strict": judge.get("strict"),
             "rubric version": cfg["rubric_version"], "scale": cfg["judge_score_max"]}
 
 
@@ -349,8 +353,8 @@ def comparability(baseline: dict[str, Any], other: dict[str, Any], base_name: st
     facts = {base_name: judge_facts(baseline), other_name: judge_facts(other)}
     missing = [name for name, found in facts.items() if found is None]
     if missing:
-        return [f"{name} does not record its judge's channel, model, profile, effort, rubric version and scale"
-                for name in missing]
+        return [f"{name} does not record its judge's channel, model, profile, effort, temperature, schema mode, "
+                "rubric version and scale" for name in missing]
     base, oth = facts[base_name], facts[other_name]
     return [f"judge {key}: {base[key]!r} vs {oth[key]!r}" for key in base
             if base[key] != oth[key] and not (key == "answered as" and None in (base[key], oth[key]))]

@@ -277,7 +277,7 @@ class TestErrorPairs:
 
 def _report(judge=None, rubric="r1", scale=10, answered=("gpt-6.2-sol-2026-12-01",)):
     judge = {"provider": "openai", "channel": "direct", "model": "gpt-6.2-sol", "profile": "openai_judge_low",
-             "effort": "low", **(judge or {})}
+             "effort": "low", "temperature": None, "strict": True, **(judge or {})}
     return {"config": {"models": {"judge": judge}, "rubric_version": rubric, "judge_score_max": scale},
             "answers": [{"purpose": "pairwise", "model": m} for m in answered],
             "runs": [_run("q1", "vanilla"), _run("q2", "mcp")]}
@@ -294,6 +294,9 @@ class TestComparability:
         ({"judge": {"effort": "medium"}}, "judge effort"),
         ({"judge": {"profile": None}}, "judge profile"),
         ({"judge": {"channel": "gateway"}}, "judge channel"),
+        # anthropic below 2 sends temperature 0, 2.x sends none: the judge's decoding changed
+        ({"judge": {"temperature": 0.0}}, "judge temperature"),
+        ({"judge": {"strict": False}}, "judge strict"),
         ({"rubric": "r2"}, "judge rubric version"),
         ({"scale": 5}, "judge scale"),
         ({"answered": ("gpt-6.2-sol-2027-01-01",)}, "judge answered as"),
@@ -308,7 +311,8 @@ class TestComparability:
 
         old = {"config": {"model": "gpt-4o", "judge_model": "gpt-4o"}, "runs": []}
         assert comparability(old, _report(), "old.json", "new.json") == [
-            "old.json does not record its judge's channel, model, profile, effort, rubric version and scale"]
+            "old.json does not record its judge's channel, model, profile, effort, temperature, schema mode, "
+            "rubric version and scale"]
 
     def test_main_gives_no_gains_or_p_value_for_reports_that_are_not_comparable(self, tmp_path, capsys):
         import json as _json
