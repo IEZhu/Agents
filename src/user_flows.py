@@ -34,7 +34,8 @@ listeners of ``src.user_library``, also when it failed part way.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager, nullcontext
+from contextlib import ExitStack, contextmanager
+import errno
 import hashlib
 import json
 import os
@@ -118,6 +119,10 @@ def attached_libraries(value: str | None, primary: Path) -> tuple[list[tuple[str
     another library: one directory must never be two libraries.
     """
     libraries, issues = [], []
+    try:  # resolved like the attachments, so a personal root that is a link to one is caught
+        primary = Path(primary).resolve()
+    except (OSError, RuntimeError):
+        pass
     taken = {PRIMARY_LIBRARY: primary}
     for raw in re.split(r"[;\n]", value or ""):
         entry = raw.strip()
@@ -134,13 +139,13 @@ def attached_libraries(value: str | None, primary: Path) -> tuple[list[tuple[str
             try:
                 path = Path(location).expanduser()
                 path = path.resolve() if path.is_absolute() else path
+                if not path.is_absolute():
+                    problem = "the path must be absolute"
+                elif not path.is_dir():
+                    problem = f"{path} is not a directory"
             except (OSError, RuntimeError) as error:
-                path, problem = None, f"the path cannot be resolved ({error})"
-            if problem is None and not path.is_absolute():
-                problem = "the path must be absolute"
-            elif problem is None and not path.is_dir():
-                problem = f"{path} is not a directory"
-            elif problem is None:
+                path, problem = None, f"the path cannot be resolved or read ({error})"
+            if problem is None:
                 clash = next((other for other, root in taken.items()
                               if path == root or path.is_relative_to(root) or root.is_relative_to(path)), None)
                 if clash:
@@ -303,12 +308,28 @@ class FlowLibrary:
 
     @contextmanager
     def _creation_lock(self):
-        """Held while a flow that no library holds is created: two processes cannot create the same
-        ID in two libraries at once. Locks every existing library of the set in one order."""
+        """Held by every save to a set of libraries: whether it creates an ID, and in which library,
+        is decided under it, so two processes cannot create one ID in two libraries at once.
+
+        Locks every existing library of the set once, in the order of its resolved path. A library
+        whose lock this process cannot create (read-only, or another user's) is skipped: no save of
+        this process writes there, and it must not block saves to the others."""
         with ExitStack() as stack:
-            for member in sorted(self._members(), key=lambda member: str(member.user_dir)):
-                if member.user_dir.is_dir():
-                    stack.enter_context(file_lock(member.user_dir / ".tmp-libraries.lock"))
+            roots = {}
+            for member in self._members():
+                try:
+                    root = member.user_dir.resolve()
+                except (OSError, RuntimeError):
+                    root = member.user_dir
+                roots.setdefault(os.path.normcase(str(root)), root)
+            for _, root in sorted(roots.items()):
+                if not root.is_dir():
+                    continue
+                try:
+                    stack.enter_context(file_lock(root / ".tmp-libraries.lock"))
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+                        raise
             yield
 
     def libraries(self) -> list[dict]:
@@ -689,12 +710,13 @@ class FlowLibrary:
                 raise FlowError("flow_invalid: unknown version")
             if self.attached:
                 for candidate in ((scope,) if scope else ("repo", "user")):
+                    # Scope by scope, as a bare name resolves: a repository version wins before user
+                    # copies are consulted, and an overlap is refused before its scope is searched.
                     owners = [] if candidate == "builtin" else self._owners(candidate, flow_id)
                     if len(owners) > 1:
                         raise self._overlap(candidate, flow_id, owners)
-                for candidate in ((scope,) if scope else ("repo", "user")):
                     # The holder first; a library that does not exist is not created by a lookup.
-                    members = sorted(self._members(), key=lambda member: not member._exists_here(candidate, flow_id))
+                    members = sorted(self._members(), key=lambda member: member not in owners)
                     for member in (() if candidate == "builtin" else members):
                         if member.user_dir.is_dir() and \
                                 FlowLibrary._single(member)._history_has(candidate, flow_id, version):
@@ -824,10 +846,11 @@ class FlowLibrary:
         scope = named_scope or scope or "user"
         if scope not in ("user", "repo"):
             self._relative(scope)  # Raises the read-only error for built-ins.
+        if library is not None:
+            self._library(library)  # an unknown or unusable library never redirects a write
         if self.attached:
-            creating = not self._owners(scope, flow_id)
-            with self._creation_lock() if creating else nullcontext():
-                # Chosen again under the lock: another process may have created it meanwhile.
+            with self._creation_lock():
+                # Chosen under the lock: another process may create or delete it meanwhile.
                 target = self._write_target(scope, flow_id, library)
                 return FlowLibrary._single(target).save(f"{scope}:{flow_id}", content,
                                                          expected_revision=expected_revision, override=override)
