@@ -121,6 +121,7 @@ PINNED = {
         "before a thread first selects one", "check its role in the installation's models.json",
         "30 days old, future-dated or contradicted by a compatibility error",
         "verify only that role against the provider's official documentation, once per signal",
+        "for a consumer without a scope, only its model's retirement",
         "apply only compatible, available, cost-safe updates through model_roles.update of the trusted installation",
         "never over an explicit choice", "say the record was not updated")),
     ("progress", "compact"): (SHORT_SURFACES, (
