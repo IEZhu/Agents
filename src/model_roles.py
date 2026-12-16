@@ -391,7 +391,8 @@ def _record(key: str, value) -> dict:
     provider, channel = provider_channel(key)
     _fields(value, _REQUIRED, _RECORD_FIELDS)
     model_id(value["model"], provider, channel)
-    if value["profile"] not in role.profiles:
+    # A list or an object is no key of role.profiles: the membership test would raise TypeError.
+    if not isinstance(value["profile"], str) or value["profile"] not in role.profiles:
         raise ValueError(f"profile {value['profile']!r} is not one the code implements for it")
     _scope(value["scope"])
     parse_time(value["checked_at"])
@@ -407,7 +408,7 @@ def _record(key: str, value) -> dict:
     if (previous := value.get("previous")) is not None:
         _fields(previous, {"model", "profile", "checked_at", "source"}, {"model", "profile", "checked_at", "source"})
         model_id(previous["model"], provider, channel)
-        if previous["profile"] not in role.profiles:
+        if not isinstance(previous["profile"], str) or previous["profile"] not in role.profiles:
             raise ValueError(f"the previous profile {previous['profile']!r} is not one the code implements")
         parse_time(previous["checked_at"])
         _source(previous["source"], provider)
