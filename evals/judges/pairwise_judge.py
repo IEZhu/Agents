@@ -223,6 +223,14 @@ class JudgeValidationError(RuntimeError):
     """
 
 
+class JudgeTruncated(JudgeValidationError):
+    """The reply ended at its token budget (finish_reason length) before a usable verdict.
+
+    A reasoning judge spends hidden reasoning from the same budget, so the same budget would
+    likely cut the retry too: the runner retries it once with a larger one.
+    """
+
+
 def _validate_verdict_payload(payload: dict[str, Any]) -> tuple[str, str, dict[str, int]]:
     """Validate that the judge payload conforms to VERDICT_SCHEMA before use.
 

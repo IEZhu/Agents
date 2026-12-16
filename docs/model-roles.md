@@ -153,10 +153,19 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
 - **Budgets.** The picker's 32 tokens and the grader's 300 hold where the call cannot reason:
   effort none or no reasoning, a local or OpenRouter model, a Claude model that does not
   think by default. A reasoning call spends hidden reasoning from the same budget, so it gets
-  4,096 tokens at effort low or below, the pairwise judge's default, and 16,000 above it or on
-  a Claude model that thinks by default: Claude 5 and later and Mythos Preview
+  4,096 tokens at effort low or below and 16,000 above it or on a Claude model that thinks by
+  default: Claude 5 and later and Mythos Preview
   ([thinking](https://platform.claude.com/docs/en/build-with-claude/thinking)). Each role's
   facts record its budgets, so a resumed `prompt_ab` run refuses a changed one.
+- **The pairwise judge's budget.** Without `--judge-max-tokens` it follows the judge's call:
+  4,096 tokens where the judge cannot reason, 16,000 from effort low on, the role's own
+  `gpt-6.2-sol` at low included, or on a Claude model that thinks by default, since it reasons
+  over two long answers before a strict verdict. A verdict its budget cut (`finish_reason`
+  `length`) is retried once with twice the budget instead of the same one. A run records both
+  budgets, and `bench_significance` pairs two reports only when they match. More than a tenth of
+  invalid queries (`MAX_INVALID_SHARE` in `evals/scripts/bench_significance.py`) gives
+  "Insufficient data" in the bench headline, its decision gate and its paired results, since the
+  valid rest may be the shorter pairs.
 - **Accounting.** A run records each role's provider, channel, model, source, profile,
   effort, schema mode, thinking, budgets, temperature and price, and the model IDs its
   answers reported. Costs count every answer, retries and picks included, and bill cached
@@ -167,7 +176,7 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
   row. The code's table is an estimate, and an unknown price or a missing usage shows as
   unknown. `bench_significance` pairs two reports only when their judges match: provider,
   channel, model and the IDs its answers reported, profile, effort, temperature, schema mode,
-  rubric version and scale.
+  budgets, rubric version and scale.
 
 ## The rule for the lead agent
 

@@ -170,7 +170,9 @@ reviewer spoke after the resolution, are still answered:
   after its retries) makes its query or sample invalid: it is excluded and listed, never a
   FAIL, a tie, a win or a loss. A gate or a paired result without complete data says
   "insufficient data", and `bench_significance` compares two reports only when their judges
-  match.
+  match. The bench reads "insufficient data" above a tenth of invalid queries, and retries a
+  verdict its budget cut once with twice the budget
+  ([the pairwise judge's budget](model-roles.md#evals-and-ocr)).
 
 ## Telemetry
 

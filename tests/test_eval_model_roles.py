@@ -275,6 +275,101 @@ def test_an_explicit_astra_responder_picks_with_room_to_reason(state, monkeypatc
     assert "picker budget <code>4096</code> tokens" in out.read_text()
 
 
+class CuttingStub(StubOpenAI):
+    """A reasoning judge whose verdict needs ``need`` tokens of reasoning and output: a verdict
+    request with a smaller max_completion_tokens ends at that budget (finish_reason length) before
+    any visible text, as the reasoning guide says a reply can. Everything else is answered whole."""
+
+    def __init__(self, need: int):
+        super().__init__()
+        self.need = need
+
+    def handler(self, request):
+        body = json.loads(request.content)
+        if "response_format" not in body or body["max_completion_tokens"] >= self.need:
+            return super().handler(request)
+        self.bodies.append(body)
+        cut = _completion(body["model"] + "-2026-12-01", "", usage=(100, body["max_completion_tokens"]))
+        cut["choices"][0]["finish_reason"] = "length"
+        return _http_module().Response(200, json=cut)
+
+
+async def _no_sleep(_seconds):
+    return None
+
+
+def _bench_with(stub, monkeypatch, tmp_path, *flags):
+    """One bench run over ``stub``: one query, the agent chosen without the router; its JSON report."""
+    pytest.importorskip("jinja2")
+    import dataclasses
+
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    fake = dataclasses.replace(prov.get_provider("openai"), make_async_client=stub.async_client,
+                               make_sync_client=stub.sync_client)
+    monkeypatch.setattr(rmv, "get_provider", lambda name: fake)
+    monkeypatch.setattr(rmv, "sample_queries", lambda dataset, n, seed: [(0, "Compare two long essays.")])
+    monkeypatch.setattr(rmv, "_get_router", lambda: None)
+    monkeypatch.setattr(rmv.asyncio, "sleep", _no_sleep)
+
+    async def no_route(query, pick_agent=None):
+        return "sys", {"agent": "universal_agent", "tier": "lite", "routing_path": "meta_query",
+                       "skills_loaded": [], "implants_loaded": [], "rules_loaded": []}
+
+    monkeypatch.setattr(rmv, "build_mcp_system_prompt", no_route)
+    out = tmp_path / "report.html"
+    args = rmv.parse_args(["--n", "1", "--concurrency", "1", "--out", str(out), "--save-json", *flags])
+    assert asyncio.run(rmv.main_async(args)) == 0
+    return json.loads(out.with_suffix(".json").read_text())
+
+
+def test_a_reasoning_judge_gets_room_and_one_larger_retry_after_a_cut_verdict(state, monkeypatch, tmp_path):
+    """SDK, serialized request, cut reply and report: the judge role's gpt-6.2-sol at effort low gets
+    16,000 tokens, not the 4,096 of a judge that cannot reason, and a verdict that budget cuts is
+    retried with twice the budget instead of the same one. The report records both budgets."""
+    stub = CuttingStub(need=20_000)
+    data = _bench_with(stub, monkeypatch, tmp_path)
+    judged = [(b["model"], b["reasoning_effort"], b["max_completion_tokens"])
+              for b in stub.bodies if "response_format" in b]
+    assert judged == [("gpt-6.2-sol", "low", 16_000), ("gpt-6.2-sol", "low", 32_000)] * 2  # each position
+    assert (data["config"]["judge_max_tokens"], data["config"]["judge_retry_max_tokens"]) == (16_000, 32_000)
+    assert data["coverage"] == {"queries": 1, "valid": 1, "invalid": 0}
+    assert [a["finish"] for a in data["answers"] if a["purpose"] == "pairwise"] == ["length", "stop"] * 2
+    # An explicit --judge-max-tokens stays the run's budget; only the retry after a cut is raised.
+    explicit = CuttingStub(need=10_000)
+    data = _bench_with(explicit, monkeypatch, tmp_path, "--judge-max-tokens", "6000")
+    assert [b["max_completion_tokens"] for b in explicit.bodies if "response_format" in b] == [6000, 12_000] * 2
+    assert (data["config"]["judge_max_tokens"], data["config"]["judge_retry_max_tokens"]) == (6000, 12_000)
+
+
+def test_the_budget_is_raised_once_and_a_verdict_cut_again_stays_invalid(state, monkeypatch):
+    from evals.judges.pairwise_judge import JudgeTruncated
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    monkeypatch.setattr(rmv.asyncio, "sleep", _no_sleep)
+    stub, choice = CuttingStub(need=40_000), _choice("judge")
+    call = choice.call(prov.PAIRWISE)
+    with pytest.raises(JudgeTruncated, match="finish_reason=length"):
+        asyncio.run(rmv.judge_with_swap(judge_provider=prov.get_provider("openai"),
+                                        judge_sync_client=stub.sync_client(), query="q", vanilla_text="v",
+                                        mcp_text="m", judge_model=choice.model, judge_max_tokens=call.budget,
+                                        call=call))
+    assert [b["max_completion_tokens"] for b in stub.bodies] == [16_000, 32_000, 32_000]
+
+
+@pytest.mark.parametrize("effort, thinks, budget", [
+    (None, False, 4096), ("none", False, 4096), ("minimal", False, 4096),
+    ("low", False, 16_000), ("medium", False, 16_000), (None, True, 16_000)])
+def test_the_pairwise_judge_s_budget_follows_its_call(effort, thinks, budget):
+    """A judge that cannot reason keeps 4,096 tokens; from effort low on, or on a Claude model that
+    thinks by default, it gets the larger budget. Pickers and graders keep their own rule."""
+    assert prov.Call(prov.PAIRWISE, effort=effort, thinks=thinks).budget == budget
+    assert prov.Call(prov.GRADER, effort="low").budget == 4096 and prov.Call(prov.PICKER).budget == 32
+    with pytest.raises(ValueError, match="--max-tokens"):
+        prov.Call(prov.GENERATION).budget
+
+
 @pytest.mark.parametrize("model, budget", [("claude-sonnet-5-5", 16_000), ("claude-opus-5-5", 16_000),
                                            ("claude-sonnet-4-6", 32), ("claude-opus-4-8", 32)])
 def test_a_claude_responder_that_thinks_by_default_picks_with_room_to_think(model, budget):

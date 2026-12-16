@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
-from evals.judges.pairwise_judge import JudgeValidationError, strict_schema
+from evals.judges.pairwise_judge import JudgeTruncated, JudgeValidationError, strict_schema
 from src import model_roles
 
 
@@ -113,15 +113,20 @@ USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "c
 # The budgets of the two calls that answer in a few words: the agent picker names an agent, the
 # A/B grader gives PASS or FAIL and one sentence. They hold where the call cannot reason: effort
 # none or no reasoning on the OpenAI API, a local or OpenRouter model (their picks and grades never
-# think), a Claude model that does not think by default. The budgets of answers and pairwise
-# verdicts are the run's own (--max-tokens, --judge-max-tokens).
+# think), a Claude model that does not think by default. The budget of answers is the run's own
+# (--max-tokens); a pairwise verdict's is the run's --judge-max-tokens when given.
 SHORT_BUDGETS = {PICKER: 32, GRADER: 300}
+# A pairwise verdict that cannot reason: ten scores and the reasons for them fit in 4,096 tokens.
+PAIRWISE_BUDGET = 4096
 # A call that reasons spends hidden reasoning from the same budget (OpenAI counts reasoning tokens
 # in max_completion_tokens, Anthropic counts thinking in max_tokens) and can end before any visible
-# text, so it gets room for its effort: the pairwise judge's default 4096 at effort low or below,
-# and 16,000 above it, which covers a Claude model that thinks by default at its default effort
+# text, so it gets room for its effort: a picker or grader 4096 at effort minimal or low, and
+# 16,000 above it, which covers a Claude model that thinks by default at its default effort
 # (high, medium on Opus 5.5 and Haiku 5.5: platform.claude.com effort, read 2026-12-16) and stays
-# below the Anthropic SDK's limit for a request that does not stream (about 21,333 tokens).
+# below the Anthropic SDK's limit for a request that does not stream (about 21,333 tokens). The
+# pairwise judge reasons over two answers of up to --max-tokens each before its verdict, so it gets
+# 16,000 from effort low on, and the runner retries a verdict that its budget cut (finish_reason
+# length) once with twice the budget (run_mcp_vs_vanilla.JUDGE_RETRY_FACTOR).
 LOW_EFFORT_BUDGET = 4096
 HIGH_EFFORT_BUDGET = 16_000
 
@@ -153,14 +158,20 @@ class Call:
 
     @property
     def budget(self) -> int:
-        """max_tokens of a picker or grader call: its short budget unless the call can reason."""
-        if self.purpose not in SHORT_BUDGETS:
-            raise ValueError(f"a {self.purpose} call takes the run's own budget, not a picker's or grader's")
+        """max_tokens of a picker, grader or pairwise call: its own budget unless the call can reason.
+
+        A reasoning picker or grader gets 4,096 tokens at effort minimal or low and 16,000 above;
+        a reasoning pairwise judge 16,000 from effort low on. Answers take the run's --max-tokens.
+        """
+        if self.purpose == GENERATION:
+            raise ValueError("a generation call takes the run's own budget (--max-tokens)")
         if self.thinks:
             return HIGH_EFFORT_BUDGET
         if self.effort in (None, "none"):
-            return SHORT_BUDGETS[self.purpose]
-        return LOW_EFFORT_BUDGET if self.effort in ("minimal", "low") else HIGH_EFFORT_BUDGET
+            return SHORT_BUDGETS.get(self.purpose, PAIRWISE_BUDGET)
+        if self.effort == "minimal" or (self.effort == "low" and self.purpose != PAIRWISE):
+            return LOW_EFFORT_BUDGET
+        return HIGH_EFFORT_BUDGET
 
 
 class Ledger:
@@ -682,15 +693,19 @@ def call_judge_openai(
     usage = _record(call, "openai", model, response, choice.finish_reason, normalise_usage_openai)
     if refusal := _openai_refusal(choice):
         raise JudgeValidationError(f"OpenAI judge refused: {refusal[:200]!r}")
+    # A reply the budget cut (finish_reason length) is JudgeTruncated, which the runner retries
+    # with a larger budget instead of the same one.
+    unusable = JudgeTruncated if choice.finish_reason == "length" else JudgeValidationError
     content = choice.message.content
     if not content:
-        raise JudgeValidationError(
+        raise unusable(
             f"OpenAI judge returned empty content; finish_reason={choice.finish_reason}"
         )
     try:
         args = json.loads(content)
     except json.JSONDecodeError as exc:
-        raise JudgeValidationError(f"OpenAI judge content is not valid JSON: {exc}; first 200 chars: {content[:200]!r}") from exc
+        raise unusable(f"OpenAI judge content is not valid JSON: {exc}; finish_reason={choice.finish_reason}; "
+                       f"first 200 chars: {content[:200]!r}") from exc
     if not isinstance(args, dict):
         # Valid JSON but not an object (e.g. `[]` / `null` from a proxy) would raise an
         # untyped AttributeError in _validate_verdict_payload's `.get`, bypassing the

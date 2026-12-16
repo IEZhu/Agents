@@ -27,14 +27,18 @@ proportion test. This answers:
 A query without a comparable result (a report's `invalid` verdict, or the
 synthetic TIE an older report recorded for an empty arm) is an error pair: it
 is numbered with the others, so the join stays aligned, and then left out of
-every count, the score-based ones included.
+every count, the score-based ones included. A report whose error pairs exceed
+MAX_INVALID_SHARE of its queries gives no decision: the valid rest may lean
+toward the short or easy queries, so its decision gate and every paired result
+with it read "insufficient data", as the bench headline does.
 
 Paired results need comparable reports. Before any gain or p-value, both
 reports must record the same judge facts: provider, channel, model (and the
 model IDs its answers reported), profile, reasoning effort, temperature, schema
-mode (strict or not), rubric version and scale. A report that lacks them, such
-as one written before they were recorded, or one whose judge differs, is read
-on its own and marked not comparable.
+mode (strict or not), budget (and the budget of a retry after a cut verdict),
+rubric version and scale. A report that lacks them, such as one written before
+they were recorded, or one whose judge differs, is read on its own and marked
+not comparable.
 
 Usage:
     python -m evals.scripts.bench_significance
@@ -59,6 +63,21 @@ from typing import Any
 from evals.judges.pairwise_judge import _CRITERIA, _SCORE_MIN, _arm_total  # single source of truth — keep margin re-derivation in sync
 
 _REPORTS_DIR = Path(__file__).resolve().parents[1] / "reports"
+
+# The largest share of a report's queries that may be invalid (no comparable result) for its valid
+# rest to decide anything: above it, the bench headline, the decision gate and paired results say
+# insufficient data. A tenth is a judgment, not a measured bound: past it, the verdicts a budget
+# cut or the answers that failed may have chosen which queries count.
+MAX_INVALID_SHARE = 0.10
+
+
+def coverage_problem(valid: int, invalid: int) -> str | None:
+    """Why a report with ``valid`` and ``invalid`` queries decides nothing; None when it may."""
+    total = valid + invalid
+    if total and invalid / total > MAX_INVALID_SHARE:
+        return (f"{invalid} of {total} queries invalid, above the {MAX_INVALID_SHARE:.0%} a result allows: "
+                "insufficient data")
+    return None
 
 
 def _latest_report() -> Path | None:
@@ -139,6 +158,7 @@ def analyze(report: dict[str, Any]) -> dict[str, Any]:
     return {
         "n": len(runs),
         "errors": len(all_runs) - len(runs),
+        "coverage": coverage_problem(len(runs), len(all_runs) - len(runs)),
         "mcp": mcp,
         "vanilla": vanilla,
         "ties": ties,
@@ -340,10 +360,13 @@ def judge_facts(report: dict[str, Any]) -> dict[str, Any] | None:
         return None
     answered = sorted({a["model"] for a in report.get("answers", []) if a.get("purpose") == "pairwise" and a.get("model")})
     # The temperature depends on the installed SDK too (anthropic below 2 sends 0, 2.x sends none),
-    # and strict decides whether the verdict schema is enforced: either one changes the judge.
+    # and strict decides whether the verdict schema is enforced: either one changes the judge. So
+    # does its budget: a reasoning judge cut at it gives fewer verdicts, on the shorter pairs, and a
+    # report written before a cut verdict was retried with a larger budget records no retry budget.
     return {"provider": judge.get("provider"), "channel": judge.get("channel"), "model": judge.get("model"),
             "answered as": answered or None, "profile": judge.get("profile"), "effort": judge.get("effort"),
             "temperature": judge.get("temperature"), "strict": judge.get("strict"),
+            "budget": cfg.get("judge_max_tokens"), "retry budget": cfg.get("judge_retry_max_tokens"),
             "rubric version": cfg["rubric_version"], "scale": cfg["judge_score_max"]}
 
 
@@ -364,6 +387,8 @@ def _fmt_report(stats: dict[str, Any], path: Path) -> str:
     lo, hi = stats["wilson95"]
     cfg = stats["config"]
     ships = lo > 0.5
+    # Too many invalid queries decide nothing, whatever the valid rest shows.
+    gate = stats["coverage"] or ("PASS \u2014 MCP wins" if ships else "not met")
     sig = stats["binom_p"] < 0.05
     return "\n".join([
         f"Report: {path.name}",
@@ -376,7 +401,7 @@ def _fmt_report(stats: dict[str, Any], path: Path) -> str:
         f"  two-sided exact binomial p (vs coin flip) = {stats['binom_p']:.4f}"
         f"  [{'significant' if sig else 'NOT significant'} at α=0.05]",
         f"  Wilson 95% CI on MCP share = [{lo:.1%}, {hi:.1%}]",
-        f"  DECISION GATE (lower bound > 50%): {'PASS — MCP wins' if ships else 'not met'}",
+        f"  DECISION GATE (lower bound > 50%): {gate}",
         "",
         "Methodology health:",
         f"  contradiction rate = {stats['contradiction_rate']:.1%}  ({stats['contradicted']}/{stats['n']})",
@@ -455,6 +480,13 @@ def main(argv: list[str] | None = None) -> int:
             if reasons:
                 print(f"NOT COMPARABLE  {path.name}  vs  {paths[0].name}  (baseline)")
                 print("\n".join(f"  {reason}" for reason in reasons))
+                print("  Each report is read on its own above; no paired gains or p-value are given.")
+                continue
+            thin = [f"{name}: {problem}" for name, report in ((paths[0].name, reports[0]), (path.name, rep))
+                    if (problem := analyze(report)["coverage"])]
+            if thin:
+                print(f"INSUFFICIENT DATA  {path.name}  vs  {paths[0].name}  (baseline)")
+                print("\n".join(f"  {reason}" for reason in thin))
                 print("  Each report is read on its own above; no paired gains or p-value are given.")
                 continue
             print(_fmt_paired(paired_compare(reports[0], rep), paths[0].name, path.name))

@@ -11,7 +11,9 @@ Pipeline (N user queries from a public HF dataset):
   3. Pairwise LLM-as-judge with positional swap (controls position bias).
      An arm without a usable answer, or a verdict that stays malformed after its
      retries, makes the query invalid: it is listed among the exclusions and
-     counted as neither a win, a loss nor a tie.
+     counted as neither a win, a loss nor a tie. A verdict its budget cut is
+     retried once with twice the budget. Above a tenth of invalid queries the
+     headline reads "Insufficient data" (bench_significance.MAX_INVALID_SHARE).
   4. Render single-file HTML report (Jinja2 template, Chart.js via CDN).
 
 Provider selection:
@@ -32,7 +34,7 @@ Usage:
     python -m evals.runners.run_mcp_vs_vanilla [--n 10] [--seed 42]
         [--provider openai|anthropic] [--model ...] [--judge-model ...]
         [--dataset wildbench|lmsys_chat_1m|...]
-        [--concurrency 8] [--max-tokens 2048] [--judge-max-tokens 4096]
+        [--concurrency 8] [--max-tokens 2048] [--judge-max-tokens N]
         [--out evals/reports/<date>_mcp_vs_vanilla.html]
         [--save-json] [--dry-run]
 """
@@ -64,6 +66,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.judges.pairwise_judge import (  # noqa: E402
+    JudgeTruncated,
     JudgeValidationError,
     SwapVerdict,
     _CRITERIA,
@@ -94,6 +97,7 @@ from evals.runners._providers import (  # noqa: E402
     resolve_model,
     usd,
 )
+from evals.scripts.bench_significance import coverage_problem  # noqa: E402
 from evals.scripts.fetch import DATASETS, _require_load_dataset  # noqa: E402
 from src import model_roles  # noqa: E402
 
@@ -601,25 +605,47 @@ async def judge_with_swap(
     Each position is wrapped in `_with_retries` so a transient rate-limit or
     timeout from the judge provider does not fail the whole query: arms
     already retry, the judge must match that contract. Every answer, a
-    malformed one included, is in `call.ledger` before it is parsed.
+    malformed one included, is in `call.ledger` before it is parsed. A verdict
+    its budget cut (`JudgeTruncated`) is retried with `retry_budget`, once
+    raised and then kept, never again with the budget that cut it.
     """
 
-    async def _judge_one(left_text: str, right_text: str):
-        return await asyncio.to_thread(
-            run_judge,
-            provider=judge_provider,
-            sync_client=judge_sync_client,
-            query=query,
-            left=left_text,
-            right=right_text,
-            model=judge_model,
-            max_tokens=judge_max_tokens,
-            call=call,
-        )
+    async def _position(left_text: str, right_text: str):
+        budget = judge_max_tokens
 
-    pos1 = await _with_retries(lambda: _judge_one(vanilla_text, mcp_text))
-    pos2 = await _with_retries(lambda: _judge_one(mcp_text, vanilla_text))
+        async def attempt():
+            nonlocal budget
+            try:
+                return await asyncio.to_thread(
+                    run_judge,
+                    provider=judge_provider,
+                    sync_client=judge_sync_client,
+                    query=query,
+                    left=left_text,
+                    right=right_text,
+                    model=judge_model,
+                    max_tokens=budget,
+                    call=call,
+                )
+            except JudgeTruncated:
+                budget = retry_budget(judge_max_tokens)
+                raise
+
+        return await _with_retries(attempt)
+
+    pos1 = await _position(vanilla_text, mcp_text)
+    pos2 = await _position(mcp_text, vanilla_text)
     return aggregate_with_swap(pos1=pos1, pos2=pos2, pos1_left_is="vanilla")
+
+
+# A verdict cut at its budget is retried with this many times the budget, once: a reasoning judge
+# spends hidden reasoning from the same budget, so the same budget would likely cut it again.
+JUDGE_RETRY_FACTOR = 2
+
+
+def retry_budget(budget: int) -> int:
+    """The budget of a judge retry after a verdict ``budget`` cut."""
+    return budget * JUDGE_RETRY_FACTOR
 
 
 @dataclass
@@ -786,10 +812,16 @@ def build_template_context(result: BenchmarkResult) -> dict[str, Any]:
         vals = [getattr(r, arm).latency_ms for r in runs]
         return int(statistics.median(vals)) if vals else 0
 
+    # Too many invalid queries decide nothing: the valid rest may be the short or easy ones.
+    thin = coverage_problem(n, len(excluded))
     if not n:
         overall_winner = "insufficient"
         overall_winner_label = "Insufficient data"
         overall_winner_margin = f"no valid query of {len(all_runs)}"
+    elif thin:
+        overall_winner = "insufficient"
+        overall_winner_label = "Insufficient data"
+        overall_winner_margin = f"{thin}; valid: {mcp_wins} MCP, {vanilla_wins} Vanilla, {ties} ties"
     elif mcp_wins > vanilla_wins:
         overall_winner = "mcp"
         overall_winner_label = "MCP wins"
@@ -1070,13 +1102,16 @@ async def main_async(args: argparse.Namespace) -> int:
     _get_router()
     semaphore = asyncio.Semaphore(args.concurrency)
     ledger = Ledger()
+    # --judge-max-tokens stays an explicit choice; otherwise the judge's call sizes its budget: room to
+    # reason for a judge that reasons (`Call.budget`).
+    judge_max_tokens = args.judge_max_tokens if args.judge_max_tokens is not None else judge.call(PAIRWISE).budget
     plan = RunPlan(
         provider=provider, async_client=async_client, arms=arms, judge_provider=judge_provider,
         judge_sync_client=judge_sync_client, judge=judge, ledger=ledger,
         # The picker's catalog is read once, at the first pick of this run, and stays the run's.
         picker=AgentPicker(provider, async_client, arms.model, lambda: _get_router().get_agent_catalog(),
                            call=arms.call(PICKER, ledger=ledger)),
-        max_tokens=args.max_tokens, judge_max_tokens=args.judge_max_tokens,
+        max_tokens=args.max_tokens, judge_max_tokens=judge_max_tokens,
     )
 
     t0 = time.perf_counter()
@@ -1102,7 +1137,10 @@ async def main_async(args: argparse.Namespace) -> int:
             "dataset": args.dataset,
             "commit_sha": _git_sha(),
             "max_tokens": args.max_tokens,
-            "judge_max_tokens": args.judge_max_tokens,
+            # The judge's budget and that of a retry after a cut verdict: judge facts that
+            # bench_significance compares, since a cut verdict makes its query invalid.
+            "judge_max_tokens": judge_max_tokens,
+            "judge_retry_max_tokens": retry_budget(judge_max_tokens),
             "judge_score_max": JUDGE_SCORE_MAX,
             "rubric_version": rubric_version(judge_user_prompt("{query}", "{left}", "{right}")),
             "concurrency": args.concurrency,
@@ -1247,8 +1285,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--judge-max-tokens", "--judge_max_tokens",
         type=int,
-        default=4096,
-        help="max_tokens for each judge call (default: 4096 — gives reasoning models headroom)",
+        default=None,
+        help="max_tokens for each judge call (default: sized by the judge's call, 4096 where it cannot reason and "
+             "16000 from reasoning effort low on or for a Claude model that thinks by default); a verdict the "
+             "budget cut is retried once with twice the budget",
     )
     p.add_argument(
         "--concurrency",

@@ -689,6 +689,30 @@ class TestInvalidMeasurements:
             arm_pricing=PRICING["openai"], judge_pricing=PRICING["openai"]))
         assert ctx["summary"]["overall_winner"] == "insufficient" and ctx["summary"]["ties"] == 0
 
+    @pytest.mark.parametrize("invalid, expected", [(1, "mcp"), (2, "insufficient")])
+    def test_more_than_a_tenth_of_invalid_queries_is_insufficient_data(self, invalid, expected):
+        """The valid rest of a run with many invalid queries may be its short or easy pairs: above
+        bench_significance.MAX_INVALID_SHARE the headline names no winner, however the valid ones went."""
+        from evals.runners._providers import PRICING
+        from evals.runners.run_mcp_vs_vanilla import BenchmarkResult, QueryRun, build_template_context
+        from evals.scripts.bench_significance import MAX_INVALID_SHARE
+
+        won = aggregate_with_swap(pos1=_jc("right"), pos2=_jc("left"), pos1_left_is="vanilla")
+        runs = [QueryRun(idx=i, query=f"q{i}", stream_idx=i, vanilla=self._trial("vanilla"), mcp=self._trial("mcp"),
+                         verdict=None if i < invalid else won,
+                         invalid="judge: JudgeTruncated: cut" if i < invalid else None)
+                for i in range(10)]
+        ctx = build_template_context(BenchmarkResult(
+            config={"provider": "openai", "provider_notes": "", "model": "m", "judge_model": "j", "seed": 0,
+                    "dataset": "d"}, runs=runs, dataset_hash="h", wall_time_s=0.0,
+            arm_pricing=PRICING["openai"], judge_pricing=PRICING["openai"]))
+        summary = ctx["summary"]
+        assert MAX_INVALID_SHARE == 0.10 and summary["overall_winner"] == expected
+        assert (summary["mcp_wins"], summary["invalid_n"]) == (10 - invalid, invalid)
+        if expected == "insufficient":
+            assert summary["overall_winner_label"] == "Insufficient data"
+            assert summary["overall_winner_margin"].startswith("2 of 10 queries invalid, above the 10%")
+
 
 class TestJudgeRetry:
     """Judge calls must retry on transient API errors — arms already do, and

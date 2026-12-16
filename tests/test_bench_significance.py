@@ -275,12 +275,12 @@ class TestErrorPairs:
         assert paired_margins(report, report)["paired_n"] == 1
 
 
-def _report(judge=None, rubric="r1", scale=10, answered=("gpt-6.2-sol-2026-12-01",)):
+def _report(judge=None, rubric="r1", scale=10, answered=("gpt-6.2-sol-2026-12-01",), runs=None, **config):
     judge = {"provider": "openai", "channel": "direct", "model": "gpt-6.2-sol", "profile": "openai_judge_low",
              "effort": "low", "temperature": None, "strict": True, **(judge or {})}
-    return {"config": {"models": {"judge": judge}, "rubric_version": rubric, "judge_score_max": scale},
+    return {"config": {"models": {"judge": judge}, "rubric_version": rubric, "judge_score_max": scale, **config},
             "answers": [{"purpose": "pairwise", "model": m} for m in answered],
-            "runs": [_run("q1", "vanilla"), _run("q2", "mcp")]}
+            "runs": runs if runs is not None else [_run("q1", "vanilla"), _run("q2", "mcp")]}
 
 
 class TestComparability:
@@ -300,6 +300,10 @@ class TestComparability:
         ({"rubric": "r2"}, "judge rubric version"),
         ({"scale": 5}, "judge scale"),
         ({"answered": ("gpt-6.2-sol-2027-01-01",)}, "judge answered as"),
+        # A judge cut at a smaller budget gives fewer verdicts, on the shorter pairs; a report from
+        # before a cut verdict was retried with a larger budget records no retry budget.
+        ({"judge_max_tokens": 4096}, "judge budget"),
+        ({"judge_retry_max_tokens": 32_000}, "judge retry budget"),
     ])
     def test_a_changed_judge_is_not_comparable(self, change, reason):
         from evals.scripts.bench_significance import comparability
@@ -327,5 +331,51 @@ class TestComparability:
         assert "NOT COMPARABLE  other.json  vs  base.json" in out and "judge model" in out
         assert "McNemar" not in out and "PAIRED MARGIN" not in out
         other.write_text(_json.dumps(_report()))
+        assert main([str(base), str(other)]) == 0
+        assert "McNemar exact p" in capsys.readouterr().out
+
+
+class TestCoverage:
+    """More than MAX_INVALID_SHARE of invalid queries decides nothing: the decision gate and every
+    paired result with such a report read insufficient data, as the bench headline does."""
+
+    INVALID = {"verdict": {"final": "invalid", "reason": "judge: JudgeTruncated: finish_reason=length"}}
+
+    def _runs(self, valid, invalid):
+        return ([_run(f"q{i}", "mcp") for i in range(valid)]
+                + [{"query": f"bad{i}", **self.INVALID} for i in range(invalid)])
+
+    def test_the_decision_gate_needs_nine_valid_queries_in_ten(self, tmp_path, capsys):
+        import json as _json
+
+        from evals.scripts.bench_significance import MAX_INVALID_SHARE, analyze, main
+
+        assert MAX_INVALID_SHARE == 0.10
+        thin = _report(runs=self._runs(9, 2))  # 2 of 11 invalid
+        assert analyze(thin)["coverage"] == "2 of 11 queries invalid, above the 10% a result allows: insufficient data"
+        path = tmp_path / "thin.json"
+        path.write_text(_json.dumps(thin))
+        assert main([str(path)]) == 0
+        out = capsys.readouterr().out
+        assert "DECISION GATE (lower bound > 50%): 2 of 11 queries invalid" in out and "PASS" not in out
+        covered = _report(runs=self._runs(9, 1))  # exactly one in ten
+        assert analyze(covered)["coverage"] is None
+        path.write_text(_json.dumps(covered))
+        assert main([str(path)]) == 0
+        assert "DECISION GATE (lower bound > 50%): PASS" in capsys.readouterr().out
+
+    def test_paired_results_need_both_reports_covered(self, tmp_path, capsys):
+        import json as _json
+
+        from evals.scripts.bench_significance import main
+
+        base, other = tmp_path / "base.json", tmp_path / "other.json"
+        base.write_text(_json.dumps(_report(runs=self._runs(10, 0))))
+        other.write_text(_json.dumps(_report(runs=self._runs(8, 2))))
+        assert main([str(base), str(other)]) == 0
+        out = capsys.readouterr().out
+        assert "INSUFFICIENT DATA  other.json  vs  base.json" in out
+        assert "other.json: 2 of 10 queries invalid" in out and "McNemar" not in out and "PAIRED MARGIN" not in out
+        other.write_text(_json.dumps(_report(runs=self._runs(9, 1))))
         assert main([str(base), str(other)]) == 0
         assert "McNemar exact p" in capsys.readouterr().out
