@@ -809,8 +809,15 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required project checks pass, and relevant local validation has passed.
 - Every actionable finding is fixed or moved to the PR's Follow-ups; each
   declined finding has an explanation.
-- Threads have been answered and resolved as appropriate; required approvals
-  are satisfied and no conflicts or other merge blockers remain.
+- Threads have been answered and resolved. Run `pr_threads.py N` here, after the
+  last bot reply, and go on only when it lists no unresolved thread and no
+  resolved thread whose last comment is not yours. Resolve a thread that was
+  answered but left open (a cloud autodev run cannot resolve one) once you have
+  checked that its answer stands, in autodev mode only the threads its item 6
+  allows; a thread that still needs work goes back to step 4. A `no-merge` run
+  makes the same check before it reports the pull request as ready to merge.
+- Required approvals are satisfied and no conflicts or other merge blockers
+  remain.
 - The title and description reflect the final diff, and merge is authorized.
 - When the bots are paused or unavailable, the changes since the newest head
   that a bot fully reviewed have had an independent review if they touch code,
