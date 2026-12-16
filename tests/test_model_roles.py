@@ -445,6 +445,28 @@ def test_scopes_never_share_confirmation_price_or_replacement(root):
         judge(root, explicit=NEW_SOL)
 
 
+def test_a_consumer_without_a_scope_is_asked_only_about_retirements(root):
+    """Anthropic evals and OCR, or OpenAI evals without a project, name no scope: no record ever applies
+    to them, so needs_check asks only whether the model is retired, never for a full record, and an
+    update for them answers not_written instead of raising."""
+    for snapshot in (roles.load(root), roles.Snapshot(root, "read", entries={OCR: {"scope": "anthropic-key"}})):
+        answer = roles.needs_check(OCR, scope=None, snapshot=snapshot, now=NOW)
+        assert answer.startswith(roles.RETIREMENTS_ONLY) and "whether its model is retired" in answer
+    signalled = roles.needs_check(OCR, scope=None, root=root, now=NOW, incompatible=True)
+    assert signalled.startswith("a model compatibility error: " + roles.RETIREMENTS_ONLY)
+    pages = dict(role=OCR, model="claude-sonnet-5-5", source="https://platform.claude.com/docs/en/about-claude/models",
+                 available=True, modes=frozenset({"page"}))
+    unscoped = roles.update(root, roles.Check(scope=None, **pages), base=roles.load(root), now=NOW)
+    assert unscoped.status == "not_written" and "a consumer without a scope takes no record" in unscoped.message
+    secret = roles.update(root, roles.Check(scope="sk-proj-0123", **pages), base=roles.load(root), now=NOW)
+    assert secret.status == "not_written" and "never a secret or an address" in secret.message
+    assert not (root / roles.FILE_NAME).exists()
+    roles.retire(root, "anthropic", "direct", "claude-sonnet-5-5", retires_at=NOW, source=pages["source"],
+                 base=roles.load(root), now=NOW)
+    with pytest.raises(roles.RoleError, match="retired"):
+        roles.choose(OCR, scope=None, root=root, now=NOW)
+
+
 def test_a_retirement_outlives_the_replacement_and_blocks_its_rollback(root):
     base = roles.load(root)
     assert roles.update(root, judge_check(), base=base, now=NOW).status == "written"  # A -> B

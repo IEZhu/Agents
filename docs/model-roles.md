@@ -108,6 +108,10 @@ built-in model ([model tiers](subagent-model-tiers.md#model-resolution)).
 A record holds for 30 days from `checked_at`. Age alone never blocks a choice: a stale record is
 used until a check replaces it.
 
+A consumer without a scope (Anthropic evals, the labeler and OCR, OpenAI evals without
+`OPENAI_PROJECT_ID`) never takes a record: `needs_check` answers `retirements only`, so the lead
+agent checks only whether its model is retired, and `update` answers `not_written` for it.
+
 ### Evals and OCR
 
 `resolve_model` in [`evals/runners/_providers.py`](../evals/runners/_providers.py) applies the eval
@@ -145,6 +149,8 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
   a record, at 30 days, with a date in the future or after a model compatibility error, verify
   only that role; with the same ID, channel and profile, a younger record and no such signal, no
   network is needed. Do not repeat a failed check in a loop; a new concrete signal allows another.
+  For a consumer without a scope `needs_check` answers `retirements only`: check only whether its
+  model is retired.
 - Read the provider's official Models, API reference, Pricing and Deprecations pages on its known
   domains: the ID, stability, purpose, endpoint, effort, format, tools, price and retirement date.
   Check availability for the current client or project separately, from data the agent may
@@ -181,7 +187,8 @@ says its durability is not confirmed and nothing is rolled back blindly; when th
 be told at all, the outcome says to stop the dependent choice until the file is checked. A
 confirmed retirement holds in the writing process at once and the outcome warns when other
 processes could not learn of it. A record of one scope is never replaced from another: projects
-A and B and a gateway with the same ID never share a confirmation, a price or a replacement.
+A and B and a gateway with the same ID never share a confirmation, a price or a replacement. A
+check that is not valid, a scope of `None` included, answers `not_written`.
 
 ## Trusted roots
 
@@ -275,8 +282,11 @@ stubbed documentation: a missing file, a fresh record, exactly 30 days, a check 
 of ID, offline, a refused write, a candidate, damage of the file and of one record, a retirement
 of A after A to B, another working directory, two processes writing the same and different
 roles, no inter-process lock, failures before and after `os.replace`, the read back, a concurrent
-retirement, a rollback to a retired ID, two checkouts of one installation, a path set by a
-project `.env`, the main demonstration (a new compatible ID that no source names, applied through
-the trusted function to the file alone, the next call taking it while a started run keeps its
-model, an explicit choice winning, neighbours and Git unchanged, one record rolled back) and the
-worked example above.
+retirement, a rollback to a retired ID, a rollback that holds over later checks and other
+candidates, a rollback to an unchecked built-in model, a consumer without a scope, a file at
+exactly 64 KiB and one byte over, every bound at once, two checkouts of one installation without
+`AGENTS_SERVICE_DIR`, a shared service that names another installation, a writer that may not
+create a state directory, a path set by a project `.env`, the main demonstration (a new
+compatible ID that no source names, applied through the trusted function to the file alone, the
+next call taking it while a started run keeps its model, an explicit choice winning, neighbours
+and Git unchanged, one record rolled back) and the worked example above.

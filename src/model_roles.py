@@ -553,13 +553,20 @@ def _record_note(record: dict, now: datetime) -> str | None:
     return "; ".join(notes) or None
 
 
+# How `needs_check` answers for a consumer without a scope, which takes no record: only a
+# retirement of its model binds it.
+RETIREMENTS_ONLY = "retirements only"
+
+
 def needs_check(role: str, *, scope: str | None, root: Path | str | None = None, snapshot: Snapshot | None = None,
                 now: datetime | None = None, incompatible: bool = False) -> str | None:
     """Why the lead agent must verify ``role`` against the documentation now; None when its record holds.
 
     A record holds for 30 days (``FRESH_FOR``) from its check. ``incompatible`` reports a model
     compatibility error that contradicts the record. Age alone never blocks a choice: ``choose``
-    keeps using a stale record until a check replaces it.
+    keeps using a stale record until a check replaces it. A consumer without a scope never takes a
+    record, so it is never told to verify one: the answer starts with ``RETIREMENTS_ONLY`` and asks
+    only whether its model is retired.
     """
     _role(role)
     snapshot = load(root) if snapshot is None else snapshot
@@ -570,12 +577,17 @@ def needs_check(role: str, *, scope: str | None, root: Path | str | None = None,
         return snapshot.error
     if role in snapshot.problems:
         return snapshot.problems[role]
+    if scope is None:
+        signal = "a model compatibility error: " if incompatible else ""
+        return (f"{signal}{RETIREMENTS_ONLY}: this consumer has no scope, so no record applies to it and none is "
+                "verified for it; check only whether its model is retired (the provider's Deprecations page) "
+                "and record a confirmed retirement with retire")
     if incompatible:
         return "a model compatibility error contradicts the record"
     record = snapshot.entries.get(role)
     if record is None:
         return "missing: no verified record"
-    if scope is None or record["scope"] != scope:
+    if record["scope"] != scope:
         return f"missing for this scope: the record belongs to {record['scope']}"
     checked = parse_time(record["checked_at"])
     if checked > now:
@@ -638,9 +650,15 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
     available, not retired, not more expensive model verified in every mode of its profile, when no
     explicit choice pins the role, or after the owner's decision (``approved``); otherwise the role
     keeps its model and the newer one waits as the candidate. A successful check moves
-    ``checked_at`` even when the model stays. A record of another scope is never replaced.
+    ``checked_at`` even when the model stays. A record of another scope is never replaced. A check
+    that is not valid, a scope of None included, answers not_written.
     """
-    spec = _check(check)
+    try:
+        spec = _check(check)
+    except ValueError as error:
+        reason = ("a consumer without a scope takes no record, only a retirement of its model (retire)"
+                  if check.scope is None else str(error))
+        return Outcome("not_written", f"the check of {check.role} is not valid: {reason}; the record was not updated")
     now = _now(now)
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
