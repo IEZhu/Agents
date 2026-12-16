@@ -63,7 +63,8 @@ def validate_day(value) -> dict:
     """``value`` itself when it has exactly the closed form, else ``InvalidDay`` naming a field."""
     if not isinstance(value, dict) or set(value) != set(DAY_FIELDS):
         raise InvalidDay("a saved day has unknown or missing fields")
-    if value["schema"] != SCHEMA or _parse_day(value["day"]) is None:
+    # ``type`` is exact: JSON ``true`` and ``1.0`` compare equal to 1 but are not the version.
+    if type(value["schema"]) is not int or value["schema"] != SCHEMA or _parse_day(value["day"]) is None:
         raise InvalidDay("a saved day has an unknown schema or day")
     for name in ("start", "end", "scanned"):
         if not records.is_time(value[name]):
@@ -270,21 +271,30 @@ def _write(days: Path, value: dict) -> None:
     atomic_private(path, data)
 
 
-def save(state: Path, results, spans, scanned: datetime, key: bytes) -> list:
+class Saved(list):
+    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were."""
+
+    def __init__(self, written=(), left=()):
+        super().__init__(written)
+        self.left = list(left)
+
+
+def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
     """Merge each day's ``Result`` into its file, oldest day first, under one lock; returns the files.
 
     The lock is held only here, never while transcripts are read. The open list is read again
     under the lock, so a repository removed meanwhile is saved only as a digest. A day whose file
     another scan saved meanwhile with other bounds (the time zone changed between the two) is left
-    as it is and not returned: its result was read for another window, and the next scan reads the
-    day with the bounds stored in its file."""
-    written = []
+    as it is and listed in ``left`` instead: its result was read for another window, and the next
+    scan reads the day with the bounds stored in its file."""
+    written = Saved()
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
         days = _days_folder(folder)
         for result, (day, start, end) in zip(results, spans):
             old = _read(days / f"{day.isoformat()}.json")
             if old is not None and (old["start"], old["end"]) != (records.time_text(start), records.time_text(end)):
+                written.left.append(day)
                 continue
             earlier = [d for d in _saved(days) if d < day]
             # An earlier file that cannot be read is left as it is and carries nothing, so it never
@@ -336,12 +346,18 @@ def _remove_leftovers(folder: Path) -> list:
 
 
 def _prune(days: Path, newest_day: date) -> None:
-    """Delete saved days more than ``RETENTION_DAYS`` before ``newest_day``; a link is never followed."""
+    """Delete saved days more than ``RETENTION_DAYS`` before ``newest_day``; a link is never followed.
+
+    A file that cannot be deleted (another program holds it open on Windows) stays for the next
+    scan and never stops this one, whose days are already written."""
     for day in _saved(days):
         if day < newest_day - timedelta(days=RETENTION_DAYS):
             path = days / f"{day.isoformat()}.json"
             if not is_link(path):
-                path.unlink()
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
 
 
 def forget_repository(state: Path, key: bytes, repo: str) -> tuple:

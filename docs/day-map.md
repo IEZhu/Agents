@@ -109,8 +109,8 @@ from being saved; a day the scan saves itself, a backfill's earlier days or the 
 again, must be readable, or the scan stops with an error. A day
 that has a file keeps the bounds stored in it when the time zone or the day's start hour changes
 later; when another scan saves the day with other bounds while this one reads the transcripts, as
-when the time zone changed between the two, this scan leaves the day as it is and the next scan
-reads it with the stored bounds.
+when the time zone changed between the two, this scan leaves the day as it is, prints a line that
+says so for that day, and the next scan reads it with the stored bounds.
 
 - **One pass, several days.** `scan` (`src/daymap/scan.py`) reads each transcript modified since the
   start of its first day once (`Reader.read_days`) and sorts every row into each day's own state,
@@ -119,10 +119,13 @@ reads it with the stored bounds.
   daily scans, apart from `scanned`. A file that could not be read counts in `unreadable` for each
   day it would have been listed on.
   Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
-  replace the day files. When the newest earlier day's last scan ended before that day did and the
-  day ended at most 7 days before the scan's first day, `scan` reads that day again first, so its
-  records and the status carried from it include what happened between that scan and the day's end;
-  an older day is not rewritten, since its transcripts may be gone.
+  replace the day files. When the newest earlier day's last scan ended before that day did, or could
+  not read a file of it (`unreadable` above 0), and the day ended at most 7 days before the scan's
+  first day, `scan` reads that day again first, so its records and the status carried from it
+  include what happened between that scan and the day's end; an older day is not rewritten, since
+  its transcripts may be gone. A file or folder that stays unreadable, such as a project folder that
+  cannot be listed, counts in every day, so every scan reads the previous day again until it is
+  readable or the day leaves that window.
 - **Merge.** A thread the scan finds replaces its record of that day; one it does not find stays, so
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be
@@ -134,16 +137,22 @@ reads it with the stored bounds.
   null, the day's counters at zero and `last` unchanged. Such a record takes the status that its
   transcript's title carries by the day's end, none when the title lost its prefix, so a thread that
   became `needs_user` overnight shows it the next morning; a thread active in the day replaces it.
+  A carried record already in the file keeps what it holds when the earlier day's file changes
+  later, as a re-read or a backfill of that day changes it, so a status the day set stays once no
+  scan reads its transcript; the carried status follows only the day's own titles.
 - **Removing an open repository.** `open-repo remove` replaces that repository by its digest in every
   saved file it can read, names the days whose file it could not rewrite, and any day or
   `settings.json` whose temporary copy of a killed write it could not delete, and then exits with 1; when
   another command added the repository back before the days were rewritten, it says so and exits
   with 1, since the days still name it. Every save also replaces a repository that is no longer on
   the open list, read again under the lock. `open-repo add` affects later scans only, since a digest
-  cannot be reversed. A version from before saved days does not rewrite them: after going back to
-  one, its `open-repo remove` changes only the open list, so delete `<state dir>/daymap/days` or
-  remove the repository again with a version that has saved days.
-- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved.
+  cannot be reversed. A removal that was interrupted after the open list changed leaves days that
+  still name the repository: run `open-repo remove` again, which rewrites the saved days although the
+  repository is no longer listed. A version from before saved days does not rewrite them: after
+  going back to one, its `open-repo remove` changes only the open list, so delete
+  `<state dir>/daymap/days` or remove the repository again with a version that has saved days.
+- **Retention.** A scan deletes saved days more than 400 days older than the newest day it saved;
+  one that cannot be deleted stays for the next scan and stops nothing.
   A scan and `open-repo remove` also delete the temporary files of a write that was killed before it
   finished, of a day file or of `settings.json`; one that cannot be deleted stays for the next sweep.
   It stops no scan, and `open-repo remove` names its day or `settings.json` and exits with 1.

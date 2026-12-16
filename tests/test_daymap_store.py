@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from src.daymap import __main__ as cli, settings as settings_module, store
+from src.daymap.records import time_text
 from src.daymap.scan import coverage, scan
 from src.daymap.settings import SettingsError
 from src.daymap.transcripts import Reader, Result
@@ -221,10 +222,13 @@ def test_the_previous_day_is_read_again_when_its_last_scan_ended_before_it(tmp_p
 def test_a_cleared_title_clears_a_carried_status(tmp_path):
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     yesterday = DAY - timedelta(days=1)
-    write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T09") + [titled(sid(1), "text", f"{DAY}T05:00:00.000Z")])
+    path = write(config, "-work-a", sid(1),
+                 rows(sid(1), at=f"{yesterday}T09") + [titled(sid(1), "text", f"{DAY}T05:00:00.000Z")])
     run(state, config, yesterday)
     carried = run(state, config)[-1]["records"][0]
     assert carried["first"] is None and carried["status"] is None and carried["status_at"] is None
+    path.unlink()  # #950: the cleared status stays once no scan reads the title again
+    assert run(state, config, hour=13)[-1]["records"][0]["status"] is None
 
 
 def test_an_overlapping_older_scan_never_replaces_a_newer_one(tmp_path):
@@ -411,7 +415,8 @@ def test_a_day_saved_meanwhile_with_other_bounds_is_left_for_the_next_scan(tmp_p
                        [(DAY, *madrid)], noon(DAY), b"k" * 32)[-1]
     utc_spans = [(DAY, *settings_module.Settings(timezone="UTC").bounds(DAY))]
     results = Reader(settings_module.load(state), [config], b"k" * 32).read_days(utc_spans)
-    assert store.save(state, results, utc_spans, noon(DAY, 13), b"k" * 32) == []
+    left = store.save(state, results, utc_spans, noon(DAY, 13), b"k" * 32)
+    assert left == [] and left.left == [DAY]
     assert saved(state)[f"{DAY}.json"] == first
     again = run(state, config, hour=14)[-1]
     assert (again["start"], again["end"]) == (first["start"], first["end"]) and len(again["records"]) == 1
@@ -523,3 +528,146 @@ def test_open_repo_remove_names_a_settings_copy_it_cannot_delete_without_its_pat
     line = [text for text in capsys.readouterr().err.splitlines() if text.startswith("error:")][-1]
     assert line.endswith("may still name it: settings.json")
     assert str(tmp_path) not in line and "daymap" not in line and ".settings" not in line
+
+
+@pytest.mark.parametrize("schema", [True, 1.0])
+def test_a_saved_day_whose_schema_is_not_the_integer_version_is_refused(tmp_path, schema):
+    """#950: JSON ``true`` and ``1.0`` equal 1 in Python, so the version is checked by type as well."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    run(state, config)
+    path = state / "daymap" / "days" / f"{DAY}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "schema": schema}), encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(SettingsError) as refused:
+        run(state, config, hour=13)
+    assert str(DAY) in str(refused.value) and path.read_bytes() == before
+
+
+def test_an_expired_day_that_cannot_be_deleted_stops_nothing(tmp_path, monkeypatch):
+    """#950: retention leaves a held file for the next scan, after the day is saved and before the sweep."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    old = DAY - timedelta(days=store.RETENTION_DAYS + 1)
+    run(state, config, old)
+    days = state / "daymap" / "days"
+    held, leftover = days / f"{old}.json", days / f".{DAY}.jsonab12cd"
+    leftover.write_text("{}", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def unlink(path, *args, **kwargs):
+        if path == held:
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    assert [f["day"] for f in run(state, config)] == [str(DAY)]
+    assert sorted(p.name for p in days.iterdir()) == [f"{old}.json", f"{DAY}.json"]
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    run(state, config, hour=13)
+    assert sorted(p.name for p in days.iterdir()) == [f"{DAY}.json"]
+
+
+def test_scan_names_a_day_another_scan_saved_meanwhile_with_other_bounds(tmp_path, monkeypatch, capsys):
+    """#950: the day left as it was is reported, not dropped in silence."""
+    state = enabled(tmp_path / "state")
+    monkeypatch.setattr("src.daymap.scan.scan", lambda state_dir, days: store.Saved([], [DAY]))
+    assert cli.main(["--state", str(state), "scan"]) == 0
+    assert f"day {DAY}: not changed, another scan saved it meanwhile with other bounds" in capsys.readouterr().out
+
+
+#: ``(title saved yesterday morning, title set late yesterday, its row has a time, status expected)``: a
+#: later time, no earlier status, and a row without a time, which takes the earlier row's (#950).
+OVERNIGHT = [("🔄 text", "🙋 text", True, "needs_user"), ("🔄 text", "✅ text", True, "closed"),
+             ("text", "🙋 text", True, "needs_user"), ("🙋 text", "✅ text", False, "closed")]
+
+
+def _waiting_overnight(state: Path, config: Path, monkeypatch, first: str = "🔄 text", title: str = "🙋 text",
+                       timed: bool = True) -> tuple:
+    """Yesterday saved with the title ``first``; late yesterday it turns to ``title``, and today's first
+    scan cannot read the transcript. Returns yesterday and the function that makes it readable again."""
+    from src.daymap import transcripts
+    yesterday = DAY - timedelta(days=1)
+    lines = rows(sid(1), at=f"{yesterday}T09")
+    lines[5]["customTitle"] = first
+    path = write(config, "-work-a", sid(1), lines)
+    morning = run(state, config, yesterday, hour=10)[-1]["records"][0]["status"]
+    late = titled(sid(1), title, f"{yesterday}T23:30:00.000Z")
+    write(config, "-work-a", sid(1), [late if timed else {k: v for k, v in late.items() if k != "timestamp"}])
+    late = noon(yesterday, 23).timestamp() + 1800
+    os.utime(path, (late, late))  # modified before today's start: only a read of yesterday lists it
+    real_rows = transcripts._rows
+
+    def held(source, *args, **kwargs):
+        if Path(source) == path:
+            raise PermissionError(13, "held open", os.fspath(source))
+        return real_rows(source, *args, **kwargs)
+
+    monkeypatch.setattr(transcripts, "_rows", held)
+    first = run(state, config, hour=6)
+    assert [f["day"] for f in first] == [str(yesterday), str(DAY)] and first[0]["unreadable"] == 1
+    assert first[0]["records"][0]["status"] == first[1]["records"][0]["status"] == morning
+    return yesterday, lambda: monkeypatch.setattr(transcripts, "_rows", real_rows)
+
+
+@pytest.mark.parametrize("first, title, timed, status", OVERNIGHT)
+def test_the_previous_day_is_read_again_while_its_last_read_missed_a_file(tmp_path, monkeypatch, first, title,
+                                                                           timed, status):
+    """#950: a re-read that could not read a transcript leaves the day eligible for the next scan, which
+    gives that day the status it ended with."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday, readable = _waiting_overnight(state, config, monkeypatch, first, title, timed)
+    readable()
+    files = run(state, config, hour=7)
+    assert [f["day"] for f in files] == [str(yesterday), str(DAY)] and files[0]["unreadable"] == 0
+    assert files[0]["records"][0]["status"] == status
+    assert [f["day"] for f in run(state, config, hour=8)] == [str(DAY)]
+
+
+def test_a_status_the_day_set_with_the_earlier_days_time_stays_after_its_transcript_is_gone(tmp_path):
+    """#950: a title row without a time takes the row before it, so the day's ``closed`` can carry the
+    same time as the earlier day's ``needs_user``; it is kept, and the next day carries nothing."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T09")
+                 + [titled(sid(1), "🙋 text", f"{yesterday}T10:00:00.000Z")])
+    run(state, config, days=2)  # yesterday's last scan is after its end, so it is not read again
+    write(config, "-work-a", sid(1), [{"type": "custom-title", "sessionId": sid(1), "customTitle": "✅ text"}])
+    assert [(r["status"], r["status_at"]) for r in run(state, config, hour=13)[-1]["records"]] == [
+        ("closed", f"{yesterday}T10:00:00Z")]
+    path.unlink()
+    assert [r["status"] for r in run(state, config, hour=14)[-1]["records"]] == ["closed"]
+    assert run(state, config, DAY + timedelta(days=1))[-1]["records"] == []
+
+
+def test_a_day_older_than_the_carry_window_is_not_read_again_for_its_unreadable_files(tmp_path):
+    """#950: the re-read of a day whose last read missed a file stays within the carry window."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    old = DAY - timedelta(days=store.CARRY_DAYS + 2)
+    broken = config / "projects" / "-work-a" / (sid(1) + ".jsonl")
+    broken.mkdir(parents=True)
+    kept, after = run(state, config, old + timedelta(days=1), days=2)  # its last scan is after its end
+    assert kept["day"] == str(old) and kept["unreadable"] == 1
+    (state / "daymap" / "days" / f"{after['day']}.json").unlink()  # so the old day is the newest earlier one
+    assert [f["day"] for f in run(state, config)] == [str(DAY)]
+    assert saved(state)[f"{old}.json"] == kept
+
+
+@pytest.mark.parametrize("late, status", [(titled(sid(1), "text", f"{DAY}T05:00:00.000Z"), None),
+                                          ({"type": "custom-title", "sessionId": sid(1), "customTitle": "✅ text"},
+                                           "closed")])
+def test_a_backfill_that_creates_the_earlier_day_keeps_a_status_the_day_set(tmp_path, late, status):
+    """#950: a backfill that creates the earlier day after the transcript is gone keeps the later day's
+    own status (a cleared title, or a title row with the earlier row's time)."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    before, yesterday = DAY - timedelta(days=2), DAY - timedelta(days=1)
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{before}T09")
+                 + [titled(sid(1), "🙋 text", f"{before}T10:00:00.000Z")])
+    run(state, config, yesterday, days=2)  # the day before is saved after its end, so it is not read again
+    (state / "daymap" / "days" / f"{yesterday}.json").unlink()
+    write(config, "-work-a", sid(1), [late])
+    assert [r["status"] for r in run(state, config, hour=6)[-1]["records"]] == [status]
+    path.unlink()
+    files = run(state, config, days=2, hour=7)
+    assert [f["day"] for f in files] == [str(yesterday), str(DAY)]
+    assert files[0]["records"][0]["status"] == "needs_user" and [r["status"] for r in files[1]["records"]] == [status]

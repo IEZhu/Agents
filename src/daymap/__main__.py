@@ -73,10 +73,14 @@ def _threads(state: Path, arguments) -> int:
 def _scan(state: Path, days: int) -> int:
     from .scan import scan
     _note_write(state)
-    for value in scan(state, days):
+    saved = scan(state, days)
+    for value in saved:
         print(f"day {value['day']}: {len(value['records'])} threads saved, "
               f"scheduled {value['scheduled']['sessions']}, headless {value['headless']['sessions']}, "
               f"unreadable {value['unreadable']}")
+    for day in saved.left:
+        print(f"day {day.isoformat()}: not changed, another scan saved it meanwhile with other bounds; "
+              "the next scan reads it with those")
     return 0
 
 

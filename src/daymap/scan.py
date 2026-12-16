@@ -43,7 +43,8 @@ def _spans(state: Path, current, days) -> list:
 
 def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None, git=None,
          link_check=is_link) -> list:
-    """Scan the last ``days`` days, today included, and save them; returns the saved day files."""
+    """Scan the last ``days`` days, today included, and save them; returns the saved day files
+    (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other bounds)."""
     now = now or datetime.now(timezone.utc)
     current = settings_module.load(state)
     if not current.enabled:
@@ -51,11 +52,12 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     wanted = _days(current, now, days)
     previous = store.newest_before(state, wanted[0])
     start = current.bounds(wanted[0])[0]
-    if (previous is not None and store.moment(previous["scanned"]) < store.bounds(previous)[1]
+    if (previous is not None
+            and (store.moment(previous["scanned"]) < store.bounds(previous)[1] or previous["unreadable"])
             and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS)):
-        # Its last scan ended before the day did, and it can still feed the carry: read it again
-        # first, so its records and the status carried from it include the rest of that day. An
-        # older day is never rewritten, since its transcripts may already be gone.
+        # Its last scan ended before the day did, or could not read a file of it, and it can still
+        # feed the carry: read it again first, so its records and the status carried from it include
+        # the rest of that day. An older day is never rewritten, since its transcripts may already be gone.
         wanted.insert(0, date.fromisoformat(previous["day"]))
     spans = _spans(state, current, wanted)
     key = settings_module.digest_key(state)
