@@ -1066,9 +1066,11 @@ class Syncer:
         - With "ask before uploading", repository groups new to the library.
         - Groups and files that this machine had excluded and the merged exclusions include again
           (another machine included them). Remembered in the state until approved here.
-        - ``memory`` once it holds files here or in a tree: notes that tools keep in a library are
-          never uploaded from a machine without its own ``scope --approve memory``, and a connection
-          made before this group existed gains no authority over them.
+        - ``memory`` until ``scope --approve memory`` here: notes that tools keep in a library are
+          never uploaded from a machine without its own approval, and a connection made before this
+          group existed gains no authority over them. It is held before any file exists, so a first
+          note written between this check and the snapshot cannot slip through; it is shown as
+          waiting only once it holds files (``_pending_shown``).
         """
         approved_groups, approved_files = set(settings.approved_groups), set(settings.approved_files)
         groups = set(state.get("pending_included", [])) | (committed.exclude - effective.exclude)
@@ -1076,14 +1078,17 @@ class Syncer:
         groups = {g for g in groups if g not in effective.exclude and g not in approved_groups}
         files = {f for f in files if f not in effective.exclude_files and f not in approved_files}
         state["pending_included"], state["pending_included_files"] = sorted(groups), sorted(files)
-        if "memory" not in approved_groups and "memory" not in effective.exclude \
-                and self._holds_memory(trees):
+        if "memory" not in approved_groups and "memory" not in effective.exclude:
             groups.add("memory")
         if settings.ask_new_repositories:
             known = set().union(*(self._groups_in(tree) for tree in trees))
             groups |= {group for group in scope.read_portable(self.library) if group not in known
                        and group not in approved_groups and group not in effective.exclude}
         return frozenset(groups), frozenset(files)
+
+    def _pending_shown(self, groups, *trees) -> list[str]:
+        """Held groups to show as waiting for approval: ``memory`` only once it holds files."""
+        return sorted(group for group in groups if group != "memory" or self._holds_memory(trees))
 
     def _holds_memory(self, trees) -> bool:
         """Files of the ``memory`` group here or in a tree: they upload only after ``scope --approve
@@ -2442,7 +2447,8 @@ class Syncer:
             "delete_local": delete_local, "conflicts": conflicts, "merged": merged, "blocked": blocked,
             "held": [{"path": p, **v} for p, v in sorted(plan.snapshot.held.items())],
             "excluded": sorted(p for p, v in plan.snapshot.outside.items() if v["reason"] == "excluded"),
-            "pending_groups": sorted(plan.held_groups), "pending_files": sorted(plan.held_files),
+            "pending_groups": self._pending_shown(plan.held_groups, plan.current, plan.remote_tree),
+            "pending_files": sorted(plan.held_files),
             "repository_groups": sorted(groups.values(), key=lambda g: g["group"]),
             "upload_bytes": sum(e["size"] or 0 for e in upload),
             "history_versions": 0 if plan.connection_mode == "replace" else plan.history_pending,
@@ -3273,7 +3279,7 @@ class Syncer:
                 outcome["received"] = sorted(applied["written"] + applied["deleted"])
             # Merges an earlier cycle could not write here, written by _reconcile_held now.
             outcome["merged"] = state.pop("landed_merges", []) + outcome["merged"]
-            state["pending_groups"] = sorted(g for g in plan.held_groups)
+            state["pending_groups"] = self._pending_shown(plan.held_groups, plan.current, plan.remote_tree)
             state["pending_files"] = sorted(plan.held_files)
             state["blocked"] = [{"path": p, "pattern": v["pattern"], "sha256": v["sha256"]}
                                 for p, v in sorted(plan.snapshot.blocked.items())]
@@ -3626,7 +3632,7 @@ class Syncer:
                              frozenset((current.exclude_files | set(exclude_files)) - set(include_files)),
                              frozenset(allow))
             held_groups = frozenset(state.get("pending_groups", []))
-            if "memory" not in (settings.approved_groups if settings else ()) and self._holds_memory(()):
+            if "memory" not in (settings.approved_groups if settings else ()) and "memory" not in current.exclude:
                 held_groups |= {"memory"}  # held before any cycle recorded it: the preview lists its files
             held_files = frozenset(state.get("pending_files", []))
             approved_groups = set(approve) | set(include)

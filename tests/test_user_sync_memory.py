@@ -97,3 +97,17 @@ def test_files_memory_never_syncs_hold_nothing(pair):
     a.save("user:shared", "# Shared\n\nsecond text\n")
     assert a.run()["status"] == "synced"
     assert a.sync.status().get("pending_groups", []) == []
+
+
+def test_a_first_note_written_during_a_cycle_waits_for_approval(pair, monkeypatch):
+    a, _ = pair
+    held = a.sync._held
+
+    def note_after_the_check(*args, **kwargs):
+        result = held(*args, **kwargs)
+        write(a, NOTE, '{"m1": 1}\n')  # a tool writes the first note while the cycle runs
+        return result
+    monkeypatch.setattr(a.sync, "_held", note_after_the_check)
+    a.save("user:shared", "# Shared\n\nsecond text\n")
+    a.run()
+    assert NOTE not in remote_files(a.remote)
