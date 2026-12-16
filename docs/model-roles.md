@@ -143,9 +143,11 @@ roles once per run, and the OCR server applies `anthropic.direct.ocr` once per i
 ## The rule for the lead agent
 
 The rule lives once in the protocol source, [`src/engine/protocol/models.md`](../src/engine/protocol/models.md),
-and reaches the managed routing section of `CLAUDE.md` and `AGENTS.md`, the MCP server
-instructions and the full `SUCCESS` instruction, so a lead agent knows it before its first
-managed choice of a thread. Short pointers repeat where a choice starts:
+and reaches the managed routing section of `CLAUDE.md` and `AGENTS.md` and the full `SUCCESS`
+instruction, so a lead agent knows it before its first managed choice of a thread. The MCP
+server instructions leave it out: Claude Code shows only their first 4,096 characters, and the
+rule would have to push the keep/switch rules out of them to fit. Short pointers repeat where a
+choice starts:
 `get_subagent_context`'s description for delegated workers, the [evals playbook](session-playbook.md#evals),
 the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and the
 [autodev guide](autodev.md). In short:

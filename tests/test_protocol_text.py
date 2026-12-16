@@ -115,9 +115,10 @@ PINNED = {
         "whose procedure cooperation_register's description holds",
         "report the intersection to the parent or relevant owner/user and continue independent work",
         "Silence or timeout is not consent", "do not message unrelated chats or change their assignments")),
-    # The rule for a model the code chooses (src/model_roles.py): the server instructions and the SUCCESS
-    # instruction state it, as the template does in full; the legacy memory reminder does not.
-    ("models", "compact"): (("server_instructions", "bundle_instruction"), (
+    # The rule for a model the code chooses (src/model_roles.py): the SUCCESS instruction states it, as the
+    # template does in full; the server instructions leave it out, since Claude Code shows only their first
+    # 4,096 characters (tests/test_log_interaction_contract.py), and the legacy memory reminder does not.
+    ("models", "compact"): (("bundle_instruction",), (
         "before a thread first selects one", "check its role in the installation's models.json",
         "30 days old, future-dated or contradicted by a compatibility error",
         "verify only that role against the provider's official documentation, once per signal",

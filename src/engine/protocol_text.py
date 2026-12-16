@@ -184,7 +184,10 @@ def server_instructions(hook: bool | None = None) -> str:
     hold, so text moved in front of one may push that rule out. The keep/switch rules also appear
     in the descriptions of the persona tools, and the owning-session rules and the definition of
     progress messages, which may follow the windows, arrive with the full ``SUCCESS`` instruction
-    too. tests/test_log_interaction_contract.py checks both windows.
+    too. The Managed models rule is left out: placed after the windows, as it was, Claude Code
+    never showed it, and placed inside, it would push the keep/switch rules out. The managed
+    section states it in full and the full ``SUCCESS`` instruction in short, both before a thread's
+    first managed choice. tests/test_log_interaction_contract.py checks both windows and that.
     """
     return "\n\n".join([
         _server_opening(hook),
@@ -198,7 +201,6 @@ def server_instructions(hook: bool | None = None) -> str:
         part("progress", "compact"),
         _sentences_of(("artifacts", "compact"), ("local-inference", "compact")),
         part("cooperation", "compact"),
-        part("models", "compact"),
         _paragraph(("apply", "server"), _sentences_of(("intro", "compact"), ("apply", "server-prompts"))),
         _server_tail(),
     ])
