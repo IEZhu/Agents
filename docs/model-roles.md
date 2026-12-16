@@ -111,7 +111,8 @@ client that offers only `gpt-6.1-sol` or `gpt-6-sol`, keeps working; the record 
 built-in model ([model tiers](subagent-model-tiers.md#model-resolution)). Their scope is
 `model_tiers.codex_scope()`: `codex-` and a short hash of the Codex home whose model list the
 server reads (`CODEX_HOME`, else `~/.codex`), so a record verified for one Codex sign-in stays a
-candidate for another and the file holds no path.
+candidate for another and the file holds no path. Each process computes it from its own
+environment ([known limits](#known-limits)).
 
 A record holds for 30 days from `checked_at`. Age alone never blocks a choice: a stale record is
 used until a check replaces it.
@@ -311,6 +312,19 @@ hold.
   approved is visible and can be rolled back. An agent that writes such text itself is not
   stopped. Binding approval to an act only the owner performs, such as the settings page or a
   file only the owner writes, is not part of this change.
+- **The Codex scope is computed per process.** `model_tiers.codex_scope()` hashes the Codex home
+  of the process that computes it. The shared daemon prepares delegated workers in its own
+  environment, so when a lead agent's session or shell runs with another `CODEX_HOME`, the two
+  see different scopes: a record the agent writes for its scope stays a candidate in the daemon,
+  `needs_check` in one process can call fresh what the other still treats as missing, and while
+  one scope holds the record a check from the other answers `not_written`. The client's own
+  catalog still comes first, so this changes only the fallback when the catalog offers no fit.
+  Give the daemon and the session the same `CODEX_HOME`.
+- **A state directory no installation claims stays writable from any checkout.** The writer's
+  check of the code that writes ([the trusted writer](#the-trusted-writer)) knows an
+  installation by its shared service or its default state directory. A directory set with
+  `AGENTS_SERVICE_DIR` that no service records, as in tests, is read only by the processes given
+  the same variable, whose code the writer cannot know.
 
 ## Recovery
 
