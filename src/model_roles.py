@@ -28,6 +28,7 @@ import stat
 import threading
 from urllib.parse import urlsplit
 
+from src import runtime_paths
 from src.daemon import state
 from src.file_lock import file_lock
 
@@ -119,18 +120,31 @@ class RoleError(ValueError):
 
 
 class UnboundError(ValueError):
-    """No trusted state directory can be named: ``AGENTS_SERVICE_DIR`` is not absolute."""
+    """No trusted state directory can be named: ``AGENTS_SERVICE_DIR`` is not absolute, or no
+    installation can be found."""
 
 
 # --- trusted roots -------------------------------------------------------------------------------
 
-def installation_state_dir(environ: Mapping[str, str] | None = None, installation=None) -> Path:
-    """The state directory of this installation, as `src.daemon.state.state_dir` finds it.
+# Where install.sh clones the installation when AGENTS_HOME names no other place (src/uninstall.py
+# looks there too), and the marker in which the installation's shared service records its state
+# directory (src/daemon/control.py writes it, src/startup.py reads it).
+INSTALLER_DIR = ".agents-core"
+SERVICE_MARKER = ("data", ".shared-service.json")
 
-    ``AGENTS_SERVICE_DIR`` must be absolute: it is checked while its raw text is still visible,
-    before ``resolve``, so a relative value cannot follow the working directory. Without it the
-    directory derives from the installation (``runtime_paths.installation_root``), never from
-    the working directory or a project. The daemon passes its own verified directory instead.
+
+def installation_state_dir(environ: Mapping[str, str] | None = None, installation=None) -> Path:
+    """The state directory that holds this installation's one ``models.json``, from any checkout.
+
+    ``AGENTS_SERVICE_DIR`` comes first and must be absolute: it is checked while its raw text is
+    still visible, before ``resolve``, so a relative value cannot follow the working directory.
+    Otherwise the installation is found, never derived from a checkout that is not one: the
+    running tree (``installation``, by default ``runtime_paths.installation_root``) when it is an
+    installation, that is when its shared service points back at it or it is the installer's
+    directory ``~/.agents-core``; else that installer's directory when it holds a checkout. Its
+    state directory is the one its shared service records, else the daemon's default for it.
+    Nothing here reads the working directory or a project, and nothing is created.
+    ``UnboundError`` when no installation can be found.
     """
     environ = os.environ if environ is None else environ
     raw = environ.get("AGENTS_SERVICE_DIR")
@@ -139,21 +153,55 @@ def installation_state_dir(environ: Mapping[str, str] | None = None, installatio
         if not path.is_absolute():
             raise UnboundError(f"AGENTS_SERVICE_DIR must be an absolute path, not {raw!r}")
         return path.resolve()
-    return state.default_state_dir(installation)
+    running = Path(installation) if installation is not None else runtime_paths.installation_root()
+    if not running.is_absolute():
+        raise UnboundError(f"an installation is named by its absolute path, not {str(running)!r}")
+    installer = Path.home() / INSTALLER_DIR
+    if (service := _service_dir(running)) is not None:
+        return service
+    if _same(running, installer):
+        return state.default_state_dir(running)
+    if _checkout(installer):
+        return _service_dir(installer) or state.default_state_dir(installer)
+    raise UnboundError(f"no installation found: {running} is not one and ~/{INSTALLER_DIR} holds none; set "
+                       "AGENTS_SERVICE_DIR to the installation's state directory")
 
 
 def standalone_root(environ: Mapping[str, str] | None = None, installation=None) -> Path | None:
     """The state directory for a standalone eval or OCR run, or None when it is bound to no installation.
 
     Call it before the run loads a project ``.env``, and keep the result: a path set there later
-    cannot redirect a write. None (a relative ``AGENTS_SERVICE_DIR``, or no state directory of this
-    installation yet) means built-in values and no writes anywhere.
+    cannot redirect a write. None (a relative ``AGENTS_SERVICE_DIR``, no installation found, or no
+    state directory of it yet) means built-in values and no writes anywhere.
     """
     try:
         root = installation_state_dir(environ, installation)
     except UnboundError:
         return None
     return root if root.is_dir() else None
+
+
+def _service_dir(installation: Path) -> Path | None:
+    """The absolute state directory the installation's shared service records, when that service's
+    ``service.json`` names this installation as its own (as `src.startup` checks it); else None."""
+    try:
+        marker = json.loads(installation.joinpath(*SERVICE_MARKER).read_text(encoding="utf-8"))
+        directory = Path(marker["directory"])
+        if not directory.is_absolute():  # never read relative to the working directory
+            return None
+        owner = Path(json.loads((directory / "service.json").read_text(encoding="utf-8"))["installation"])
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return directory.resolve() if owner.is_absolute() and _same(owner, installation) else None
+
+
+def _same(first: Path, second: Path) -> bool:
+    return os.path.normcase(os.path.realpath(first)) == os.path.normcase(os.path.realpath(second))
+
+
+def _checkout(path: Path) -> bool:
+    """An Agents-Core checkout, as `src.uninstall.is_checkout` tells one."""
+    return (path / ".git").exists() and (path / "scripts/init_repo.sh").is_file() and (path / "src/server.py").is_file()
 
 
 # --- reading -------------------------------------------------------------------------------------
@@ -605,6 +653,8 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
     _source(source, provider)
     now = _now(now)
     value = {"retires_at": stamp(retires_at), "source": source, "checked_at": stamp(now)}
+    if root is None:
+        return Outcome("not_written", "no trusted installation here: the retirement was not recorded anywhere")
     with _local_lock:
         _local_retirements[(_root_key(root), provider, channel, model)] = value
 
@@ -760,13 +810,25 @@ def _empty() -> dict:
     return {"schema_version": SCHEMA_VERSION, "entries": {}, "retirements": {}}
 
 
-def _write(root: Path | str, base: Snapshot, role: str | None,
+def _write(root: Path | str | None, base: Snapshot, role: str | None,
            change: Callable[[Snapshot, dict], str | Outcome]) -> Outcome:
-    """Apply ``change`` to the file under its inter-process lock, read back before the lock ends."""
+    """Apply ``change`` to the file under its inter-process lock, read back before the lock ends.
+
+    The state directory must exist: the writer never creates one, so no checkout that is not the
+    installation can start a second file.
+    """
+    if root is None:
+        return Outcome("not_written", "no trusted installation here: the record was not updated")
     try:
         root = Path(root)
         if not root.is_absolute():
             raise ValueError("the state directory must be an absolute path")
+        if root.is_symlink():
+            raise ValueError("it is a symbolic link")
+        if not root.is_dir():
+            return Outcome("not_written", f"the state directory {root} does not exist, and the writer creates "
+                                          "none: write from the installation (docs/model-roles.md, Trusted "
+                                          "roots); the record was not updated")
         root = state.private_dir(root)
     except (OSError, ValueError) as error:
         return Outcome("not_written", f"no trusted state directory ({error}): the record was not updated")

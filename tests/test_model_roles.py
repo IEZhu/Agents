@@ -46,6 +46,30 @@ def root(tmp_path):
     return directory
 
 
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A home of the test's own, so that ~/.agents-core is never the live installation."""
+    directory = tmp_path / "home"
+    directory.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: directory)
+    return directory
+
+
+def installation(path: Path, service: Path | None = None, owner: Path | None = None) -> Path:
+    """An Agents-Core checkout at ``path``; with ``service``, a shared service whose state directory is
+    ``service`` and whose service.json names ``owner`` (``path`` itself by default)."""
+    for relative in ("scripts/init_repo.sh", "src/server.py"):
+        (path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (path / relative).write_text("", encoding="utf-8")
+    (path / ".git").mkdir(exist_ok=True)
+    if service is not None:
+        (path / "data").mkdir(exist_ok=True)
+        (path / "data" / ".shared-service.json").write_text(json.dumps({"directory": str(service)}), encoding="utf-8")
+        service.mkdir(parents=True, exist_ok=True)
+        (service / "service.json").write_text(json.dumps({"installation": str(owner or path)}), encoding="utf-8")
+    return path
+
+
 def write(root: Path, document) -> bytes:
     data = (document if isinstance(document, str) else json.dumps(document)).encode("utf-8")
     (root / roles.FILE_NAME).write_bytes(data)
@@ -204,18 +228,20 @@ def test_unknown_roles_and_unreadable_retirements_are_reported_where_they_bind(r
 
 # --- trusted roots ---------------------------------------------------------------------------------
 
-def test_the_state_directory_follows_the_daemon_rule_and_refuses_a_relative_override(tmp_path, monkeypatch):
+def test_the_state_directory_is_the_installation_s_and_refuses_a_relative_override(tmp_path, monkeypatch, home):
     monkeypatch.setenv("AGENTS_SERVICE_DIR", str(tmp_path / "service"))
     assert roles.installation_state_dir() == state.state_dir() == (tmp_path / "service").resolve()
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
-    installation = tmp_path / "checkout"
-    assert roles.installation_state_dir(installation=installation) == state.default_state_dir(installation)
+    installed = installation(home / roles.INSTALLER_DIR)  # where install.sh clones by default
+    assert roles.installation_state_dir(installation=installed) == state.default_state_dir(installed)
     for relative in ("state", "./state", "../state"):
         with pytest.raises(roles.UnboundError, match="absolute"):
             roles.installation_state_dir({"AGENTS_SERVICE_DIR": relative})
         assert roles.standalone_root({"AGENTS_SERVICE_DIR": relative}) is None
-    home = Path("~").expanduser()
-    assert roles.installation_state_dir({"AGENTS_SERVICE_DIR": "~/agents-state"}) == (home / "agents-state").resolve()
+    with pytest.raises(roles.UnboundError, match="absolute"):
+        roles.installation_state_dir({}, installation="relative/checkout")
+    expanded = Path("~").expanduser()
+    assert roles.installation_state_dir({"AGENTS_SERVICE_DIR": "~/agents-state"}) == (expanded / "agents-state").resolve()
 
 
 def test_another_working_directory_never_redirects_a_read_or_a_write(root, tmp_path, monkeypatch):
@@ -262,25 +288,79 @@ def test_a_symbolic_link_cannot_redirect_a_write(root, tmp_path):
     assert target.read_bytes() == data and sorted(path.name for path in outside.iterdir()) == [roles.FILE_NAME]
 
 
-def test_a_run_bound_to_no_installation_keeps_built_ins_and_writes_nowhere(tmp_path, monkeypatch):
+def test_a_run_bound_to_no_installation_keeps_built_ins_and_writes_nowhere(tmp_path, monkeypatch, home):
+    """A checkout with no installation to find (no shared service of its own, nothing at
+    ~/.agents-core) reads built-in values, and update, retire and rollback write nothing anywhere."""
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
-    checkout = tmp_path / "unrelated-checkout"
+    checkout = installation(tmp_path / "unrelated-checkout")
+    with pytest.raises(roles.UnboundError, match="no installation found"):
+        roles.installation_state_dir(installation=checkout)
     assert roles.standalone_root(installation=checkout) is None
-    assert not state.default_state_dir(checkout).exists()
     assert judge(None) == roles.Choice(JUDGE, "gpt-6.2-sol", "openai_judge_low", "built-in")
     assert roles.needs_check(JUDGE, scope="project-a", root=None).startswith("no trusted installation")
+    unbound = roles.load(None)
+    for outcome in (roles.update(None, judge_check(), base=unbound, now=NOW),
+                    roles.retire(None, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                                 base=unbound, now=NOW),
+                    roles.rollback(None, JUDGE, scope="project-a", base=unbound, now=NOW)):
+        assert outcome.status == "not_written" and "no trusted installation" in outcome.message
+    assert not state.default_state_dir(checkout).exists() and list(home.iterdir()) == []
 
 
-def test_two_checkouts_of_one_installation_share_its_file(root, tmp_path, monkeypatch):
-    """The daemon and the runner pass their verified state directory (AGENTS_SERVICE_DIR); a source
-    tree of the same installation reads the same file whatever checkout it runs from."""
-    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(root))
-    first, second = (roles.installation_state_dir(installation=tmp_path / name) for name in ("main", "worktree"))
-    assert first == second == root.resolve()
-    assert roles.update(first, judge_check(), base=roles.load(first), now=NOW).status == "written"
-    assert judge(second).model == NEW_SOL
+@pytest.mark.parametrize("shared_service", [False, True])
+def test_two_checkouts_of_one_installation_share_its_file(tmp_path, monkeypatch, home, shared_service):
+    """Without AGENTS_SERVICE_DIR, the installation, a clone and a worktree of it all read and write one
+    models.json: the installation's, at ~/.agents-core or where its shared service records it. No
+    checkout derives a state directory of its own, so a writer run from a worktree writes the file
+    the clone's evals then read."""
     monkeypatch.delenv("AGENTS_SERVICE_DIR")
-    assert state.default_state_dir(tmp_path / "main") != state.default_state_dir(tmp_path / "worktree")
+    service = tmp_path / "service-state" if shared_service else None
+    installed = installation(home / roles.INSTALLER_DIR, service=service)
+    root = service.resolve() if shared_service else state.default_state_dir(installed)
+    root.mkdir(parents=True, exist_ok=True)  # the daemon or the installer made it
+    clone, worktree = installation(tmp_path / "clone"), installation(tmp_path / "worktree")
+    assert {roles.installation_state_dir(installation=tree) for tree in (installed, clone, worktree)} == {root}
+    assert roles.standalone_root(installation=clone) == root
+    written = roles.update(roles.installation_state_dir(installation=worktree), judge_check(), base=roles.load(root),
+                           now=NOW)
+    assert written.status == "written"
+    assert judge(roles.standalone_root(installation=clone)).model == NEW_SOL
+    assert not state.default_state_dir(clone).exists() and not state.default_state_dir(worktree).exists()
+
+
+def test_a_shared_service_counts_only_for_the_installation_it_names(tmp_path, monkeypatch, home):
+    """An installation elsewhere with its own shared service keeps its own state directory; a marker
+    copied with a checkout, or one naming a relative directory, is never followed."""
+    monkeypatch.delenv("AGENTS_SERVICE_DIR")
+    custom = installation(tmp_path / "custom", service=tmp_path / "custom-state")
+    assert roles.installation_state_dir(installation=custom) == (tmp_path / "custom-state").resolve()
+    copied = installation(tmp_path / "copied", service=tmp_path / "other-state", owner=tmp_path / "original")
+    with pytest.raises(roles.UnboundError, match="no installation found"):
+        roles.installation_state_dir(installation=copied)
+    relative = installation(tmp_path / "relative")
+    (relative / "data").mkdir()
+    (relative / "data" / ".shared-service.json").write_text(json.dumps({"directory": "state"}), encoding="utf-8")
+    elsewhere = tmp_path / "cwd"
+    (elsewhere / "state").mkdir(parents=True)
+    (elsewhere / "state" / "service.json").write_text(json.dumps({"installation": str(relative)}), encoding="utf-8")
+    monkeypatch.chdir(elsewhere)
+    with pytest.raises(roles.UnboundError, match="no installation found"):
+        roles.installation_state_dir(installation=relative)
+    installed = installation(home / roles.INSTALLER_DIR)
+    assert roles.installation_state_dir(installation=copied) == state.default_state_dir(installed)
+
+
+def test_the_writer_never_creates_a_state_directory(tmp_path):
+    """A state directory that does not exist yet is refused, never created: no checkout can start a
+    second models.json for its installation."""
+    absent = tmp_path / "absent" / "state"
+    base = roles.load(absent)
+    for outcome in (roles.update(absent, judge_check(), base=base, now=NOW),
+                    roles.retire(absent, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                                 base=base, now=NOW),
+                    roles.rollback(absent, JUDGE, scope="project-a", base=base, now=NOW)):
+        assert outcome.status == "not_written" and "does not exist, and the writer creates none" in outcome.message
+    assert not (tmp_path / "absent").exists()
 
 
 # --- the trusted writer ----------------------------------------------------------------------------

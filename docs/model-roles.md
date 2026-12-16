@@ -10,10 +10,9 @@ agent follows and the module behind both, [`src/model_roles.py`](../src/model_ro
 
 ## The file
 
-`models.json` lies in the installation's state directory: `AGENTS_SERVICE_DIR` when it is set,
-otherwise the daemon's own per-installation directory, as
-[`src/daemon/state.py`](../src/daemon/state.py) finds it. It holds only verified roles, also
-when a check found no newer model, and confirmed retirements; never a copy of a provider's
+`models.json` lies in the installation's state directory, one file per installation whichever
+checkout a program runs from ([trusted roots](#trusted-roots)). It holds only verified roles,
+also when a check found no newer model, and confirmed retirements; never a copy of a provider's
 catalog.
 
 ```json
@@ -162,7 +161,10 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
 ## The trusted writer
 
 `update`, `retire` and `rollback` run in the trusted installation, after the documentation check
-and never during it. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
+and never during it: in the installation's directory with its Python. Run from any other
+checkout they still write the installation's one file, never a second one: they take the state
+directory `installation_state_dir` names and refuse with `not_written` when it does not exist,
+creating none. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
 without one refuses the write), reads the file again and compares it with the snapshot taken
 before the check: changes of other roles are kept, and a change of the same role is decided
 again against what is there now. The update goes through `write_json` of `src/daemon/state.py`
@@ -178,15 +180,24 @@ A and B and a gateway with the same ID never share a confirmation, a price or a 
 ## Trusted roots
 
 - The daemon and the autodev runner use their own, already verified state directory.
-- A process of the installation finds it with `installation_state_dir`: an `AGENTS_SERVICE_DIR`
-  that is not absolute is refused while its raw text is still visible, before it is resolved, so
-  it can never follow the working directory.
+- Every other process finds it with `installation_state_dir`, from whichever checkout it runs:
+  `AGENTS_SERVICE_DIR` first, refused while its raw text is still visible, before it is
+  resolved, when it is not absolute, so it can never follow the working directory. Otherwise the
+  installation itself: the running checkout when it is one, that is when its shared service
+  points back at it (`data/.shared-service.json` names a state directory whose `service.json`
+  names this checkout) or it is the installer's directory `~/.agents-core`; else that installer's
+  directory. Its state directory is the one its shared service records, else the daemon's default
+  for it. A clone or a worktree is never an installation of its own here, so it reads and writes
+  the installation's file instead of deriving a second one.
+- An installation outside `~/.agents-core` without a shared service of its own is found only
+  through `AGENTS_SERVICE_DIR`; without it, its programs keep the built-in values and its writer
+  refuses.
 - A standalone eval or OCR run calls `standalone_root` before it loads a project `.env` and keeps
   the result; it never searches the working directory or the user's repository. A run bound to
-  no installation (no state directory yet, or a relative `AGENTS_SERVICE_DIR`) keeps the
-  built-in values and writes nowhere. A path in a project `.env`, a symbolic link or another
+  no installation (none found, no state directory yet, or a relative `AGENTS_SERVICE_DIR`) keeps
+  the built-in values and writes nowhere. A path in a project `.env`, a symbolic link or another
   working directory cannot redirect a write: the writer also refuses a linked state directory or
-  file.
+  file. Reading creates nothing.
 
 ## A worked example
 
