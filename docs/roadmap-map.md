@@ -77,10 +77,12 @@ defines it. The newest state comment that its pipeline wrote holds it when:
 
 - `review_status` is `blocked` for the pull request's current head. After a later push the gate
   resumes the pull request, so a block recorded for an older head does not count;
-- `rounds` reached the bot-round limit, `max_bot_rounds` of the autodev flows, which the map
-  cannot read and takes at its default of 3. The gate never resumes the pull request after it, so
-  there `review_status` `blocked`, or `findings` that list or count any while `review_status` is
-  not `complete` or `complete_with_followups`, holds it at any head.
+- `rounds` reached the bot-round limit, `max_bot_rounds` of the autodev flows. The map cannot read
+  the runner's configuration, so it uses the `max_bot_rounds` that the state's JSON names, a
+  positive whole number, and otherwise assumes the flows' default of 3; the reason says which of
+  the two applies. The gate never resumes the pull request after the limit, so there
+  `review_status` `blocked`, or `findings` that list or count any while `review_status` is not
+  `complete` or `complete_with_followups`, holds it at any head.
 
 The pipeline opens a self-development pull request and writes its state comments with one account,
 so on such a pull request a trusted state comment counts only when the account that opened the
@@ -108,7 +110,9 @@ Waiting for you slot leads with the count of the first four, a chip that opens t
 
 - **Decisions**: the pull requests that [rule 4](#stages) holds for the owner's decision, each with
   its reason, the state comment and the issues it links, then the open issues on the map labelled
-  `autodev:blocked`, which the pipeline sets when it stops on blockers and needs the owner.
+  `autodev:blocked`, which the pipeline sets when it stops on blockers and needs the owner. The
+  card says that 3 is the default bot-round limit the map assumes, and that a limit the state
+  comment names is used instead.
 - **Ready to merge**: the checked pull requests that are [ready to merge](#ready-to-merge).
 - **Close reports waiting**: the open [close reports](#what-counts-as-an-autodev-record). A close
   report is written in draft mode and lists what its run proposes for the owner's yes, so it waits
@@ -137,8 +141,8 @@ issues, as `PR #N` links to the pull requests on GitHub.
 ### Ready to merge
 
 A checked pull request is ready to merge when it is not a draft, goes into `dev` itself (a stacked
-one waits for the one below it), the pipeline does not hold it for a decision, its head did not
-move while the map read it, and on that head:
+one waits for the one below it), the pipeline does not hold it for a decision, neither its head nor
+its base changed while the map read it, and on that head:
 
 - at least one check run ran, and every check run concluded `success` or `skipped`. A `cancelled`,
   `neutral`, `failure`, `queued` or `in_progress` one is not green, and a head with more check runs
@@ -165,7 +169,10 @@ read, so a push during the reads would put one head's checks and reviews next to
 Once every checked pull request is read, the build therefore reads the open pull requests again,
 one page with the most recently updated first, where a pull request pushed since comes first. One
 whose head there is not the head read for, or that the page does not hold, is not ready, and its
-reason says so.
+reason says so. The same page gives each one's base again: a pull request retargeted during the
+reads, such as onto the branch of the one it now stacks on, keeps its head, so one whose base
+there is not `dev`, or is not given, is not ready either, and its reason names the new base. This
+costs no request of its own.
 
 A self-development pull request is ready only when the map read a state comment of its pipeline
 and could parse it: a hold older than the comments read, or one in a state that does not parse,
@@ -294,7 +301,8 @@ Only comments and issues whose body starts with the line `<!-- autodev -->` and 
 `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR` count; anything else, including a
 quoted copy of a pipeline comment, is ignored. A state comment carries
 `<!-- autodev:state {JSON} -->` with `head`, `next_attempt`, `rounds`, `review_status` and
-`findings`, and lines starting with `GATE ` (or `Gate:`, either also set as code in backticks)
+`findings`, and `max_bot_rounds` when it names its own bot-round limit ([rule 4](#stages)),
+and lines starting with `GATE ` (or `Gate:`, either also set as code in backticks)
 and `kit:`. A state block that does not parse is shown as unreadable; it never stops the build. A
 selection comment's second line is `<!-- autodev:selection -->`, followed by its score table. A
 close report is an issue labelled `autodev:close-report` titled `Close report: #N …`. A risk issue
@@ -374,6 +382,7 @@ view the levels above describe, `data.json` holds:
 | `owner.decisions` | The held pull requests (`kind` `pull`, with `number`, `title`, `url`, `why`, `comment` and `issues`), then the issues on hold (`kind` `issue`, with `number`, `title`, `url`, `why`, `stage` and `wave`) |
 | `owner.ready` | The checked pull requests ready to merge, as pull request records |
 | `owner.close_reports`, `owner.risks`, `owner.risk_days` | The open close reports, the risk issues opened in the last `risk_days` days, and that number of days, 7 |
+| `owner.bot_round_limit` | The bot-round limit [rule 4](#stages) assumes for a state comment that names no `max_bot_rounds`, 3 |
 | `owner.count` | Decisions, ready to merge, close reports and risks added up: the count the Map shows |
 | `stack` | The self-development pull requests from `dev` upward, as pull request records with their `depth` |
 | `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |

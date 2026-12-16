@@ -180,8 +180,8 @@ def test_a_state_comment_yields_its_fields_and_gate_and_kit_lines():
                                  "updated_at": "2026-12-06T11:00:00Z"}, REPO)
     assert event["kind"] == "state" and event["number"] == 823
     assert event["state"] == {"unreadable": False, "head": "4f2a9c1", "next_attempt": "2026-12-06T14:00:00Z",
-                              "rounds": 2, "review_status": "complete_with_followups", "findings": "high 1",
-                              "findings_open": True}
+                              "rounds": 2, "max_bot_rounds": None, "review_status": "complete_with_followups",
+                              "findings": "high 1", "findings_open": True}
     assert event["gate"].startswith("GATE five_hour") and event["kit"] == "kit: agents-core 26.12.05"
     assert rm.owner_review(event, None, "4f2a9c1d7e5b3a8f").endswith("complete_with_followups")
     # A later push leaves the recorded head behind: that head's completion says nothing about the new one.
@@ -917,6 +917,52 @@ def test_a_pull_request_whose_head_moves_while_the_map_reads_it_is_not_ready():
     assert (pull["ready"], pull["why"]) == (False, "its head was not confirmed after its reads")
 
 
+def test_a_pull_request_retargeted_while_the_map_reads_it_is_not_ready():
+    # The list gives #840 into dev with a ready head. Once its reviews are read, it is retargeted onto the
+    # branch of #839, which now merges first; a retarget keeps the head (CodeRabbit on #960).
+    def opener(retarget, calls):
+        moved = []
+
+        def answer(request, timeout):
+            url = request.full_url
+            calls.append(url)
+            if url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            if "/pulls?" in url and "state=open" in url:
+                return FakeResponse([open_pull(840, SHA840, base={"ref": "agent/change-839" if moved else "dev"})])
+            if "/check-runs?" in url:
+                return FakeResponse(green_runs(SHA840))
+            if "/reviews?" in url:
+                moved.extend([True] if retarget else [])
+                return FakeResponse([copilot_review(SHA840)])
+            return FakeResponse([])
+        return answer
+
+    def read(retarget):
+        calls = []
+        source = rm.read_live(rm.GitHub("token", opener=opener(retarget, calls)), REPO, "2026-12-04", NOW)
+        data = rm.build_data(rm.parse_roadmap(ROADMAP), source, REPO, NOW, "live")
+        # The base comes from the same read again: the repository twice, one page of each list, three reads
+        # for #840 and the open pull requests again, as before.
+        assert source["requests"] == len(calls) == 2 + len(rm.PAGE_BOUNDS) + 3 + 1
+        return source, data, next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+
+    source, data, pull = read(retarget=True)
+    assert (pull["ready"], pull["head"], pull["base"], pull["why"]) == (
+        False, SHA840, "dev", "its base changed to agent/change-839 while the map read it")
+    assert data["owner"]["ready"] == [] and source["bases_after"] == {"840": "agent/change-839"}
+    source, data, pull = read(retarget=False)
+    assert pull["ready"] and [pull["number"] for pull in data["owner"]["ready"]] == [840]
+    assert source["bases_after"] == {"840": "dev"}
+    # A base no longer dev, or not given on the page read again, is not confirmed either.
+    for after, why in (("main", "its base changed to main while the map read it"),
+                       (None, "its base was not confirmed after its reads")):
+        source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+        source["heads_after"], source["bases_after"] = {"840": SHA840}, {"840": after}
+        pull = next(pull for pull in build(source)["owner_pulls"] if pull["number"] == 840)
+        assert (pull["ready"], pull["why"]) == (False, why)
+
+
 def _page_constants(*names):
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
     return "\n".join(re.search(rf"  const {name} = .*?;\n", script, re.S).group(0) for name in names)
@@ -1016,9 +1062,10 @@ def test_a_blocked_self_development_pull_request_waits_for_you_with_its_reason_a
     issue = data["issues"]["548"]
     assert (issue["stage"], issue["rule"]["n"]) == ("waiting_for_owner", 4)
     assert issue["rule"].get("url") == BLOCKED_COMMENT
+    # Its state names no bot-round limit, so the reason says that 3 is the default the map assumes.
     assert issue["rule"]["text"] == (
-        "pull request #870 is open and its autodev state at round 3, the bot-round limit, says review_status "
-        "blocked: the pipeline holds it for your decision")
+        "pull request #870 is open and its autodev state says review_status blocked at round 3, and 3 is the default "
+        "bot-round limit the map assumes: the pipeline holds it for your decision")
     assert [(pull["number"], pull["hold"], pull["owner_review_url"]) for pull in issue["prs"]] == [
         (870, True, BLOCKED_COMMENT)]
     assert data["counts"]["mapped"]["waiting_for_owner"] == 2
@@ -1070,7 +1117,7 @@ def test_a_block_holds_a_stacked_self_development_pull_request_but_no_other_one(
     assert (issue["stage"], issue["rule"]["n"]) == ("waiting_for_owner", 4) and "for the current head" in issue["rule"]["text"]
     # Out of rounds with findings open and the review not complete: the pipeline takes no further round.
     issue = build(with_state(rm.read_fixture(FIXTURE), 872, rounds=3, findings=["review:1"]))["issues"]["599"]
-    assert issue["stage"] == "waiting_for_owner" and "bot-round limit at round 3" in issue["rule"]["text"]
+    assert issue["stage"] == "waiting_for_owner" and "at round 3 with findings open" in issue["rule"]["text"]
     # The same state on a pull request that is not a self-development one decides nothing.
     source = with_state(rm.read_fixture(FIXTURE), 822, review_status="blocked", rounds=3, findings=["review:1"])
     assert build(source)["issues"]["797"]["stage"] == "in_review"
@@ -1130,6 +1177,46 @@ def test_a_self_development_pull_request_is_ready_only_after_a_readable_state_of
         assert (pull["ready"], pull["why"]) == (False, why)
         assert 840 not in [item["number"] for item in data["owner"]["ready"]]
     assert decided_and_ready(with_state(copy.deepcopy(source), 840)) == (False, True)
+
+
+@pytest.mark.parametrize(("limit", "named"), [(2, 2), (5, 5), (None, None), (0, None), (-1, None), (True, None),
+                                              ("2", None), (2.5, None)],
+                         ids=["two", "five", "absent", "zero", "negative", "bool", "text", "fraction"])
+def test_a_state_names_its_own_bot_round_limit_only_as_a_positive_whole_number(limit, named):
+    fields = {"head": HEAD, "rounds": 2, "review_status": "waiting_bots"} | (
+        {} if limit is None else {"max_bot_rounds": limit})
+    state = rm.parse_state(f"<!-- autodev -->\n<!-- autodev:state {json.dumps(fields)} -->\n")
+    assert state["max_bot_rounds"] == named and type(state["max_bot_rounds"]) is type(named)
+    assert rm.round_limit(state)[0] == (named or rm.BOT_ROUND_LIMIT)
+
+
+def test_the_bot_round_limit_is_the_one_the_state_names_or_the_default_the_map_assumes():
+    # The runner's configuration is private, so the gate's limit can differ from the default (CodeRabbit on #960).
+    def at(rounds, **state):
+        source = with_state(self_development_pull(rm.read_fixture(FIXTURE)), 840, rounds=rounds, **state)
+        owner = build(source)["owner"]
+        held = [item["why"] for item in owner["decisions"] if item["kind"] == "pull" and item["number"] == 840]
+        return (held[0] if held else None), 840 in [pull["number"] for pull in owner["ready"]]
+
+    open_findings = {"findings": ["review:1"]}
+    assert at(3, **open_findings) == (
+        "its autodev state is at round 3 with findings open and review_status waiting_bots, and 3 is the default "
+        "bot-round limit the map assumes: the pipeline takes no further round, so it waits for your decision", False)
+    assert at(2, **open_findings) == (None, True)
+    # A lower limit of the pipeline's own holds it sooner, so it is a decision and not ready to merge; a higher one
+    # leaves it a round the default would not.
+    assert at(2, max_bot_rounds=2, **open_findings) == (
+        "its autodev state is at round 2 with findings open and review_status waiting_bots, and 2 is the bot-round "
+        "limit its state comment names: the pipeline takes no further round, so it waits for your decision", False)
+    assert at(3, max_bot_rounds=5, **open_findings) == (None, True)
+    assert at(5, max_bot_rounds=5, **open_findings)[1] is False
+    # A block at the limit holds it at any head: an older head here, so only the limit decides.
+    blocked = {"review_status": "blocked", "head": "0123456"}
+    assert at(2, max_bot_rounds=2, **blocked) == (
+        "its autodev state says review_status blocked at round 2, and 2 is the bot-round limit its state comment "
+        "names: the pipeline holds it for your decision", False)
+    assert at(2, **blocked) == (None, True)
+    assert build()["owner"]["bot_round_limit"] == rm.BOT_ROUND_LIMIT == 3
 
 
 def test_the_for_you_level_lists_decisions_ready_pull_requests_waiting_close_reports_and_new_risks():
@@ -1324,6 +1411,23 @@ process.stdout.write(JSON.stringify({{
                              ["Reported", "open"]]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_decisions_card_says_that_3_is_the_default_bot_round_limit_the_map_assumes():
+    owner = build()["owner"]
+    run = _page_functions("roundLimitNote") + f"""
+const notes = [{json.dumps(owner)}, {{ bot_round_limit: 4 }}, {{}}, undefined].map(roundLimitNote);
+process.stdout.write(JSON.stringify(notes));"""
+    notes = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert notes[0] == ("3 is the default bot-round limit the map assumes, since it cannot read the runner's "
+                        "configuration: a limit the pipeline's own state comment names is used instead, and each "
+                        "reason says which applies.")
+    # The number comes from data.json; one written before the field existed held the same default.
+    assert notes[1].startswith("4 is the default bot-round limit") and notes[2] == notes[3] == notes[0]
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    owner_level = re.search(r"  function renderOwner\(.*?\n  \}", script, re.S).group(0)
+    assert 'el("p", decide, roundLimitNote(owner), "meta");' in owner_level
+
+
 # --- the workflow ---------------------------------------------------------------------------------
 
 def load_workflow(path=WORKFLOW):
@@ -1345,6 +1449,13 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
     triggers = workflow["on"]
     assert triggers["schedule"] == [{"cron": "7,27,47 * * * *"}] and "workflow_dispatch" in triggers
     assert triggers["push"]["branches"] == ["main"] and "docs/roadmap.md" in triggers["push"]["paths"]
+
+
+def test_the_workflow_names_the_request_budget_the_builder_enforces():
+    # The build step's name said 40 after the budget had grown to 64 (Copilot on #960).
+    step = next(step for step in load_workflow()["jobs"]["build"]["steps"] if "roadmap_map.py" in step.get("run", ""))
+    assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 64
+    assert f"a budget of {rm.MAX_REQUESTS} requests" in (ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8")
 
 
 def _words(expression: str) -> str:

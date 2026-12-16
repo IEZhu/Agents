@@ -60,7 +60,8 @@ CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and it
 # A bot account's fixed login, matched to recognise Copilot's reviews; no login is ever published.
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
-# max_bot_rounds of the autodev flows, 3 by default: past it the gate never resumes a pull request.
+# The default of max_bot_rounds, the autodev flows' bot-round limit, past which the gate never resumes a pull
+# request. The runner's configuration is private, so the map assumes it unless a state comment names its own.
 BOT_ROUND_LIMIT = 3
 # The label the autodev pipeline sets on an issue it stopped on and that needs the owner.
 OWNER_HOLD_LABEL = "autodev:blocked"
@@ -494,17 +495,21 @@ def read_live(github: GitHub, repo: str, snapshot: str, now: dt.datetime) -> dic
     # above, while the review comments say which threads are open on the lines of whatever head the pull
     # request had when they were read. So the open pull requests are read again, one page, newest update
     # first, where a pull request pushed since leads; one whose head there is not the head read for, or that
-    # the page does not hold, is not ready to merge (build_data).
-    data["heads_after"] = {}
+    # the page does not hold, is not ready to merge (build_data). The same page gives each one's base again:
+    # a pull request retargeted during the reads keeps its head, and one no longer into dev is not ready either.
+    data["heads_after"], data["bases_after"] = {}, {}
     if candidates:
         listed, _ = github.pages(f"{base}/pulls", {"state": "open", "sort": "updated", "direction": "desc",
                                                    "per_page": 100}, 1)
-        heads = {}
+        heads, bases = {}, {}
         for pull in listed:
             sha = (pull.get("head") or {}).get("sha") if isinstance(pull, dict) else None
             if isinstance(sha, str) and HEAD_SHA.fullmatch(sha) and _is_int(pull.get("number")):
                 heads.setdefault(pull["number"], sha)
+                ref = (pull.get("base") or {}).get("ref")
+                bases.setdefault(pull["number"], ref if isinstance(ref, str) and ref else None)
         data["heads_after"] = {str(pull["number"]): heads.get(pull["number"]) for pull in candidates}
+        data["bases_after"] = {str(pull["number"]): bases.get(pull["number"]) for pull in candidates}
     # Visibility can change while the lists are read: check it again, so nothing read from a repository
     # that stopped being public reaches the site.
     require_public(github.item(base), repo)
@@ -523,9 +528,10 @@ def read_fixture(path: Path) -> dict:
     data["check_runs"] = dict(fixture.get("check_runs", {}))
     data["reviews"] = dict(fixture.get("reviews", {}))
     data["review_comments"] = dict(fixture.get("review_comments", {}))
-    # The heads read again after those reads, by number; without them the fixture is one moment, whose heads
-    # are the ones its answers were given for.
+    # The heads and bases read again after those reads, by number; without them the fixture is one moment,
+    # whose heads and bases are the ones its answers were given for.
     data["heads_after"] = fixture.get("heads_after")
+    data["bases_after"] = fixture.get("bases_after")
     data["truncated"] = []
     data["requests"] = 0
     data["complete"] = bool(fixture.get("complete", False))
@@ -621,10 +627,12 @@ def parse_state(body: str) -> dict | None:
             return {"unreadable": True, "error": "state block does not end with -->"}
         if not isinstance(value, dict):
             return {"unreadable": True, "error": "state JSON is not an object"}
-        rounds = value.get("rounds")
+        rounds, limit = value.get("rounds"), value.get("max_bot_rounds")
         return {"unreadable": False, "head": _text(value.get("head"), 40),
                 "next_attempt": _text(value.get("next_attempt"), 40),
                 "rounds": rounds if _is_int(rounds) else None,
+                # The pipeline's own bot-round limit, when the state names one (round_limit).
+                "max_bot_rounds": limit if _is_int(limit) and limit > 0 else None,
                 "review_status": _text(value.get("review_status"), 60),
                 "findings": summarise_findings(value.get("findings")),
                 "findings_open": findings_open(value.get("findings"))}
@@ -907,27 +915,41 @@ def owner_review(state: dict | None, note: dict | None, head: str | None) -> str
     return ""
 
 
+def round_limit(info: dict) -> tuple[int, str]:
+    """The bot-round limit a state is held to, and the words that say which one it is: the max_bot_rounds
+    the state names, a positive whole number, or else BOT_ROUND_LIMIT, the default the map assumes because
+    the runner's configuration is private."""
+    limit = info.get("max_bot_rounds")
+    if _is_int(limit) and limit > 0:
+        return limit, f"{limit} is the bot-round limit its state comment names"
+    return BOT_ROUND_LIMIT, f"{BOT_ROUND_LIMIT} is the default bot-round limit the map assumes"
+
+
 def owner_hold(state: dict | None, head: str | None) -> str:
     """Why a self-development pull request waits for the owner's decision, from its newest trusted state
     comment, or ''.
 
     review_status blocked counts for the head it was recorded for, like a completion: after a later push
-    the gate resumes the pull request. Once rounds reached the bot-round limit the gate never resumes it,
-    so there a blocked state holds it at any head, and so do findings left open while the review is not
-    complete."""
+    the gate resumes the pull request. Once rounds reached the bot-round limit (round_limit) the gate never
+    resumes it, so there a blocked state holds it at any head, and so do findings left open while the review
+    is not complete. The reason says whether the limit is the state's own or the default the map assumes."""
     if state is None:
         return ""
     info = state.get("state") or {}
     if info.get("unreadable"):
         return ""
     status, rounds = info.get("review_status"), info.get("rounds")
-    at_limit = _is_int(rounds) and rounds >= BOT_ROUND_LIMIT
-    if status == "blocked" and (at_limit or same_head(info.get("head"), head)):
-        where = f"at round {rounds}, the bot-round limit," if at_limit else "for the current head"
-        return f"its autodev state {where} says review_status blocked: the pipeline holds it for your decision"
+    limit, which = round_limit(info)
+    at_limit = _is_int(rounds) and rounds >= limit
+    if status == "blocked" and at_limit:
+        return (f"its autodev state says review_status blocked at round {rounds}, and {which}: the pipeline holds "
+                "it for your decision")
+    if status == "blocked" and same_head(info.get("head"), head):
+        return ("its autodev state for the current head says review_status blocked: the pipeline holds it for your "
+                "decision")
     if at_limit and status not in REVIEW_COMPLETE and info.get("findings_open"):
-        return (f"its autodev state reached the bot-round limit at round {rounds} with findings open and review_status "
-                f"{status or 'unset'}: the pipeline takes no further round, so it waits for your decision")
+        return (f"its autodev state is at round {rounds} with findings open and review_status {status or 'unset'}, "
+                f"and {which}: the pipeline takes no further round, so it waits for your decision")
     return ""
 
 
@@ -1588,8 +1610,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
     # The open pull requests toward dev, each with its checks, bots and threads when they were read.
     candidates, unchecked = checked_pull_candidates(source, repo)
     checked = {pull["number"] for pull in candidates}
-    # Their heads read again once all of them were read; None for a fixture, which is one moment.
-    heads_after = source.get("heads_after")
+    # Their heads and bases read again once all of them were read; None for a fixture, which is one moment.
+    heads_after, bases_after = source.get("heads_after"), source.get("bases_after")
     if unchecked:
         notes.append(f"The map reads the checks, reviews and threads of only {CHECKED_PULLS} open pull requests "
                      f"toward dev, the self-development ones first, then the most recently updated; {unchecked} "
@@ -1613,6 +1635,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         head = (pull.get("head") or {}).get("sha")
         head = head if isinstance(head, str) and HEAD_SHA.fullmatch(head) else ""
         after = heads_after.get(str(number)) if isinstance(heads_after, dict) else head
+        base = (pull.get("base") or {}).get("ref")
+        base_after = bases_after.get(str(number)) if isinstance(bases_after, dict) else base
         stage, decided = derive_stage({"state": "open"}, [{
             "number": number, "kind": "closes", "state": "open", "draft": known["draft"],
             "owner_review": known["owner_review"], "owner_review_url": known["owner_review_url"],
@@ -1633,6 +1657,11 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         elif after != head:
             ready, why = False, (f"its head moved to {after[:7]} while the map read it" if after
                                  else "its head was not confirmed after its reads")
+        elif base_after != base or base_after != "dev":
+            # One that is not stacked went into dev when listed (pulls_toward_dev). Retargeted since, it keeps
+            # its head, but it no longer goes into dev itself and merges after the one it now stacks on.
+            ready, why = False, (f"its base changed to {_text(base_after, 120)} while the map read it" if base_after
+                                 else "its base was not confirmed after its reads")
         elif known["self_development"] and (known["autodev"] is None or known["autodev"].get("unreadable")):
             # Without a readable state comment of its pipeline the map cannot tell a hold from none.
             ready, why = False, "no readable state comment of its pipeline was read, so a hold cannot be ruled out"
@@ -1714,6 +1743,8 @@ def build_data(roadmap: dict, source: dict, repo: str, now: dt.datetime, mode: s
         "close_reports": [report for report in reports if report["state"] == "open"],
         "risks": [risk for risk in risks if (risk["created_at"] or "") >= risk_since],
         "risk_days": RECENT_RISK_DAYS,
+        # The bot-round limit the map assumes for a state comment that names none (round_limit).
+        "bot_round_limit": BOT_ROUND_LIMIT,
     }
     owner["count"] = sum(len(owner[key]) for key in ("decisions", "ready", "close_reports", "risks"))
 
