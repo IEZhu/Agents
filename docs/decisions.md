@@ -570,14 +570,17 @@ directory a registered workspace's log was read in, under the directory's mark (
 inode and, where the platform keeps one, birth time), and of each workspace's registry id,
 that is of its path, with the mark of the directory it was seen in, `n` numbering the notes
 in the order they were written. A read takes the mark of the directory at the workspace's
-path when it reads, and the log is held to that directory's own entry, and to its path's
-when that was seen of the same directory. A read or a write of the tab, of `decision_view`
-or of `decision_update` then opens the log through the directory whose mark it took (by its
-descriptor on POSIX; on Windows, which opens by path, the directory at the path is compared
-again as the log is opened), or reads and writes nothing (`content_changed`, 409, and a
-listing shows that workspace as unreadable until its next read): another directory put at
+path when it reads, with the earlier ids recorded for that mark, and the log is held to that
+directory's own entry, and to its path's when that was seen of the same directory. Every
+read or write of a registered workspace, by the tab, `decision_view`, `decision_update`,
+`import`, `verify` and `export` (whatever `--workspace-id` names), then opens the log
+through the directory whose mark it took (by its descriptor on POSIX; on Windows, which
+opens by path, the directory at the path is compared again as the log is opened), or reads
+and writes nothing (`content_changed`: 409 from a route, exit 1 from the command line, and
+a listing shows that workspace as unreadable until its next read): another directory put at
 the path in between is never folded under the mark and the earlier ids read for the one
-that left, nor has its head noted under that mark. A checkout moved to another path, registered there
+that left, nor has its head noted under that mark. A checkout moved to another path,
+registered there
 or not, and moved back is held to the newest head seen of it at any of them, and what
 another directory at a path it left is accepted at or writes changes nothing it is held to.
 A directory with no entry of its own, a new one or the same one with another mark (restored
@@ -621,8 +624,9 @@ too deep or that cannot be read or written makes every check answer `head_warnin
 refused meanwhile; only mending that file by hand lifts it. A note that would make the file
 larger than that bound is not written: the file stays as it was, the workspace whose entry
 does not fit is told that the memory cannot be used, and the others go on as before. `verify` and `export` of a registered workspace read the same memory without changing
-it, under the id the registry holds for the directory even when `--workspace-id` names
-another: verify prints a warning that stands, and export refuses while one does unless
+it, under the id the registry holds for the directory and the mark read with it, that of the
+directory whose log they read, even when `--workspace-id` names another workspace id: verify
+prints a warning that stands, and export refuses while one does unless
 `--despite-head-warning` is given; before either says that the log lost a head, it reads the
 log once more, so an import that landed after its first read is not taken for a cut, and it
 prints or writes the log as it read it then. A process that rewrites both the log and that file is
@@ -672,11 +676,13 @@ python -m src.decisions verify --shared shared.jsonl [--events] [--signer <key>]
 `import` reads a JSON array of ask operations (each an object whose `op` is `ask` or left
 out), from a regular file it opens without following a link or waiting, applies them all or
 none, up to 1,000 in one write, and prints how many decisions it
-created, revised and left unchanged. In a workspace this installation's registry knows, its
-write holds the daemon's memory of heads as `decision_update`'s does (below, The store): it
-is refused with `memory_unavailable`, nothing appended, when that memory cannot be held,
-notes the head it produced, and prints a head warning its write answered; no daemon needs to
-run. Any other operation is refused, the web UI's with `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
+created, revised and left unchanged. In a workspace this installation's registry knows, it
+reads the log as `decision_update` does, under the workspace's ids and through the directory
+whose mark it read with them, and its write holds the daemon's memory of heads as
+`decision_update`'s does (below, The store): it is refused with `content_changed`, nothing
+appended, when another directory stands at the path by the time the log is opened, and with
+`memory_unavailable` when that memory cannot be held, notes the head it produced, and prints
+a head warning its write answered; no daemon needs to run. Any other operation is refused, the web UI's with `ui_only`. `list` prints the open decisions, the due ones included, one line each, in the
 order `decision_view` lists them; for a log that fails its check it prints those the events
 before the failure made and exits 1 with the failing event, never "no open decisions".
 `verify` checks the chain, every body against its
@@ -720,7 +726,10 @@ signer file, `verify` checks the log alone and says so. `--workspace-id` takes t
 workspace's registry id (the 36 characters of a UUID), which every statement must name;
 without it, `verify` and `export` of `--workspace` take the id this installation's registry
 holds for that directory, with the ids it kept from earlier registrations, as the daemon's
-own reads and the tools do. `export` writes the shareable projection to a new file (it never
+own reads and the tools do. Either way, for a directory the registry knows they read its
+lineage once, and read the log only through the directory whose mark they read then, or
+refuse (`content_changed`), so the ids, the remembered head and the log they check are of
+one directory. `export` writes the shareable projection to a new file (it never
 overwrites one) and refuses a log that fails its check; it shares what an opening or a
 publish signed by the enrolled passkey shares and nothing else, so without an enrolled
 passkey no decision's body. It refuses while it would share what the owner did not open,

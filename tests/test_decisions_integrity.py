@@ -7963,3 +7963,134 @@ def test_b7_z9_an_answer_takes_its_warning_head_and_cards_from_one_fold(setup, m
     assert warning["now"] == (head["hash"] if head["seq"] == warning["seq"] else None)
     keys = sorted(card["key"] for card in entry["decisions"])
     assert keys == (["three"] if where == "empty_queue" else ["one", "three"])
+
+
+def b7_other(setup) -> tuple[Path, Path]:
+    """Another directory beside the checkout, a copy of it whose log holds the checkout's head and goes on, and the
+    path the checkout moves to when the other takes its place. Both stand at once, so they never share an inode."""
+    other, moved = setup.tmp / "other", setup.tmp / "moved"
+    shutil.copytree(setup.project, other)
+    DecisionStore(other, cache=None).apply([ask("theirs")], origin="agent")
+    return other, moved
+
+
+def b7_call(setup, capsys, surface: str, card: dict):
+    """One path that reads a registered workspace's log with its earlier ids and remembered head, or writes it, or
+    signs for it, as the tab, the tools and the command line take it; a refusal raises StoreError, and the command
+    line's comes back as its exit code and what it printed."""
+    from src import server
+    body = {"workspace": setup.workspace, "id": card["id"], **shown(card)}
+    asks = setup.tmp / "asks.json"
+    asks.write_text(json.dumps([ask("imported")]), encoding="utf-8")
+    command = {"verify": ["verify", "--workspace", str(setup.project)],
+               "verify_id": ["verify", "--workspace", str(setup.project), "--workspace-id", setup.workspace],
+               "export": ["export", "--workspace", str(setup.project), "--out", str(setup.tmp / "out.jsonl")],
+               "export_id": ["export", "--workspace", str(setup.project), "--out", str(setup.tmp / "out.jsonl"),
+                             "--workspace-id", setup.workspace],
+               "import": ["import", str(asks), "--workspace", str(setup.project)]}
+    if surface in command:
+        return cli_run(capsys, *command[surface])
+    if surface == "listing":
+        return listed(setup)
+    if surface == "one":
+        return setup.ui.one(setup.workspace, card["id"])
+    if surface == "act":
+        return setup.ui.act({**body, "action": "comment", "text": "for the checkout"}, SESSION)
+    if surface == "batch":
+        return setup.ui.batch({"workspace": setup.workspace, "action": "accept_recommended",
+                               "items": [{"id": card["id"], **shown(card)}]}, SESSION)
+    if surface == "sign_challenge":
+        return setup.ui.sign_challenge({**body, "action": "answer", "option": "a"}, SESSION)
+    store = server._decision_store(setup.project)
+    if surface == "decision_view":
+        return server._decision_read(store, None, None, None, None, 30)
+    assert surface == "decision_update"
+    return store.apply([ask("two")], origin="agent", memory=server._decision_memory(store))
+
+
+def b7_refused(setup, capsys, surface: str, card: dict) -> None:
+    """The path read and wrote nothing: content_changed, or for the listing that workspace unreadable this poll."""
+    if surface == "listing":
+        assert b7_call(setup, capsys, surface, card).get("unreadable") is True
+    elif surface.startswith(("verify", "export", "import")):
+        code, said = b7_call(setup, capsys, surface, card)
+        assert code == 1 and "error: content_changed:" in said
+        assert not (setup.tmp / "out.jsonl").exists()
+    else:
+        with pytest.raises(StoreError) as raised:
+            b7_call(setup, capsys, surface, card)
+        assert raised.value.code == "content_changed"
+
+
+B7_SURFACES = ["listing", "one", "act", "batch", "sign_challenge", "decision_view", "decision_update", "verify",
+               "verify_id", "export", "export_id", "import"]
+
+
+@pytest.mark.parametrize("by_descriptor", [True, False])
+@pytest.mark.parametrize("surface", B7_SURFACES)
+def test_b7_every_path_that_reads_heads_or_ids_is_held_to_the_directory_whose_mark_it_read(setup, monkeypatch, capsys,
+                                                                                         surface, by_descriptor):
+    """The seventh bot review of PR 935 closes a class: every path that reads a log together with the earlier ids and
+    the remembered head of the directory at the workspace's path, or writes it, or signs for it, holds the log it opens
+    to the directory whose mark it read with them, or reads and writes nothing (content_changed). Another directory
+    takes the path right after the path's lineage is read: the tab's listing, one(), act, batch and sign-challenge,
+    decision_view and decision_update, and the command line's verify, export (both with --workspace-id too, Z4) and
+    import (Z3) all refuse it, nothing is written to either directory and no head is noted. Before this review the
+    command line read the mark apart from the log it opened (Z1, Z3, Z4): it verified and exported the other
+    directory's log under the checkout's ids and remembered head, and imported into it."""
+    from src import safe_store
+    if by_descriptor and not safe_store.ANCHORED:
+        pytest.skip("POSIX descriptor-relative opens")
+    monkeypatch.setattr(safe_store, "ANCHORED", by_descriptor)
+    store_of(setup).apply([ask("one")], origin="agent")
+    if surface == "sign_challenge":
+        enroll(setup.ui, Authenticator(counter=False))
+    card = card_of(setup.ui.listing("all"), "one")  # the checkout's head, noted under its mark
+    other, moved = b7_other(setup)
+    memory = setup.service.directory / "decision_heads.json"
+    before, mine, theirs = memory.read_bytes(), b7_log(setup.project).read_bytes(), b7_log(other).read_bytes()
+    names = {where: sorted(os.listdir(b7_log(where).parent)) for where in (setup.project, other)}
+    real, calls = WorkspaceRegistry.lineage, []
+
+    def lineage(registry, identity):
+        found = real(registry, identity)
+        if identity == setup.workspace and not calls:
+            calls.append(identity)
+            b6_swap(setup, moved, other)
+        return found
+
+    monkeypatch.setattr(WorkspaceRegistry, "lineage", lineage)
+    b7_refused(setup, capsys, surface, card)
+    assert calls and memory.read_bytes() == before
+    assert b7_log(setup.project).read_bytes() == theirs and b7_log(moved).read_bytes() == mine
+    # Refused at the root, before anything there is made: neither directory gets a file, a lock file included.
+    assert sorted(os.listdir(b7_log(moved).parent)) == names[setup.project]
+    assert sorted(os.listdir(b7_log(setup.project).parent)) == names[other]
+
+
+@pytest.mark.parametrize("writer", ["act", "decision_update", "import"])
+def test_b7_a_write_notes_its_head_under_its_directory_so_a_cut_after_a_move_is_seen(setup, capsys, writer):
+    """The head a write of the tab, of decision_update or of the command line's import produced is noted under the mark
+    of the directory it wrote, the one its store is held to, and not under its path alone: the checkout, moved to
+    another path and registered there, is held to that head, so a cut of the write made after the move is warned of
+    there. A head noted under the path alone would hold only the directories that stand at the old path."""
+    from src import server
+    store_of(setup).apply([ask("one")], origin="agent")
+    card = card_of(setup.ui.listing("all"), "one")  # the log's head before the write, noted
+    before = b7_log(setup.project).read_bytes()
+    if writer == "act":
+        setup.ui.act({"workspace": setup.workspace, "id": card["id"], "action": "comment", "text": "written",
+                      **shown(card)}, SESSION)
+    elif writer == "decision_update":
+        store = server._decision_store(setup.project)
+        store.apply([ask("two")], origin="agent", memory=server._decision_memory(store))
+    else:
+        asks = setup.tmp / "asks.json"
+        asks.write_text(json.dumps([ask("two")]), encoding="utf-8")
+        assert cli_run(capsys, "import", str(asks), "--workspace", str(setup.project))[0] == 0
+    moved = setup.tmp / "moved"
+    setup.project.rename(moved)
+    moved_id = setup.registry.register(moved)
+    b7_log(moved).write_bytes(before)  # the write is cut off at the new path
+    warning = b4_entry(setup, moved_id)["head_warning"]
+    assert warning is not None and warning["reason"] == "head_lost" and warning["seq"] == 3

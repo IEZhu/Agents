@@ -206,9 +206,7 @@ class DecisionStore:
             return
         from src.daemon import workspaces  # looked up at each call: the registry's own mark, as it reads it
         if workspaces.directory_mark(root) != self.trust.directory:
-            raise v.refuse("content_changed", "the directory at the workspace's path is not the one its earlier ids "
-                                              "and remembered heads were read for: it was moved or replaced meanwhile; "
-                                              "nothing was read or written, so read the workspace again")
+            raise directory_changed()
 
     def raw(self) -> bytes:
         """The file's bytes; empty while there is none."""
@@ -712,6 +710,15 @@ def publish_entries(state: Folded, decision: Decision, where: str = "publish") -
         raise v.refuse("invalid_transition", f"{where}: every entry of the decision this version shows whole is "
                                              "shared already")
     return unshared[-1][0], [digest for _, digest in unshared]
+
+
+def directory_changed() -> v.DecisionError:
+    """The refusal of a read or a write of a registered workspace whose log is not, or cannot be shown to be, in the
+    directory whose mark its earlier ids and remembered heads were read with: another took its path, it went, or its
+    mark could not be read with them. Nothing was read or written."""
+    return v.refuse("content_changed", "the directory at the workspace's path is not the one its earlier ids and "
+                                       "remembered heads were read for: it was moved or replaced meanwhile; nothing "
+                                       "was read or written, so read the workspace again")
 
 
 def origin_conflict() -> v.DecisionError:

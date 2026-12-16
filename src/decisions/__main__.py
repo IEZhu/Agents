@@ -14,8 +14,8 @@
 ``import`` reads a JSON array of ask operations (``op`` may be left out), applies them all or none,
 and prints how many decisions it created, revised and left unchanged; it reads its file as ``verify
 --shared`` does, never through a link and never waiting, and in a workspace this installation's registry
-knows its write holds the daemon's memory of heads as decision_update's does and notes the head it
-produced. ``list`` prints the open
+knows it reads the log as decision_update does and its write holds the daemon's memory of heads as
+decision_update's does and notes the head it produced. ``list`` prints the open
 decisions, the deferred ones that are due included, one line each, in the order decision_view lists
 them, and exits 1 naming the failing event when the log fails its check. ``verify`` checks the hash chain, every body against its commitment, every signature with the
 origin it was made at and the statement it signs, and what each signed body records against it; it
@@ -52,7 +52,10 @@ registry knows the workspace, verify and export also read the daemon's memory of
 saw of the log (``heads.py``) without changing it, under the id that registry holds for the directory
 even when ``--workspace-id`` names another: verify prints a warning that stands, and export refuses
 while one does unless ``--despite-head-warning`` is given; before either says that the log lost a head, it
-reads the log once more, so an import that landed after its first read is not taken for a cut.
+reads the log once more, so an import that landed after its first read is not taken for a cut. In such a
+workspace import, verify and export read the registry once (``bound``): its id, the mark of the directory at
+its path and the ids kept for that mark, and they open the log through the directory with that mark or read
+and write nothing (content_changed), so the ids, the remembered head and the log are of one directory.
 """
 from __future__ import annotations
 
@@ -66,6 +69,7 @@ import secrets
 import stat
 import sys
 import time
+from typing import NamedTuple
 import unicodedata
 
 from src.decisions import fold
@@ -75,7 +79,7 @@ from src.decisions import webauthn
 from src.decisions.canonical import canonical
 from src.decisions.chain import KEY_ID
 from src.decisions.signers import SignerBook
-from src.decisions.store import MAX_STORE_BYTES, DecisionStore, Unvouched, parse_lines
+from src.decisions.store import MAX_STORE_BYTES, DecisionStore, Unvouched, directory_changed, parse_lines
 from src.decisions.trust import ANY_ORIGIN, KEY_DIGEST, Trust, key_digest
 from src.safe_store import StoreError
 
@@ -209,12 +213,15 @@ def import_file(path: Path, workspace: Path) -> tuple[dict, dict | None]:
         items = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise StoreError("invalid_request", "the file is not JSON in UTF-8") from None
-    registered, memory = registered_id(workspace), None
-    if registered is not None:
+    found, memory, trust = bound(workspace), None, Trust()
+    if found.identity is not None:
         from src.daemon.state import state_dir
-        book, directory = heads.HeadBook(state_dir()), directory_of(registered)
-        memory = lambda: book.held(registered, directory=directory)  # noqa: E731
-    result = DecisionStore(workspace).apply(_ask_ops(items), origin="agent", max_ops=v.IMPORT_MAX_OPS, memory=memory)
+        book = heads.HeadBook(state_dir())
+        memory = lambda: book.held(found.identity, directory=found.directory)  # noqa: E731
+        # Read as decision_update reads it, and through the directory whose head the memory holds it to, or not at all.
+        trust = Trust.of(None, found.identity, found.earlier, directory=found.directory)
+    result = DecisionStore(workspace, trust=trust).apply(_ask_ops(items), origin="agent", max_ops=v.IMPORT_MAX_OPS,
+                                                         memory=memory)
     tally = {"created": 0, "revised": 0, "unchanged": 0}
     for item in result["results"]:
         tally[item["change"]] += 1
@@ -277,24 +284,36 @@ def signer_key(value: str) -> tuple[str, str]:
     return webauthn.key_id(spki), key_digest(spki)
 
 
-def registered_ids(args: argparse.Namespace) -> tuple[str | None, tuple[str, ...], str, str | None]:
-    """The workspace's registry id and its earlier ids: --workspace-id when given, else what this
-    installation's registry holds for the --workspace directory; where they come from; and why no earlier
-    id was taken, when the registry's lineage cannot be read."""
-    given = getattr(args, "workspace_id", None)
-    workspace = getattr(args, "workspace", None)
-    if given:
-        return given, (), "from --workspace-id", None
+class Bound(NamedTuple):
+    """What this installation's registry holds for the --workspace directory, read once (``bound``): the registry id
+    that keys the daemon's memory of its log's head, the mark of the directory that stands at its path, the ids the
+    registry keeps for that directory at its other paths, and why none was taken when its lineage cannot be read. A
+    directory the registry does not know has none of them, and its log is read alone."""
+
+    identity: str | None = None
+    directory: str | None = None
+    earlier: tuple[str, ...] = ()
+    problem: str | None = None
+
+
+def bound(workspace: Path | None) -> Bound:
+    """What the registry holds for ``workspace``, its mark and its ids taken in one read of the registry's lineage: the
+    command opens the log through the directory with that mark or reads and writes nothing (content_changed,
+    ``DecisionStore._bound``, through the trust that carries the mark), so the ids its statements are held to, the head
+    the daemon's memory holds it to and the log it folds or writes describe one directory, whatever --workspace-id
+    names. A registered workspace whose mark cannot be read with its ids is refused the same way."""
     if workspace is None:
-        return None, (), "", None
+        return Bound()
     from src.daemon.state import state_dir
     from src.daemon.workspaces import WorkspaceRegistry
     registry = WorkspaceRegistry(state_dir())
     identity = registry.identity_of(workspace)
     if identity is None:
-        return None, (), "", None
-    earlier, problem = registry.earlier_ids(identity)
-    return identity, earlier, "from this installation's registry", problem
+        return Bound()
+    mark, earlier, problem = registry.lineage(identity)
+    if mark is None:
+        raise directory_changed()
+    return Bound(identity, mark, tuple(earlier), problem)
 
 
 def _recorded(digest: str) -> dict:
@@ -309,13 +328,17 @@ def _recorded(digest: str) -> dict:
     return {} if found is None else {"label": found["label"], "created_at": found["created_at"]}
 
 
-def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
+def trust_of(args: argparse.Namespace, *, exporting: bool, found: Bound = Bound()) -> tuple[Trust, str]:
     """What the reader trusts beyond the log, and a sentence that says where it comes from. Without
     --signer, the installation's signer file; without one, verify checks the log alone while export
     takes no signature as the owner's, and so shares no decision's body. With --signer, the label and
-    enrollment time come from the signer file's record of that key, or the label from --label."""
+    enrollment time come from the signer file's record of that key, or the label from --label. The workspace
+    ids are --workspace-id when given, else the registry's for the --workspace directory with its earlier ids;
+    the mark of that directory (``found``) holds the store to it either way."""
     origins = tuple(args.origin or ())
-    workspace, earlier, _, _ = registered_ids(args)
+    given_id = getattr(args, "workspace_id", None)
+    workspace, earlier = (given_id, ()) if given_id else (found.identity, found.earlier)
+    directory = found.directory
     label = getattr(args, "label", None)
     if label is not None and not args.signer:
         raise StoreError("invalid_request", "--label names the label of the key --signer names")
@@ -328,19 +351,23 @@ def trust_of(args: argparse.Namespace, *, exporting: bool) -> tuple[Trust, str]:
         source = ("from --signer" + (", origins from --origin" if origins else ", at any origin the log recorded")
                   + (", label and enrollment time from this installation's signer file" if "created_at" in record
                      else ", label from --label" if label is not None else ""))
-        return Trust.of({key: {"digest": digest, "origins": given, **record}}, workspace, earlier), source
+        return Trust.of({key: {"digest": digest, "origins": given, **record}}, workspace, earlier,
+                        directory=directory), source
     book = installation_signers()
     if book.enrolled():
         try:
             read = book.signers()  # read once: the sentence below describes the records the reader trusts
         except StoreError:
-            return Trust.of({}, workspace, earlier), "this installation's signer file cannot be read, so no signer counts"
+            return (Trust.of({}, workspace, earlier, directory=directory),
+                    "this installation's signer file cannot be read, so no signer counts")
         records = {key: {**entry, "origins": list(origins) or entry["origins"]}
                    for key, entry in book.trusted(read).items()}
-        return Trust.of(records, workspace, earlier), "from this installation's signer file"
+        return Trust.of(records, workspace, earlier, directory=directory), "from this installation's signer file"
     if exporting:
-        return Trust.of({}, workspace, earlier), "none: no passkey is enrolled in this installation"
-    return Trust.of(None, workspace, earlier), "not given: pass --signer to check which signer is the owner's"
+        return (Trust.of({}, workspace, earlier, directory=directory),
+                "none: no passkey is enrolled in this installation")
+    return (Trust.of(None, workspace, earlier, directory=directory),
+            "not given: pass --signer to check which signer is the owner's")
 
 
 # --- verify and export ------------------------------------------------------------------------------
@@ -384,35 +411,17 @@ def unvouched_lines(items: list[dict]) -> list[str]:
     return [f"  {fold.unvouched_text(item)}" for item in items]
 
 
-def registered_id(workspace: Path | None) -> str | None:
-    """The registry id this installation's registry holds for the --workspace directory, which keys the daemon's
-    memory of its log's head; None for a directory it does not know. --workspace-id never takes its place: it names
-    which workspace the statements are held to, not whose remembered head the log is held to."""
-    if workspace is None:
-        return None
-    from src.daemon.state import state_dir
-    from src.daemon.workspaces import WorkspaceRegistry
-    return WorkspaceRegistry(state_dir()).identity_of(workspace)
-
-
-def directory_of(workspace_id: str) -> str | None:
-    """The mark of the directory that stands at the workspace's path now, read now, under which the daemon's memory
-    keeps the heads it saw of that directory; None when it cannot be read."""
-    from src.daemon.state import state_dir
-    from src.daemon.workspaces import WorkspaceRegistry
-    return WorkspaceRegistry(state_dir()).lineage(workspace_id)[0]
-
-
-def head_memory(workspace_id: str | None):
+def head_memory(found: Bound):
     """What reads the daemon's memory of the newest head it saw of the workspace's log, without changing it, under the
-    registry id this installation's registry holds for the workspace's directory, and that directory's mark; None
-    when it holds none."""
-    if workspace_id is None:
+    registry id this installation's registry holds for the workspace's directory and the mark read with it
+    (``bound``), the directory the command's store is held to; None when it holds none. --workspace-id never takes
+    the id's place: it names which workspace the statements are held to, not whose remembered head the log is held
+    to."""
+    if found.identity is None:
         return None
     from src.daemon.state import state_dir
     book = heads.HeadBook(state_dir())
-    directory = directory_of(workspace_id)
-    return lambda state: book.check(workspace_id, state, note=False, directory=directory)
+    return lambda state: book.check(found.identity, state, note=False, directory=found.directory)
 
 
 def report(state: fold.Folded, *, shared: bool, events: bool, source: str = "",
@@ -611,14 +620,15 @@ def newer_lines(state: fold.Folded) -> list[str]:
 
 
 def verify_workspace(workspace: Path, *, events: bool = False, trust: Trust | None = None,
-                     source: str = "", lineage: str | None = None) -> tuple[int, list[str]]:
-    """Verify's status (0 or 1) and lines for a workspace's log. When the daemon's memory remembers a head the fold
-    does not hold, the log is read and folded once more before that is said: a write that landed after the first
-    read, an import of this command line that noted its head, is in the second, and what is printed is the fold the
-    warning was checked against."""
+                     source: str = "", lineage: str | None = None, found: Bound = Bound()) -> tuple[int, list[str]]:
+    """Verify's status (0 or 1) and lines for a workspace's log, read through the directory whose mark ``trust``
+    carries (``bound``) or not at all. When the daemon's memory remembers a head the fold does not hold, the log is
+    read and folded once more before that is said: a write that landed after the first read, an import of this
+    command line that noted its head, is in the second, and what is printed is the fold the warning was checked
+    against."""
     trust = trust or Trust()
-    store = DecisionStore(workspace, cache=None)
-    memory = head_memory(registered_id(workspace))
+    store = DecisionStore(workspace, cache=None, trust=trust)
+    memory = head_memory(found)
     state = fold.fold(store.read(), keep_events=True, trust=trust)
     warning = memory(state) if memory is not None else None
     if warning is not None and warning["reason"] == heads.LOST:
@@ -747,7 +757,8 @@ def _read_all(handle, limit: int) -> bytes:
 
 
 def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_unvouched=(),
-           despite_head_warning: bool = False, accepted_unshown=()) -> tuple[int, int, list[str]]:
+           despite_head_warning: bool = False, accepted_unshown=(),
+           found: Bound = Bound()) -> tuple[int, int, list[str]]:
     """Write the shareable projection to a new file; returns how many events it holds, the status of its own shared
     check and that check's lines. It refuses (``Unvouched``) while it would share what the owner did not open, unless
     ``include_unvouched`` names the seq and header hash of every item of that list, and while the daemon's memory warns
@@ -759,9 +770,10 @@ def export(workspace: Path, out: Path, trust: Trust | None = None, *, include_un
     more: when that path no longer names it (another process moved or replaced it), it refuses (output_replaced)
     rather than answer that the path holds the export. A head the daemon's memory remembers that the fold does not
     hold sends the export back to read and fold the log once more, as verify does, before it refuses: what it then
-    writes is that second fold, the one the warning was checked against."""
+    writes is that second fold, the one the warning was checked against. The log is read through the directory whose
+    mark ``trust`` carries (``bound``) or not at all."""
     trust = trust or Trust.of({})
-    memory = head_memory(registered_id(workspace))
+    memory = head_memory(found)
     first = {"read": True}
 
     def guard(state: fold.Folded) -> None:
@@ -893,20 +905,22 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         accepted_unshown = {seq for group in getattr(args, "accept_unshown", []) for seq in group}
         if args.command == "verify":
-            trust, said = trust_of(args, exporting=False)
-            lineage = registered_ids(args)[3]
+            found = bound(args.workspace)
+            trust, said = trust_of(args, exporting=False, found=found)
+            lineage = None if args.workspace_id else found.problem
             if args.workspace is not None:
                 if accepted_unshown:
                     raise StoreError("invalid_request", "--accept-unshown is for verify --shared and export")
                 status, lines = verify_workspace(args.workspace, events=args.events, trust=trust, source=said,
-                                                 lineage=lineage)
+                                                 lineage=lineage, found=found)
             else:
                 status, lines = verify_shared(args.shared, events=args.events, trust=trust, source=said,
                                               accepted_unshown=accepted_unshown)
             print("\n".join(lines))
             return status
         if args.command == "export":
-            trust, _ = trust_of(args, exporting=True)
+            found = bound(args.workspace)
+            trust, _ = trust_of(args, exporting=True, found=found)
             if trust.workspace is None and not args.no_workspace_id:
                 raise StoreError("workspace_unknown", "this installation's registry does not know this directory, so "
                                                       "no statement would be held to a workspace: pass --workspace-id, "
@@ -915,7 +929,7 @@ def main(argv: list[str] | None = None) -> int:
                 count, status, said = export(
                     args.workspace, args.out, trust,
                     include_unvouched=[pair for group in args.include_unvouched for pair in _accepted(group)],
-                    despite_head_warning=args.despite_head_warning, accepted_unshown=accepted_unshown)
+                    despite_head_warning=args.despite_head_warning, accepted_unshown=accepted_unshown, found=found)
             except Unvouched as refused:
                 print("\n".join(printable(line) for line in unvouched_lines(refused.items)), file=sys.stderr)
                 raise
