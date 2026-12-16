@@ -694,11 +694,13 @@ async def run(args) -> int:
         # floors rely on a fixed request order.
         raise SystemExit("--concurrency > 1 is for hosted providers; a local server runs one request at a time")
     # The installation's models.json is located before anything could read a project .env and
-    # is only read; --model and --judge-model stay explicit choices.
+    # is only read; --model and --judge-model stay explicit choices. The grader sends no tool, so a
+    # model that rejects forced tool use may grade.
     snapshot = model_roles.load(model_roles.standalone_root())
     try:
-        answering = resolve_model(provider, "responder", args.model, snapshot=snapshot)
-        grading = resolve_model(provider, "judge", args.judge_model or judge_model_env(provider.name), snapshot=snapshot)
+        answering = resolve_model(provider, "responder", args.model, snapshot=snapshot, purposes=(GENERATION, PICKER))
+        grading = resolve_model(provider, "judge", args.judge_model or judge_model_env(provider.name),
+                                snapshot=snapshot, purposes=(GRADER,))
     except (model_roles.RoleError, ModelChoiceError) as error:
         raise SystemExit(str(error)) from None
     model, judge = answering.model, grading.model

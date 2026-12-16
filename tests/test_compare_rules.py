@@ -443,3 +443,40 @@ def test_full_ab_records_models_and_costs_of_every_answer(tmp_path, monkeypatch)
     assert "| TOTAL | 13 | 0 | $14.6000 |" in report
     rows = [_json.loads(line) for line in out.with_suffix(".answers.jsonl").read_text().splitlines()]
     assert len(rows) == 6 and {r["verdict"] for r in rows} == {"PASS"}
+
+
+@pytest.mark.parametrize("judge_model", ["claude-sonnet-5-5", "claude-opus-5-5"])
+def test_the_tool_less_grader_takes_a_model_that_rejects_forced_tool_use(tmp_path, monkeypatch, judge_model):
+    """The A/B grader sends no tool_choice, so a Claude model that rejects forced tool use grades."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from evals.runners import _providers as prov
+    from evals.scripts import compare_rules as cr_mod
+
+    for name in ("JUDGE_PROVIDER", "JUDGE_MODEL", "ANTHROPIC_BASE_URL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    seen = []
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call):
+        seen.append((model, call.purpose, max_tokens))
+        return ("VERDICT: PASS\nREASON: ok" if call.purpose == "grader" else "answer"), {}, 0
+
+    real = prov.get_provider("anthropic")
+    provider = SimpleNamespace(**{**real.__dict__, "complete": complete, "make_async_client": lambda: None})
+    monkeypatch.setattr(prov, "get_provider", lambda name: provider)
+
+    async def no_prompts(cases, variant_path):
+        return {c["id"]: {"system_prompt": "sp", "meta": {}} for c in cases}
+
+    monkeypatch.setattr(cr_mod, "build_prompts", no_prompts)
+    out = tmp_path / "ab.md"
+    args = SimpleNamespace(provider="anthropic", model=None, judge_model=judge_model, dataset="d", baseline_rule="b",
+                           candidate_rule="c", samples_per_case=1, out=str(out))
+    assert asyncio.run(cr_mod.full_ab(_GATE_CASES, args)) == 0
+    assert {(m, p, t) for m, p, t in seen} == {("claude-sonnet-4-6", "generation", 800),
+                                              (judge_model, "grader", 300)}
+    report = out.read_text()
+    assert "Merge gate: PASS" in report
+    assert f"- grader: `anthropic/{judge_model}`, channel direct, source explicit" in report

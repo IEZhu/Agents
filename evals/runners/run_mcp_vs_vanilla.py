@@ -1184,14 +1184,14 @@ def resolve_run_models(args: argparse.Namespace, *, snapshot: model_roles.Snapsh
     Precedence inside each role: a CLI flag, then JUDGE_PROVIDER or JUDGE_MODEL (a judge model of
     another provider than the run's judge is not taken; local and OpenRouter runs ignore both),
     then the eval role (models.json, then the built-in model). --model stays the picker's model
-    too: the picker is the arm model, as in production.
+    too: the picker is the arm model, as in production. The judge gives pairwise verdicts only.
     """
     provider = get_provider(args.provider)
     judge_provider_name = args.judge_provider or judge_env_default("JUDGE_PROVIDER", args.provider) or args.provider
     judge_provider = get_provider(judge_provider_name)
-    arms = resolve_model(provider, "responder", args.model, snapshot=snapshot)
+    arms = resolve_model(provider, "responder", args.model, snapshot=snapshot, purposes=(GENERATION, PICKER))
     judge = resolve_model(judge_provider, "judge", args.judge_model or judge_model_env(judge_provider.name),
-                          snapshot=snapshot)
+                          snapshot=snapshot, purposes=(PAIRWISE,))
     return provider, arms, judge_provider, judge
 
 

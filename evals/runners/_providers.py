@@ -510,7 +510,8 @@ def anthropic_temperature(model: str) -> float | None:
 
 # Claude models whose API rejects tool_choice `any` and `tool` with 400 whatever the thinking
 # settings ("Forcing tool use", platform.claude.com define-tools, read 2026-12-15). The Anthropic
-# judge and the routing labeler force their tool, so these models cannot serve them.
+# pairwise judge and the routing labeler force their tool, so these models cannot serve them; the
+# A/B grader sends no tool and may use them.
 _FORCED_TOOL_USE_REJECTED = re.compile(r"claude-(?:sonnet-5-5|opus-5-5|fable-5-[12]|mythos-5-[12])(?:-.*)?")
 
 
@@ -1322,6 +1323,8 @@ class ModelChoice:
 
     `source` is explicit (a flag or JUDGE_MODEL), models.json (the role's verified record),
     built-in (the role's code value) or provider (LOCAL_LLM_* and OPENROUTER_*, or their defaults).
+    `purposes` are the calls the run makes with it, which `resolve_model` checked the model can
+    serve.
     """
     provider: str
     kind: str  # responder or judge
@@ -1337,8 +1340,11 @@ class ModelChoice:
     pricing: dict[str, Any] | None = None
     checked_at: str | None = None
     note: str | None = None
+    purposes: tuple[str, ...] = ()
 
     def call(self, purpose: str, *, ledger: Ledger | None = None, label: str | None = None) -> Call:
+        if purpose not in self.purposes:
+            raise ValueError(f"{self.model} was chosen for {', '.join(self.purposes) or 'no'} calls, not {purpose}")
         return Call(purpose, effort=self.effort, strict=self.strict and purpose == PAIRWISE, ledger=ledger,
                     label=label)
 
@@ -1351,9 +1357,15 @@ class ModelChoice:
                 "checked_at": self.checked_at, "note": self.note}
 
 
+# The calls each kind of model makes: the responder answers and picks agents, the judge gives
+# pairwise verdicts and grades A/B answers.
+KIND_PURPOSES = {"responder": (GENERATION, PICKER), "judge": (PAIRWISE, GRADER)}
+
+
 def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None, *,
                   snapshot: model_roles.Snapshot | None = None,
-                  environ: Mapping[str, str] | None = None) -> ModelChoice:
+                  environ: Mapping[str, str] | None = None,
+                  purposes: tuple[str, ...] | None = None) -> ModelChoice:
     """The `kind` (responder or judge) model a run uses on `provider`, resolved once at its start.
 
     An explicit model wins and is never replaced. On the direct OpenAI and Anthropic APIs the
@@ -1362,15 +1374,22 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
     the run with `model_roles.RoleError`. The role's own model sends its profile's parameters; an
     explicit model the ones it takes. A gateway, a local server and OpenRouter serve their own
     models: no record, price or retirement of the direct API applies there.
+
+    `purposes` are the calls the run makes with the model, every call of `kind` by default. Forced
+    tool use is required only where it is sent: an Anthropic model that rejects it may grade A/B
+    answers, which sends no tool, but never give pairwise verdicts.
     """
-    if kind not in ("responder", "judge"):
+    if kind not in KIND_PURPOSES:
         raise ValueError(f"unknown role kind {kind!r}")
+    purposes = KIND_PURPOSES[kind] if purposes is None else tuple(purposes)
+    if not purposes or not set(purposes) <= set(KIND_PURPOSES[kind]):
+        raise ValueError(f"a {kind} makes {', '.join(KIND_PURPOSES[kind])} calls, not {purposes}")
     environ = os.environ if environ is None else environ
     explicit = (explicit or "").strip() or None
     if provider.name not in _DIRECT_HOSTS:
         model = explicit or (provider.default_model if kind == "responder" else provider.default_judge_model)
         return ModelChoice(provider.name, kind, model, provider.name, "explicit" if explicit else "provider",
-                           pricing=get_pricing(model, provider.name))
+                           pricing=get_pricing(model, provider.name), purposes=purposes)
     role = EVAL_ROLES[(provider.name, kind)]
     spec = model_roles.ROLES[role]
     channel = provider_channel(provider.name, environ)
@@ -1382,7 +1401,8 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
         choice = ModelChoice(provider.name, kind, model, channel, "explicit" if explicit else "built-in",
                              effort=openai_effort(model) if provider.name == "openai" else None,
                              temperature=anthropic_temperature(model) if provider.name == "anthropic" else None,
-                             pricing=estimate, note="through a gateway: models.json does not apply")
+                             pricing=estimate, note="through a gateway: models.json does not apply",
+                             purposes=purposes)
     else:
         scope = eval_scope(provider.name, environ)
         snapshot = model_roles.load(None) if snapshot is None else snapshot
@@ -1400,13 +1420,13 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
             picked.model, provider.name)
         choice = ModelChoice(provider.name, kind, picked.model, channel, picked.source, role=role,
                              profile=picked.profile if managed else None, effort=effort,
-                             strict=provider.name == "openai" and kind == "judge" and managed,
+                             strict=provider.name == "openai" and PAIRWISE in purposes and managed,
                              temperature=anthropic_temperature(picked.model) if provider.name == "anthropic" else None,
                              scope=scope, pricing=pricing,
                              checked_at=record["checked_at"] if record is not None and picked.source == "models.json"
-                             else None, note=picked.note)
-    if provider.name == "anthropic" and kind == "judge" and rejects_forced_tool_use(choice.model):
-        raise ModelChoiceError(f"{choice.model} rejects forced tool use, which the Anthropic judge needs "
+                             else None, note=picked.note, purposes=purposes)
+    if provider.name == "anthropic" and PAIRWISE in purposes and rejects_forced_tool_use(choice.model):
+        raise ModelChoiceError(f"{choice.model} rejects forced tool use, which the Anthropic pairwise judge needs "
                                "(tool_choice tool); choose another judge model")
     return choice
 

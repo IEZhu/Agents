@@ -13,7 +13,8 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -228,6 +229,30 @@ def test_a_bench_run_sends_the_updated_judge_and_reports_what_ran(state, monkeyp
     assert NEW_SOL + "-2026-12-01" in html and "confirmed: models.json" in html
     assert not (state / "spend.jsonl").exists() and sorted(p.name for p in state.iterdir()) == [
         ".models.json.lock", roles.FILE_NAME]  # the run read the file and wrote nothing
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5"])
+def test_the_tool_less_ab_grader_takes_a_model_that_rejects_forced_tool_use(model):
+    """Forced tool use binds the pairwise judge only: the A/B grader sends no tool_choice."""
+    from evals.scripts import compare_rules as cr
+
+    anthropic = prov.get_provider("anthropic")
+    with pytest.raises(prov.ModelChoiceError, match="forced tool use"):
+        prov.resolve_model(anthropic, "judge", model, snapshot=roles.load(None), environ={}, purposes=(prov.PAIRWISE,))
+    grader = prov.resolve_model(anthropic, "judge", model, snapshot=roles.load(None), environ={},
+                                purposes=(prov.GRADER,))
+    assert (grader.model, grader.source) == (model, "explicit")
+    with pytest.raises(ValueError, match="not pairwise"):
+        grader.call(prov.PAIRWISE)  # chosen to grade, never to give a forced-tool verdict
+    reply = SimpleNamespace(content=[SimpleNamespace(type="text", text="VERDICT: FAIL\nREASON: invented")],
+                            stop_reason="end_turn", usage=None, model=model)
+    client = MagicMock()
+    client.messages.create = AsyncMock(return_value=reply)
+    case = {"query": "q", "reference": "r", "rubric": "r"}
+    assert asyncio.run(cr.llm_grade(anthropic, client, model, case, "an answer",
+                                    call=grader.call(prov.GRADER))) == ("FAIL", "invented")
+    request = client.messages.create.call_args.kwargs
+    assert not {"tools", "tool_choice", "thinking", "temperature"} & set(request)
 
 
 # --------------------------------------------------------------------------- #
