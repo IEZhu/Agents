@@ -598,3 +598,21 @@ def test_a_change_the_store_could_not_load_again_is_not_saved(tmp_path, monkeypa
     assert (state / "daymap" / "settings.json").read_bytes() == saved
     assert cli.main(["--state", str(state), "open-repo", "remove", "github.com/owner/name"]) == 0
     assert settings_module.load(state) == Settings()
+
+
+def test_the_settings_ceiling_is_the_size_on_disk(tmp_path, monkeypatch):
+    """A file of exactly the ceiling is saved and loads, one byte more is refused: the bytes measured
+    are the bytes on disk, with no newline translation, and the writer's limit is the reader's."""
+    monkeypatch.setattr(settings_module, "MAX_FILE_BYTES", 4096)
+    state = tmp_path / "state"
+    path = state / "daymap" / "settings.json"
+    short = "github.com/owner/n"
+    settings_module.update(state, lambda s: Settings(open_repositories=(short,)))
+    exact = short + "n" * (settings_module.MAX_FILE_BYTES - path.stat().st_size)
+    settings_module.update(state, lambda s: Settings(open_repositories=(exact,)))
+    assert path.stat().st_size == settings_module.MAX_FILE_BYTES
+    assert settings_module.load(state).open_repositories == (exact,)
+    on_disk = path.read_bytes()
+    with pytest.raises(SettingsError, match="too large"):
+        settings_module.update(state, lambda s: Settings(open_repositories=(exact + "n",)))
+    assert path.read_bytes() == on_disk
