@@ -224,7 +224,8 @@ class JudgeValidationError(RuntimeError):
 
 
 class JudgeTruncated(JudgeValidationError):
-    """The reply ended at its token budget (finish_reason length) before a usable verdict.
+    """The reply ended at its token budget (finish_reason length, or stop_reason max_tokens on the
+    Anthropic API) before a usable verdict.
 
     A reasoning judge spends hidden reasoning from the same budget, so the same budget would
     likely cut the retry too: the runner retries it once with a larger one.

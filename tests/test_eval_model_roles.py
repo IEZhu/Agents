@@ -358,6 +358,61 @@ def test_the_budget_is_raised_once_and_a_verdict_cut_again_stays_invalid(state, 
     assert [b["max_completion_tokens"] for b in stub.bodies] == [16_000, 32_000, 32_000]
 
 
+def _cut_anthropic(need: int, reached: dict | None):
+    """An Anthropic judge whose verdict needs ``need`` tokens: a smaller max_tokens ends the reply there
+    (stop_reason max_tokens) with ``reached``, the tool_use input it got to, or with no tool_use."""
+    budgets: list[int] = []
+
+    def create(**request):
+        budgets.append(request["max_tokens"])
+        whole = request["max_tokens"] >= need
+        given = VERDICT if whole else reached
+        blocks = [] if given is None else [SimpleNamespace(type="tool_use", name="submit_verdict", input=given)]
+        return SimpleNamespace(content=blocks, stop_reason="tool_use" if whole else "max_tokens", usage=None,
+                               model=request["model"])
+
+    return SimpleNamespace(messages=SimpleNamespace(create=create)), budgets
+
+
+def _cut_compatible(need: int, reached: str):
+    """A local or OpenRouter judge whose verdict needs ``need`` tokens: a smaller max_tokens ends the
+    reply there (finish_reason length) with ``reached``, the text it got to."""
+    budgets: list[int] = []
+
+    def create(**request):
+        budgets.append(request["max_tokens"])
+        whole = request["max_tokens"] >= need
+        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(VERDICT) if whole else reached),
+                                 finish_reason="stop" if whole else "length")
+        return SimpleNamespace(choices=[choice], usage=None, model=request["model"])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))), budgets
+
+
+@pytest.mark.parametrize("provider, client", [
+    ("anthropic", lambda: _cut_anthropic(6000, None)),
+    ("anthropic", lambda: _cut_anthropic(6000, {"winner": "right"})),
+    ("local", lambda: _cut_compatible(6000, "")),
+    ("local", lambda: _cut_compatible(6000, '{"winner": "right", "reasoning": "the left')),
+    ("openrouter", lambda: _cut_compatible(6000, "")),
+    ("openrouter", lambda: _cut_compatible(6000, '{"winner": "right", "reasoning": "the left')),
+], ids=["anthropic-no-tool-use", "anthropic-cut-tool-use", "local-empty", "local-cut-json", "openrouter-empty",
+        "openrouter-cut-json"])
+def test_every_judge_provider_retries_a_verdict_its_budget_cut_with_twice_the_budget(provider, client, monkeypatch):
+    """A reply the budget cut is JudgeTruncated on every judge provider, as on the OpenAI API, so the
+    runner's one raised retry reaches it instead of three attempts at the budget that cut it."""
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    monkeypatch.setattr(rmv.asyncio, "sleep", _no_sleep)
+    sync_client, budgets = client()
+    verdict = asyncio.run(rmv.judge_with_swap(judge_provider=prov.get_provider(provider),
+                                              judge_sync_client=sync_client, query="q", vanilla_text="v",
+                                              mcp_text="m", judge_model="m", judge_max_tokens=4096,
+                                              call=prov.Call(prov.PAIRWISE)))
+    assert budgets == [4096, 8192] * 2  # each position: cut once, then whole at twice the budget
+    assert verdict.pos1.winner == verdict.pos2.winner == "right"
+
+
 @pytest.mark.parametrize("effort, thinks, budget", [
     (None, False, 4096), ("none", False, 4096), ("minimal", False, 4096),
     ("low", False, 16_000), ("medium", False, 16_000), (None, True, 16_000)])

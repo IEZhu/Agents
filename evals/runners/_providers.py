@@ -785,6 +785,11 @@ def call_judge_anthropic(
         kwargs["temperature"] = temperature
     response = client.messages.create(**kwargs)
     usage = _record(call, "anthropic", model, response, response.stop_reason, normalise_usage_anthropic)
+    # The forced tool call is the whole reply, so a reply the budget cut (stop_reason max_tokens) holds no
+    # tool_use or one cut short: JudgeTruncated, which the runner retries with a larger budget instead of
+    # the same one.
+    if response.stop_reason == "max_tokens":
+        raise JudgeTruncated(f"Anthropic judge reply ended at its budget; stop_reason={response.stop_reason}")
     payload: dict[str, Any] | None = None
     for block in response.content:
         if getattr(block, "type", None) == "tool_use" and block.name == verdict_schema["name"]:
@@ -940,13 +945,15 @@ def call_judge_local(
     }
     response = client.chat.completions.create(**kwargs)
     usage = _record(call, "local", model, response, response.choices[0].finish_reason, normalise_usage_openai)
+    # A reply the budget cut (finish_reason length) is JudgeTruncated, as on the OpenAI API.
+    unusable = JudgeTruncated if response.choices[0].finish_reason == "length" else JudgeValidationError
     try:
         content = _local_text(response, "judge")
     except RuntimeError as exc:
-        raise JudgeValidationError(str(exc)) from exc
+        raise unusable(str(exc)) from exc
     args = _first_json_object(content)
     if args is None:
-        raise JudgeValidationError(f"local judge returned no JSON object; first 200 chars: {content[:200]!r}")
+        raise unusable(f"local judge returned no JSON object; first 200 chars: {content[:200]!r}")
     return args, usage
 
 
@@ -1163,13 +1170,15 @@ def call_judge_openrouter(
     }
     response = client.chat.completions.create(**kwargs)
     usage = _record(call, "openrouter", model, response, response.choices[0].finish_reason, normalise_usage_openai)
+    # A reply the budget cut (finish_reason length) is JudgeTruncated, as on the OpenAI API.
+    unusable = JudgeTruncated if response.choices[0].finish_reason == "length" else JudgeValidationError
     try:
         content = _openrouter_text(response, "judge")
     except RuntimeError as exc:
-        raise JudgeValidationError(str(exc)) from exc
+        raise unusable(str(exc)) from exc
     args = _first_json_object(content)
     if args is None:
-        raise JudgeValidationError(f"openrouter judge returned no JSON object; first 200 chars: {content[:200]!r}")
+        raise unusable(f"openrouter judge returned no JSON object; first 200 chars: {content[:200]!r}")
     return args, usage
 
 
