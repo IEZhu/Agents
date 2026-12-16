@@ -2021,6 +2021,39 @@ def test_a_path_repeated_past_the_files_a_round_lists_is_still_flagged():
         (rm.ROUND_FILES, False, rm.ROUND_FILES + 1)] * 3
 
 
+def test_a_repeated_path_is_found_on_each_path_as_its_findings_name_it():
+    # Root-level files whose names differ only in their spaces, or past the characters data.json shows of a path,
+    # are different files: findings that move between them flag nothing (CodeRabbit on #962).
+    coderabbit = {"id": 136622811, "type": "Bot"}
+
+    def naming(*rounds):
+        reviews, comments = [], []
+        for n, paths in enumerate(rounds, 1):
+            head, at = str(n) * 40, f"2026-12-0{n}T08:00:00Z"
+            reviews.append({"id": n, "user": coderabbit, "commit_id": head, "submitted_at": at, "body": "Review."})
+            comments += [{"id": 100 * n + index, "user": coderabbit, "pull_request_review_id": n, "path": path,
+                          "body": "_Potential issue_ | _Minor_", "created_at": at} for index, path in enumerate(paths)]
+        return reviews, comments
+
+    def row_of(reviews, comments):
+        source = rm.read_fixture(FIXTURE)
+        source["reviews"]["836"], source["review_comments"]["836"] = reviews, comments
+        return {row["number"]: row for row in build(source)["rounds"]}[836]
+
+    spaced = (["a b.py", "a  b.py"], ["a  b.py"], ["a   b.py"])
+    assert rm.repeated_path(rm.review_rounds(*naming(*spaced))) is None
+    long = "x" * (rm.PATH_SHOWN - 1)
+    assert rm.repeated_path(rm.review_rounds(*naming([f"{long}1.py"], [f"{long}2.py"], [f"{long}3.py"]))) is None
+    # data.json shows a path shortened, its runs of white space collapsed, adding up the findings of paths shown alike.
+    row = row_of(*naming(*spaced))
+    assert row["repeat"] is None and [item["files"] for item in row["rounds"]] == [
+        {"a b.py": 2}, {"a b.py": 1}, {"a b.py": 1}]
+    # A file named in three rounds in a row is still flagged, by its own path, and shown shortened.
+    assert (rm.repeated_path(rm.review_rounds(*naming(*[["a  b.py"]] * 3))) or {}).get("path") == "a  b.py"
+    assert row_of(*naming(*[[f"{long}1.py"]] * 3))["repeat"] == {
+        "path": f"{long}…", "kind": "file", "rounds": 3, "findings": 3, "first": 1, "last": 3}
+
+
 def test_only_the_review_bots_count_and_a_reply_starts_no_finding():
     coderabbit, copilot = {"id": 136622811, "type": "Bot"}, {"id": 175728472, "type": "Bot"}
     reviews = [{"id": 1, "user": coderabbit, "commit_id": SHA840, "submitted_at": "2026-12-06T08:00:00Z",

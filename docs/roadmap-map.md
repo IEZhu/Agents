@@ -312,7 +312,9 @@ failing that, in the same folder: a file's own folder, never the repository's ro
 reads findings that keep landing in one component as a sign of its design. The flag names the path
 and its rounds; with several, the longest run wins, then the one with more findings in it. The path
 is found on every file of each round, though `data.json` lists only the 20 files of a round with the
-most findings, so a path past those 20 is still flagged.
+most findings, so a path past those 20 is still flagged. Each file is the path exactly as its
+findings name it: `data.json` shows a path with its runs of white space collapsed and cut to 200
+characters, yet two files whose shown names match are still two files.
 
 The rounds come from the reviews and review comments the map reads for at most twelve pull requests
 ([What a run reads](#what-a-run-reads)), one page of 100 each; when a page does not hold them all,
