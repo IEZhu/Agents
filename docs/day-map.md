@@ -2,9 +2,9 @@
 
 The day map lists the Claude Code threads a user worked in on a given day, one closed record per
 thread and day, read from the local Claude Code transcripts. This page describes the reader (#915),
-the saved days (#916) and their command line in `src/daymap/`; the service loop, the day view and
-the day coordinator are later parts of the day map (#914). The reader itself saves no thread facts:
-only `scan` and `backfill` write them, into the saved days below.
+the saved days (#916), the service's own scan (#917) and their command line in `src/daymap/`; the
+day view and the day coordinator are later parts of the day map (#914). The reader itself saves no
+thread facts: only `scan`, `backfill` and the service's scan write them, into the saved days below.
 
 ## What is read
 
@@ -172,6 +172,42 @@ that day that show so, compared by thread.
 The window goes by the transcript's modification time and the carry by the record's `last`, so a
 thread idle for longer whose transcript later gets only a title change is reported as not shown.
 
+## The service's scan
+
+With `enabled`, the shared service saves the day by itself (`ScanLoop` in `src/daymap/loop.py`), so
+nobody has to ask for it.
+
+- **When.** The first tick runs as soon as the service is ready, then one every 5 minutes. Each tick
+  reads the settings again, so `enable` and `disable` take effect without a restart; while the day
+  map is disabled a tick lists, opens and writes nothing.
+- **Catching up.** A tick scans from the newest saved day to today, at most 14 days back, as
+  `backfill` would: the first tick after the day changed completes yesterday, and the days the
+  machine slept through or the service was off get their files. A day further back stays unsaved;
+  `backfill --days N` still reaches 30.
+- **Unchanged transcripts are not opened.** The loop keeps, in memory only, each session's files
+  with their size and modification time and what the last completed scan took from them for each
+  day (`Memory` in `src/daymap/transcripts.py`). A session whose files all match is taken from
+  there instead of being read, so a tick over unchanged transcripts opens none and saves what a full
+  read would. A session with a file that could not be opened is read again at every tick, and every
+  session is read again after the open repositories, the digest key or a day's bounds changed, and
+  after the service restarts. A file rewritten in place to the same size within the same
+  modification time goes unnoticed until it changes again; Claude Code appends to its transcripts.
+- **Its own thread.** The scan runs on one daemon thread, `agents-daymap`, never on the service's
+  shared executor, and is not counted in `io_pending`. It checks a stop event between sessions and
+  before every 1,000th line of a transcript; a stopped scan saves nothing. `/admin/drain` stops it
+  and `/admin/resume` starts it again at once. The lifespan's shutdown stops it for good, so a
+  readiness that comes after the shutdown began starts nothing, and waits for it within the
+  service's drain deadline.
+- **Errors.** No exception leaves the thread, since the service's stderr goes to `service.log`: an
+  error is logged as `Day map scan failed: <class>`, never with its message, which may hold a path,
+  and the next tick tries again.
+- **Status.** Each tick but a disabled or stopped one writes `<state dir>/daymap/last-scan.json`, with `at` (when it
+  started), `seconds` (how long it took) and `error` (the class, or null), under the day map's lock.
+  `python -m src.daymap status` shows it as `last_scan`: null
+  before the first scan, or when the file is not in exactly that form. The temporary copy that a
+  write killed midway leaves beside it is not swept, unlike those of the day files and
+  `settings.json`; it holds the same three values.
+
 ## Command line
 
 ```bash
@@ -179,7 +215,7 @@ python -m src.daymap threads [--day YYYY-MM-DD] [--json]
 python -m src.daymap scan
 python -m src.daymap backfill --days N
 python -m src.daymap coverage [--days N] [--json]
-python -m src.daymap status
+python -m src.daymap status          # the settings and the service's last scan
 python -m src.daymap enable [--timezone Europe/Madrid]
 python -m src.daymap disable
 python -m src.daymap open-repo add|remove|list [repository]
@@ -206,4 +242,9 @@ must drop and checks that it appears nowhere, and checks the day's length across
 `tests/test_daymap_store.py` covers the saved days: a round trip after a transcript is deleted, one
 scan of three days against three daily scans, the carried status, the carry window, `open-repo
 remove`, the kept bounds and retention, `coverage`, and the planted string in no file under the state
-directory.
+directory. `tests/test_daymap_loop.py` covers the service's scan: missed days filled in at the next
+tick with a fake clock and the 14-day limit, no transcript opened while the day map is disabled, none
+opened by a second tick over unchanged transcripts and the same files as scans without a memory
+across the day change, a scan stopped within 1,000 lines that saves nothing, a drain and a resume of
+the service while a scan runs, a shutdown while a scan runs and one before readiness, the status,
+and errors that leave only their class in the state directory and the log.

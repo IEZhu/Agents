@@ -1,0 +1,166 @@
+"""The service's own day-map scan (#917): every five minutes on a thread of its own, filling in missed days.
+
+``ScanLoop`` reads the settings at every tick, so ``enable`` and ``disable`` need no restart; while the
+day map is disabled a tick opens nothing. A scan starts from the newest saved day, at most
+``CATCH_UP_DAYS`` back, so the first tick after the day changed completes yesterday and a day missed
+while the machine slept or the service was off is filled in. A ``Memory`` of the last completed scan
+keeps a transcript unchanged since then from being opened.
+
+The loop runs on one daemon thread, never on the service's shared executor, and is not counted in
+``io_pending``. ``stop`` (``/admin/drain``) and ``close`` (the lifespan's shutdown, after which it never
+starts again) end a running scan within ``STOP_EVERY`` lines, and such a scan saves nothing; ``start``
+(readiness and ``/admin/resume``) runs it again. No exception leaves the thread, since stderr goes to ``service.log``: an error is logged
+and recorded by its class only, never with its message, which may hold a path. The last scan's time,
+duration and error class are kept in ``<state dir>/daymap/last-scan.json`` for ``python -m src.daymap
+status``.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime, timezone
+import json
+import logging
+from pathlib import Path
+import re
+import threading
+import time
+
+from src.environments import is_link
+
+from . import records, settings as settings_module, store
+from .scan import scan
+from .settings import SettingsError
+from .transcripts import Memory, Stopped
+
+logger = logging.getLogger(__name__)
+
+INTERVAL_SECONDS = 5 * 60
+#: The oldest day a tick scans, counted back from today.
+CATCH_UP_DAYS = 14
+STATUS_FILE = "last-scan.json"
+STATUS_FIELDS = ("at", "seconds", "error")
+ERROR_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def catch_up_days(state: Path, current: settings_module.Settings, now: datetime) -> int:
+    """The number of days the next scan covers: from the newest saved day to today, at most
+    ``CATCH_UP_DAYS`` back; one, today, when nothing is saved or the newest day is not before today."""
+    newest = store.newest(state)
+    if newest is None:
+        return 1
+    behind = (current.day_of(now) - date.fromisoformat(newest["day"])).days
+    return min(max(behind, 0), CATCH_UP_DAYS) + 1
+
+
+def record_status(state: Path, at: datetime, seconds: float, error: str | None) -> None:
+    """Save the last scan's time, duration and error class under the day map's lock."""
+    from src.daemon.state import atomic_private
+    value = {"at": records.time_text(at), "seconds": round(max(seconds, 0.0), 1), "error": error}
+    data = (json.dumps(_valid_status(value), indent=2) + "\n").encode("utf-8")
+    with settings_module._locked(state) as folder:
+        settings_module._refuse_link(folder / STATUS_FILE)
+        atomic_private(folder / STATUS_FILE, data)
+
+
+def read_status(state: Path) -> dict | None:
+    """The last scan's ``{at, seconds, error}``; None before the first scan or when the file is not
+    in its closed form, since it only informs ``status``."""
+    with settings_module._reading(state) as present:
+        data = settings_module._read_bytes(settings_module.directory(state) / STATUS_FILE) if present else None
+    if data is None or len(data) > settings_module.MAX_FILE_BYTES:
+        return None
+    try:
+        return _valid_status(json.loads(data.decode("utf-8")))
+    except (ValueError, RecursionError):
+        return None
+
+
+def _valid_status(value) -> dict:
+    """``value`` itself when it has exactly the closed form, else ``ValueError``."""
+    seconds = value.get("seconds") if isinstance(value, dict) else None
+    if (not isinstance(value, dict) or set(value) != set(STATUS_FIELDS) or not records.is_time(value["at"])
+            or not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not 0 <= seconds < 1e9
+            or not (value["error"] is None or (isinstance(value["error"], str)
+                                               and ERROR_CLASS.fullmatch(value["error"])))):
+        raise ValueError("last-scan.json is not in its closed form")
+    return value
+
+
+class ScanLoop:
+    """The day map's scan on its own thread; ``tick`` is one scan, ``start`` and ``stop`` run and end it.
+
+    ``clock``, ``config_dirs``, ``git`` and ``link_check`` replace the real ones in tests."""
+
+    def __init__(self, state, *, interval: float = INTERVAL_SECONDS, clock=None, config_dirs=None, git=None,
+                 link_check=is_link):
+        self.state = Path(state)
+        self.interval = interval
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.config_dirs, self.git, self.link_check = config_dirs, git, link_check
+        self.memory = Memory()
+        self._guard = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._closed = False
+
+    @property
+    def alive(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    def start(self) -> None:
+        """Run the loop, its first tick at once; nothing changes while it already runs and is not stopped.
+
+        A loop stopped a moment ago may still be ending its scan: the new thread waits for it, so only
+        one scan reads the transcripts and the memory at a time. After ``close`` it does nothing."""
+        with self._guard:
+            if self._closed or (self.alive and not self._stop.is_set()):
+                return
+            previous, self._stop = self._thread, threading.Event()
+            self._thread = threading.Thread(target=self._run, args=(self._stop, previous),
+                                            name="agents-daymap", daemon=True)
+            self._thread.start()
+
+    def stop(self) -> None:
+        """End the loop: a running scan stops within ``STOP_EVERY`` lines and saves nothing. Never waits."""
+        with self._guard:
+            self._stop.set()
+
+    def close(self) -> None:
+        """``stop`` for good: the service shuts down, and a readiness that comes later starts nothing."""
+        with self._guard:
+            self._closed = True
+            self._stop.set()
+
+    def _run(self, stop: threading.Event, previous: threading.Thread | None) -> None:
+        try:
+            if previous is not None:
+                previous.join()
+            while not stop.is_set():
+                self.tick(stop)
+                stop.wait(self.interval)
+        except BaseException as error:  # never past the thread: stderr goes to service.log
+            logger.warning("Day map loop ended: %s", type(error).__name__)
+
+    def tick(self, stop: threading.Event | None = None) -> str:
+        """One scan: ``disabled`` (nothing opened), ``stopped`` (nothing saved), ``saved`` or ``failed``.
+
+        Every outcome but ``disabled`` and ``stopped`` is recorded with its time, duration and error class."""
+        started, begun = self.clock(), time.monotonic()
+        error = None
+        try:
+            current = settings_module.load(self.state)
+            if not current.enabled:
+                return "disabled"
+            scan(self.state, catch_up_days(self.state, current, started), started, config_dirs=self.config_dirs,
+                 git=self.git, link_check=self.link_check, memory=self.memory, stop=stop)
+        except Stopped:
+            return "stopped"
+        except Exception as caught:  # its message may hold a path; only the class is kept
+            error = type(caught).__name__
+            logger.warning("Day map scan failed: %s", error)
+        try:
+            record_status(self.state, started, time.monotonic() - begun, error)
+        except (SettingsError, OSError, ValueError) as caught:
+            logger.warning("Day map scan status not saved: %s", type(caught).__name__)
+        return "failed" if error else "saved"

@@ -2,7 +2,8 @@
 
 ``scan`` reads every transcript modified since the start of its first day once, sorts the rows into
 the days up to today and merges each day into its file (``store.save``). ``coverage`` counts the
-prompted threads of each day by a second, simpler method and compares them with the store.
+prompted threads of each day by a second, simpler method and compares them with the store. The
+service's loop (#917) passes a ``Memory`` of the last completed scan and a stop event.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from src.thread_status import managed_status
 
 from . import records, settings as settings_module, store
 from .settings import SettingsError
-from .transcripts import EARLIEST, Reader, _rows, parse_time
+from .transcripts import EARLIEST, Reader, Stopped, _rows, parse_time
 
 MAX_DAYS = 30
 
@@ -42,9 +43,13 @@ def _spans(state: Path, current, days) -> list:
 
 
 def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None, git=None,
-         link_check=is_link) -> list:
+         link_check=is_link, memory=None, stop=None) -> list:
     """Scan the last ``days`` days, today included, and save them; returns the saved day files
-    (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other bounds)."""
+    (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other bounds).
+
+    With ``memory`` (``transcripts.Memory``) a session whose files are unchanged since the last
+    completed scan is not opened, and what this scan took becomes the memory once its days are saved.
+    With ``stop`` set the scan raises ``Stopped`` within ``STOP_EVERY`` lines and saves nothing."""
     now = now or datetime.now(timezone.utc)
     current = settings_module.load(state)
     if not current.enabled:
@@ -61,9 +66,14 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
         wanted.insert(0, date.fromisoformat(previous["day"]))
     spans = _spans(state, current, wanted)
     key = settings_module.digest_key(state)
-    results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
-                     link_check=link_check).read_days(spans)
-    return store.save(state, results, spans, now, key)
+    results = Reader(current, _config_dirs(state, config_dirs), key, git=git, link_check=link_check,
+                     memory=memory, stop=stop).read_days(spans)
+    if stop is not None and stop.is_set():
+        raise Stopped()
+    saved = store.save(state, results, spans, now, key)
+    if memory is not None:
+        memory.commit()
+    return saved
 
 
 def _human(row) -> bool:
