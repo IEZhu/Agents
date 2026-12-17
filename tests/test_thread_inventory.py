@@ -541,17 +541,17 @@ def test_long_parentheses_stay_linear():
     start = time.monotonic()
     for command in ("(" * 300_000, "((" + "x" * 300_000, "$((" * 100_000):
         thread_inventory.inventory(bash(command, "paren"))
-    # The bound is for a scan that backtracks on nested parentheses. The test takes 2.2 seconds on a recent Mac,
-    # close to its former bound of 3, which a slower hosted runner would cross.
+    # The bound covers splitting commands made of long runs of parentheses, which must stay linear. The test
+    # takes 2.2 seconds on a recent Mac, close to its former bound of 3, which a slower hosted runner would cross.
     assert time.monotonic() - start < 10
 
 
 def test_scratchpad_scan_is_linear_on_long_tokens():
     start = time.monotonic()
     thread_inventory.inventory(bash("echo " + "/a" * 80_000 + " " + "A" * 200_000, "big"))
-    # The bound is for a scan whose own patterns backtrack on a long token. Nearly all of the time today is the
-    # standard library's shlex splitting the command: 1.6 seconds on a recent Mac, and 2.08 to 2.23 on a hosted
-    # macOS runner in December 2026, over the former bound of 2.
+    # The bound covers parsing the command and extracting its scratchpad tokens, which must stay linear on long
+    # tokens. Nearly all of the time today is the standard library's shlex splitting the command: 1.6 seconds on a
+    # recent Mac, and 2.08 to 2.23 on a hosted macOS runner in December 2026, over the former bound of 2.
     assert time.monotonic() - start < 10
 
 
