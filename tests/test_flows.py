@@ -485,6 +485,11 @@ def test_autodev_implement_tests_a_relaxed_check_against_its_property():
         assert phrase in not_clean, phrase
     # A test added after the commit would miss the head handed over for review.
     assert "before the next review adds a test" not in not_clean
+    # A clean round defers low and info fixes past the pre-mortem; a relaxed check among them keeps the rule.
+    deferred = implement[implement.index("edit after the pre-mortem"):implement.index("**Clean**")]
+    assert ("An edit among them that skips, narrows or relaxes a check follows the rule of step 6: its commit "
+            "names the property the check protects and adds the test of the newly accepted case against it."
+            in deferred)
 
 
 def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():

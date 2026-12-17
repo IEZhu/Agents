@@ -226,7 +226,9 @@ A cycle is one review and the fixes for it
    never declined. On a clean review, record each as `fixed` (with the reason
    "edit after the pre-mortem") or `declined` now, and make the `fixed` edits
    only after the pre-mortem, where the verification review covers them
-   (step 5.3).
+   (step 5.3). An edit among them that skips, narrows or relaxes a check
+   follows the rule of step 6: its commit names the property the check
+   protects and adds the test of the newly accepted case against it.
 5. **Clean** means the push gate is open for this head: the review was
    accepted without `stage_blocked`, and after your decisions `open_findings`
    is empty. `decide` prints the remaining count, and
