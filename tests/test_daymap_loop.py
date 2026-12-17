@@ -545,3 +545,57 @@ def test_a_session_read_again_looks_its_folder_up_again(tmp_path):
     clock.moment += timedelta(minutes=5)
     service.tick()
     assert saved(state)[f"{DAY}.json"]["records"][0]["workspace"] == records.private_place(key, "github.com/owner/second")
+
+
+def test_a_stop_after_the_read_saves_nothing(tmp_path, monkeypatch):
+    from src.daymap.transcripts import Reader
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    stop, read_days = threading.Event(), Reader.read_days
+
+    def read_then_stop(self, spans):
+        try:
+            return read_days(self, spans)
+        finally:
+            stop.set()  # the drain arrives once every transcript was read
+
+    monkeypatch.setattr(Reader, "read_days", read_then_stop)
+    assert make_loop(state, config, Clock(noon(DAY))).tick(stop) == "stopped"
+    assert not (state / "daymap" / "days").exists()
+
+
+def test_a_scan_that_saved_nothing_leaves_the_memory_as_it_was(tmp_path, monkeypatch, opened):
+    from src.daymap import store
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    clock = Clock(noon(DAY))
+    service = make_loop(state, config, clock)
+    save = store.save
+
+    def failing(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(store, "save", failing)
+    assert service.tick() == "failed" and read_status(state)["error"] == "OSError"
+    monkeypatch.setattr(store, "save", save)
+    opened.clear()
+    clock.moment += timedelta(minutes=5)
+    assert service.tick() == "saved"
+    assert opened == [path]  # not completed, so not remembered: read again
+
+
+def test_a_day_the_memory_lacks_is_read_when_an_unchanged_file_reaches_into_it(tmp_path, opened):
+    """An unchanged transcript modified after a day's start is read for that day, never assumed empty."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    tomorrow = DAY + timedelta(days=1)
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09") + rows(sid(1), at=f"{tomorrow}T09",
+                                                                                     uuid_prefix="11111111"))
+    clock = Clock(noon(DAY))
+    service = make_loop(state, config, clock)
+    service.tick()
+    opened.clear()
+    clock.moment = noon(tomorrow)
+    service.tick()
+    assert opened == [path]  # the file, written now, is newer than tomorrow's start: no assumption
+    record = saved(state)[f"{tomorrow}.json"]["records"][0]
+    assert record["first"] == f"{tomorrow}T09:00:00Z" and record["prompts"] > 0
