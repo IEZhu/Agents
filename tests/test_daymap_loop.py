@@ -937,22 +937,24 @@ def test_a_day_before_enabled_on_is_never_scanned(tmp_path):
     assert days_saved(state) == [str(DAY)] and read_status(state)["error"] == "BeforeEnabled"
 
 
-def test_a_zone_further_west_moves_enabled_on_back_to_its_day(tmp_path):
-    """Enabled in UTC at 05:00, then given Los Angeles, where it is still the evening before."""
+def test_a_zone_further_west_waits_for_enabled_on_and_keeps_it(tmp_path):
+    """Enabled in UTC at 05:00, then given Los Angeles, where it is still the evening before: the ticks
+    wait for ``enabled_on``, which stays, so a later change back east opens no day before the enable."""
     state, config = tmp_path / "state", tmp_path / "config"
     enabled_at = datetime(DAY.year, DAY.month, DAY.day, 5, tzinfo=timezone.utc)
     settings_module.update(state, lambda s: settings_module.enable(s, "UTC", enabled_at))
-    assert settings_module.load(state).enabled_on == str(DAY)
     west = "America/Los_Angeles"
     settings_module.update(state, lambda s: settings_module.enable(s, west, enabled_at + timedelta(minutes=2)))
-    before = DAY - timedelta(days=1)
-    assert settings_module.load(state).enabled_on == str(before)
-    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T06"))  # 22:00 in Los Angeles, after the enable
-    assert make_loop(state, config, Clock(enabled_at + timedelta(minutes=90))).tick() == "saved"
-    assert days_saved(state) == [str(before)]
-    # The same zone under a clock set back keeps the day: it would open days before the enable.
-    settings_module.update(state, lambda s: settings_module.enable(s, west, noon(DAY - timedelta(days=5))))
-    assert settings_module.load(state).enabled_on == str(before)
+    assert settings_module.load(state).enabled_on == str(DAY)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T13"))  # 05:00 in Los Angeles
+    service = make_loop(state, config, Clock(enabled_at + timedelta(minutes=90)))  # 22:30 the evening before
+    assert service.tick() == "failed" and read_status(state)["error"] == "BeforeEnabled"
+    assert not (state / "daymap" / "days").exists()
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", enabled_at + timedelta(minutes=3)))
+    assert settings_module.load(state).enabled_on == str(DAY)  # back east: still the day of the enable
+    settings_module.update(state, lambda s: settings_module.enable(s, west, enabled_at + timedelta(minutes=4)))
+    service.clock.moment = datetime(DAY.year, DAY.month, DAY.day, 14, tzinfo=timezone.utc)  # 06:00 there
+    assert service.tick() == "saved" and days_saved(state) == [str(DAY)]
 
 
 def test_enabling_again_while_a_tick_reads_saves_no_day_before_the_new_day(tmp_path, monkeypatch):

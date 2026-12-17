@@ -58,7 +58,7 @@ class ClockAhead(Exception):
 
 
 class BeforeEnabled(Exception):
-    """Today is before the day the map was enabled: the clock went back, or ``enabled_on`` was edited by hand."""
+    """Today is before the day the map was enabled: the zone moved west after ``enable``, or the clock went back."""
 
 
 def _newest_named_day(state: Path) -> date | None:

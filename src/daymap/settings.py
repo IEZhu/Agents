@@ -246,10 +246,10 @@ def enable(settings: Settings, zone_name: str | None = None, now: datetime | Non
     """Enabled with a zone name: the given one, or the machine's; a fixed offset is not a name.
 
     With ``now``, a day map that was disabled records the day it is enabled on (``enabled_on``); one
-    that was already enabled keeps its day, or, given another zone, takes the day ``now`` falls on there
-    when that day is earlier (a zone further west), so changing the zone never shortens the catch-up and
-    never puts today before ``enabled_on``. The same zone keeps the day even under a clock set back,
-    which would otherwise open days before the enable to the service's scan."""
+    that was already enabled keeps its day, so changing the zone never shortens the catch-up. A zone
+    further west can then put today before ``enabled_on`` for some hours, which the service's scan
+    waits out (``BeforeEnabled``): moving the day back instead would outlast a later change back east
+    and open a day on which the map was disabled."""
     if zone_name is None:
         from src.schedules.tick import local_zone
         zone_name = getattr(local_zone(), "key", None)
@@ -257,12 +257,8 @@ def enable(settings: Settings, zone_name: str | None = None, now: datetime | Non
             raise SettingsError("no time zone name found on this machine; pass --timezone, for example Europe/Madrid")
     _zone(zone_name)
     changed = replace(settings, enabled=True, timezone=zone_name)
-    if now is not None:
-        day = changed.day_of(now)
-        moved_west = (zone_name != settings.timezone and settings.enabled_on is not None
-                      and day < settings.enabled_day())
-        if not settings.enabled or moved_west:
-            changed = replace(changed, enabled_on=day.isoformat())
+    if now is not None and not settings.enabled:
+        changed = replace(changed, enabled_on=changed.day_of(now).isoformat())
     return changed
 
 

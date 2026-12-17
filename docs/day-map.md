@@ -195,15 +195,18 @@ nobody has to ask for it.
   plans with it. `scan` and `backfill` from the command line are not bound by `enabled_on`: `scan`
   on the day of an `enable` may read the unfinished day saved before the `disable` again, with the
   sessions of the hours the map was disabled.
-  `scan`'s reading again of an unfinished earlier day (above) reaches no day the tick could not
-  scan. When the newest saved day's file cannot be read or does not validate, or a directory or a
+  In a tick, `scan`'s reading again of an unfinished earlier day (above) reaches no day the tick
+  could not scan. When the newest saved day's file cannot be read or does not validate, or a directory or a
   link holds its name, it is left as it is, as `scan` leaves such an earlier day, and the tick
   starts with the day after it, so a broken entry never stops later days from being saved. The days
   are planned and read with one reading of the settings.
 - **A day before `enabled_on`.** A tick whose day is before `enabled_on` scans nothing and records
-  the error `BeforeEnabled`: the clock went back, or `enabled_on` was edited by hand. The ticks scan
-  again once the day reaches `enabled_on`. A zone change cannot cause it: `enable --timezone` on an
-  enabled day map moves `enabled_on` back to the day it falls on in a zone further west.
+  the error `BeforeEnabled`: `enable --timezone` moved an enabled day map to a zone further west,
+  where it is still the day before `enabled_on`, or the clock went back. The ticks scan
+  again once the day reaches `enabled_on`. After such a zone change, the hours between the `enable`
+  and the start of `enabled_on` in the new zone are saved only by `backfill --days 2`; `enabled_on`
+  is not moved back, because the move would outlast a later change back east and open a day on which
+  the map was disabled.
 - **A clock far ahead.** A tick whose day is more than 30 days after both the newest saved day and
   `enabled_on` scans nothing and records the error `ClockAhead`: saving a day a year in the future
   would prune every saved day more than 400 days before it. Check the machine's clock first: under a
@@ -272,8 +275,7 @@ has no zone database of its own and none is found there, so on Windows run `pip 
 the installation's environment first: without it no zone name, `--timezone` included, can be saved. Commands that write print the state directory and warn when it
 holds no `service.json`: a state directory belongs to one installation, and the running service may
 use another. `enable` on a disabled day map records the day as `enabled_on`; on an enabled one it
-keeps it, or, with another zone, moves it back to the current day in that zone when that day is
-earlier, so changing the zone never shortens the service's catch-up.
+keeps it, so changing the zone never shortens the service's catch-up.
 
 ## Verification
 
