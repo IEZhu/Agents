@@ -242,6 +242,47 @@ def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
         assert phrase in review, phrase
 
 
+def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergeability():
+    """Report #844: a state comment stated mergeability from mergeable_state before the gating read."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("A session that writes the state comment itself, as an interactive run does, runs "
+                   "[step 1](#1-establish-the-current-state)'s gating read, `claim_lookup` first, before "
+                   "that comment or the description says anything about mergeability",
+                   "`mergeable_state` alone does not say which approvals and checks gate the base branch"):
+        assert phrase in autodev, phrase
+
+
+def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
+    """Report #963: a round's completion was decided from CodeRabbit's check run before claim_lookup."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("### Verify completion evidence")
+    completion = review[start:review.index("### Quota, rate limits and errors", start)]
+    for phrase in ("call `claim_lookup` for that bot's completion signal before deciding its completion "
+                   "from a check run or a summary",
+                   # A claim's key is its subject and statement, so a subject each session words its own way
+                   # would scatter the verdicts over claims no lookup finds together.
+                   "with `query` set to the subject `<bot login> completion signal` (for CodeRabbit, "
+                   "`coderabbitai[bot] completion signal`), and record what you observed with `claim_record` "
+                   "afterwards under that same `subject`",
+                   "one fixed subject per bot lets one lookup find what every session recorded about that bot",
+                   "it never replaces reading the current head's evidence above"):
+        assert phrase in completion, phrase
+
+
+def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
+    """Report #913: #912 let a relayed unit's window cover the parent, and item 4 still gave 120 seconds."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("**Heartbeat while you hold it.**")
+    heartbeat = review[start:review.index("**Publish and release when the round ends.**", start)]
+    for phrase in ("A unit you acquire by relay for a child counts as one of your own here",
+                   "an allowance you hold keeps excluding other sessions after you stop calling until "
+                   "that unit's `checkpoint_due` has passed as well, at most 300 seconds after the relayed "
+                   "`acquire`, so up to 180 seconds past the 120 seconds that call alone would give",
+                   "also when the child has released the unit or recovered meanwhile"):
+        assert phrase in heartbeat, phrase
+
+
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
     """#510: a queue was improvised once per item. Each step below had to be rediscovered."""
     catalog = FlowCatalog()
@@ -434,6 +475,52 @@ def test_list_flows_shows_the_autodev_flows_with_their_personas(tmp_path):
         assert "persona_error" not in listed[flow_id]
         assert listed[flow_id]["persona"] == spec
         assert listed[flow_id]["persona_source"] == ("frontmatter" if spec else None)
+
+
+def test_autodev_implement_tests_a_relaxed_check_against_its_property():
+    """Report #860: a fix skipped a mode check for every non-regular file and reopened what it refused."""
+    implement = " ".join(FlowCatalog().load("autodev-implement").content.split())
+    start = implement.index("**Not clean:**")
+    not_clean = implement[start:implement.index("**The limit**", start)]
+    for phrase in ("A fix that skips, narrows or relaxes a check names, in its commit message, the property "
+                   "the check protects",
+                   "the same commit adds a test of the newly accepted case against that property, "
+                   "not only against the finding that asked for the change, so the checks before the commit "
+                   "run it and the reviewed head holds it"):
+        assert phrase in not_clean, phrase
+    # A test added after the commit would miss the head handed over for review.
+    assert "before the next review adds a test" not in not_clean
+    # A clean round defers low and info fixes past the pre-mortem; a relaxed check among them keeps the rule.
+    deferred = implement[implement.index("edit after the pre-mortem"):implement.index("**Clean**")]
+    assert ("An edit among them that skips, narrows or relaxes a check follows the rule of step 6: its commit "
+            "names the property the check protects and adds the test of the newly accepted case against it."
+            in deferred)
+
+
+def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
+    """Report #913: a cloud checkout's origin had no `.git`, so a run pushed to a URL the rule never named."""
+    autodev = " ".join(FlowCatalog().load("autodev").content.split())
+    assert ("are `https://github.com/<repository>.git`, `https://github.com/<repository>` (a clone of the "
+            "address without `.git`) or `git@github.com:<repository>.git` for the run's repository") in autodev
+    assert "with git's certificate and host-key checks left on" in autodev
+
+
+def test_autodev_push_check_reads_the_head_from_the_branch():
+    """Report #932: the broker's change check ran first on a typed head id that named no commit."""
+    autodev = FlowCatalog().load("autodev").content
+    assert ('head=$(git -C <checkout> rev-parse --verify refs/heads/<branch>) &&\n'
+            '   echo "checked head: $head" &&\n'
+            '   .venv/bin/python - <checkout> <pinned> "$head" <label>...') in autodev
+    assert "rev-parse <branch>" not in autodev
+    assert ("It names the branch as `refs/heads/<branch>`, so a tag or another ref with the same short name "
+            "cannot stand in for it") in " ".join(autodev.split())
+    assert "<checkout> <pinned> <head> <label>..." not in autodev
+    assert ("the snippet reads `<head>` from the run's branch with `git rev-parse` instead of taking an id "
+            "typed by hand") in " ".join(autodev.split())
+    # The push sends the SHA the check printed: a commit made after the check stays unpushed.
+    assert ("The push then names that printed SHA as `<head>` and never resolves the branch again, so a commit "
+            "made after the check cannot reach the repository unchecked") in " ".join(autodev.split())
+    assert ("`<head>` being the full SHA the checks below printed as `checked head`") in autodev
 
 
 def test_delegated_step_flows_defer_to_the_prepared_package():

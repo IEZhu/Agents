@@ -358,6 +358,17 @@ successfully. On GitHub, inspect commit statuses as well as check runs; a bot
 may use either. For a bot without a separate run status, a substantive completed
 review of the whole PR, including an explicit no-findings result, is sufficient.
 
+Where the Agents-Core validated-claims store is available, call `claim_lookup`
+for that bot's completion signal before deciding its completion from a check
+run or a summary (for CodeRabbit, how a clean round shows on the head), with
+`query` set to the subject `<bot login> completion signal` (for CodeRabbit,
+`coderabbitai[bot] completion signal`), and record what you observed with
+`claim_record` afterwards under that same `subject`, naming the check run or
+comment as its evidence. A claim's identity is its subject and statement, so
+one fixed subject per bot lets one lookup find what every session recorded about
+that bot. A `supported` claim says how the signal behaved when it was last
+checked; it never replaces reading the current head's evidence above.
+
 For CodeRabbit, verify its successful current-head status or check, completed
 walkthrough and reviewed commit range. A `pending` / `in_progress` status for
 the current run or a walkthrough saying review is still in progress requires
@@ -507,7 +518,13 @@ Register those keys in the scope passed to `cooperation_register`, then:
    snapshot, and when it shows you suspected, `recover`, then acquire again
    before the next request. The reverse also holds:
    let the claim lapse while still alive and another session may spend the
-   budget you were waiting on.
+   budget you were waiting on. A unit you acquire by relay for a child counts
+   as one of your own here: an allowance you hold keeps excluding other
+   sessions after you stop calling until that unit's `checkpoint_due` has
+   passed as well, at most 300 seconds after the relayed `acquire`, so up to
+   180 seconds past the 120 seconds that call alone would give, also when the
+   child has released the unit or recovered meanwhile
+   ([runtime guide](../docs/agent-cooperation/runtime.md#shared-external-allowances)).
 5. **Publish and release when the round ends.** Release each reviewer's claim,
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,
@@ -960,7 +977,13 @@ covered (item 1). Merging, closing and deleting stay with the owner
    ahead; read the clock with `date -u`. The runner writes the state comment
    (`<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`) from this result,
    and the gate resumes the run when `next_attempt` comes or a new trusted
-   finding arrives ([gate rule 4](autodev-gate.md#rules)).
+   finding arrives ([gate rule 4](autodev-gate.md#rules)). A session that
+   writes the state comment itself, as an interactive run does, runs
+   [step 1](#1-establish-the-current-state)'s gating read, `claim_lookup`
+   first, before that comment or the description says anything about
+   mergeability, such as that only the owner's approval and merge are left:
+   `mergeable_state` alone does not say which approvals and checks gate the
+   base branch.
 10. **Never merge, close or delete.** [Step 5](#5-merge-when-ready) does not
     apply. When the cycle is complete under
     [step 4](#4-resolve-findings-and-repeat), the result is
