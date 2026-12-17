@@ -1,5 +1,5 @@
 {
- "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
+ "_comment": "Synthetic GitHub REST answers for scripts/roadmap_map.py --fixture. Mapped issues missing here are shown as open and queued. check_runs holds the answers of commits/{sha}/check-runs by head, reviews those of pulls/{number}/reviews and review_comments those of pulls/{number}/comments by number. #870 to #872 are the cloud's self-development stack, #873 is a member's pull request that names an unplaced issue. The review bots are named by their numeric account ids: #870 has three review rounds with findings in one file, #836 three whose findings move between folders, and comment 9014 records an owner's decision. The only account login is the Copilot review bot's, which the readiness rule matches; the generator publishes no login.",
  "now": "2026-12-06T12:00:00Z",
  "complete": false,
  "comments_since": "2026-11-22T12:00:00Z",
@@ -463,6 +463,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-01T10:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
@@ -486,6 +487,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-11-25T10:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
@@ -509,6 +511,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-05T21:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
@@ -532,6 +535,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-11-26T10:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
@@ -555,6 +559,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-11-27T10:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
@@ -578,6 +583,7 @@
    "base": {
     "ref": "team"
    },
+   "created_at": "2026-10-27T08:31:15Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T08:00:00Z",
@@ -601,6 +607,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-04T09:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T10:00:00Z",
@@ -624,6 +631,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-05T08:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T11:00:00Z",
@@ -647,6 +655,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-03T10:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T09:40:00Z",
@@ -677,6 +686,7 @@
    "base": {
     "ref": "claude/autodev-548-own-text"
    },
+   "created_at": "2026-12-05T09:00:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T09:30:00Z",
@@ -707,6 +717,7 @@
    "base": {
     "ref": "claude/autodev-549-replay-liveness"
    },
+   "created_at": "2026-12-06T08:30:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T10:30:00Z",
@@ -737,6 +748,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-06T09:30:00Z",
    "merged_at": null,
    "closed_at": null,
    "updated_at": "2026-12-06T11:20:00Z",
@@ -761,6 +773,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-05T14:00:00Z",
    "merged_at": "2026-12-05T17:17:39Z",
    "closed_at": "2026-12-05T17:17:39Z",
    "updated_at": "2026-12-05T17:17:39Z",
@@ -782,6 +795,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-04T10:00:00Z",
    "merged_at": "2026-12-05T10:00:00Z",
    "closed_at": "2026-12-05T10:00:00Z",
    "updated_at": "2026-12-05T10:00:00Z",
@@ -803,6 +817,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-06T07:00:00Z",
    "merged_at": "2026-12-06T09:00:00Z",
    "closed_at": "2026-12-06T09:00:00Z",
    "updated_at": "2026-12-06T09:00:00Z",
@@ -824,6 +839,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-12-04T08:00:00Z",
    "merged_at": null,
    "closed_at": "2026-12-05T09:00:00Z",
    "updated_at": "2026-12-05T09:00:00Z",
@@ -845,6 +861,7 @@
    "base": {
     "ref": "dev"
    },
+   "created_at": "2026-08-19T10:00:00Z",
    "merged_at": "2026-08-20T13:53:55Z",
    "closed_at": "2026-08-20T13:53:55Z",
    "updated_at": "2026-08-20T13:53:55Z",
@@ -868,6 +885,7 @@
    "base": {
     "ref": "main"
    },
+   "created_at": "2026-12-05T19:00:00Z",
    "merged_at": "2026-12-05T20:00:00Z",
    "closed_at": "2026-12-05T20:00:00Z",
    "updated_at": "2026-12-05T20:00:00Z",
@@ -889,6 +907,7 @@
    "base": {
     "ref": "main"
    },
+   "created_at": "2026-12-02T04:00:00Z",
    "merged_at": "2026-12-02T04:13:53Z",
    "closed_at": "2026-12-02T04:13:53Z",
    "updated_at": "2026-12-02T04:13:53Z",
@@ -910,6 +929,7 @@
    "base": {
     "ref": "main"
    },
+   "created_at": "2026-12-03T10:00:00Z",
    "merged_at": null,
    "closed_at": "2026-12-03T13:24:58Z",
    "updated_at": "2026-12-03T13:24:58Z",
@@ -925,6 +945,15 @@
    "created_at": "2026-12-06T11:30:00Z",
    "updated_at": "2026-12-06T11:30:00Z",
    "body": "<!-- autodev -->\n<!-- autodev:state {\"head\": \"4f2a9c1d7e5b3a8f6c0d2e4b1a3c5d7e9f0b2a4c\", \"next_attempt\": \"2026-12-06T14:00:00Z\", \"rounds\": 2, \"review_status\": \"complete\", \"findings\": {\"critical\": 0, \"high\": 0, \"medium\": 1}} -->\nGATE {\"five_hour\": 0.12, \"seven_day\": 0.31} line 0.85 limit 0.85 stage continue reset 2026-12-08T16:00Z reported open\nkit: agents-core 26.12.05 · flows autodev-implement, pr-review\n\nReview complete for this head; waiting for the owner."
+  },
+  {
+   "id": 9014,
+   "issue_url": "https://api.github.com/repos/IEZhu/Agents/issues/870",
+   "html_url": "https://github.com/IEZhu/Agents/pull/870#issuecomment-9014",
+   "author_association": "MEMBER",
+   "created_at": "2026-12-06T10:50:00Z",
+   "updated_at": "2026-12-06T10:50:00Z",
+   "body": "Owner's decision on the blocked round: take the first option in the description, a revision per claim, and keep the round limit at three."
   },
   {
    "id": 9013,
@@ -1335,6 +1364,7 @@
   "835": [
    {
     "user": {
+     "id": 175728472,
      "login": "copilot-pull-request-reviewer[bot]"
     },
     "state": "COMMENTED",
@@ -1344,6 +1374,7 @@
    },
    {
     "user": {
+     "id": 175728472,
      "login": "copilot-pull-request-reviewer[bot]"
     },
     "state": "COMMENTED",
@@ -1354,29 +1385,100 @@
   ],
   "836": [
    {
+    "id": 83604,
     "user": {
+     "id": 175728472,
      "login": "copilot-pull-request-reviewer[bot]"
     },
     "state": "COMMENTED",
     "commit_id": "36a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6",
-    "submitted_at": "2026-12-06T09:00:00Z",
+    "submitted_at": "2026-12-05T09:05:00Z",
     "body": "## Pull request overview\n\nThis pull request opens the map's GitHub links in a new tab."
+   },
+   {
+    "id": 83601,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "36a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6",
+    "submitted_at": "2026-12-05T09:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n## Actionable comments\n\n<details>\n<summary><sub><picture><img width=\"72\" height=\"16\" alt=\"Minor\"></picture></sub> 2</summary>\n<br>\n\n<dl><dd>\n<ol>\n<li><!-- actionable-inline:5f1c --><a href=\"https://github.com/IEZhu/Agents/pull/836#discussion_r8361\">Open GitHub links in a new tab.</a></li>\n<li><div><strong>Give the script's links the same target.</strong></div>\n<div><code>scripts/roadmap_map.py</code>, lines <code>482-486</code></div>\n</li>\n</ol>\n</dd></dl>\n</details>"
+   },
+   {
+    "id": 83602,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "36c1d3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7",
+    "submitted_at": "2026-12-05T15:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**1 actionable comment inline**"
+   },
+   {
+    "id": 83603,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+    "submitted_at": "2026-12-06T10:30:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**1 actionable comment inline**"
    }
   ],
   "870": [
    {
+    "id": 87004,
     "user": {
+     "id": 175728472,
      "login": "copilot-pull-request-reviewer[bot]"
     },
     "state": "COMMENTED",
     "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
     "submitted_at": "2026-12-06T09:20:00Z",
-    "body": "## Pull request overview\n\nThe read keeps the session's own text apart."
+    "body": "<!-- ccr-overview-v2 -->\n\n### Changes recommended\n\nThe read keeps the session's own text apart.\n\n<details open>\n<summary><strong>1 open issue</strong></summary>\n\n- <picture><img alt=\"High severity\" width=\"62\" height=\"18\"></picture> [A commit built by subtraction drops a line both sides changed](https://github.com/IEZhu/Agents/pull/870#discussion_r8704) · New\n</details>"
+   },
+   {
+    "id": 87001,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "870d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c81",
+    "submitted_at": "2026-12-03T12:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**1 actionable comment inline**"
+   },
+   {
+    "id": 87002,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "870e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d92",
+    "submitted_at": "2026-12-04T12:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n<!-- actionable-findings-layout:v1 -->\n\n**2 actionable comments inline**\n\n### Architecture review (1)\n\n<!-- actionable-architecture-row:start -->\n\n<sub><picture><img width=\"72\" height=\"16\" alt=\"Minor\"></picture></sub> The merge result and the session's text are built in one pass, so a conflict in one hides the other.\n\n<!-- actionable-architecture-row:end -->"
+   },
+   {
+    "id": 87003,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "submitted_at": "2026-12-06T09:15:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**1 actionable comment inline**"
    }
   ],
   "871": [
    {
     "user": {
+     "id": 175728472,
      "login": "copilot-pull-request-reviewer[bot]"
     },
     "state": "COMMENTED",
@@ -1388,74 +1490,161 @@
   "872": [],
   "873": [
    {
+    "id": 87302,
     "user": {
+     "id": 175728472,
      "login": "copilot-pull-request-reviewer[bot]"
     },
     "state": "COMMENTED",
     "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
     "submitted_at": "2026-12-06T11:10:00Z",
-    "body": "## Pull request overview\n\nThe wave without issues is drawn dashed."
+    "body": "<!-- ccr-overview-v2 -->\n\n### Changes recommended\n\nThe wave without issues is drawn dashed.\n\n<details open>\n<summary><strong>1 open issue</strong></summary>\n\n- <picture><img alt=\"Medium severity\" width=\"62\" height=\"18\"></picture> [The capacity bar takes a colour that is not a token](https://github.com/IEZhu/Agents/pull/873#discussion_r8732) · New\n</details>"
+   },
+   {
+    "id": 87301,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "state": "COMMENTED",
+    "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
+    "submitted_at": "2026-12-06T10:50:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**1 actionable comment inline**"
    }
   ]
  },
  "review_comments": {
   "835": [],
-  "836": [],
+  "836": [
+   {
+    "id": 8361,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 83601,
+    "path": "scripts/templates/roadmap-map/map.js",
+    "commit_id": "36a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6",
+    "original_commit_id": "36a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6",
+    "line": null,
+    "original_line": 100,
+    "subject_type": "line",
+    "created_at": "2026-12-05T09:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Minor** · **Functional Correctness**\n\n**Open GitHub links in a new tab.**\n"
+   },
+   {
+    "id": 8362,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 83602,
+    "path": "docs/roadmap-map.md",
+    "commit_id": "36c1d3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7",
+    "original_commit_id": "36c1d3f5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7",
+    "line": null,
+    "original_line": 16,
+    "subject_type": "line",
+    "created_at": "2026-12-05T15:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Minor** · **Functional Correctness**\n\n**Say that a link opens in a new tab.**\n"
+   },
+   {
+    "id": 8363,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 83603,
+    "path": "tests/test_roadmap_map.py",
+    "commit_id": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+    "original_commit_id": "36b8d0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c0e2b4",
+    "line": 1342,
+    "original_line": 1342,
+    "subject_type": "line",
+    "created_at": "2026-12-06T10:30:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Trivial** · **Functional Correctness**\n\n**Name the test after the rule it checks.**\n"
+   }
+  ],
   "870": [
    {
     "id": 8701,
-    "pull_request_review_id": 870,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 87001,
     "path": "src/cooperation/service.py",
-    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
-    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "commit_id": "870d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c81",
+    "original_commit_id": "870d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c81",
     "line": null,
     "original_line": 40,
     "subject_type": "line",
-    "created_at": "2026-12-06T08:00:00Z"
+    "created_at": "2026-12-03T12:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Major** · **Functional Correctness**\n\n**Keep the session's text apart from the merge result.**\n"
    },
    {
     "id": 8702,
-    "pull_request_review_id": 870,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 87002,
     "path": "src/cooperation/service.py",
-    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
-    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "commit_id": "870e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d92",
+    "original_commit_id": "870e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d92",
     "line": 231,
     "original_line": 231,
     "subject_type": "line",
-    "created_at": "2026-12-06T09:20:00Z"
+    "created_at": "2026-12-04T12:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Minor** · **Functional Correctness**\n\n**Name the line a subtraction removed.**\n"
    },
    {
     "id": 8703,
-    "pull_request_review_id": 870,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 87003,
     "path": "src/cooperation/service.py",
     "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
     "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
     "line": 189,
     "original_line": 189,
     "subject_type": "line",
-    "created_at": "2026-12-06T09:20:00Z"
+    "created_at": "2026-12-06T09:15:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Major** · **Functional Correctness**\n\n**Build the commit from the session's own lines.**\n"
    },
    {
     "id": 8704,
-    "pull_request_review_id": 870,
+    "user": {
+     "id": 175728472,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 87004,
     "path": "src/cooperation/service.py",
     "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
     "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
     "line": 213,
     "original_line": 213,
     "subject_type": "line",
-    "created_at": "2026-12-06T09:20:00Z"
+    "created_at": "2026-12-06T09:20:00Z",
+    "body": "A commit built by subtraction drops a line that both sides changed."
    },
    {
     "id": 8705,
-    "pull_request_review_id": 870,
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "pull_request_review_id": 87002,
     "path": "src/cooperation/service.py",
-    "commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
-    "original_commit_id": "870a3c5e7b9d1f2a4c6e8b0d2f4a6c8e0b2d4f61",
+    "commit_id": "870e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d92",
+    "original_commit_id": "870e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d92",
     "line": 98,
     "original_line": 98,
     "subject_type": "line",
-    "created_at": "2026-12-06T09:20:00Z"
+    "created_at": "2026-12-04T12:00:00Z",
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Trivial** · **Functional Correctness**\n\n**Sort the claims before the merge.**\n"
    },
    {
     "id": 8706,
@@ -1522,25 +1711,35 @@
   "873": [
    {
     "id": 8731,
-    "pull_request_review_id": 873,
+    "pull_request_review_id": 87301,
     "path": "scripts/templates/roadmap-map/map.js",
     "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
     "original_commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
     "line": null,
     "original_line": 40,
     "subject_type": "line",
-    "created_at": "2026-12-06T10:50:00Z"
+    "created_at": "2026-12-06T10:50:00Z",
+    "user": {
+     "id": 136622811,
+     "type": "Bot"
+    },
+    "body": "<!-- coderabbit-ai-generated:v1 -->\n\n**<picture><img width=\"16\" height=\"16\" alt=\"\"></picture> Nitpick** · **Functional Correctness**\n\n**Draw the dashed bar with the capacity class.**\n"
    },
    {
     "id": 8732,
-    "pull_request_review_id": 873,
+    "pull_request_review_id": 87302,
     "path": "scripts/templates/roadmap-map/map.css",
     "commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
     "original_commit_id": "873d6f8b0c2e4a5d7f9b1c3e5a7d9f1b3c5e7a94",
     "line": 120,
     "original_line": 120,
     "subject_type": "line",
-    "created_at": "2026-12-06T11:10:00Z"
+    "created_at": "2026-12-06T11:10:00Z",
+    "user": {
+     "id": 175728472,
+     "type": "Bot"
+    },
+    "body": "The capacity bar takes a colour that is not a token."
    },
    {
     "id": 8733,
