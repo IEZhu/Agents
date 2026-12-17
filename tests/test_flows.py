@@ -331,10 +331,19 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    "review comment of a trusted bot (item 3) newer than the round's answer, even when a later comment "
                    "in its thread is not a trusted bot's: a thread's last comment is not the check.",
                    # The broker returns one page per read, so a trusted reply on a later page would be missed.
-                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>}'`, "
-                   "repeated with `\"page\"` 2, 3 and so on until `next_page` is false, and a page it cannot read "
-                   "leaves the check unpassed; an interactive run lists them with `gh api --paginate "
-                   "repos/<owner>/<repo>/pulls/<PR>/comments`.",
+                   # The first read names page 1 too: without it GitHub's 30-item default page and the broker's
+                   # 100-item later pages would leave comments 31 to 100 unread.
+                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>, "
+                   "\"page\": 1}'`, repeated with `\"page\"` 2, 3 and so on until `next_page` is false (a read "
+                   "without `\"page\"` gets GitHub's smaller default page, which page 2 would not continue), and a "
+                   "page it cannot read leaves the check unpassed; an interactive run lists them with `gh api "
+                   "--paginate repos/<owner>/<repo>/pulls/<PR>/comments`.",
+                   # A run that cannot resolve a thread would loop on an answered one; it hands it to the owner.
+                   "A run that cannot resolve threads, as a cloud run cannot, does not send a thread whose answer "
+                   "stands back to step 4 for staying open, since answering it again changes nothing: it names each "
+                   "such thread in its "
+                   "report as left for the owner, and reports neither the review as complete nor the pull request as "
+                   "ready; the owner, or an interactive run, resolves those threads under step 5's thread check.",
                    # A blocked result has no next attempt, so the handoff names how the owner continues it.
                    "a runner session cannot re-run it, so it names the run, the job and `run-now --mode resume --pr N` "
                    "and ends `review_status: blocked` with that reason, for the owner.",
