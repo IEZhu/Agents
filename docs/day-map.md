@@ -188,11 +188,18 @@ nobody has to ask for it.
   further back stays unsaved; `backfill --days N` still reaches 30. The days the day map was
   disabled stay unsaved too: `enable` after a `disable` records its day, so the first tick after it
   saves that day only, and the unfinished day saved before the `disable` is not read again either.
+  When nothing is saved yet, the first tick starts from `enabled_on`, so a day map enabled while the
+  service was off gets the days since. A tick that was reading while the day map was disabled and
+  enabled again saves nothing when a day it planned is before the new `enabled_on`, and the next tick
+  plans with it; `backfill` is not bound by `enabled_on`.
   `scan`'s reading again of an unfinished earlier day (above) reaches no day the tick could not
   scan. When the newest saved day's file cannot be read or does not validate, or a directory or a
   link holds its name, it is left as it is, as `scan` leaves such an earlier day, and the tick
   starts with the day after it, so a broken entry never stops later days from being saved. The days
   are planned and read with one reading of the settings.
+- **A day before `enabled_on`.** A tick whose day is before `enabled_on` scans nothing and records
+  the error `BeforeEnabled`: the zone moved west across midnight after `enable`, or the clock went
+  back. The ticks scan again once the day reaches `enabled_on`.
 - **A clock far ahead.** A tick whose day is more than 30 days after both the newest saved day and
   `enabled_on` scans nothing and records the error `ClockAhead`: saving a day a year in the future
   would prune every saved day more than 400 days before it. Check the machine's clock first: under a

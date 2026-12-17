@@ -901,3 +901,63 @@ async def test_a_drain_and_a_resume_before_readiness_leave_the_scan_to_readiness
             assert await _until(lambda: service.transport is not None)
             assert await _until(lambda: service.daymap.alive)  # the drain ended: readiness starts the scan
     assert not service.daymap.alive
+
+
+def test_a_first_tick_saves_the_days_since_the_map_was_enabled(tmp_path):
+    """Enabled while the service was off, nothing saved yet: the days since ``enabled_on`` are filled in."""
+    state, config, first = tmp_path / "state", tmp_path / "config", DAY - timedelta(days=3)
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(first)))
+    for back in range(5):
+        day = DAY - timedelta(days=back)
+        write(config, "-work-a", sid(10 + back), rows(sid(10 + back), at=f"{day}T09"))
+    assert catch_up_days(state, settings_module.load(state), noon(DAY)) == 4
+    assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"
+    assert days_saved(state) == [str(DAY - timedelta(days=back)) for back in range(3, -1, -1)]
+    long_ago = tmp_path / "long-ago"  # enabled long before the first tick: still at most 14 days back
+    settings_module.update(long_ago, lambda s: settings_module.enable(s, "UTC", noon(DAY - timedelta(days=20))))
+    assert catch_up_days(long_ago, settings_module.load(long_ago), noon(DAY)) == CATCH_UP_DAYS + 1
+
+
+def test_a_day_before_enabled_on_is_never_scanned(tmp_path):
+    """A zone moved west across midnight, or a clock set back, gives a today before ``enabled_on``."""
+    state, config = tmp_path / "state", tmp_path / "config"
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(DAY)))
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY - timedelta(days=1)}T09"))
+    earlier = DAY - timedelta(days=1)
+    with pytest.raises(loop_module.BeforeEnabled):
+        catch_up_days(state, settings_module.load(state), noon(earlier))
+    assert make_loop(state, config, Clock(noon(earlier))).tick() == "failed"
+    assert not (state / "daymap" / "days").exists() and read_status(state)["error"] == "BeforeEnabled"
+    write(config, "-work-a", sid(2), rows(sid(2), at=f"{DAY}T09"))
+    assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"  # a saved newest day changes nothing
+    assert make_loop(state, config, Clock(noon(earlier))).tick() == "failed"
+    assert days_saved(state) == [str(DAY)]
+
+
+def test_enabling_again_while_a_tick_reads_saves_no_day_before_the_new_day(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from src.daymap import store
+    state, config, first = tmp_path / "state", tmp_path / "config", DAY - timedelta(days=3)
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(first)))
+    for back in range(4):
+        day = DAY - timedelta(days=back)
+        write(config, "-work-a", sid(10 + back), rows(sid(10 + back), at=f"{day}T09"))
+    locked = store._locked
+
+    @contextmanager
+    def enabled_again_while_reading(where):
+        settings_module.update(where, lambda s: settings_module.replace_enabled(s, False))
+        settings_module.update(where, lambda s: settings_module.enable(s, "UTC", noon(DAY)))
+        with locked(where) as folder:
+            yield folder
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_locked", enabled_again_while_reading)
+        assert make_loop(state, config, Clock(noon(DAY))).tick() == "failed"
+    assert not (state / "daymap" / "days").exists() and read_status(state)["error"] == "SettingsError"
+    assert settings_module.load(state).enabled_on == str(DAY)
+    assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"
+    assert days_saved(state) == [str(DAY)]
+    # A deliberate backfill from the command line still reaches the days before enabled_on.
+    scan(state, 4, noon(DAY), config_dirs=[config], git=lambda folder: None)
+    assert days_saved(state) == [str(DAY - timedelta(days=back)) for back in range(3, -1, -1)]

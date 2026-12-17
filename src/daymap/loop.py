@@ -2,12 +2,13 @@
 
 ``ScanLoop`` reads the settings at every tick, so ``enable`` and ``disable`` need no restart; while the
 day map is disabled a tick opens nothing. A scan starts from the newest saved day, at most
-``CATCH_UP_DAYS`` back and never before the day ``enable`` last turned the map on, so the first tick
-after the day changed completes yesterday and a day missed while the machine slept or the service was
-off is filled in, but a day the map was disabled stays unsaved. A tick whose day is more than
-``CLOCK_JUMP_DAYS`` after both the newest saved day and the day the map was enabled scans nothing
-(``ClockAhead``): a clock set far ahead would otherwise save a day in the future and prune the saved
-history before it. A ``Memory`` of the last completed scan keeps a transcript unchanged since then
+``CATCH_UP_DAYS`` back and never before the day ``enable`` last turned the map on, from that day
+when nothing is saved yet, so the first tick after the day changed completes yesterday and a day missed
+while the machine slept or the service was off is filled in, but a day the map was disabled stays
+unsaved. A tick whose day is more than ``CLOCK_JUMP_DAYS`` after both the newest saved day and the day
+the map was enabled scans nothing (``ClockAhead``): a clock set far ahead would otherwise save a day in
+the future and prune the saved history before it. Nor does a tick whose day is before the day the map
+was enabled (``BeforeEnabled``). A ``Memory`` of the last completed scan keeps a transcript unchanged since then
 from being opened.
 
 The loop runs on one daemon thread, never on the service's shared executor, and is not counted in
@@ -56,6 +57,10 @@ class ClockAhead(Exception):
     """Today is more than ``CLOCK_JUMP_DAYS`` after both the newest saved day and the day the map was enabled."""
 
 
+class BeforeEnabled(Exception):
+    """Today is before the day the map was enabled: the zone moved west across midnight, or the clock went back."""
+
+
 def _newest_named_day(state: Path) -> date | None:
     """The date of the newest entry named as a saved day, by its name alone: a link, a directory or
     another entry that is not a regular file counts too, so a tick never scans a range that holds one."""
@@ -66,26 +71,30 @@ def _newest_named_day(state: Path) -> date | None:
 
 def catch_up_days(state: Path, current: settings_module.Settings, now: datetime) -> int:
     """The number of days the next scan covers: from the newest saved day to today, at most
-    ``CATCH_UP_DAYS`` back and never before ``enabled_on``; one, today, when nothing is saved or the
-    newest day is not before today. ``ClockAhead`` when today is more than ``CLOCK_JUMP_DAYS`` after
-    both the newest saved day and ``enabled_on``.
+    ``CATCH_UP_DAYS`` back and never before ``enabled_on``; from ``enabled_on`` when nothing is saved,
+    or only today when ``enabled_on`` is unknown too; one, today, when the newest day is not before
+    today. ``BeforeEnabled`` when today is before ``enabled_on``, and ``ClockAhead`` when today is more
+    than ``CLOCK_JUMP_DAYS`` after both the newest saved day and ``enabled_on``.
 
     A newest day whose file cannot be read or validated, or whose name a directory or a link holds,
     is left as it is, as ``scan`` leaves an earlier day it cannot read, and the range starts the day
     after it, so the days since are still saved instead of every tick failing on that entry."""
     today, newest, since = current.day_of(now), _newest_named_day(state), current.enabled_day()
+    if since is not None and today < since:
+        raise BeforeEnabled()
     anchor = max((day for day in (newest, since) if day is not None), default=None)
     if anchor is not None and (today - anchor).days > CLOCK_JUMP_DAYS:
         raise ClockAhead()
     if newest is None:
-        return 1
-    first = newest
-    try:
-        store.load_days(state, [newest])
-    except (SettingsError, OSError):
-        first = newest + timedelta(days=1)
-    if since is not None:
-        first = max(first, since)
+        first = since if since is not None else today
+    else:
+        first = newest
+        try:
+            store.load_days(state, [newest])
+        except (SettingsError, OSError):
+            first = newest + timedelta(days=1)
+        if since is not None:
+            first = max(first, since)
     behind = (today - first).days
     return min(max(behind, 0), CATCH_UP_DAYS) + 1
 
