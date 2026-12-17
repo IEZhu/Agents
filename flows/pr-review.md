@@ -818,7 +818,12 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   comment is not yours. The helper reads only GitHub: on GitLab, list the merge
   request's discussions through the platform's supported actions after the
   last bot reply, and go on only when none is unresolved and no resolved one
-  ends with a note that is not yours. Resolve a thread that was
+  ends with a note that is not yours. A runner session answers a finding in its
+  marked pull request comment, since it cannot reply in a thread, so the finding
+  stays the thread's last comment: check that the comment links the finding,
+  that its answer stands and that nothing in the thread is newer than it, then
+  reply in the thread naming that comment (in autodev mode with the marker
+  first), so the helper sees the answer. Resolve a thread that was
   answered but left open (a cloud autodev run cannot resolve one) once you have
   checked that its answer stands, in autodev mode only the threads its item 6
   allows; a thread that still needs work goes back to step 4. A `no-merge` run
@@ -1039,7 +1044,12 @@ covered (item 1). Merging, closing and deleting stay with the owner
     `"page"` 2, 3 and so on until `next_page` is false (a read without `"page"`
     gets GitHub's smaller default page, which page 2 would not continue), and a
     page it cannot read leaves the check unpassed; an interactive run lists them
-    with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. When
+    with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. A
+    thread listing the broker refuses (more thread pages than it reads) leaves
+    the check unpassed too: the run reports neither the review as complete nor
+    the pull request as ready and ends `review_status: blocked` with that
+    reason, and the owner or an interactive run makes the check with
+    `pr_threads.py N --mode autodev`. When
     the cycle is complete under step 4 and this check passes, the result is
     `review_status: complete`. A job that no runner picked up is re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
