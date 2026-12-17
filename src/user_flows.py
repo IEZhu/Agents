@@ -708,10 +708,11 @@ class FlowLibrary:
                     versions = {"history": history.history(path)} if with_history else {}
             except (OSError, UnicodeError):
                 raise FlowError("flow_not_found: version not found") from None
-            return {"status": "success", "flow": {"id": f"{scope}:{flow_id}", "source": scope,
-                    "title": flow_title(content, flow_id), "version": version,
-                    "revision": hashlib.sha256(content.encode()).hexdigest()},
-                    "content": content, **versions}
+            flow = {"id": f"{scope}:{flow_id}", "source": scope, "title": flow_title(content, flow_id),
+                    "version": version, "revision": hashlib.sha256(content.encode()).hexdigest()}
+            if self._grouped or self.attached:
+                flow["library"] = self.name  # like the current text: the copy's library is named
+            return {"status": "success", "flow": flow, "content": content, **versions}
         flow = self._load(scope, flow_id) if scope else self.resolve(flow_id)
         result = {"status": "success", "flow": flow.metadata(), "content": flow.content}
         if with_history:

@@ -293,7 +293,9 @@ def test_a_repository_key_of_an_attached_library_reaches_its_versions(library, i
     old = keyed.versions("repo:release")["history"][-1]["version"]
     assert keyed.get("release", old)["content"] == "# Release\n"
     team_view.delete("repo:release", expected_revision=revision("# Release v2\n"))
-    assert library.get("release", old, library="team")["content"] == "# Release\n"
+    found = library.get("release", old, library="team")
+    assert found["content"] == "# Release\n" and found["flow"]["library"] == "team"
+    assert library.get("release", old)["flow"]["library"] == "team"
 
 
 def test_a_version_lookup_never_creates_a_missing_library(library, install, team):
@@ -304,6 +306,7 @@ def test_a_version_lookup_never_creates_a_missing_library(library, install, team
     assert not library.user_dir.exists()
     assert library.get("t", old)["content"] == "# T\n"
     assert not library.user_dir.exists()
+    assert "library" not in team_view.get("t", old)["flow"]  # one library alone names none
 
 
 def test_one_id_created_in_two_libraries_at_once_is_an_overlap_until_one_copy_goes(library, monkeypatch):
