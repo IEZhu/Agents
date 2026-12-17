@@ -107,15 +107,19 @@ The [Full suite workflow](../.github/workflows/full-suite.yml) is the one run of
 the whole regular selection, what `pytest tests/` selects, for every pull
 request into `dev` or `main` and every push to them, on Linux, macOS and
 Windows, less the platform exclusions described below. One process takes about an hour and a half (a run on macOS on
-2026-12-07: 14,661 passed, 223 skipped), so each platform runs six jobs with the
-same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index from 0 to
-5: every test a platform collects runs in exactly one of its jobs, and `test_ci_shard.py`
-checks that the workflow names every index. The jobs install `requirements.txt`,
-the `evals` extra and `markdown-it-py`, restore the embedding model that the
-`model` job downloads once per platform into the Actions cache (a job whose
-platform's preparation failed downloads it itself), and then run offline; the
-test step stops at 50 minutes, so a shard that hangs fails rather than cancels
-its job. Its `slow` job runs
+2026-12-07: 14,661 passed, 223 skipped), so Linux and Windows run six jobs each
+with the same `tests.ci_shard` plugin, `AGENTS_TEST_SHARD_COUNT=6` and an index
+from 0 to 5, and macOS runs two longer ones, `AGENTS_TEST_SHARD_COUNT=2` with
+index 0 or 1: hosted macOS runners are scarce, a macOS job can wait hours for one,
+and a job no runner picks up is cancelled, so fewer macOS jobs finish sooner.
+Every test a platform collects runs in exactly one of its jobs, and
+`test_ci_shard.py` checks that the workflow names every index of each platform's
+count. The jobs install `requirements.txt`, the `evals` extra and
+`markdown-it-py`, restore the embedding model that the `model` job downloads
+once for Linux and for Windows into the Actions cache (a macOS job, or a job
+whose platform's preparation failed, downloads it itself), and then run offline;
+the test step stops at 50 minutes, 100 on macOS, so a shard that hangs fails
+rather than cancels its job. Its `slow` job runs
 the slow marker's tests on Linux. The local autodev runner, `src/schedules`,
 supports macOS alone (#210 brings the others), so `conftest.py` leaves the test
 files that import its POSIX-only modules out of Windows collection, where they
@@ -127,8 +131,9 @@ every pull request, and a failed Windows test step leaves a warning annotation, 
 line in the run's summary and its log, while the job and the pull request's
 checks stay green. Tests that need a live service, credentials
 or the owner's runtime skip themselves when it is absent, and no job provides
-one. To reproduce one job:
-`AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`.
+one. To reproduce one job, use its platform's count:
+`AGENTS_TEST_SHARD_COUNT=6 AGENTS_TEST_SHARD_INDEX=2 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/ -p tests.ci_shard -q`
+for a Linux or Windows job, `AGENTS_TEST_SHARD_COUNT=2` with index 0 or 1 for a macOS one.
 
 ### Checks outside pytest
 
