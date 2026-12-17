@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import subprocess
 import threading
-import time
 from types import SimpleNamespace
 
 import pytest
@@ -310,13 +309,13 @@ def test_a_version_lookup_never_creates_a_missing_library(library, install, team
 
 
 def test_one_id_created_in_two_libraries_at_once_is_an_overlap_until_one_copy_goes(library, monkeypatch):
-    choose = FlowLibrary._write_target
+    choose, both_chose = FlowLibrary._write_target, threading.Barrier(2, timeout=10)
 
-    def slow(self, scope, flow_id, name):
+    def together(self, scope, flow_id, name):
         target = choose(self, scope, flow_id, name)
-        time.sleep(0.3)  # both creators have checked before either writes
+        both_chose.wait()  # both creators have checked before either writes
         return target
-    monkeypatch.setattr(FlowLibrary, "_write_target", slow)
+    monkeypatch.setattr(FlowLibrary, "_write_target", together)
     results = {}
 
     def create(name):
