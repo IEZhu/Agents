@@ -285,7 +285,7 @@ class Saved(list):
         self.left = list(left)
 
 
-def save(state: Path, results, spans, scanned: datetime, key: bytes, stop=None, earliest: date | None = None) -> Saved:
+def save(state: Path, results, spans, scanned: datetime, key: bytes, stop=None, enabled_only: bool = False) -> Saved:
     """Merge each day's ``Result`` into its file, oldest day first, under one lock; returns the files.
 
     The lock is held only here, never while transcripts are read. The settings are read again under
@@ -300,18 +300,19 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes, stop=None, 
     anything is written, so a drain that came while the scan waited for the lock saves nothing; one
     that comes later lets the writes, a few files under the lock, finish.
 
-    ``earliest`` (the service's scan) is the oldest day the caller planned to write, never before the
-    ``enabled_on`` it planned with. A day map enabled again meanwhile has a later ``enabled_on``: when a
-    planned day is before it, nothing is saved (``SettingsError``), as when it was disabled, and the
-    next scan plans with the new day. A scan from the command line passes none, so ``backfill`` still
-    reaches days before ``enabled_on``."""
+    ``enabled_only`` (the service's scan) compares the days in ``spans`` with ``enabled_on`` as read
+    under the lock: the caller planned no day before the ``enabled_on`` it planned with, but a day map
+    disabled and enabled again meanwhile has a later one, and when a planned day is before it nothing is
+    saved (``SettingsError``), as when it was disabled; the next scan plans with the new day. A scan
+    from the command line leaves it off, so ``scan`` and ``backfill`` still write days before
+    ``enabled_on``."""
     written = Saved()
     with _locked(state) as folder:
         current = _load_unlocked(state)
         if not current.enabled:
             raise SettingsError("the day map was disabled while the transcripts were read; nothing was saved")
         since = current.enabled_day()
-        if earliest is not None and since is not None and any(day < since for day, _, _ in spans):
+        if enabled_only and since is not None and any(day < since for day, _, _ in spans):
             raise SettingsError("the day map was enabled again while the transcripts were read; nothing was saved")
         if stop is not None and stop.is_set():
             from .transcripts import Stopped

@@ -58,7 +58,7 @@ class ClockAhead(Exception):
 
 
 class BeforeEnabled(Exception):
-    """Today is before the day the map was enabled: the zone moved west across midnight, or the clock went back."""
+    """Today is before the day the map was enabled: the clock went back, or ``enabled_on`` was edited by hand."""
 
 
 def _newest_named_day(state: Path) -> date | None:
@@ -169,7 +169,7 @@ class ScanLoop:
 
     def start(self) -> None:
         """Readiness: run the loop, its first tick at once, unless a drain came first, which only
-        ``resume`` ends; nothing changes while it already runs and is not stopped. After ``close`` it
+        ``resume`` or ``release`` ends; nothing changes while it already runs and is not stopped. After ``close`` it
         does nothing."""
         with self._guard:
             if not self._held:

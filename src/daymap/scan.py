@@ -52,8 +52,9 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     With ``stop`` set the scan raises ``Stopped`` within ``STOP_EVERY`` lines and saves nothing, also
     when it is set while the save waits for the lock. ``settings`` is the snapshot the caller planned
     the days with, read again otherwise; ``earliest`` is the oldest day the caller may write, so the
-    unfinished earlier day is read again only when it is not before it, and the save writes nothing
-    when the day map was enabled again meanwhile after a day it planned (``store.save``)."""
+    unfinished earlier day is read again only when it is not before it; a caller that gives it (the
+    service's scan) is also bound by ``enabled_on`` as the save reads it under its lock, so a day map
+    enabled again meanwhile on a later day saves nothing (``store.save``'s ``enabled_only``)."""
     now = now or datetime.now(timezone.utc)
     current = settings if settings is not None else settings_module.load(state)
     if not current.enabled:
@@ -73,7 +74,7 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git, link_check=link_check,
                      memory=memory, stop=stop).read_days(spans)
-    saved = store.save(state, results, spans, now, key, stop=stop, earliest=earliest)
+    saved = store.save(state, results, spans, now, key, stop=stop, enabled_only=earliest is not None)
     if memory is not None:
         memory.commit()
     return saved

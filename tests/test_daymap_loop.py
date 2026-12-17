@@ -916,10 +916,13 @@ def test_a_first_tick_saves_the_days_since_the_map_was_enabled(tmp_path):
     long_ago = tmp_path / "long-ago"  # enabled long before the first tick: still at most 14 days back
     settings_module.update(long_ago, lambda s: settings_module.enable(s, "UTC", noon(DAY - timedelta(days=20))))
     assert catch_up_days(long_ago, settings_module.load(long_ago), noon(DAY)) == CATCH_UP_DAYS + 1
+    too_long = noon(DAY + timedelta(days=loop_module.CLOCK_JUMP_DAYS - 20 + 1))  # 31 days after enabled_on
+    with pytest.raises(loop_module.ClockAhead):
+        catch_up_days(long_ago, settings_module.load(long_ago), too_long)
 
 
 def test_a_day_before_enabled_on_is_never_scanned(tmp_path):
-    """A zone moved west across midnight, or a clock set back, gives a today before ``enabled_on``."""
+    """A clock set back gives a today before ``enabled_on``."""
     state, config = tmp_path / "state", tmp_path / "config"
     settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(DAY)))
     write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY - timedelta(days=1)}T09"))
@@ -931,7 +934,25 @@ def test_a_day_before_enabled_on_is_never_scanned(tmp_path):
     write(config, "-work-a", sid(2), rows(sid(2), at=f"{DAY}T09"))
     assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"  # a saved newest day changes nothing
     assert make_loop(state, config, Clock(noon(earlier))).tick() == "failed"
-    assert days_saved(state) == [str(DAY)]
+    assert days_saved(state) == [str(DAY)] and read_status(state)["error"] == "BeforeEnabled"
+
+
+def test_a_zone_further_west_moves_enabled_on_back_to_its_day(tmp_path):
+    """Enabled in UTC at 05:00, then given Los Angeles, where it is still the evening before."""
+    state, config = tmp_path / "state", tmp_path / "config"
+    enabled_at = datetime(DAY.year, DAY.month, DAY.day, 5, tzinfo=timezone.utc)
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", enabled_at))
+    assert settings_module.load(state).enabled_on == str(DAY)
+    west = "America/Los_Angeles"
+    settings_module.update(state, lambda s: settings_module.enable(s, west, enabled_at + timedelta(minutes=2)))
+    before = DAY - timedelta(days=1)
+    assert settings_module.load(state).enabled_on == str(before)
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T06"))  # 22:00 in Los Angeles, after the enable
+    assert make_loop(state, config, Clock(enabled_at + timedelta(minutes=90))).tick() == "saved"
+    assert days_saved(state) == [str(before)]
+    # The same zone under a clock set back keeps the day: it would open days before the enable.
+    settings_module.update(state, lambda s: settings_module.enable(s, west, noon(DAY - timedelta(days=5))))
+    assert settings_module.load(state).enabled_on == str(before)
 
 
 def test_enabling_again_while_a_tick_reads_saves_no_day_before_the_new_day(tmp_path, monkeypatch):
