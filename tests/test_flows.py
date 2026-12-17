@@ -298,8 +298,12 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    # Autodev mode: its completion passes the thread check, and a runner session hands a job no
                    # runner picked up to the owner, since its broker cannot re-run one.
                    "does not apply, except its thread check. Before the result is `review_status: complete`",
-                   "Only those threads gate: one still unresolved, or one whose last comment is a trusted bot's "
-                   "reply after the answer, goes back to",
+                   "Only those threads gate, and every other thread is listed in the report without gating.",
+                   "In an interactive run, one still unresolved, or one whose last comment is a trusted bot's reply "
+                   "after the answer, goes back to",
+                   "gives each thread's resolution and whether item 6 may resolve it, but not its comments, so there "
+                   "one still unresolved goes back to step 4, and so does every review comment of a trusted bot "
+                   "(item 3) newer than the round's answer",
                    "a runner session cannot re-run it, so it names the run and the job and ends "
                    "`review_status: blocked` with that reason, for the owner",
                    "re-run a workflow job, merge, close or delete"):
