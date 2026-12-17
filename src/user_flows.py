@@ -345,6 +345,14 @@ class FlowLibrary:
     def _version_path(self, scope: str, flow_id: str) -> str:
         return (self._relative(scope) / f"{flow_id}.md").as_posix()
 
+    def _writable(self) -> bool:
+        """Versions are read under the library lock and Git setup, which need write access.
+
+        A library this process can only read is listed, read and run without its versions; one
+        that does not exist yet is created by the lock as before.
+        """
+        return not self.user_dir.exists() or os.access(self.user_dir, os.W_OK | os.X_OK)
+
     def _versions(self) -> LibraryHistory:
         """Prepare the Git backend while the caller holds the library lock."""
         history = LibraryHistory(self.user_dir)
@@ -625,7 +633,7 @@ class FlowLibrary:
         return []
 
     def _history_here(self, scope: str, flow_id: str) -> list[dict]:
-        if scope == "builtin" or not self.user_dir.exists():
+        if scope == "builtin" or not self.user_dir.exists() or not self._writable():
             return []
         path = self._version_path(scope, flow_id)
         with self._library_lock():
@@ -733,6 +741,8 @@ class FlowLibrary:
             if scope == "repo" and str(error).startswith("repo_scope_unavailable:"):
                 return False
             raise
+        if not self._writable():
+            return False
         try:
             with self._library_lock():
                 self._versions().read(path, version)

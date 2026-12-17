@@ -445,3 +445,17 @@ def test_memory_files_are_a_sync_scope_group():
     assert scope.groups("memory/.lock") is None
     assert scope.is_content("memory/team.json")
 
+
+def test_a_read_only_library_is_read_without_its_versions(library, team, monkeypatch):
+    library.save("shared", "# Shared\n", library="team")
+    access = os.access
+
+    def read_only(path, mode, *args, **kwargs):
+        if Path(path) == team.resolve() and mode & os.W_OK:
+            return False
+        return access(path, mode, *args, **kwargs)
+    monkeypatch.setattr(os, "access", read_only)
+    found = library.get("shared")
+    assert found["content"] == "# Shared\n" and found["history"] == []
+    assert library.get("shared", library="team")["content"] == "# Shared\n"
+
