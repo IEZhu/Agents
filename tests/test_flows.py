@@ -260,7 +260,12 @@ def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
     completion = review[start:review.index("### Quota, rate limits and errors", start)]
     for phrase in ("call `claim_lookup` for that bot's completion signal before deciding its completion "
                    "from a check run or a summary",
-                   "record what you observed with `claim_record` afterwards",
+                   # A claim's key is its subject and statement, so a subject each session words its own way
+                   # would scatter the verdicts over claims no lookup finds together.
+                   "with `query` set to the subject `<bot login> completion signal` (for CodeRabbit, "
+                   "`coderabbitai[bot] completion signal`), and record what you observed with `claim_record` "
+                   "afterwards under that same `subject`",
+                   "one fixed subject per bot lets one lookup find what every session recorded about that bot",
                    "it never replaces reading the current head's evidence above"):
         assert phrase in completion, phrase
 

@@ -360,10 +360,14 @@ review of the whole PR, including an explicit no-findings result, is sufficient.
 
 Where the Agents-Core validated-claims store is available, call `claim_lookup`
 for that bot's completion signal before deciding its completion from a check
-run or a summary (for CodeRabbit, how a clean round shows on the head), and
-record what you observed with `claim_record` afterwards, naming the check run or
-comment as its evidence. A `supported` claim says how the signal behaved when it
-was last checked; it never replaces reading the current head's evidence above.
+run or a summary (for CodeRabbit, how a clean round shows on the head), with
+`query` set to the subject `<bot login> completion signal` (for CodeRabbit,
+`coderabbitai[bot] completion signal`), and record what you observed with
+`claim_record` afterwards under that same `subject`, naming the check run or
+comment as its evidence. A claim's identity is its subject and statement, so
+one fixed subject per bot lets one lookup find what every session recorded about
+that bot. A `supported` claim says how the signal behaved when it was last
+checked; it never replaces reading the current head's evidence above.
 
 For CodeRabbit, verify its successful current-head status or check, completed
 walkthrough and reviewed commit range. A `pending` / `in_progress` status for
