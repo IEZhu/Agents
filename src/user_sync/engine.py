@@ -75,7 +75,7 @@ import traceback
 from src import executables, user_library
 from src.file_lock import file_lock
 from src.library_history import HistoryError
-from src.user_library import FORMAT, MARKER, REPO_LOCAL, REPO_META
+from src.user_library import FORMAT, MARKER, MEMORY_FORMAT, READABLE_FORMAT, REPO_LOCAL, REPO_META
 from src.user_sync import github as github_api, gitcmd, keys, merge as merging, scope
 from src.user_sync import versions
 from src.user_sync.gitcmd import Git, GitError, Remote, RemoteError, parse_remote
@@ -633,6 +633,38 @@ class _Plan:
     base_commit: str | None = None          # a commit the remote held: ``head``, unless ``outside``
 
 
+def library_format(paths) -> int:
+    """The format a library tree needs: ``MEMORY_FORMAT`` once it holds agents' memory.
+
+    A version that does not know the ``memory`` group would keep those files on the remote yet
+    never write them, so a rollback or an older machine could neither receive nor safely delete
+    them. The raised format makes such a version stop syncing the library and ask for an update
+    (``format_newer``) instead; ``memory/`` then syncs like any other group, with no approval."""
+    return MEMORY_FORMAT if any("memory" in (scope.groups(path) or ()) for path in paths) else FORMAT
+
+
+def _raise_format(tree: dict, read, floor: int = FORMAT) -> bytes | None:
+    """The marker of ``tree`` raised to the format its paths need and never below ``floor``, or None
+    when it needs no change: a format is never lowered, also after the last note is deleted."""
+    marker = tree.get(MARKER)
+    if marker is None:
+        return None
+    value = json.loads(marker if isinstance(marker, bytes) else read(marker))
+    needed = max(library_format(tree), floor)
+    if value.get("format", needed) >= needed:
+        return None
+    value["format"] = needed
+    return _json_bytes(value)
+
+
+def _marker_format(blob: str | None, read) -> int:
+    try:
+        value = json.loads(read(blob))["format"] if blob else FORMAT
+    except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError):
+        return FORMAT
+    return value if isinstance(value, int) else FORMAT
+
+
 class Syncer:
     """Sync of one library. Tests pass a local bare repository with ``allow_file_remote``.
 
@@ -1066,11 +1098,6 @@ class Syncer:
         - With "ask before uploading", repository groups new to the library.
         - Groups and files that this machine had excluded and the merged exclusions include again
           (another machine included them). Remembered in the state until approved here.
-        - ``memory`` until ``scope --approve memory`` here: notes that tools keep in a library are
-          never uploaded from a machine without its own approval, and a connection made before this
-          group existed gains no authority over them. It is held before any file exists, so a first
-          note written between this check and the snapshot cannot slip through; it is shown as
-          waiting only once it holds files (``_pending_shown``).
         """
         approved_groups, approved_files = set(settings.approved_groups), set(settings.approved_files)
         groups = set(state.get("pending_included", [])) | (committed.exclude - effective.exclude)
@@ -1078,32 +1105,13 @@ class Syncer:
         groups = {g for g in groups if g not in effective.exclude and g not in approved_groups}
         files = {f for f in files if f not in effective.exclude_files and f not in approved_files}
         state["pending_included"], state["pending_included_files"] = sorted(groups), sorted(files)
-        if "memory" not in approved_groups and "memory" not in effective.exclude:
-            groups.add("memory")
         if settings.ask_new_repositories:
             known = set().union(*(self._groups_in(tree) for tree in trees))
             groups |= {group for group in scope.read_portable(self.library) if group not in known
                        and group not in approved_groups and group not in effective.exclude}
         return frozenset(groups), frozenset(files)
 
-    def _pending_shown(self, groups, *trees) -> list[str]:
-        """Held groups to show as waiting for approval: ``memory`` only once it holds files."""
-        return sorted(group for group in groups if group != "memory" or self._holds_memory(trees))
-
-    def _holds_memory(self, trees) -> bool:
-        """Files of the ``memory`` group here or in a tree: they upload only after ``scope --approve
-        memory``. Paths the group never syncs (a lock, file-manager junk) do not count."""
-        def memory(path: str) -> bool:
-            return "memory" in (scope.groups(path) or ())
-        if any(memory(path) for tree in trees for path in tree):
-            return True
-        try:
-            return any(entry.is_file() and memory(entry.relative_to(self.library).as_posix())
-                       for entry in (self.library / "memory").rglob("*"))
-        except OSError:
-            return True
-
-    def _desired(self, snap: Snapshot, current: dict, unwritten=(), *, held_files=(), held_groups=()) -> dict:
+    def _desired(self, snap: Snapshot, current: dict, unwritten=(), *, held_files=()) -> dict:
         """The tree to commit: the snapshot's files, with some paths kept at their committed version.
 
         Kept are held and blocked files, files under directories that could not be read or are
@@ -1119,8 +1127,7 @@ class Syncer:
             if path.startswith(".history/"):
                 continue  # legacy archives are imported into Git, never new snapshot files
             if path in keep or snap.hides(path) or scope.groups(path) is None \
-                    or any(path == held or path.startswith(held + "/") for held in held_files) \
-                    or any(group in held_groups for group in scope.groups(path)):
+                    or any(path == held or path.startswith(held + "/") for held in held_files):
                 desired[path] = blob
         return desired
 
@@ -1166,7 +1173,7 @@ class Syncer:
             held_groups, held_files = self._held(settings, dict(state), working, working, current, remote)
             snap = scope.snapshot(self.library, working, held_groups=held_groups, held_files=held_files)
             paths = changed_paths(remote, self._desired(snap, current, state.get("held_remote", ()),
-                                                        held_files=held_files, held_groups=held_groups))
+                                                        held_files=held_files))
             from src.library_history import LibraryHistory
             backend = LibraryHistory(self.library)
             publication = self._history_publication(backend, Rules(working, snap.portable, held_groups, held_files))
@@ -1479,7 +1486,7 @@ class Syncer:
                 raise TypeError
         except (UnicodeDecodeError, ValueError, KeyError, TypeError):
             raise SyncError("unknown_remote", f"the remote's {MARKER} is not readable") from None
-        if version > FORMAT:
+        if version > READABLE_FORMAT:
             raise SyncError("format_newer", f"the library uses format {version}; update Agents-Core "
                                             "on this machine to keep syncing")
 
@@ -1928,7 +1935,7 @@ class Syncer:
                 after = plan.scopes.dump()  # accepting a library never lifts this machine's exclusions
             elif path == MARKER and after:
                 marker = json.loads(self._read_blobs(git, [after])[after])
-                marker["format"] = FORMAT
+                marker["format"] = max(marker["format"], library_format(plan.remote_tree))
                 after = _json_bytes(marker)
             elif path.startswith("repos/") and path.count("/") == 2 and path.endswith("/" + REPO_META) and after:
                 origin = scope.portable_origin(self._read_blobs(git, [after])[after])
@@ -2140,20 +2147,16 @@ class Syncer:
         held_groups, held_files = self._held(settings, state, effective, committed, current, remote_tree)
         snap = scope.snapshot(self.library, effective, held_groups=held_groups, held_files=held_files)
         local_files.update({blob: path for path, blob in snap.files.items()})
-        approved_memory = "memory" in settings.approved_groups
-        if "memory" in held_groups or (approved_memory and not state.get("memory_restored")):
-            # While memory waits for approval here, and in the first cycle after it, the committed
-            # files are the library's: one missing here (an older version received it without
-            # writing it, or it was deleted before the approval) is written back, so the approval
-            # cannot upload its absence as a deletion.
-            missing = {path for path in current if path.startswith("memory/") and path not in snap.files
-                       and snap.local_blob(path) is None and not snap.hides(path)}
-            state["held_remote"] = sorted(set(state.get("held_remote", ())) | missing)
-        state["memory_restored"] = approved_memory and "memory" not in held_groups
-        desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files,
-                                held_groups=held_groups)
+        desired = self._desired(snap, current, state.get("held_remote", ()), held_files=held_files)
         if SCOPES_PATH not in desired and SCOPES_PATH in current:
             desired[SCOPES_PATH] = current[SCOPES_PATH]  # the same: an upload never deletes the exclusions
+        floor = _marker_format(current.get(MARKER), read)
+        raised = _raise_format(desired, read, floor) if max(library_format(desired), floor) > FORMAT else None
+        if raised is not None:
+            # Committed with the files that need it, so no tree with memory goes up at an older format.
+            # The file on disk keeps its bytes; later cycles raise it the same way, to the same blob.
+            blob = scope.blob_id(raised)
+            desired[MARKER] = blob if blob in set(current.values()) else self._store_bytes(git, raised)
         plan = _Plan(head, remote_head, snap, current, desired, remote_tree, remote_other, base,
                      remote_executable=remote_executable,
                      target=desired, rewritten=rewritten, held_groups=held_groups, held_files=held_files,
@@ -2198,12 +2201,9 @@ class Syncer:
         merged = merging.merge(base, desired, remote_tree, read, label=settings.label, now=self._clock(),
                                local_commit=head if settings.started and not outside else base_commit,
                                remote_commit=remote_head)
-        marker = merged.tree.get(MARKER)
-        if marker is not None:
-            value = json.loads(marker if isinstance(marker, bytes) else read(marker))
-            if value.get("format", FORMAT) < FORMAT:
-                value["format"] = FORMAT
-                merged.tree[MARKER] = _json_bytes(value)
+        raised = _raise_format(merged.tree, read)
+        if raised is not None:
+            merged.tree[MARKER] = raised
         self._drop_known_conflicts(merged, desired)
         # New archives and records; merged components.json and scopes.json replace existing files
         plan.generated = {path: value for path, value in merged.tree.items() if isinstance(value, bytes)
@@ -2447,8 +2447,7 @@ class Syncer:
             "delete_local": delete_local, "conflicts": conflicts, "merged": merged, "blocked": blocked,
             "held": [{"path": p, **v} for p, v in sorted(plan.snapshot.held.items())],
             "excluded": sorted(p for p, v in plan.snapshot.outside.items() if v["reason"] == "excluded"),
-            "pending_groups": self._pending_shown(plan.held_groups, plan.current, plan.remote_tree),
-            "pending_files": sorted(plan.held_files),
+            "pending_groups": sorted(plan.held_groups), "pending_files": sorted(plan.held_files),
             "repository_groups": sorted(groups.values(), key=lambda g: g["group"]),
             "upload_bytes": sum(e["size"] or 0 for e in upload),
             "history_versions": 0 if plan.connection_mode == "replace" else plan.history_pending,
@@ -2701,10 +2700,6 @@ class Syncer:
             user_library.atomic_write(target, data)
         rules = self._rules_for(new, lambda blob: self._read_blobs(git, [blob])[blob],
                                 plan.held_groups, plan.held_files)
-        # Memory waiting for approval still takes deletions of unchanged copies: a stale copy kept
-        # here would upload again once memory is approved.
-        deletions = rules if "memory" not in plan.held_groups else self._rules_for(
-            new, lambda blob: self._read_blobs(git, [blob])[blob], plan.held_groups - {"memory"}, plan.held_files)
         held_remote = set(state.get("held_remote", []))
         failed_writes = dict(state.get("failed_writes", {}))
         failed_targets = dict(state.get("failed_targets", {}))
@@ -2728,7 +2723,7 @@ class Syncer:
             if target is None or self._current_blob(target) != local:
                 held_remote.add(path)
                 continue
-            if after is None and (deletions.reason(path) is not None or local is None):
+            if after is None and (rules.reason(path) is not None or local is None):
                 continue
             try:
                 _retrying(self._replace, path, local, None if after is None else contents[after])
@@ -3279,7 +3274,7 @@ class Syncer:
                 outcome["received"] = sorted(applied["written"] + applied["deleted"])
             # Merges an earlier cycle could not write here, written by _reconcile_held now.
             outcome["merged"] = state.pop("landed_merges", []) + outcome["merged"]
-            state["pending_groups"] = self._pending_shown(plan.held_groups, plan.current, plan.remote_tree)
+            state["pending_groups"] = sorted(g for g in plan.held_groups)
             state["pending_files"] = sorted(plan.held_files)
             state["blocked"] = [{"path": p, "pattern": v["pattern"], "sha256": v["sha256"]}
                                 for p, v in sorted(plan.snapshot.blocked.items())]
@@ -3632,8 +3627,6 @@ class Syncer:
                              frozenset((current.exclude_files | set(exclude_files)) - set(include_files)),
                              frozenset(allow))
             held_groups = frozenset(state.get("pending_groups", []))
-            if "memory" not in (settings.approved_groups if settings else ()) and "memory" not in current.exclude:
-                held_groups |= {"memory"}  # held before any cycle recorded it: the preview lists its files
             held_files = frozenset(state.get("pending_files", []))
             approved_groups = set(approve) | set(include)
             approved_files = set(approve_files) | set(include_files)

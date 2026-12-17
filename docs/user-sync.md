@@ -297,14 +297,14 @@ library uses, and `github logout` from either removes it for both.
 The state directory records its library, so a run against another library stops with
 `library_mismatch`. The daemon's loop, the scheduled job and the cycle a stdio server starts after
 a save sync the personal library only; run an attached library's cycle from a timer of its own.
-Files under `memory/` are written by the tools that keep them, not by Agents-Core. They upload
-from a machine only after `scope --approve memory` there, so a connection made before this group
-existed gains no authority over notes already in the library. Until then the machine receives
-them and the deletions of unchanged copies, never uploads its own changes, and writes back a
-committed file missing on its disk (as a `deletion_undone` record) instead of deleting it, which
-the first cycle after the approval also does. Uploads are scanned for secrets like flows.
-Keep the group out by not approving it: excluding `memory` in the shared `scopes.json` stops
-sync with `scopes_invalid` on machines whose version does not know the group yet.
+Files under `memory/` are written by the tools that keep them, not by Agents-Core, and sync like
+flows: changes, deletions, conflicts, the secret scanner and the mass-deletion guard work the same.
+A library that holds `memory/` takes format 3 in `.agents-library.json` at its next sync, and the
+format is never lowered, also after the last note is deleted. A version without the `memory` group
+stops syncing such a library with `format_newer` until it is updated, so it can neither carry those
+files half nor delete them, and a machine rolled back to it pauses instead of diverging. Exclude the
+group like any other to keep notes out of the repository; a version that does not know the group
+stops with `scopes_invalid` when the shared `scopes.json` names it.
 
 ## Installers
 
@@ -423,7 +423,7 @@ waiting for the deploy key is not an error.
 | `common/**` (personal flows), `personas/**`, `components.json`, permitted Git flow versions | `.lock`, `.tmp-*`, `__pycache__`, `*.pyc`, `.DS_Store` and other file-manager junk |
 | `mcp/servers/<alias>.json`, `mcp/machines/<id>.json` ([MCP connections](mcp-proxy.md)) | MCP credentials, private confirmation state, runtime catalogs and other files under `mcp/` |
 | `repos/<key>/**` for keys derived from an `origin`, with their personas, flow history and [repository history](#repository-history) | repository groups without an `origin` (machine-local), `**/.repo.local.json` |
-| `memory/**`: files agents keep in the library, such as a team's shared notes, after `scope --approve memory` on each machine that uploads them | |
+| `memory/**`: files agents keep in the library, such as a team's shared notes; a library holding them takes format 3 | |
 | `.agents-library.json`, `.gitignore`, `.gitattributes`, `.agents-sync/**` | symlinks, files over 5 MiB, names some platform cannot store, anything else at the root |
 
 Scope groups are `common`, `personas`, `history`, `components`, `mcp`, `memory` and `repos/<key>`; a repository's
@@ -761,7 +761,7 @@ normal save (or, for a deletion, a normal delete, which keeps the text in the fl
 | [Commits made in the library outside sync](#commits-made-in-the-library-outside-sync) | their files go up as edits of the working tree in a sync commit and the commits stay here; when the branch no longer holds the remote head, or the upload would undo what the remote changed since the last cycle, the owner confirms first |
 
 - The remote must be empty or hold `.agents-library.json`; a newer `format` stops with
-  `format_newer`.
+  `format_newer` (format 3 marks a library that holds `memory/`).
 - A commit that would delete at least 10 of the owner's files (flows, personas, switches; history
   and records do not count) and more than half of them waits for the owner's confirmation.
 - A public remote is refused before the first upload and checked again daily. A repository of the
