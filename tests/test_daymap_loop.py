@@ -684,3 +684,25 @@ def test_catching_up_passes_a_newest_day_that_cannot_be_opened(tmp_path, monkeyp
     assert catch_up_days(state, settings_module.load(state), noon(DAY)) == 2
     assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"
     assert str(DAY - timedelta(days=1)) in days_saved(state) and str(DAY) in days_saved(state)
+
+
+def test_an_unchanged_subagent_file_is_read_for_a_day_the_memory_lacks(tmp_path, opened):
+    from src.daymap.transcripts import Reader
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    tomorrow, helper = DAY + timedelta(days=1), sid(4)
+    write(config, "-work-d", helper, rows(helper, at=f"{DAY}T11"))
+    sub = write(config, f"-work-d/{helper}/subagents", helper,
+                [_assistant("agent", sid(401), f"{DAY}T11:30:00Z", "m-sub", 40),
+                 _assistant("agent", sid(402), f"{tomorrow}T09:30:00Z", "m-next", 70)], name="agent-1.jsonl")
+    clock = Clock(noon(DAY))
+    service = make_loop(state, config, clock)
+    service.tick()
+    write(config, "-work-d", helper, rows(helper, at=f"{tomorrow}T09", uuid_prefix="22222222"))
+    clock.moment = noon(tomorrow)
+    opened.clear()
+    service.tick()
+    assert sub in opened  # written now, it reaches into tomorrow, which the memory never saw
+    fresh = Reader(settings_module.load(state), [config], settings_module.digest_key(state),
+                   git=lambda folder: None).read(tomorrow)
+    record = {r["thread"]: r for r in saved(state)[f"{tomorrow}.json"]["records"]}["claude:" + helper]
+    assert record["out_tokens"] == fresh.threads[0]["out_tokens"] and record["out_tokens"] >= 70
