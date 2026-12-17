@@ -2154,7 +2154,8 @@ class Syncer:
         raised = _raise_format(desired, read, floor) if max(library_format(desired), floor) > FORMAT else None
         if raised is not None:
             # Committed with the files that need it, so no tree with memory goes up at an older format.
-            # The file on disk keeps its bytes; later cycles raise it the same way, to the same blob.
+            # The file here follows once the commit exists (_settle_marker), so this machine's older
+            # versions refuse the library as well.
             blob = scope.blob_id(raised)
             desired[MARKER] = blob if blob in set(current.values()) else self._store_bytes(git, raised)
         plan = _Plan(head, remote_head, snap, current, desired, remote_tree, remote_other, base,
@@ -2811,6 +2812,27 @@ class Syncer:
         except FileNotFoundError:
             return None
 
+    def _settle_marker(self, git: Git, plan: _Plan) -> None:
+        """Write a marker the cycle raised over the file here, which still holds the older format.
+
+        A push commits the raised marker without touching the working tree, and a cycle with
+        nothing to send leaves a file an earlier push did not settle; both follow it now. A
+        marker changed since the snapshot stays as it is, and the next cycle settles it.
+        """
+        after, local = plan.target.get(MARKER), plan.snapshot.local_blob(MARKER)
+        if after is None or local is None:
+            return
+        data = after if isinstance(after, bytes) else self._read_blobs(git, [after])[after]
+        if scope.blob_id(data) == local or _marker_format(data, lambda blob: data) <= \
+                _marker_format(local, lambda blob: (self.library / MARKER).read_bytes()):
+            return
+        try:
+            _retrying(self._replace, MARKER, local, data)
+        except _Changed:
+            return
+        except OSError as error:
+            self._log(f"could not raise the format of {MARKER}: {error}")
+
     def _replace(self, path: str, expected: str | None, data: bytes | None) -> None:
         """Write ``data`` over ``path``, or delete it for ``None``, while it still holds ``expected``.
 
@@ -3260,6 +3282,8 @@ class Syncer:
                 outcome["push"] = self._commit_target(git, settings, plan)
             if plan.kind == "push":
                 self._keep_local_commits(git, state, plan, outcome["push"])  # the push moves the branch there
+            if plan.kind in ("push", "none"):
+                self._settle_marker(git, plan)  # a merge writes it through _apply
             if plan.kind in ("merge", "join", "fast_forward"):
                 outcome["received_from"] = senders
                 applied = self._apply(git, state, plan)

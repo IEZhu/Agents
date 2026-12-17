@@ -299,10 +299,16 @@ The state directory records its library, so a run against another library stops 
 a save sync the personal library only; run an attached library's cycle from a timer of its own.
 Files under `memory/` are written by the tools that keep them, not by Agents-Core, and sync like
 flows: changes, deletions, conflicts, the secret scanner and the mass-deletion guard work the same.
-A library that holds `memory/` takes format 3 in `.agents-library.json` at its next sync, and the
-format is never lowered, also after the last note is deleted. A version without the `memory` group
-stops syncing such a library with `format_newer` until it is updated, so it can neither carry those
-files half nor delete them, and a machine rolled back to it pauses instead of diverging. Exclude the
+A library that holds `memory/` takes format 3 in `.agents-library.json` at its next sync, in the
+commit that first carries the files and in the file on this machine, and later cycles never lower
+it, also after the last note is deleted. Joining or replacing with another remote continues that
+remote's history, so the result takes the remote's format unless it holds `memory/`. A version
+without the `memory` group stops syncing such a library with `format_newer` until it is updated,
+and its flow history refuses the library too, so it can neither carry those files half nor delete
+them, and a machine rolled back to it pauses instead of diverging. Notes that a commit made by hand
+put in a format-2 library, and that a version without the group then integrated, are outside this
+guarantee: that version kept them only in its history, and the next update treats their absence
+here as a deletion, which the preview and the mass-deletion guard show like any other. Exclude the
 group like any other to keep notes out of the repository; a version that does not know the group
 stops with `scopes_invalid` when the shared `scopes.json` names it.
 

@@ -7,6 +7,11 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
+from src import user_library
+from src.library_history import HistoryError
+from src.library_history import LibraryHistory
 from src.user_sync import engine
 from tests.test_user_sync import machine, pair, plain_git, remote, remote_files  # noqa: F401 (fixtures)
 
@@ -29,6 +34,8 @@ def test_memory_syncs_like_flows_and_raises_the_format(pair):
     assert a.run()["status"] == "synced"
     assert remote_files(a.remote)[NOTE] == b'{"m1": "registration is closed"}\n'
     assert remote_format(a) == 3
+    assert json.loads(a.text(".agents-library.json"))["format"] == 3  # the file here follows the push
+    assert a.run()["status"] == "synced" and a.sync.status()["pending"] == 0
     assert b.run()["status"] == "synced"
     assert b.text(NOTE) == '{"m1": "registration is closed"}\n'
     assert json.loads(b.text(".agents-library.json"))["format"] == 3
@@ -94,3 +101,12 @@ def test_excluded_memory_stays_on_its_machine(pair):
     assert a.run()["status"] == "synced"
     assert NOTE not in remote_files(a.remote) and remote_format(a) == 2
     assert a.text(NOTE) == '{"m1": 1}\n'
+
+
+def test_an_older_flow_history_refuses_the_library_that_pushed_memory(pair, monkeypatch):
+    a, _ = pair
+    write(a, NOTE, '{"m1": 1}\n')
+    a.run()
+    monkeypatch.setattr(user_library, "READABLE_FORMAT", 2)  # a rolled-back installation
+    with pytest.raises(HistoryError, match="format is newer"):
+        LibraryHistory(a.lib).validate_repository()
