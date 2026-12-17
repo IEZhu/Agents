@@ -100,13 +100,21 @@ def test_with_the_day_map_disabled_no_transcript_is_opened(tmp_path, opened):
             listed.append(True)
             return super().__iter__()
 
-    probe = ScanLoop(state, clock=Clock(noon(DAY)), config_dirs=Watched([config]))
+    probe = ScanLoop(state, clock=Clock(noon(DAY)), config_dirs=Watched([config]), git=lambda folder: None)
     assert probe.tick() == "disabled"
     assert not (state / "daymap").exists()  # nothing created either
     enabled(state)
     settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
     assert probe.tick() == "disabled"
     assert opened == [] and listed == [] and not (state / "daymap" / "days").exists() and read_status(state) is None
+    # The same loop follows enable and disable, read at every tick: no restart.
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, True))
+    assert probe.tick() == "saved" and opened and listed and days_saved(state) == [str(DAY)]
+    opened.clear()
+    listed.clear()
+    write(config, "-work-a", sid(1), [_user(sid(1), sid(301), f"{DAY}T12:06:00Z", turnOrigin="human")])
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
+    assert probe.tick() == "disabled" and opened == [] and listed == []
 
 
 def _week(config: Path, day: date) -> dict:
@@ -341,8 +349,8 @@ def test_errors_leave_only_their_class_in_the_state_directory_and_the_log(tmp_pa
         assert _wait(lambda: (read_status(state) or {}).get("error") == "PermissionError")
         threaded.stop()
         assert _wait(lambda: not threaded.alive)
-        monkeypatch.setattr(ScanLoop, "tick", lambda self, stop=None: (_ for _ in ()).throw(RuntimeError(PLANT)))
         broken = make_loop(state, config, clock)
+        monkeypatch.setattr(broken, "tick", lambda stop=None: (_ for _ in ()).throw(RuntimeError(PLANT)))
         broken.start()
         assert _wait(lambda: not broken.alive)
     finally:
@@ -387,8 +395,8 @@ def test_a_started_loop_starts_once_and_ticks_at_once(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
     ticks = []
-    monkeypatch.setattr(ScanLoop, "tick", lambda self, stop=None: ticks.append(stop) or "disabled")
-    service = ScanLoop(state, interval=3600)
+    service = ScanLoop(state, interval=3600)  # stubbed on the instance: no other loop of the process reaches it
+    monkeypatch.setattr(service, "tick", lambda stop=None: ticks.append(stop) or "disabled")
     service.start()
     service.start()
     assert _wait(lambda: len(ticks) == 1)
@@ -406,8 +414,8 @@ def test_a_started_loop_starts_once_and_ticks_at_once(tmp_path, monkeypatch):
 def test_a_closed_loop_never_starts_again(tmp_path, monkeypatch):
     """The service shuts down before its runtime is ready: the readiness that follows starts nothing."""
     ticks = []
-    monkeypatch.setattr(ScanLoop, "tick", lambda self, stop=None: ticks.append(stop) or "disabled")
     service = ScanLoop(tmp_path, interval=3600)
+    monkeypatch.setattr(service, "tick", lambda stop=None: ticks.append(stop) or "disabled")
     service.close()
     service.start()
     assert not service.alive and ticks == []
@@ -425,3 +433,115 @@ async def test_a_service_stopped_before_it_was_ready_does_not_wait_for_the_loop(
     async with app.router.lifespan_context(app):
         started = time.monotonic()
     assert time.monotonic() - started < 10 and not app.state.service.daymap.alive
+
+
+REPO = "github.com/owner/name"
+
+
+def test_a_session_is_read_again_once_the_open_repositories_change(tmp_path, opened):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    service = ScanLoop(state, clock=Clock(noon(DAY)), config_dirs=[config], git=lambda folder: REPO)
+    service.tick()
+    assert saved(state)[f"{DAY}.json"]["records"][0]["workspace"]["class"] == "private"
+    opened.clear()
+    settings_module.update(state, lambda s: settings_module.with_repository(s, REPO, present=True))
+    service.clock.moment += timedelta(minutes=5)
+    service.tick()
+    assert opened == [path]  # the memory is dropped with the old open list
+    assert saved(state)[f"{DAY}.json"]["records"][0]["workspace"] == {"class": "open", "repo": REPO}
+
+
+def test_a_session_whose_file_could_not_be_opened_is_read_and_counted_at_every_tick(tmp_path, monkeypatch):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    hidden = write(config, "-work-a", sid(2), rows(sid(2), at=f"{DAY}T10"))
+    tried = []
+
+    def refusing(path, link_check=native.is_link):
+        if Path(path) == hidden:
+            tried.append(path)
+            raise PermissionError(13, "Permission denied")
+        return _real_open(path, link_check)
+
+    monkeypatch.setattr(native, "open_regular", refusing)
+    clock = Clock(noon(DAY))
+    service = make_loop(state, config, clock)
+    for tick in range(2):
+        service.tick()
+        clock.moment += timedelta(minutes=5)
+        assert len(tried) == tick + 1 and saved(state)[f"{DAY}.json"]["unreadable"] == 1
+
+
+def _long_line_transcript(config: Path) -> Path:
+    lines = rows(sid(1), at=f"{DAY}T09")
+    return write(config, "-work-a", sid(1), [b"x" * 20000 + b"\n"] + lines[:3] + [b"y" * 19999 + b"\n"] + lines[3:])
+
+
+def test_rows_after_an_over_long_line_are_read(tmp_path, monkeypatch):
+    from src.daymap import transcripts
+    from src.daymap.transcripts import Reader
+    config, plain = tmp_path / "config", tmp_path / "plain"
+    _long_line_transcript(config)
+    write(plain, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    longest = max(len(line) for line in plain.joinpath("projects", "-work-a", f"{sid(1)}.jsonl").read_bytes().splitlines())
+    monkeypatch.setattr(transcripts, "MAX_LINE_BYTES", longest + 1)  # each filler line is read in several parts
+    utc = settings_module.Settings(timezone="UTC")
+    long_read = Reader(utc, [config], b"k" * 32, git=lambda folder: None).read(DAY)
+    plain_read = Reader(utc, [plain], b"k" * 32, git=lambda folder: None).read(DAY)
+    assert plain_read.threads and long_read.threads == plain_read.threads
+
+
+def test_a_stop_inside_an_over_long_line_ends_the_read(tmp_path, monkeypatch):
+    from src.daymap import transcripts
+    path = write(tmp_path, "-work-a", sid(1), [b"x" * 20000 + b"\n", b"{}\n"])
+    monkeypatch.setattr(transcripts, "MAX_LINE_BYTES", 4)  # 4,000 parts of 5 bytes
+    stop, parts = threading.Event(), []
+
+    class Counted:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.stream.close()
+            return False
+
+        def readline(self, limit=-1):
+            parts.append(limit)
+            if len(parts) == 3:
+                stop.set()
+            return self.stream.readline(limit)
+
+    monkeypatch.setattr(native, "open_regular", lambda p, link_check=native.is_link: Counted(_real_open(p, link_check)))
+    with pytest.raises(transcripts.Stopped):
+        list(transcripts._rows(path, stop=stop))
+    assert len(parts) == transcripts.STOP_EVERY  # stopped at the next check, inside the long line
+
+
+def test_a_session_read_again_looks_its_folder_up_again(tmp_path):
+    """The service runs for days: a changed transcript gets the folder's current origin, as a fresh scan would."""
+    import subprocess
+    from src.daymap import records
+    state, config, folder = enabled(tmp_path / "state"), tmp_path / "config", tmp_path / "repo"
+    folder.mkdir()
+    subprocess.run(["git", "init", "-q", str(folder)], check=True)
+    subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", "https://github.com/owner/first.git"],
+                   check=True)
+    lines = rows(sid(1), at=f"{DAY}T09")
+    lines[0]["cwd"] = str(folder)
+    write(config, "-work-a", sid(1), lines)
+    clock = Clock(noon(DAY))
+    service = ScanLoop(state, clock=clock, config_dirs=[config])  # the real, cached git lookup
+    service.tick()
+    key = settings_module.digest_key(state)
+    first = saved(state)[f"{DAY}.json"]["records"][0]["workspace"]
+    assert first == records.private_place(key, "github.com/owner/first")
+    subprocess.run(["git", "-C", str(folder), "remote", "set-url", "origin", "https://github.com/owner/second.git"],
+                   check=True)
+    write(config, "-work-a", sid(1), [_user(sid(1), sid(301), f"{DAY}T12:06:00Z", turnOrigin="human")])
+    clock.moment += timedelta(minutes=5)
+    service.tick()
+    assert saved(state)[f"{DAY}.json"]["records"][0]["workspace"] == records.private_place(key, "github.com/owner/second")

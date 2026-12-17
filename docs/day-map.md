@@ -34,7 +34,7 @@ thread facts: only `scan`, `backfill` and the service's scan write them, into th
 - A row without a `timestamp`, or with one that does not parse into a UTC time between the years 1000
   and 9999, takes the time of the nearest earlier row that has one.
 - `git config --local --get remote.origin.url`, run in the folder a thread worked in, once per folder
-  and process, with a five-second limit; the folder is git's working directory, never an argument, so a
+  and process (in the service's scan, once per folder and tick), with a five-second limit; the folder is git's working directory, never an argument, so a
   process listing does not show it, and the variables that point git at another repository (those
   `git rev-parse --local-env-vars` lists, `GIT_DIR` and `GIT_WORK_TREE` among them) are left out of
   its environment.
@@ -190,8 +190,12 @@ nobody has to ask for it.
   there instead of being read, so a tick over unchanged transcripts opens none and saves what a full
   read would. A session with a file that could not be opened is read again at every tick, and every
   session is read again after the open repositories, the digest key or a day's bounds changed, and
-  after the service restarts. A file rewritten in place to the same size within the same
-  modification time goes unnoticed until it changes again; Claude Code appends to its transcripts.
+  after the service restarts. Three things a full read would see go unnoticed until a session's
+  files change: a file rewritten in place to the same size within the same modification time
+  (Claude Code appends to its transcripts), a file that became unreadable without such a change
+  (its permissions changed, or on Windows another program holds it), which a full read would count
+  in `unreadable` and leave out of the day's counts, and a folder whose `origin` remote changed,
+  since a session taken from memory keeps the workspace found when its files last changed.
 - **Its own thread.** The scan runs on one daemon thread, `agents-daymap`, never on the service's
   shared executor, and is not counted in `io_pending`. It checks a stop event between sessions and
   before every 1,000th line of a transcript; a stopped scan saves nothing. `/admin/drain` stops it

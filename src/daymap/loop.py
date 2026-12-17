@@ -30,7 +30,7 @@ from src.environments import is_link
 from . import records, settings as settings_module, store
 from .scan import scan
 from .settings import SettingsError
-from .transcripts import Memory, Stopped
+from .transcripts import Memory, Stopped, _git_origin
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +152,10 @@ class ScanLoop:
             current = settings_module.load(self.state)
             if not current.enabled:
                 return "disabled"
+            if self.git is None:
+                # The lookup is cached per process, and the service runs for days: a session read
+                # again looks its folder up again, as a scan from the command line would.
+                _git_origin.cache_clear()
             scan(self.state, catch_up_days(self.state, current, started), started, config_dirs=self.config_dirs,
                  git=self.git, link_check=self.link_check, memory=self.memory, stop=stop)
         except Stopped:

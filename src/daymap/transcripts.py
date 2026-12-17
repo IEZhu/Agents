@@ -133,9 +133,6 @@ class Memory:
     def commit(self) -> None:
         self._entries, self._staged = self._staged, {}
 
-    def __len__(self) -> int:
-        return len(self._entries)
-
 
 @dataclass
 class Result:
