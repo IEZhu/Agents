@@ -1015,21 +1015,25 @@ covered (item 1). Merging, closing and deleting stay with the owner
    `mergeable_state` alone does not say which approvals and checks gate the
    base branch.
 10. **Never merge, close or delete.** [Step 5](#5-merge-when-ready) does not
-    apply, except its thread check. Before the result is
-    `review_status: complete`, list the threads (`{gh_cmd} threads`, or
-    `pr_threads.py N --mode autodev` in an interactive run) and resolve each
-    thread that item 6 may resolve whose finding is answered and whose answer
-    stands. Only those threads gate: one still unresolved, or one whose last
-    comment is a trusted bot's reply after the answer, goes back to
-    [step 4](#4-resolve-findings-and-repeat), and every other thread is listed
-    in the report without gating. When the cycle is complete under step 4 and
-    this check passes, the result is `review_status: complete`. A job that no
-    runner picked up is re-run by an interactive run as
-    [step 1](#1-establish-the-current-state) says; a runner session cannot
-    re-run it, so it names the run and the job and ends
-    `review_status: blocked` with that reason, for the owner. A conflict that
-    cannot be resolved, a refused push or an open security risk gives
-    `review_status: blocked` with a neutral reason.
+    apply, except its thread check. Before the result is `review_status:
+    complete`, list the threads (`{gh_cmd} threads`, or `pr_threads.py N --mode
+    autodev` in an interactive run) and resolve each thread that item 6 may
+    resolve whose finding is answered and whose answer stands. Only those
+    threads gate, and every other thread is listed in the report without gating.
+    In an interactive run, one still unresolved, or one whose last comment is a
+    trusted bot's reply after the answer, goes back to [step
+    4](#4-resolve-findings-and-repeat). A runner session's `{gh_cmd} threads`
+    gives each thread's resolution and whether item 6 may resolve it, but not
+    its comments, so there one still unresolved goes back to step 4, and so does
+    every review comment of a trusted bot (item 3) newer than the round's
+    answer, which `{gh_cmd} read '{"endpoint": "pull_comments", "number":
+    <PR>}'` lists. When the cycle is complete under step 4 and this check
+    passes, the result is `review_status: complete`. A job that no runner picked
+    up is re-run by an interactive run as [step
+    1](#1-establish-the-current-state) says; a runner session cannot re-run it,
+    so it names the run and the job and ends `review_status: blocked` with that
+    reason, for the owner. A conflict that cannot be resolved, a refused push or
+    an open security risk gives `review_status: blocked` with a neutral reason.
 
 **The result** replaces the report of [step 6](#6-report-the-outcome) in a
 runner session, whose final message is exactly one JSON object that conforms
