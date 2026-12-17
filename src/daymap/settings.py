@@ -246,7 +246,7 @@ def enable(settings: Settings, zone_name: str | None = None, now: datetime | Non
     """Enabled with a zone name: the given one, or the machine's; a fixed offset is not a name.
 
     With ``now``, a day map that was disabled records the day it is enabled on (``enabled_on``); one
-    that was already enabled keeps its day, so changing the zone never shortens the catch-up. A zone
+    that was already enabled keeps its day, so changing the zone never moves it to a later day. A zone
     further west can then put today before ``enabled_on`` for some hours, which the service's scan
     waits out (``BeforeEnabled``): moving the day back instead would outlast a later change back east
     and open a day on which the map was disabled."""
