@@ -3,6 +3,7 @@ that two libraries hold is applied from neither."""
 import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import threading
@@ -359,6 +360,24 @@ def test_an_attachment_that_cannot_be_read_is_an_issue_of_its_entry(tmp_path, mo
     assert issues[0]["library"] == "locked" and "cannot be resolved or read" in issues[0]["error"]
 
 
+def test_a_directory_this_process_cannot_enter_is_not_attached(tmp_path, monkeypatch):
+    primary, closed, readonly = tmp_path / "personal", tmp_path / "closed", tmp_path / "readonly"
+    for directory in (primary, closed, readonly):
+        directory.mkdir()
+    access = os.access
+
+    def deny(path, mode, *args, **kwargs):  # a mode-000 directory still passes is_dir
+        if Path(path) == closed.resolve():
+            return False
+        if Path(path) == readonly.resolve() and mode & os.W_OK:
+            return False
+        return access(path, mode, *args, **kwargs)
+    monkeypatch.setattr(os, "access", deny)
+    libraries, issues = attached_libraries(f"closed={closed}\nreadonly={readonly}", primary)
+    assert libraries == [("readonly", readonly.resolve())]  # readable but not writable stays attached
+    assert issues[0]["library"] == "closed" and "cannot be listed or entered" in issues[0]["error"]
+
+
 def test_a_personal_root_linked_to_an_attachment_is_not_attached_twice(tmp_path):
     team = tmp_path / "team"
     team.mkdir()
@@ -425,3 +444,4 @@ def test_memory_files_are_a_sync_scope_group():
     assert scope.groups("memory/notes/2026-12.md") == ("memory",)
     assert scope.groups("memory/.lock") is None
     assert scope.is_content("memory/team.json")
+

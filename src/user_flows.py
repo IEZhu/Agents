@@ -114,8 +114,9 @@ def attached_libraries(value: str | None, primary: Path) -> tuple[list[tuple[str
     """The usable ``name=path`` entries of ``AGENTS_FLOW_LIBRARIES`` and an issue for each other one.
 
     An entry is refused when its name is not a lowercase ID or repeats one (``personal`` is the
-    personal library's), its path is relative or missing, or it is, contains or lies inside
-    another library: one directory must never be two libraries.
+    personal library's), its path is relative, missing or not readable and searchable by this
+    process, or it is, contains or lies inside another library: one directory must never be two
+    libraries. A readable library that this process cannot write stays attached.
     """
     libraries, issues = [], []
     try:  # resolved like the attachments, so a personal root that is a link to one is caught
@@ -142,6 +143,8 @@ def attached_libraries(value: str | None, primary: Path) -> tuple[list[tuple[str
                     problem = "the path must be absolute"
                 elif not path.is_dir():
                     problem = f"{path} is not a directory"
+                elif not os.access(path, os.R_OK | os.X_OK):  # metadata alone passes is_dir
+                    problem = f"{path} cannot be listed or entered by this process"
             except (OSError, RuntimeError) as error:
                 path, problem = None, f"the path cannot be resolved or read ({error})"
             if problem is None:
