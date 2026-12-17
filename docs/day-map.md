@@ -267,8 +267,9 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   thread's whole record with its links instead of the day) and `budget` (1,000 to 8,000 characters,
   default 4,000; a number outside the range is taken as its nearest bound). There is no `workspace`:
   a day spans every project, and the state directory is the server's (`state_dir()`).
-- **Sections**, one line per thread, most recent activity first (the later of `last` and
-  `status_at`, so a carried thread whose title changed in the day counts from that change):
+- **Sections**, one line per thread, most recent activity first (the latest `last` or `status_at`
+  of the threads on the line, so a carried thread whose title changed in the day counts from that
+  change):
   **waiting for you** (`needs_user`, `review`), at most 12, then one line counting the rest by age,
   the days from the day of a thread's latest activity to the viewed day: 1 day (the day itself or
   the one before), 2 to 3 days, 4 to 7 days; **blocked**; **working** (`working`, `waiting`), with

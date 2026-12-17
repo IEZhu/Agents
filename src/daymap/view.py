@@ -268,16 +268,14 @@ def _shown_on(threads: dict) -> dict:
         target = threads[thread]["continues"]
         if target in threads:
             continuer[target] = thread
+    # A thread continues one thread at most and has one continuer at most, so a walk either ends where
+    # nobody continues the thread or comes back to its start, on a cycle.
     shown = {}
     for thread in threads:
-        seen, current = {thread}, thread
-        while current in continuer:
+        current = thread
+        while current in continuer and continuer[current] != thread:
             current = continuer[current]
-            if current in seen:
-                current = thread
-                break
-            seen.add(current)
-        shown[thread] = current
+        shown[thread] = thread if current in continuer else current
     return shown
 
 
@@ -345,7 +343,7 @@ def _line(head: dict, group: list, total: int, current: settings_module.Settings
     """The line of ``head``, with the day's numbers of the threads it continues (``group``) added up."""
     firsts = [record["first"] for record in group if record["first"] is not None]
     first, last = (min(firsts) if firsts else None), max(record["last"] for record in group)
-    activity = max(last, head["status_at"] or last)
+    activity = max(_activity(record) for record in group)
     prs: dict = {}
     for record in group:
         for pr in record["prs"]:
