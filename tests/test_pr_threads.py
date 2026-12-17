@@ -254,23 +254,42 @@ def test_resolve_mine_still_lists_but_never_touches_a_resolved_thread(monkeypatc
     assert all('threadId:"T_late"' not in m for m in mutations(fake_gh))
 
 
-def test_closed_scan_keeps_a_pr_whose_only_outstanding_thread_is_resolved(monkeypatch, capsys, fake_gh):
-    per_pr = {7: [THREADS[3], LATE], 8: [THREADS[3]]}
+def serve_closed(monkeypatch, per_pr):
+    """Answer the closed scan: the pull requests ``per_pr`` names, each with its own threads."""
     answer_recorded = pr_threads.gh
 
     def gh(*args):
         if args[:3] == ("api", "--paginate", "--slurp") and args[3].startswith(f"repos/{REPO}/pulls?state=closed"):
-            return json.dumps([[{"number": 8}, {"number": 7}]])
+            return json.dumps([[{"number": n} for n in sorted(per_pr, reverse=True)]])
         if args[:2] == ("api", "graphql") and not args[3].startswith("query=mutation"):
             number = int(next(arg for arg in args if arg.startswith("n="))[2:])
             monkeypatch.setitem(globals(), "THREADS", per_pr[number])
         return answer_recorded(*args)
 
     monkeypatch.setattr(pr_threads, "gh", gh)
+
+
+def test_closed_scan_keeps_a_pr_whose_only_outstanding_thread_is_resolved(monkeypatch, capsys, fake_gh):
+    serve_closed(monkeypatch, {7: [THREADS[3], LATE], 8: [THREADS[3]]})
     run(monkeypatch, "--closed")
     out = capsys.readouterr().out
     assert "#7 head" in out and "LAST WORD NOT YOURS src/x.py:7" in out
     assert "#8 head" not in out
+
+
+def test_closed_scan_in_autodev_mode_picks_prs_by_the_autodev_rule(monkeypatch, capsys, fake_gh):
+    """The scan picks pull requests by the rule `show` lists threads with: in autodev mode a resolved
+    thread whose last word is the cloud run's marked reply is answered and keeps no pull request in."""
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", AGENT)
+    cloud = thread("T_cloud", 3, comment(31, BOT, "Finding three"),
+                   comment(32, AGENT, "<!-- autodev -->\nMoved to Follow-ups.", "User", 7), resolved=True)
+    serve_closed(monkeypatch, {7: [cloud, LATE], 8: [cloud]})
+    run(monkeypatch, "--closed", "--mode", "autodev")
+    out = capsys.readouterr().out
+    assert "#7 head" in out and "LAST WORD NOT YOURS src/x.py:7" in out
+    assert "#8 head" not in out
+    reads = [args[3] for args in fake_gh if args[:2] == ("api", "graphql") and not args[3].startswith("query=mutation")]
+    assert reads and set(reads) == {f"query={pr_threads.AUTODEV_QUERY}"}
 
 
 def test_autodev_mode_marks_the_trust_of_the_last_word(monkeypatch, capsys, fake_gh):
