@@ -39,6 +39,12 @@ class Settings:
     open_repositories: tuple[str, ...] = field(default_factory=tuple)
     weekly_cap: int = 85
     page_titles: bool = False
+    #: The day ``enable`` last turned the day map on, in its zone, as ``YYYY-MM-DD``, or None: the
+    #: service's scan never reaches a day before it, so the days the map was disabled stay unsaved (#917).
+    enabled_on: str | None = None
+
+    def enabled_day(self) -> date | None:
+        return date.fromisoformat(self.enabled_on) if self.enabled_on else None
 
     def zone(self) -> tzinfo:
         """The saved zone, or the machine's while none is saved."""
@@ -128,7 +134,17 @@ def _parse(raw: dict) -> Settings:
         open_repositories=tuple(repos),
         weekly_cap=pick("weekly_cap", lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= 100),
         page_titles=pick("page_titles", lambda v: isinstance(v, bool)),
+        enabled_on=pick("enabled_on", lambda v: v is None or _iso_day(v)),
     )
+
+
+def _iso_day(value) -> bool:
+    if not isinstance(value, str) or len(value) != 10:
+        return False
+    try:
+        return date.fromisoformat(value).isoformat() == value
+    except ValueError:
+        return False
 
 
 @contextmanager
@@ -226,15 +242,24 @@ def _key_from(data: bytes | None) -> bytes | None:
     return key
 
 
-def enable(settings: Settings, zone_name: str | None = None) -> Settings:
-    """Enabled with a zone name: the given one, or the machine's; a fixed offset is not a name."""
+def enable(settings: Settings, zone_name: str | None = None, now: datetime | None = None) -> Settings:
+    """Enabled with a zone name: the given one, or the machine's; a fixed offset is not a name.
+
+    With ``now``, a day map that was disabled records the day it is enabled on (``enabled_on``); one
+    that was already enabled keeps its day, so changing the zone never moves it to a later day. A zone
+    further west can then put today before ``enabled_on`` for some hours, which the service's scan
+    waits out (``BeforeEnabled``): moving the day back instead would outlast a later change back east
+    and open a day on which the map was disabled."""
     if zone_name is None:
         from src.schedules.tick import local_zone
         zone_name = getattr(local_zone(), "key", None)
         if not zone_name:
             raise SettingsError("no time zone name found on this machine; pass --timezone, for example Europe/Madrid")
     _zone(zone_name)
-    return replace(settings, enabled=True, timezone=zone_name)
+    changed = replace(settings, enabled=True, timezone=zone_name)
+    if now is not None and not settings.enabled:
+        changed = replace(changed, enabled_on=changed.day_of(now).isoformat())
+    return changed
 
 
 def replace_enabled(settings: Settings, enabled: bool) -> Settings:

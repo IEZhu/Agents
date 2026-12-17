@@ -123,6 +123,9 @@ class Service:
         self.artifacts = artifact_service if artifact_service is not None else ArtifactService(self.directory / "artifacts")
         self.local_inference = (local_inference_service if local_inference_service is not None else
                                 LocalInferenceService(self.directory / "local-inference", artifact_service=self.artifacts))
+        # The day map's scan (#917): its own thread from readiness on, outside io_pending; disabled, it opens nothing.
+        from src.daymap.loop import ScanLoop
+        self.daymap = ScanLoop(self.directory)
 
     def health(self):
         import sys
@@ -178,6 +181,7 @@ class Service:
                 self.transport = transport
                 self.state = "ready"
                 self.user_sync.wake()  # automatic sync waits for readiness
+                self.daymap.start()  # unless a drain came before readiness: then from /admin/resume on
                 if self.cooperation is not None:
                     maintenance = asyncio.create_task(self.retain_cooperation(self.cooperation, maintenance_stop))
                 await self.stop.wait()
@@ -259,6 +263,7 @@ class Service:
             yield
         finally:
             self.state = "draining"
+            self.daymap.close()
             self.close_streams()
             self.user_sync.drain()
             self.mcp_proxy.begin_drain()
@@ -270,7 +275,8 @@ class Service:
                 logger.warning("Optional local inference cleanup was not confirmed")
             await self.artifacts.close()
             deadline = time.monotonic() + 60
-            while (self.inflight or self.io.inflight or self.user_sync.pending) and time.monotonic() < deadline:
+            while ((self.inflight or self.io.inflight or self.user_sync.pending or self.daymap.alive)
+                   and time.monotonic() < deadline):
                 await asyncio.sleep(.05)
             await self.mcp_proxy.close()
             self.stop.set()
@@ -315,6 +321,8 @@ class Service:
             return await JSONResponse(self.health(), 200 if self.state == "ready" else 503)(scope, receive, send)
         if path == "/admin/drain" and request.method == "POST":
             self.state = "draining"
+            # A running day-map scan ends within 1,000 lines and saves nothing; it is not io_pending.
+            self.daymap.stop()
             # Clients reconnect their streams to the next process; stateless
             # requests carry no session, so nothing else is lost.
             self.close_streams()
@@ -332,9 +340,12 @@ class Service:
         if path == "/admin/resume" and request.method == "POST":
             if self.transport is not None:
                 self.state = "ready"
+                self.daymap.resume()
                 self.user_sync.resume()
                 self.mcp_proxy.resume()
                 self.local_inference.resume()
+            else:
+                self.daymap.release()  # a drain and a resume before readiness: readiness starts the scan
             return await JSONResponse(self.health())(scope, receive, send)
         if path.startswith("/admin/user-sync/"):
             response = await self.user_sync.handle(request, path[len("/admin/user-sync/"):])

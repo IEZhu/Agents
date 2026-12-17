@@ -2,7 +2,8 @@
 
 ``scan`` reads every transcript modified since the start of its first day once, sorts the rows into
 the days up to today and merges each day into its file (``store.save``). ``coverage`` counts the
-prompted threads of each day by a second, simpler method and compares them with the store.
+prompted threads of each day by a second, simpler method and compares them with the store. The
+service's loop (#917) passes a ``Memory`` of the last completed scan and a stop event.
 """
 
 from __future__ import annotations
@@ -42,11 +43,20 @@ def _spans(state: Path, current, days) -> list:
 
 
 def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None, git=None,
-         link_check=is_link) -> list:
+         link_check=is_link, memory=None, stop=None, settings=None, earliest: date | None = None) -> list:
     """Scan the last ``days`` days, today included, and save them; returns the saved day files
-    (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other bounds)."""
+    (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other bounds).
+
+    With ``memory`` (``transcripts.Memory``) a session whose files are unchanged since the last
+    completed scan is not opened, and what this scan took becomes the memory once its days are saved.
+    With ``stop`` set the scan raises ``Stopped`` within ``STOP_EVERY`` lines and saves nothing, also
+    when it is set while the save waits for the lock. ``settings`` is the snapshot the caller planned
+    the days with, read again otherwise; ``earliest`` is the oldest day the caller may write, so the
+    unfinished earlier day is read again only when it is not before it; a caller that gives it (the
+    service's scan) is also bound by ``enabled_on`` as the save reads it under its lock, so a day map
+    enabled again meanwhile on a later day saves nothing (``store.save``'s ``enabled_only``)."""
     now = now or datetime.now(timezone.utc)
-    current = settings_module.load(state)
+    current = settings if settings is not None else settings_module.load(state)
     if not current.enabled:
         raise SettingsError("the day map is disabled; run enable first")
     wanted = _days(current, now, days)
@@ -54,16 +64,20 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     start = current.bounds(wanted[0])[0]
     if (previous is not None
             and (store.moment(previous["scanned"]) < store.bounds(previous)[1] or previous["unreadable"])
-            and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS)):
+            and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS)
+            and (earliest is None or date.fromisoformat(previous["day"]) >= earliest)):
         # Its last scan ended before the day did, or could not read a file of it, and it can still
         # feed the carry: read it again first, so its records and the status carried from it include
         # the rest of that day. An older day is never rewritten, since its transcripts may already be gone.
         wanted.insert(0, date.fromisoformat(previous["day"]))
     spans = _spans(state, current, wanted)
     key = settings_module.digest_key(state)
-    results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
-                     link_check=link_check).read_days(spans)
-    return store.save(state, results, spans, now, key)
+    results = Reader(current, _config_dirs(state, config_dirs), key, git=git, link_check=link_check,
+                     memory=memory, stop=stop).read_days(spans)
+    saved = store.save(state, results, spans, now, key, stop=stop, enabled_only=earliest is not None)
+    if memory is not None:
+        memory.commit()
+    return saved
 
 
 def _human(row) -> bool:

@@ -1,7 +1,8 @@
 """``python -m src.daymap``: list a day's threads, save days and manage the day map's settings.
 
 ``threads`` and ``coverage`` work while the day map is disabled; ``scan`` and ``backfill`` save days
-only while it is enabled. Commands that write print the state directory and
+only while it is enabled, as the service's own loop does every five minutes (#917), whose last scan
+``status`` shows. Commands that write print the state directory and
 warn when it holds no ``service.json``: a state directory belongs to one installation, and the
 running service may use another.
 """
@@ -107,9 +108,10 @@ def _coverage(state: Path, arguments) -> int:
 
 
 def _status(state: Path) -> int:
+    from .loop import read_status
     current = settings_module.load(state)
-    print(json.dumps({**current.to_json(), "today": current.day_of(datetime.now(timezone.utc)).isoformat()},
-                     indent=2))
+    print(json.dumps({**current.to_json(), "today": current.day_of(datetime.now(timezone.utc)).isoformat(),
+                      "last_scan": read_status(state)}, indent=2))
     return 0
 
 
@@ -154,7 +156,7 @@ def main(argv=None) -> int:
     report = commands.add_parser("coverage", help="compare the saved days with a second count of the transcripts")
     report.add_argument("--days", type=int, default=1, help="1 to 30 (default 1)")
     report.add_argument("--json", action="store_true")
-    commands.add_parser("status", help="show the settings")
+    commands.add_parser("status", help="show the settings and the service's last scan")
     enable = commands.add_parser("enable", help="enable the day map and save the time zone name")
     enable.add_argument("--timezone", help="an IANA zone name such as Europe/Madrid")
     commands.add_parser("disable", help="disable the day map")
@@ -180,7 +182,8 @@ def main(argv=None) -> int:
             return _open_repo(state, arguments)
         _note_write(state)
         if arguments.command == "enable":
-            saved = settings_module.update(state, lambda s: settings_module.enable(s, arguments.timezone))
+            saved = settings_module.update(state, lambda s: settings_module.enable(
+                s, arguments.timezone, datetime.now(timezone.utc)))
             print(f"enabled, time zone {saved.timezone}")
         else:
             settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))

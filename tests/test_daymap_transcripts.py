@@ -283,7 +283,9 @@ def test_settings_commands_and_a_linked_directory(tmp_path, monkeypatch, capsys)
     assert cli.main(["--state", str(state), "enable", "--timezone", "Europe/Madrid"]) == 0
     assert settings_module.load(state).timezone == "Europe/Madrid" and settings_module.load(state).enabled
     assert cli.main(["--state", str(state), "disable"]) == 0
-    assert settings_module.load(state) == Settings(timezone="Europe/Madrid", open_repositories=("github.com/owner/name",))
+    loaded = settings_module.load(state)  # the day of the enable stays recorded (#917)
+    assert loaded.enabled_on is not None and loaded == Settings(
+        timezone="Europe/Madrid", open_repositories=("github.com/owner/name",), enabled_on=loaded.enabled_on)
     assert "no service.json" in capsys.readouterr().err
     monkeypatch.setattr("src.schedules.tick.local_zone", lambda: timezone(timedelta(hours=1)))
     with pytest.raises(SettingsError):
@@ -582,6 +584,17 @@ def test_settings_without_a_key_take_its_default(tmp_path, saved, expected):
     assert settings_module.update(tmp_path / "state", lambda s: s) == expected
     (folder / "settings.json").write_text(json.dumps({**saved, "open_repositories": "github.com/o/n"}))
     with pytest.raises(SettingsError):
+        settings_module.load(tmp_path / "state")
+
+
+@pytest.mark.parametrize("value", ["2026-W50-2", "2026-02-30", "20261208", 20261208, "", "2026-12-8", True])
+def test_an_enabled_on_that_is_not_a_plain_date_is_refused(tmp_path, value):
+    folder = tmp_path / "state" / "daymap"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps({"enabled_on": "2026-12-08"}))
+    assert settings_module.load(tmp_path / "state") == Settings(enabled_on="2026-12-08")
+    (folder / "settings.json").write_text(json.dumps({"enabled_on": value}))
+    with pytest.raises(SettingsError):  # an ISO week date or a basic form would load as another day
         settings_module.load(tmp_path / "state")
 
 
