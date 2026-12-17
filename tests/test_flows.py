@@ -313,6 +313,13 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    "resolved thread whose last comment is not yours",
                    "a thread that still needs work goes back to step 4",
                    "A `no-merge` run makes the same check before it reports the pull request as ready to merge.",
+                   # The owner's reply in the thread could hide a comment that arrived just before it.
+                   "Then read the thread once more: a comment that arrived between your check and your reply now sits "
+                   "above your reply, where the helper does not look, and sends the thread back to step 4.",
+                   # A thread the agent may not resolve needs the owner's decision rather than wider authority.
+                   "In autodev mode a thread item 6 does not let you resolve, such as one a person started, is the "
+                   "owner's decision: name it in the report, and the pull request is ready only once the owner has "
+                   "resolved it or said that it does not block.",
                    # Autodev mode: its completion passes the thread check, and a runner session hands a job no
                    # runner picked up to the owner, since its broker cannot re-run one.
                    "does not apply, except its thread check. Before the result is `review_status: complete`",

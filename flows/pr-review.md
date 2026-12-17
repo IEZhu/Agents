@@ -810,11 +810,17 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   10), check that the comment links the finding, that its answer stands and
   that nothing in the thread is newer than it, then reply in the thread naming
   that comment (in autodev mode with the marker first), so the helper sees the
-  answer. Resolve a thread that was
+  answer. Then read the thread once more: a comment that arrived between your
+  check and your reply now sits above your reply, where the helper does not
+  look, and sends the thread back to step 4. Resolve a thread that was
   answered but left open (a cloud autodev run cannot resolve one) once you have
   checked that its answer stands, in autodev mode only the threads its item 6
-  allows; a thread that still needs work goes back to step 4. A `no-merge` run
-  makes the same check before it reports the pull request as ready to merge.
+  allows; a thread that still needs work goes back to step 4. In autodev mode a
+  thread item 6 does not let you resolve, such as one a person started, is the
+  owner's decision: name it in the report, and the pull request is ready only
+  once the owner has resolved it or said that it does not block. A `no-merge`
+  run makes the same check before it reports the pull request as ready to
+  merge.
 - Required approvals are satisfied and no conflicts or other merge blockers
   remain.
 - The title and description reflect the final diff, and merge is authorized.
