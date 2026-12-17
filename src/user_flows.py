@@ -693,6 +693,8 @@ class FlowLibrary:
             if not _VERSION.fullmatch(version):
                 raise FlowError("flow_invalid: unknown version")
             if self.attached:
+                if scope == "repo":
+                    self._relative(scope)  # without a workspace, say so as one library does
                 for candidate in ((scope,) if scope else ("repo", "user")):
                     # Scope by scope, as a bare name resolves: a repository version wins before user
                     # copies are consulted, and an overlap is refused before its scope is searched.

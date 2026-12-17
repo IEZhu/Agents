@@ -459,3 +459,9 @@ def test_a_read_only_library_is_read_without_its_versions(library, team, monkeyp
     assert found["content"] == "# Shared\n" and found["history"] == []
     assert library.get("shared", library="team")["content"] == "# Shared\n"
 
+
+def test_a_repository_version_without_a_workspace_names_the_missing_workspace(library, install):
+    without_workspace = FlowLibrary(FlowCatalog(install))  # the team library is attached all the same
+    assert without_workspace.attached
+    with pytest.raises(FlowError, match="repo_scope_unavailable"):
+        without_workspace.get("repo:release", "git-" + "0" * 40)
