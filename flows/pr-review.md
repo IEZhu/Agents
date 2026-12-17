@@ -1011,13 +1011,20 @@ covered (item 1). Merging, closing and deleting stay with the owner
     One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat),
     and so does every review comment of a trusted bot (item 3) newer than the
     round's answer, even when a later comment in its thread is not a trusted
-    bot's: a thread's last comment is not the check. A runner session's
+    bot's: a thread's last comment is not the check. A run that cannot resolve
+    threads, as a cloud run cannot, does not send a thread whose answer stands
+    back to step 4 for staying open, since answering it again changes nothing:
+    it names each such thread in its report as left for the owner, and reports
+    neither the review as complete nor the pull request as ready; the owner, or
+    an interactive run, resolves those threads under step 5's thread check. A
+    runner session's
     `{gh_cmd} threads` gives each thread's resolution and whether item 6 may
     resolve it, but not its comments, so it lists them with `{gh_cmd} read
-    '{"endpoint": "pull_comments", "number": <PR>}'`, repeated with `"page"` 2,
-    3 and so on until `next_page` is false, and a page it cannot read leaves the
-    check unpassed; an interactive run lists them with `gh api --paginate
-    repos/<owner>/<repo>/pulls/<PR>/comments`. When
+    '{"endpoint": "pull_comments", "number": <PR>, "page": 1}'`, repeated with
+    `"page"` 2, 3 and so on until `next_page` is false (a read without `"page"`
+    gets GitHub's smaller default page, which page 2 would not continue), and a
+    page it cannot read leaves the check unpassed; an interactive run lists them
+    with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. When
     the cycle is complete under step 4 and this check passes, the result is
     `review_status: complete`. A job that no runner picked up is re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
