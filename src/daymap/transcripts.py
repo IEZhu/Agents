@@ -101,17 +101,23 @@ class Memory:
     would not list. Anything else, and every session after the open repositories or the digest key
     changed, is read again. A scan stages what it took, and ``commit`` makes that the memory only
     once the scan saved its days; a session whose file could not be opened is never kept, so it is
-    read, and counted as unreadable, every time."""
+    read, and counted as unreadable, every time.
+
+    A session that is read again still takes each unchanged subagent file from here: such a file
+    adds only the largest output count per ``message.id`` in each day, merged by maximum, so its map
+    for a day it was listed for is all a read of it would give (``subagent``)."""
 
     def __init__(self):
         self._context = None
         self._entries: dict = {}
         self._staged: dict = {}
+        self._subagents: dict = {}  # (path, size, mtime_ns) -> {span: {message.id: tokens}}
+        self._staged_subagents: dict = {}
 
     def begin(self, context) -> None:
         if context != self._context:
-            self._context, self._entries = context, {}
-        self._staged = {}
+            self._context, self._entries, self._subagents = context, {}, {}
+        self._staged, self._staged_subagents = {}, {}
 
     def reuse(self, session_id: str, fingerprint: tuple, spans, newest: float) -> list | None:
         entry = self._entries.get(session_id)
@@ -130,8 +136,22 @@ class Memory:
     def stage(self, session_id: str, fingerprint: tuple, spans, shares) -> None:
         self._staged[session_id] = _Entry(fingerprint, dict(zip(spans, shares)))
 
+    def subagent(self, key: tuple, spans) -> list | None:
+        """The token maps of an unchanged subagent file for the days it is listed for, or None."""
+        maps = self._subagents.get(key, {})
+        return [dict(maps[span]) for span in spans] if all(span in maps for span in spans) else None
+
+    def stage_subagent(self, key: tuple, spans, maps) -> None:
+        self._staged_subagents[key] = {**self._staged_subagents.get(key, {}), **dict(zip(spans, maps))}
+
+    def keep_subagent(self, key: tuple) -> None:
+        """Carry an unchanged subagent file of a session taken from memory into the next memory."""
+        if key in self._subagents:
+            self._staged_subagents[key] = self._subagents[key]
+
     def commit(self) -> None:
         self._entries, self._staged = self._staged, {}
+        self._subagents, self._staged_subagents = self._staged_subagents, {}
 
 
 @dataclass
@@ -395,6 +415,8 @@ class Reader:
         shares = self.memory.reuse(session_id, fingerprint, spans, newest) if self.memory is not None else None
         if shares is not None:
             self.memory.stage(session_id, fingerprint, spans, shares)
+            for path in sub:
+                self.memory.keep_subagent(self._subagent_key(path))
             return shares
         skipped = self.skipped
         states = [_Session() for _ in spans]
@@ -407,14 +429,37 @@ class Reader:
                     except ODD:
                         continue
         for path in sub:
-            listed = self._listed(path, states, spans)
-            for row, moment in self._open(path):
-                for state, (_, start, end) in listed:
-                    self._subagent_row(row, moment, state, start, end)
+            self._subagent_file(path, states, spans)
         shares = [self._share(session_id, state) for state in states]
         if self.memory is not None and self.skipped == skipped:
             self.memory.stage(session_id, fingerprint, spans, shares)
         return shares
+
+    def _subagent_key(self, path: Path) -> tuple:
+        """What a subagent file's token map for a day depends on: the file alone. The days it is
+        listed for move with its session's newest main file and are looked up apart (``subagent``)."""
+        return (str(path), *self._stats[path])
+
+    def _subagent_file(self, path: Path, states, spans) -> None:
+        """Merge the file's largest output count per ``message.id`` into each day it is listed for,
+        from ``memory`` when the file is unchanged; a file that could not be opened is never kept."""
+        listed = self._listed(path, states, spans)
+        days = [span for _, span in listed]
+        key = self._subagent_key(path)
+        maps = self.memory.subagent(key, days) if self.memory is not None else None
+        if maps is None:
+            skipped = self.skipped
+            maps = [{} for _ in listed]
+            for row, moment in self._open(path):
+                for tokens, (_, start, end) in zip(maps, days):
+                    self._subagent_row(row, moment, tokens, start, end)
+            if self.memory is not None and self.skipped == skipped:
+                self.memory.stage_subagent(key, days, maps)
+        elif self.memory is not None:
+            self.memory.stage_subagent(key, days, maps)
+        for tokens, (state, _) in zip(maps, listed):
+            for message_id, count in tokens.items():
+                state.subagent_tokens[message_id] = max(state.subagent_tokens.get(message_id, 0), count)
 
     def _listed(self, path: Path, states, spans) -> list:
         """``(state, span)`` of each day a read of that day alone would list ``path`` for."""
@@ -606,8 +651,8 @@ class Reader:
             elif via in ("clear", "resume"):
                 state.continues = thread
 
-    def _subagent_row(self, row, moment, state: _Session, start, end):
-        """Output tokens only: one response per ``message.id`` with its largest count, in the day."""
+    def _subagent_row(self, row, moment, seen: dict, start, end):
+        """Output tokens only: one response per ``message.id`` with its largest count, in the day, into ``seen``."""
         try:
             if _kind(row) != "assistant" or moment is None or not start <= moment < end:
                 return
@@ -616,7 +661,7 @@ class Reader:
             tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
             if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
                 key = message["id"]  # the same subagent file in two project directories counts once
-                state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
+                seen[key] = max(seen.get(key, 0), tokens)
         except ODD:
             return
 

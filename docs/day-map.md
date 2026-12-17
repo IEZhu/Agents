@@ -185,19 +185,25 @@ nobody has to ask for it.
   machine slept through or the service was off get their files. A day further back stays unsaved;
   `backfill --days N` still reaches 30. When the newest saved day's file cannot be read or does not
   validate, it is left as it is, as `scan` leaves such an earlier day, and the tick starts with the
-  day after it, so a broken file never stops later days from being saved.
+  day after it, so a broken file never stops later days from being saved. The days count from the
+  newest saved day whatever happened since: the first tick after `enable` that follows a `disable`
+  saves the days the day map was disabled too, at most 14 back, from the transcripts Claude Code
+  still keeps.
 - **Unchanged transcripts are not opened.** The loop keeps, in memory only, each session's files
-  with their size and modification time and what the last completed scan took from them for each
-  day (`Memory` in `src/daymap/transcripts.py`). A session whose files all match is taken from
-  there instead of being read, so a tick over unchanged transcripts opens none and saves what a full
-  read would. A session with a file that could not be opened is read again at every tick, and every
-  session is read again after the open repositories, the digest key or a day's bounds changed, and
-  after the service restarts. Three things a full read would see go unnoticed until a session's
-  files change: a file rewritten in place to the same size within the same modification time
-  (Claude Code appends to its transcripts), a file that became unreadable without such a change
-  (its permissions changed, or on Windows another program holds it), which a full read would count
-  in `unreadable` and leave out of the day's counts, and a folder whose `origin` remote changed,
-  since a session taken from memory keeps the workspace found when its files last changed.
+  with their size and modification time and what the last completed scan took from them for each day
+  (`Memory` in `src/daymap/transcripts.py`). A session whose files all match is taken from there
+  instead of being read, so a tick over unchanged transcripts opens none and saves what a full read
+  would. A session whose transcript changed is read again from its first line, but each of its
+  subagent files that did not change is taken from the memory too, since such a file adds only the
+  largest output count per response to each day. A session with a file that could not be opened is
+  read again at every tick, and every session is read again after the open repositories, the digest
+  key or a day's bounds changed, and after the service restarts. Three things a full read would see
+  go unnoticed until a session's files change: a file rewritten in place to the same size within the
+  same modification time (Claude Code appends to its transcripts), a file that became unreadable
+  without such a change (its permissions changed, or on Windows another program holds it), which a
+  full read would count in `unreadable` and leave out of the day's counts, and a folder whose
+  `origin` remote changed, since a session taken from memory keeps the workspace found when its
+  files last changed.
 - **Its own thread.** The scan runs on one daemon thread, `agents-daymap`, never on the service's
   shared executor, and is not counted in `io_pending`. It checks a stop event between sessions and
   before every 1,000th line of a transcript; a stopped scan saves nothing. `/admin/drain` stops it
@@ -207,12 +213,12 @@ nobody has to ask for it.
 - **Errors.** No exception leaves the thread, since the service's stderr goes to `service.log`: an
   error is logged as `Day map scan failed: <class>`, never with its message, which may hold a path,
   and the next tick tries again.
-- **Status.** Each tick but a disabled or stopped one writes `<state dir>/daymap/last-scan.json`, with `at` (when it
-  started), `seconds` (how long it took) and `error` (the class, or null), under the day map's lock.
-  `python -m src.daymap status` shows it as `last_scan`: null
-  before the first scan, or when the file is not in exactly that form. The temporary copy that a
-  write killed midway leaves beside it is not swept, unlike those of the day files and
-  `settings.json`; it holds the same three values.
+- **Status.** Each tick but a disabled or stopped one writes `<state dir>/daymap/last-scan.json`,
+  with `at` (when it started), `seconds` (how long it took) and `error` (the class, or null), under
+  the day map's lock. `python -m src.daymap status` shows it as `last_scan`: null before the first
+  scan, or when the file is not in exactly that form. The temporary copy that a write killed midway
+  leaves beside it is not swept, unlike those of the day files and `settings.json`; it holds the
+  same three values.
 
 ## Command line
 

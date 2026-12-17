@@ -614,3 +614,73 @@ def test_a_broken_newest_day_never_stops_the_days_after_it(tmp_path):
     assert days_saved(state) == [str(DAY - timedelta(days=back)) for back in range(3, -1, -1)]
     assert broken.read_text(encoding="utf-8") == "{}"  # left as it is
     assert make_loop(state, config, Clock(noon(DAY) + timedelta(minutes=5))).tick() == "saved"  # and stays so
+
+
+def test_a_changed_transcript_leaves_its_unchanged_subagent_files_unopened(tmp_path, opened):
+    from src.daymap.transcripts import Reader
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    paths = _week(config, DAY)
+    clock = Clock(noon(DAY))
+    service = make_loop(state, config, clock)
+    helper = "claude:" + sid(4)
+
+    def tick() -> list:
+        opened.clear()
+        clock.moment += timedelta(minutes=5)
+        service.tick()
+        return list(opened)
+
+    def tokens() -> int:
+        return {r["thread"]: r for r in saved(state)[f"{DAY}.json"]["records"]}[helper]["out_tokens"]
+
+    tick()
+    before = tokens()
+    assert tick() == []  # the session is taken from memory, its subagent file carried along
+    for minute in (1, 2):  # twice: a subagent map taken from memory is kept for the next tick too
+        write(config, "-work-d", sid(4), [_user(sid(4), sid(400 + minute), f"{DAY}T12:0{minute}:00Z",
+                                                turnOrigin="human")])
+        assert tick() == [paths["helper"]]  # read again, its unchanged subagent file is not
+    fresh = Reader(settings_module.load(state), [config], settings_module.digest_key(state),
+                   git=lambda folder: None).read(DAY)
+    assert tokens() == before == {r["thread"]: r for r in fresh.threads}[helper]["out_tokens"]
+    write(config, f"-work-d/{sid(4)}/subagents", sid(4),
+          [_assistant("agent", sid(403), f"{DAY}T12:03:00Z", "m-sub", 90)], name="agent-1.jsonl")
+    # A changed subagent file reads its session again, the main transcript first; its largest count is now 90.
+    assert tick() == [paths["helper"], paths["subagent"]] and tokens() == before + 50
+
+
+def test_a_subagent_file_that_could_not_be_opened_is_read_and_counted_at_every_tick(tmp_path, monkeypatch):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    paths = _week(config, DAY)
+    tried = []
+
+    def refusing(path, link_check=native.is_link):
+        if Path(path) == paths["subagent"]:
+            tried.append(path)
+            raise PermissionError(13, "Permission denied")
+        return _real_open(path, link_check)
+
+    monkeypatch.setattr(native, "open_regular", refusing)
+    clock = Clock(noon(DAY))
+    service = make_loop(state, config, clock)
+    for tick in range(2):
+        service.tick()
+        clock.moment += timedelta(minutes=5)
+        assert len(tried) == tick + 1 and saved(state)[f"{DAY}.json"]["unreadable"] == 1
+
+
+def test_catching_up_passes_a_newest_day_that_cannot_be_opened(tmp_path, monkeypatch):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    scan(state, 1, noon(DAY - timedelta(days=2)), config_dirs=[config], git=lambda folder: None)
+    held = state / "daymap" / "days" / f"{DAY - timedelta(days=2)}.json"
+
+    def refusing(path, link_check=native.is_link):
+        if Path(path) == held:
+            raise PermissionError(13, "Permission denied")  # another program holds it, on Windows
+        return _real_open(path, link_check)
+
+    monkeypatch.setattr(native, "open_regular", refusing)
+    assert catch_up_days(state, settings_module.load(state), noon(DAY)) == 2
+    assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"
+    assert str(DAY - timedelta(days=1)) in days_saved(state) and str(DAY) in days_saved(state)
