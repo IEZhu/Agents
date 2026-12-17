@@ -1,0 +1,348 @@
+"""The day view (#918): its sections, links, names and budget, the tool's answers and what it never does."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+import os
+from pathlib import Path
+import re
+import shlex
+import sys
+
+import pytest
+
+from src.daymap import __main__ as cli, loop as loop_module, records, settings as settings_module, store
+from src.daymap import transcripts, view as view_module
+from src.daymap.scan import scan
+from src.daymap.view import MESSAGES, ViewError, build, find, render, render_thread
+from src.runtime_paths import runtime_root
+from tests.test_daymap_store import titled
+from tests.test_daymap_transcripts import PLANT, rows, sid, write
+
+DAY = date(2026, 12, 8)
+NOON = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+REPO = "github.com/owner/name"
+ORDER = ("waiting for you", "blocked", "working", "other threads of the day", "carried over")
+TITLE = re.compile(r"(waiting for you|blocked|working|other threads of the day|carried over) "
+                   r"\((\d+)(?:, (\d+) over budget)?\)")
+
+
+def enabled(state: Path, zone: str = "UTC") -> Path:
+    settings_module.update(state, lambda current: settings_module.enable(current, zone))
+    return state
+
+
+def at(day: date, hour: int, minute: int = 0) -> str:
+    return f"{day.isoformat()}T{hour:02d}:{minute:02d}:00Z"
+
+
+def thread(session) -> str:
+    return "claude:" + (session if isinstance(session, str) else sid(session))
+
+
+def app(n: int) -> str:
+    return "local_" + sid(n)
+
+
+def short(session) -> str:
+    return (session if isinstance(session, str) else sid(session))[:8]
+
+
+def record(session, status: str | None = None, *, last: str, first: str | None = None, prompted: bool = True,
+           app: str | None = None, prs=(), started_by=None, continues=None, prompts: int = 1, tokens: int = 100,
+           messages_from: dict | None = None, status_at: str | None = None) -> dict:
+    """The record of ``session`` (a number for ``sid`` or a session id): active in the day when ``first`` is
+    given, else carried, with ``first`` null and the day's counters at zero."""
+    active = first is not None
+    return records.validate({
+        "thread": thread(session), "app": app, "entry": "desktop", "prompted": prompted, "status": status,
+        "status_at": status_at or (last if status else None), "workspace": {"class": "open", "repo": REPO},
+        "prs": [{"class": "open", "repo": REPO, "number": number} for number in prs],
+        "started_by": None if started_by is None else thread(started_by),
+        "continues": None if continues is None else thread(continues),
+        "first": first, "last": last, "prompts": prompts if active else 0, "responses": prompts if active else 0,
+        "out_tokens": tokens if active else 0, "models": ["claude-opus-5-5"] if active else [],
+        "messages_from": (messages_from or {}) if active else {}})
+
+
+def save_day(state: Path, day: date, saved, *, scanned: str | None = None, scheduled=(0, 0), headless=(0, 0),
+             unreadable: int = 0) -> dict:
+    """Write the day's file as a scan does: through the store's own writer, under the day map's lock."""
+    start, end = settings_module.load(state).bounds(day)
+    value = {"schema": store.SCHEMA, "day": day.isoformat(), "start": records.time_text(start),
+             "end": records.time_text(end), "scanned": scanned or at(day, 11, 55), "records": list(saved),
+             "scheduled": {"sessions": scheduled[0], "out_tokens": scheduled[1]},
+             "headless": {"sessions": headless[0], "out_tokens": headless[1]}, "unreadable": unreadable}
+    with settings_module._locked(state) as folder:
+        store._write(store._days_folder(folder), value)
+    return value
+
+
+def section(text: str, title: str) -> list:
+    """The lines under a section's title, up to the next title or closing line."""
+    lines = text.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(title + " ("))
+    body = []
+    for line in lines[start + 1:]:
+        if not line.startswith("- "):
+            break
+        body.append(line)
+    return body
+
+
+def titles(text: str) -> dict:
+    """Section title -> (threads, lines over budget), for every section the text shows."""
+    found = (TITLE.fullmatch(line) for line in text.splitlines())
+    return {match[1]: (int(match[2]), int(match[3] or 0)) for match in found if match}
+
+
+def ids(lines: list) -> list:
+    """The status and session id of each thread line."""
+    return [line.split()[1:3] for line in lines]
+
+
+def fixed(code: str) -> dict:
+    return {"status": "error", "code": code, "message": MESSAGES[code]}
+
+
+def _fixture_day(state: Path) -> dict:
+    """A day with a thread in every section, a continued thread, a worker nobody prompted and every kind of link."""
+    yesterday, before = DAY - timedelta(days=1), DAY - timedelta(days=2)
+    return save_day(state, DAY, [
+        record(1, "needs_user", first=at(DAY, 10), last=at(DAY, 11, 30), app=app(91), prs=[7],
+               messages_from={app(94): 2}),
+        record(2, "review", last=at(yesterday, 18), status_at=at(DAY, 6)),  # carried, waiting since 06:00
+        record(3, "blocked", first=at(DAY, 9), last=at(DAY, 9, 30), app=app(93), prs=[7]),
+        record(4, "working", first=at(DAY, 8), last=at(DAY, 11, 40), app=app(94)),
+        record(5, "waiting", first=at(DAY, 7), last=at(DAY, 7, 30)),
+        record(6, "paused", first=at(DAY, 8, 30), last=at(DAY, 9)),
+        record(7, None, first=at(DAY, 7), last=at(DAY, 7, 10)),
+        record(8, "paused", last=at(before, 9)),  # carried, idle for two days
+        record(9, "ready_to_close", first=at(DAY, 5), last=at(DAY, 5, 30)),
+        record(10, "working", first=at(DAY, 9), last=at(DAY, 9, 5), prompted=False, started_by=4),
+        record(11, "needs_user", first=at(DAY, 10), last=at(DAY, 11), prompted=False, started_by=4),
+        record(12, None, first=at(DAY, 6), last=at(DAY, 6, 30), prompts=2, tokens=300),
+        record(13, "stopped", first=at(DAY, 6, 40), last=at(DAY, 7, 20), continues=12),
+        record(14, "closed", last=at(yesterday, 9)),  # carried and closed: not shown
+    ], scheduled=(2, 200), headless=(1, 100), unreadable=1)
+
+
+def test_day_view_sections_in_order(tmp_path):
+    state = enabled(tmp_path / "state", "Europe/Madrid")
+    _fixture_day(state)
+    view = build(DAY, NOON, state=state)
+    text = render(view)
+    lines = text.splitlines()
+    assert lines[0] == "day 2026-12-08 (today) · Europe/Madrid, the day starts at 04:00 · last scan 5 min ago"
+    assert list(titles(text)) == list(ORDER)
+    assert titles(text) == {"waiting for you": (3, 0), "blocked": (1, 0), "working": (2, 0),
+                            "other threads of the day": (3, 0), "carried over": (1, 0)}
+    assert lines[-3:] == [
+        "ready to close: 1",
+        "scheduled sessions: 2, 12% of output · headless sessions: 1, 6% of output",
+        "gaps: only Claude Code on this machine · unreadable files: 1 · threads without a status: 1"]
+    # Most recent activity first: a carried thread counts from its title's change.
+    waiting = section(text, "waiting for you")
+    assert ids(waiting) == [["needs_user", short(1)], ["needs_user", short(11)], ["review", short(2)]]
+    assert ids(section(text, "blocked")) == [["blocked", short(3)]]
+    assert ids(section(text, "working")) == [["working", short(4)], ["waiting", short(5)]]
+    assert ids(section(text, "other threads of the day")[:2]) == [["paused", short(6)], ["stopped", short(13)]]
+    assert section(text, "other threads of the day")[2].startswith(f"- no status {short(7)} ")
+    assert ids(section(text, "carried over")) == [["paused", short(8)]]
+    # The line's fields, times in the saved zone; the first three sections add the app id.
+    assert waiting[0] == (f"- needs_user {short(1)} {REPO} PR #7 · 1 prompt · 11:00-12:30 · 6% of output · "
+                          f"same PR as {short(3)} · messages from {short(4)} (2) · app {app(91)}")
+    assert waiting[1] == (f"- needs_user {short(11)} {REPO} · 1 prompt · 11:00-12:00 · 6% of output · "
+                          f"started by {short(4)}")
+    assert waiting[2] == f"- review {short(2)} {REPO} · 0 prompts · last 12-07 19:00 · 0% of output"
+    assert section(text, "working")[0] == (f"- working {short(4)} {REPO} · 1 prompt · 09:00-12:40 · 6% of output · "
+                                           f"last activity 20 min ago · app {app(94)}")
+    assert section(text, "carried over") == [f"- paused {short(8)} {REPO} · 0 prompts · last 12-06 10:00 · "
+                                             "0% of output · idle 2 days"]
+    assert not any(" · app " in line for line in section(text, "other threads of the day"))
+    assert "live" not in text.lower()
+    # Two threads on one pull request are linked both ways, in the data and on both lines.
+    assert {"kind": "same_pr", "thread": thread(3), "pr": f"{REPO}#7"} in view["links"][thread(1)]
+    assert {"kind": "same_pr", "thread": thread(1), "pr": f"{REPO}#7"} in view["links"][thread(3)]
+    assert section(text, "blocked")[0].endswith(f"· same PR as {short(1)} · app {app(93)}")
+    # A continued thread is only on its continuer's line, with the day's numbers added up.
+    other = section(text, "other threads of the day")
+    assert other[1] == (f"- stopped {short(13)} {REPO} · 3 prompts · 07:00-08:20 · 25% of output · "
+                        f"continues {short(12)}")
+    assert not any(line.split()[2] == short(12) for line in lines if line.startswith("- "))
+    # A thread nobody prompted is listed only while it waits for the user or is blocked; a carried closed
+    # thread is not shown.
+    assert short(10) not in text and short(14) not in text
+    assert view["counts"]["never_prompted"] == 1 and view["counts"]["ready_to_close"] == 1
+
+
+def test_a_thread_is_shown_whole_with_its_links_in_both_directions(tmp_path):
+    state = enabled(tmp_path / "state")
+    _fixture_day(state)
+    view = build(DAY, NOON, state=state)
+    first = render_thread(view, short(1)).splitlines()
+    assert first[0] == f"thread {thread(1)} of 2026-12-08"
+    assert [line.split(":")[0] for line in first[1:len(records.FIELDS)]] == list(records.FIELDS[1:])
+    assert f"prs: open {REPO} #7" in first and "messages_from: " + app(94) + ": 2" in first
+    assert first[len(records.FIELDS):] == ["links:", f"- messages from {thread(4)}: 2",
+                                           f"- same pull request {REPO}#7 as {thread(3)}"]
+    assert f"- same pull request {REPO}#7 as {thread(1)}" in render_thread(view, thread(3)).splitlines()
+    worker = render_thread(view, app(94)).splitlines()
+    assert worker[worker.index("links:") + 1:] == [f"- messages to {thread(1)}: 2", f"- started {thread(10)}",
+                                                   f"- started {thread(11)}"]
+    continued = render_thread(view, sid(12)).splitlines()
+    assert continued[0] == f"thread {thread(12)} of 2026-12-08, shown on the line of {thread(13)}"
+    assert continued[-1] == f"- continued by {thread(13)}"
+    started = render_thread(view, sid(11)).splitlines()
+    assert started[-1] == f"- started by {thread(4)}"
+    outside = render_thread(view, sid(4)[:8], 1000)
+    assert len(outside) <= 1000
+
+
+def test_a_thread_last_prompted_yesterday_that_now_needs_the_user_is_waiting_also_at_the_smallest_budget(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    waiting = rows(sid(1), at=f"{yesterday}T09")
+    waiting[5]["customTitle"] = "🔄 text"
+    write(config, "-work-a", sid(1), waiting + [titled(sid(1), "🙋 text", f"{DAY}T05:00:00.000Z")])
+    for n in range(2, 40):  # enough threads of the day that the smallest budget leaves most of them out
+        lines = rows(sid(n), at=f"{DAY}T10")
+        lines[5]["customTitle"] = "⏸️ text"
+        write(config, f"-work-{n}", sid(n), lines)
+    scan(state, 2, NOON, config_dirs=[config], git=lambda folder: None)
+    view = build(None, NOON, state=state)
+    carried = view["threads"][thread(1)]
+    assert carried["first"] is None and carried["status"] == "needs_user"
+    assert carried["last"].startswith(yesterday.isoformat())
+    for budget in (view_module.MIN_BUDGET, view_module.DEFAULT_BUDGET):
+        text = render(view, budget)
+        assert len(text) <= budget
+        assert ids(section(text, "waiting for you")) == [["needs_user", short(1)]]
+    total, lost = titles(render(view, view_module.MIN_BUDGET))["other threads of the day"]
+    assert total == 38 and lost > 30
+
+
+def test_sixty_waiting_threads_list_the_twelve_most_recent_and_count_the_rest_by_age(tmp_path):
+    state = enabled(tmp_path / "state")
+    today = [record(n, "needs_user", first=at(DAY, 5, n), last=at(DAY, 6, n)) for n in range(1, 21)]
+    ages = [1] * 10 + [2] * 5 + [3] * 5 + [4] * 5 + [5] * 5 + [6] * 5 + [7] * 5
+    earlier = [record(100 + index, "review", last=at(DAY - timedelta(days=age), 10, index))
+               for index, age in enumerate(ages)]
+    save_day(state, DAY, today + earlier)
+    view = build(DAY, NOON, state=state)
+    assert [line["thread"] for line in view["sections"]["waiting"]] == [thread(n) for n in range(20, 8, -1)]
+    assert view["counts"]["waiting_by_age"] == {"1 day": 8 + 10, "2 to 3 days": 5 + 5, "4 to 7 days": 20}
+    text = render(view)
+    assert titles(text)["waiting for you"] == (60, 0)
+    listed = section(text, "waiting for you")
+    assert [line.split()[2] for line in listed[:12]] == [short(n) for n in range(20, 8, -1)]
+    assert listed[12:] == ["- … 48 more by age: 1 day 18, 2 to 3 days 10, 4 to 7 days 20"]
+
+
+def test_over_budget_carried_other_working_blocked_and_waiting_lines_go_in_that_order(tmp_path):
+    state = enabled(tmp_path / "state")
+    saved = [record(base + n, status, first=at(DAY, 6 + n), last=at(DAY, 7 + n), prs=[base + n], app=app(base + n + 50))
+             for base, status in ((0, "needs_user"), (10, "blocked"), (20, "working"), (30, "paused"))
+             for n in range(1, 5)]
+    saved += [record(40 + n, "paused", last=at(DAY - timedelta(days=n), 9)) for n in range(1, 5)]
+    save_day(state, DAY, saved)
+    view = build(DAY, NOON, state=state)
+    whole = render(view, view_module.MAX_BUDGET)
+    totals = {title: total for title, (total, lost) in titles(whole).items() if not lost}
+    assert set(totals) == set(ORDER)
+    drop = ("carried over", "other threads of the day", "working", "blocked", "waiting for you")
+    for budget in range(len(whole), view_module.MIN_BUDGET - 1, -20):
+        text = render(view, budget)
+        assert len(text) <= budget
+        lost = {title: missing for title, (_, missing) in titles(text).items()}
+        for index, title in enumerate(drop):
+            if lost[title]:
+                assert all(lost[earlier] == totals[earlier] for earlier in drop[:index]), (budget, lost)
+            kept = section(text, title)
+            assert len(kept) == totals[title] - lost[title] and kept == section(whole, title)[:len(kept)]
+    smallest = titles(render(view, view_module.MIN_BUDGET))
+    assert smallest["carried over"] == (4, 4) and smallest["waiting for you"][1] < 4
+
+
+def test_a_thread_is_named_by_its_id_its_app_id_or_a_unique_prefix_of_its_session_id(tmp_path):
+    state = enabled(tmp_path / "state")
+    one, two = "1a2b3c4d-0000-4000-8000-000000000001", "1a2b3c4d-0000-4000-8000-000000000002"
+    save_day(state, DAY, [
+        record(one, "needs_user", first=at(DAY, 9), last=at(DAY, 10), app=app(91)),
+        record(two, "working", first=at(DAY, 9), last=at(DAY, 11)),
+        record(3, "paused", first=at(DAY, 6), last=at(DAY, 7), app=app(93)),
+        record(4, "working", first=at(DAY, 8), last=at(DAY, 9), app=app(93), continues=3),  # one desktop session
+        record(5, None, first=at(DAY, 6), last=at(DAY, 6, 5), app=app(95)),
+        record(6, None, first=at(DAY, 7), last=at(DAY, 7, 5), app=app(95)),  # two lines with one app id
+    ])
+    view = build(DAY, NOON, state=state)
+    assert find(view, thread(one)) == find(view, one.upper()) == find(view, f" {one} ") == thread(one)
+    assert find(view, app(91)) == thread(one)
+    assert find(view, app(93)) == thread(4)  # the line that shows both threads of that app id
+    assert find(view, short(3)) == thread(3)  # a thread a line folds can still be named
+    for name, code in (("1a2b3c4d", "ambiguous_thread"), (one[:35], "ambiguous_thread"), (app(95), "ambiguous_thread"),
+                       (one[:7], "unknown_thread"), (thread(77), "unknown_thread"), (app(77), "unknown_thread"),
+                       ("claude:1a2b3c4d", "unknown_thread"), ("not a thread", "unknown_thread")):
+        with pytest.raises(ViewError) as refused:
+            find(view, name)
+        assert refused.value.code == code, name
+    assert view_module.answer(thread="1a2b3c4d", now=NOON, state=state) == {**fixed("ambiguous_thread"),
+                                                                             "day": "2026-12-08"}
+
+
+def test_the_view_says_how_old_the_last_scan_is_and_starts_no_scan(tmp_path, monkeypatch):
+    state = enabled(tmp_path / "state")
+    save_day(state, DAY, [record(1, "working", first=at(DAY, 9), last=at(DAY, 11))], scanned=at(DAY, 9, 30))
+    loop_module.record_status(state, datetime(2026, 12, 8, 11, 58, tzinfo=timezone.utc), 2.0, "ClockAhead")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("the view read a transcript or wrote a file")
+
+    monkeypatch.setattr(transcripts.Reader, "read_days", forbidden)
+    monkeypatch.setattr(store, "save", forbidden)
+    monkeypatch.setattr(settings_module, "digest_key", forbidden)
+    assert render(build(DAY, NOON, state=state)).splitlines()[0] == (
+        "day 2026-12-08 (today) · UTC, the day starts at 04:00 · last scan 2 h 30 min ago · "
+        "the service's last scan failed 2 min ago: ClockAhead")
+    later = render(build(DAY, NOON + timedelta(days=2), state=state)).splitlines()[0]
+    assert later.startswith("day 2026-12-08 · UTC") and "last scan 2 days ago" in later
+
+
+def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates_nothing(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    payload = view_module.answer(now=NOON, state=state)
+    argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
+    assert payload == {"status": "disabled", "message": view_module.DISABLED, "command": payload["command"],
+                       "directory": str(runtime_root())}
+    if os.name == "nt":
+        assert all(part in payload["command"] for part in argv)
+    else:
+        assert shlex.split(payload["command"]) == argv
+    assert list(state.iterdir()) == []
+    enabled(state)
+    save_day(state, DAY, [record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10))])
+    settings_module.update(state, lambda current: settings_module.replace_enabled(current, False))
+    assert view_module.answer(now=NOON, state=state)["status"] == "disabled"  # a saved day stays unshown
+    assert cli.main(argv[3:] + ["--timezone", "UTC"]) == 0
+    assert view_module.answer(now=NOON, state=state)["status"] == "ok"
+
+
+def test_the_day_and_the_budget_take_only_their_forms(tmp_path):
+    state = enabled(tmp_path / "state")
+    save_day(state, DAY, [record(n, "paused", first=at(DAY, 5), last=at(DAY, 6, n)) for n in range(1, 60)])
+
+    def answer(**arguments):
+        return view_module.answer(now=NOON, state=state, **arguments)
+
+    for day in ("2026-13-01", "20261208", "2026-12-8", "today", "2026-12-08T00:00", PLANT):
+        assert answer(day=day) == fixed("invalid_day"), day
+    for budget in ("4000", 4000.0, True, PLANT):
+        assert answer(budget=budget) == fixed("invalid_budget"), budget
+    assert answer(day="2026-12-01") == {**fixed("not_saved"), "day": "2026-12-01"}
+    assert answer()["day"] == answer(day=" ")["day"] == answer(day=" 2026-12-08 ")["day"] == "2026-12-08"
+    assert len(answer(budget=10)["view"]) <= view_module.MIN_BUDGET < len(answer()["view"])
+    assert view_module.DEFAULT_BUDGET < len(answer(budget=10 ** 6)["view"]) <= view_module.MAX_BUDGET
+    settings_module.update(state, lambda current: replace(current, timezone="Mars/Olympus_Mons"))
+    assert answer() == fixed("unknown_zone")
