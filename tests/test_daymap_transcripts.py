@@ -587,6 +587,17 @@ def test_settings_without_a_key_take_its_default(tmp_path, saved, expected):
         settings_module.load(tmp_path / "state")
 
 
+@pytest.mark.parametrize("value", ["2026-W50-2", "2026-02-30", "20261208", 20261208, "", "2026-12-8", True])
+def test_an_enabled_on_that_is_not_a_plain_date_is_refused(tmp_path, value):
+    folder = tmp_path / "state" / "daymap"
+    folder.mkdir(parents=True)
+    (folder / "settings.json").write_text(json.dumps({"enabled_on": "2026-12-08"}))
+    assert settings_module.load(tmp_path / "state") == Settings(enabled_on="2026-12-08")
+    (folder / "settings.json").write_text(json.dumps({"enabled_on": value}))
+    with pytest.raises(SettingsError):  # an ISO week date or a basic form would load as another day
+        settings_module.load(tmp_path / "state")
+
+
 def test_a_change_the_store_could_not_load_again_is_not_saved(tmp_path, monkeypatch, capsys):
     """The writer keeps the reader's ceiling: a result past it is refused, the file stays loadable."""
     monkeypatch.setattr(settings_module, "MAX_FILE_BYTES", 4096)  # the reader's ceiling, kept small here

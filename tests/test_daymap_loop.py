@@ -879,3 +879,25 @@ def test_git_origin_answers_timed_out_when_git_does_not_answer(tmp_path, monkeyp
 
     monkeypatch.setattr(transcripts.subprocess, "run", hanging)
     assert transcripts._git_origin.__wrapped__(str(tmp_path)) is transcripts.TIMED_OUT
+
+
+@pytest.mark.asyncio
+async def test_a_drain_and_a_resume_before_readiness_leave_the_scan_to_readiness(tmp_path):
+    from src.daemon.app import create_app
+    release = threading.Event()
+
+    def blocked_runtime(port):
+        release.wait(10)
+        return fake_runtime(port)
+
+    app = create_app(tmp_path / "service", TOKEN, runtime_loader=blocked_runtime)
+    service = app.state.service
+    headers = {"Authorization": "Bearer " + TOKEN}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            await http.post("/admin/drain", headers=headers)
+            await http.post("/admin/resume", headers=headers)  # the controller resumes after a failed stop
+            release.set()
+            assert await _until(lambda: service.transport is not None)
+            assert await _until(lambda: service.daymap.alive)  # the drain ended: readiness starts the scan
+    assert not service.daymap.alive

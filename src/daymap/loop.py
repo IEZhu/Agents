@@ -5,15 +5,17 @@ day map is disabled a tick opens nothing. A scan starts from the newest saved da
 ``CATCH_UP_DAYS`` back and never before the day ``enable`` last turned the map on, so the first tick
 after the day changed completes yesterday and a day missed while the machine slept or the service was
 off is filled in, but a day the map was disabled stays unsaved. A tick whose day is more than
-``CLOCK_JUMP_DAYS`` after the newest saved day, or the day the map was enabled, scans nothing
+``CLOCK_JUMP_DAYS`` after both the newest saved day and the day the map was enabled scans nothing
 (``ClockAhead``): a clock set far ahead would otherwise save a day in the future and prune the saved
 history before it. A ``Memory`` of the last completed scan keeps a transcript unchanged since then
 from being opened.
 
 The loop runs on one daemon thread, never on the service's shared executor, and is not counted in
 ``io_pending``. ``stop`` (``/admin/drain``) and ``close`` (the lifespan's shutdown, after which it never
-starts again) end a running scan within ``STOP_EVERY`` lines, and such a scan saves nothing; ``resume``
-(``/admin/resume``) runs it again, and ``start`` (readiness) runs it unless a drain came first. No exception leaves the thread, since stderr goes to ``service.log``: an error is logged
+starts again) end a running scan within ``STOP_EVERY`` lines or before its save writes anything, and
+such a scan saves nothing; a stop that comes while the save writes lets it finish. ``resume``
+(``/admin/resume``) runs it again, and ``start`` (readiness) runs it unless a drain came first and no
+resume since. No exception leaves the thread, since stderr goes to ``service.log``: an error is logged
 and recorded by its class only, never with its message, which may hold a path. The last scan's time,
 duration and error class are kept in ``<state dir>/daymap/last-scan.json`` for ``python -m src.daymap
 status``.
@@ -41,8 +43,8 @@ logger = logging.getLogger(__name__)
 INTERVAL_SECONDS = 5 * 60
 #: The oldest day a tick scans, counted back from today.
 CATCH_UP_DAYS = 14
-#: A tick scans nothing when today is more than this many days after the newest saved day, or the
-#: day the map was last enabled: ``store`` prunes the days ``RETENTION_DAYS`` before the newest one
+#: A tick scans nothing when today is more than this many days after both the newest saved day and
+#: the day the map was last enabled: ``store`` prunes the days ``RETENTION_DAYS`` before the newest one
 #: written, so a clock jump of a year would otherwise delete the saved history (#952).
 CLOCK_JUMP_DAYS = 30
 STATUS_FILE = "last-scan.json"
@@ -51,7 +53,7 @@ ERROR_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
 class ClockAhead(Exception):
-    """Today is more than ``CLOCK_JUMP_DAYS`` after the newest saved day or the day the map was enabled."""
+    """Today is more than ``CLOCK_JUMP_DAYS`` after both the newest saved day and the day the map was enabled."""
 
 
 def _newest_named_day(state: Path) -> date | None:
@@ -170,6 +172,11 @@ class ScanLoop:
             self._held = False
             self._launch()
 
+    def release(self) -> None:
+        """``/admin/resume`` before readiness: end a drain without starting, so readiness starts the loop."""
+        with self._guard:
+            self._held = False
+
     def _launch(self) -> None:
         """Start a thread under ``_guard``. A loop stopped a moment ago may still be ending its scan:
         the new thread waits for it, so only one scan reads the transcripts and the memory at a time."""
@@ -181,8 +188,9 @@ class ScanLoop:
         self._thread.start()
 
     def stop(self) -> None:
-        """End the loop until ``resume``: a running scan stops within ``STOP_EVERY`` lines, or before
-        its save writes anything, and saves nothing. Never waits."""
+        """End the loop until ``resume`` (or ``release``): a running scan stops within ``STOP_EVERY``
+        lines, or before its save writes anything, and saves nothing; one whose save is already
+        writing finishes it. Never waits."""
         with self._guard:
             self._held = True
             self._stop.set()

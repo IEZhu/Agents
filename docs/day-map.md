@@ -195,9 +195,11 @@ nobody has to ask for it.
   are planned and read with one reading of the settings.
 - **A clock far ahead.** A tick whose day is more than 30 days after both the newest saved day and
   `enabled_on` scans nothing and records the error `ClockAhead`: saving a day a year in the future
-  would prune every saved day more than 400 days before it. After a real absence of more than 30
-  days, run `python -m src.daymap scan` once (or `disable` and `enable`); the ticks after it scan
-  again. A smaller jump is not caught: it can still save a day in the future and prune the oldest
+  would prune every saved day more than 400 days before it. Check the machine's clock first: under a
+  wrong clock any scan from the command line saves that future day and prunes the same history.
+  After a real absence of more than 30 days, run `python -m src.daymap backfill --days 15`, which
+  saves the days the tick would have caught up; the ticks after it scan again. A smaller jump is
+  not caught: it can still save a day in the future and prune the oldest
   days ([#952](https://github.com/IEZhu/Agents/issues/952)).
 - **Unchanged transcripts are not opened.** The loop keeps, in memory only, each session's files
   with their size and modification time and what the last completed scan took from them for each day
@@ -220,7 +222,8 @@ nobody has to ask for it.
   before every 1,000th line of a transcript and once the save holds the day map's lock; a scan
   stopped by then saves nothing. A stop that comes while the save writes lets it finish: a few files
   under the lock, each replaced whole. `/admin/drain` stops it until `/admin/resume` starts it again
-  at once; a drain that comes before the service is ready holds too, so readiness starts nothing.
+  at once; a drain that comes before the service is ready holds too, so readiness starts nothing,
+  unless a resume came before readiness as well.
   The lifespan's shutdown stops it for good, so a readiness that comes after the shutdown began
   starts nothing, and waits for it within the service's drain deadline.
 - **Errors.** No exception leaves the thread, since the service's stderr goes to `service.log`: an
@@ -273,7 +276,7 @@ tick with a fake clock and the 14-day limit, no transcript opened while the day 
 opened by a second tick over unchanged transcripts and the same files as scans without a memory
 across the day change, a scan stopped within 1,000 lines that saves nothing, one stopped while its
 save waits for the lock, a drain and a resume of the service while a scan runs, a drain before
-readiness, a shutdown while a scan runs and one before readiness, the status and a status file that
+readiness with and without a resume before it, a shutdown while a scan runs and one before readiness, the status and a status file that
 cannot be read, a clock far ahead, a directory named as the newest day, the disabled days left
 unsaved after `enable`, the carry kept within 14 days, one reading of the settings per tick, a git
 lookup that timed out asked again, and errors that leave only their class in the state directory

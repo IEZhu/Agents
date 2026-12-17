@@ -344,6 +344,8 @@ class Service:
                 self.user_sync.resume()
                 self.mcp_proxy.resume()
                 self.local_inference.resume()
+            else:
+                self.daymap.release()  # a drain and a resume before readiness: readiness starts the scan
             return await JSONResponse(self.health())(scope, receive, send)
         if path.startswith("/admin/user-sync/"):
             response = await self.user_sync.handle(request, path[len("/admin/user-sync/"):])
