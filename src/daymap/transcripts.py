@@ -72,6 +72,12 @@ class _Session:
     subagent_tokens: dict = field(default_factory=dict)
 
 
+#: What ``_git_origin`` answers when git did not answer within its limit. The folder is saved as a
+#: private digest for now, and the service's memory keeps no session that needed the lookup (#917), so
+#: the next scan asks again instead of reusing an answer that never came.
+TIMED_OUT = object()
+
+
 class Stopped(Exception):
     """A scan was asked to stop (the service drains or shuts down); it saves nothing."""
 
@@ -101,7 +107,8 @@ class Memory:
     would not list. Anything else, and every session after the open repositories or the digest key
     changed, is read again. A scan stages what it took, and ``commit`` makes that the memory only
     once the scan saved its days; a session whose file could not be opened is never kept, so it is
-    read, and counted as unreadable, every time.
+    read, and counted as unreadable, every time, and neither is one whose folder git did not answer
+    for in time (``TIMED_OUT``), so its workspace is looked up again.
 
     A session that is read again still takes each unchanged subagent file from here: such a file
     adds only the largest output count per ``message.id`` in each day, merged by maximum, so its map
@@ -262,6 +269,7 @@ class Reader:
         #: modification time, and a subagent file's capped at its session's newest main file (#950).
         self._mtimes: dict = {}
         self._stats: dict = {}  # per listed file (size, modification time in ns), for ``Memory``
+        self._timed_out = 0  # folder lookups git did not answer in time, for ``Memory``
 
     @property
     def skipped(self) -> int:
@@ -418,7 +426,7 @@ class Reader:
             for path in sub:
                 self.memory.keep_subagent(self._subagent_key(path))
             return shares
-        skipped = self.skipped
+        skipped, timed_out = self.skipped, self._timed_out
         states = [_Session() for _ in spans]
         for path in main:
             listed = self._listed(path, states, spans)
@@ -431,7 +439,7 @@ class Reader:
         for path in sub:
             self._subagent_file(path, states, spans)
         shares = [self._share(session_id, state) for state in states]
-        if self.memory is not None and self.skipped == skipped:
+        if self.memory is not None and self.skipped == skipped and self._timed_out == timed_out:
             self.memory.stage(session_id, fingerprint, spans, shares)
         return shares
 
@@ -675,7 +683,11 @@ class Reader:
     def _workspace(self, folder: str | None) -> dict | None:
         if folder is None:
             return None
-        repo = records.repository(self.git(folder) or "")
+        origin = self.git(folder)
+        if origin is TIMED_OUT:
+            self._timed_out += 1
+            origin = None
+        repo = records.repository(origin or "")
         return self._place(repo) if repo else records.private_place(self.key, folder)
 
     @staticmethod
@@ -723,9 +735,11 @@ def _git_environment() -> dict:
 
 
 @functools.lru_cache(maxsize=256)
-def _git_origin(folder: str) -> str | None:
+def _git_origin(folder: str):
     """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds);
     the service's loop clears the cache at every tick, so there it is asked once per folder and tick.
+    None when the folder has no such remote or git cannot run there; ``TIMED_OUT`` when git did not
+    answer within the limit, which the next scan asks again.
 
     The folder is git's working directory, never an argument, so a process listing does not show it,
     and the variables that select another repository are left out of git's environment."""
@@ -735,6 +749,8 @@ def _git_origin(folder: str) -> str | None:
         result = subprocess.run([executables.path("git"), "config", "--local", "--get", "remote.origin.url"],
                                 cwd=folder, env=_git_environment(), capture_output=True, text=True, timeout=5,
                                 stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except subprocess.TimeoutExpired:
+        return TIMED_OUT
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
     return normalize_origin(result.stdout) if result.returncode == 0 and result.stdout.strip() else None

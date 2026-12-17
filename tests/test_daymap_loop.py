@@ -53,6 +53,11 @@ def opened(monkeypatch):
     return seen
 
 
+def _touch(path: Path, moment: datetime) -> None:
+    """Give the file the modification time the fake clock says it was last written at."""
+    os.utime(path, (moment.timestamp(), moment.timestamp()))
+
+
 def days_saved(state: Path) -> list[str]:
     return [name[:-5] for name in saved(state)]
 
@@ -81,8 +86,11 @@ def test_catching_up_goes_back_at_most_fourteen_days(tmp_path):
     current = settings_module.load(state)
     assert catch_up_days(state, current, noon(DAY)) == 1  # nothing saved yet
     scan(state, 1, noon(DAY - timedelta(days=20)), config_dirs=[config], git=lambda folder: None)
+    old = state / "daymap" / "days" / f"{DAY - timedelta(days=20)}.json"
+    kept = old.read_bytes()  # scanned at noon, so unfinished: a scan whose first day is close reads it again
     assert catch_up_days(state, current, noon(DAY)) == CATCH_UP_DAYS + 1 == 15
     make_loop(state, config, Clock(noon(DAY))).tick()
+    assert old.read_bytes() == kept  # before the 14 days: never read again, never rewritten
     names = days_saved(state)
     assert str(DAY - timedelta(days=CATCH_UP_DAYS)) in names and str(DAY) in names
     assert str(DAY - timedelta(days=CATCH_UP_DAYS + 1)) not in names
@@ -181,8 +189,9 @@ def test_reused_sessions_give_the_files_of_a_full_read_across_the_day_change(tmp
         os.utime(path, (late, late))  # all last written in the day: unchanged from here on
     clock.moment = noon(DAY, 23) + timedelta(minutes=30)
     both()
-    write(config, "-work-e", sid(5), rows(sid(5), at=f"{DAY + timedelta(days=1)}T05"))  # after the day changed
+    added = write(config, "-work-e", sid(5), rows(sid(5), at=f"{DAY + timedelta(days=1)}T05"))  # after the day changed
     clock.moment = noon(DAY + timedelta(days=1), 5) + timedelta(minutes=30)
+    _touch(added, clock.moment - timedelta(minutes=1))
     opened.clear()
     both()
     kept_reads = opened[:len(opened) - 6]  # the fresh scan opens all six transcripts after the kept loop
@@ -264,8 +273,8 @@ async def _until(condition, seconds: float = 10.0) -> bool:
     return condition()
 
 
-def _today_rows(config: Path) -> str:
-    today = settings_module.Settings(timezone="UTC").day_of(datetime.now(timezone.utc))
+def _today_rows(config: Path, now: datetime) -> str:
+    today = settings_module.Settings(timezone="UTC").day_of(now)
     start = settings_module.Settings(timezone="UTC").bounds(today)[0] + timedelta(minutes=1)
     lines = rows(sid(1), at=start.strftime("%Y-%m-%dT%H"))
     for row in lines:
@@ -278,13 +287,14 @@ def _today_rows(config: Path) -> str:
 @pytest.mark.asyncio
 async def test_the_service_drains_while_a_scan_runs_and_scans_again_after_resume(tmp_path, monkeypatch):
     from src.daemon.app import create_app
-    state, config = enabled(tmp_path / "service"), tmp_path / "config"
-    today = _today_rows(config)
+    state, config, now = enabled(tmp_path / "service"), tmp_path / "config", datetime.now(timezone.utc)
+    today = _today_rows(config, now)
     reading, endless = threading.Event(), {"on": True}
     monkeypatch.setattr(native, "open_regular", _endless(reading, endless))
     monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
     app = create_app(state, TOKEN, runtime_loader=fake_runtime)
     service = app.state.service
+    service.daymap.clock = lambda: now  # the day the rows were written for, even across 04:00 UTC
     headers = {"Authorization": "Bearer " + TOKEN}
     async with app.router.lifespan_context(app):
         assert await _until(lambda: service.state == "ready")
@@ -305,7 +315,7 @@ async def test_the_service_drains_while_a_scan_runs_and_scans_again_after_resume
 async def test_the_service_shuts_down_within_its_deadline_while_a_scan_runs(tmp_path, monkeypatch):
     from src.daemon.app import create_app
     state, config = enabled(tmp_path / "service"), tmp_path / "config"
-    _today_rows(config)
+    _today_rows(config, datetime.now(timezone.utc))
     reading = threading.Event()
     monkeypatch.setattr(native, "open_regular", _endless(reading, {"on": True}))
     monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
@@ -389,6 +399,11 @@ def test_status_shows_the_last_scan(tmp_path, capsys):
     assert read_status(state) is None  # not in its closed form: shown as no scan, never repeated
     (state / "daymap" / loop_module.STATUS_FILE).write_text(json.dumps({**shown, "error": "a b"}), encoding="utf-8")
     assert read_status(state) is None
+    (state / "daymap" / loop_module.STATUS_FILE).unlink()
+    (state / "daymap" / loop_module.STATUS_FILE).mkdir()  # a directory holds its name: no scan shown
+    assert read_status(state) is None
+    assert cli.main(["--state", str(state), "status"]) == 0
+    assert json.loads(capsys.readouterr().out)["last_scan"] is None
 
 
 def test_a_started_loop_starts_once_and_ticks_at_once(tmp_path, monkeypatch):
@@ -404,7 +419,9 @@ def test_a_started_loop_starts_once_and_ticks_at_once(tmp_path, monkeypatch):
     service.start()  # running and not stopped: nothing changes
     assert service._thread is first
     service.stop()
-    service.start()  # a resume after a drain: a new thread, which ticks at once
+    service.start()  # a readiness after a drain starts nothing: only a resume ends the drain
+    assert service._thread is first
+    service.resume()  # a new thread, which ticks at once
     assert _wait(lambda: len(ticks) == 2) and service._thread is not first
     service.stop()
     assert _wait(lambda: not service.alive)
@@ -589,13 +606,14 @@ def test_a_day_the_memory_lacks_is_read_when_an_unchanged_file_reaches_into_it(t
     tomorrow = DAY + timedelta(days=1)
     path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09") + rows(sid(1), at=f"{tomorrow}T09",
                                                                                      uuid_prefix="11111111"))
+    _touch(path, noon(tomorrow, 9) + timedelta(minutes=30))  # last written after tomorrow's start
     clock = Clock(noon(DAY))
     service = make_loop(state, config, clock)
     service.tick()
     opened.clear()
     clock.moment = noon(tomorrow)
     service.tick()
-    assert opened == [path]  # the file, written now, is newer than tomorrow's start: no assumption
+    assert opened == [path]  # the file is newer than tomorrow's start: no assumption
     record = saved(state)[f"{tomorrow}.json"]["records"][0]
     assert record["first"] == f"{tomorrow}T09:00:00Z" and record["prompts"] > 0
 
@@ -694,15 +712,170 @@ def test_an_unchanged_subagent_file_is_read_for_a_day_the_memory_lacks(tmp_path,
     sub = write(config, f"-work-d/{helper}/subagents", helper,
                 [_assistant("agent", sid(401), f"{DAY}T11:30:00Z", "m-sub", 40),
                  _assistant("agent", sid(402), f"{tomorrow}T09:30:00Z", "m-next", 70)], name="agent-1.jsonl")
+    main = config / "projects" / "-work-d" / f"{helper}.jsonl"
+    _touch(main, noon(DAY, 11) + timedelta(minutes=30))
+    _touch(sub, noon(tomorrow, 9) + timedelta(minutes=30))  # unchanged from here on
     clock = Clock(noon(DAY))
     service = make_loop(state, config, clock)
     service.tick()
     write(config, "-work-d", helper, rows(helper, at=f"{tomorrow}T09", uuid_prefix="22222222"))
+    _touch(main, noon(tomorrow, 9) + timedelta(minutes=40))
     clock.moment = noon(tomorrow)
     opened.clear()
     service.tick()
-    assert sub in opened  # written now, it reaches into tomorrow, which the memory never saw
+    assert sub in opened  # unchanged, it reaches into tomorrow, which the memory never saw
     fresh = Reader(settings_module.load(state), [config], settings_module.digest_key(state),
                    git=lambda folder: None).read(tomorrow)
     record = {r["thread"]: r for r in saved(state)[f"{tomorrow}.json"]["records"]}["claude:" + helper]
     assert record["out_tokens"] == fresh.threads[0]["out_tokens"] and record["out_tokens"] >= 70
+
+
+def test_a_clock_far_ahead_of_the_newest_day_scans_nothing(tmp_path):
+    """A clock set a year ahead would save a day in the future and prune the history before it (#952)."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    scan(state, 1, noon(DAY), config_dirs=[config], git=lambda folder: None)
+    before = saved(state)
+    ahead = DAY + timedelta(days=loop_module.CLOCK_JUMP_DAYS + 1)
+    with pytest.raises(loop_module.ClockAhead):
+        catch_up_days(state, settings_module.load(state), noon(ahead))
+    assert make_loop(state, config, Clock(noon(ahead))).tick() == "failed"
+    assert saved(state) == before and read_status(state)["error"] == "ClockAhead"
+    near = DAY + timedelta(days=loop_module.CLOCK_JUMP_DAYS)
+    assert make_loop(state, config, Clock(noon(near))).tick() == "saved"
+    assert str(near) in days_saved(state) and str(DAY) in days_saved(state)
+
+
+def test_a_directory_named_as_the_newest_day_never_stalls_catching_up(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    scan(state, 1, noon(DAY - timedelta(days=2)), config_dirs=[config], git=lambda folder: None)
+    stray = state / "daymap" / "days" / f"{DAY - timedelta(days=1)}.json"
+    stray.mkdir()  # never written by the day map: an outside change
+    assert catch_up_days(state, settings_module.load(state), noon(DAY)) == 1  # from the day after it
+    for minutes in (0, 5):  # and so at every tick, not only the first
+        assert make_loop(state, config, Clock(noon(DAY) + timedelta(minutes=minutes))).tick() == "saved"
+    assert (state / "daymap" / "days" / f"{DAY}.json").is_file() and stray.is_dir()
+
+
+def test_enabling_again_leaves_the_days_the_map_was_disabled_unsaved(tmp_path, capsys):
+    state, config, first = tmp_path / "state", tmp_path / "config", DAY - timedelta(days=5)
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(first)))
+    assert settings_module.load(state).enabled_on == str(first)
+    for back in range(6):
+        day = DAY - timedelta(days=back)
+        write(config, "-work-a", sid(10 + back), rows(sid(10 + back), at=f"{day}T09"))
+    service = make_loop(state, config, Clock(noon(first)))
+    assert service.tick() == "saved"
+    kept = (state / "daymap" / "days" / f"{first}.json").read_bytes()  # scanned at noon: unfinished
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(DAY)))
+    assert settings_module.load(state).enabled_on == str(DAY)
+    service.clock.moment = noon(DAY)
+    assert catch_up_days(state, settings_module.load(state), noon(DAY)) == 1
+    assert service.tick() == "saved"
+    assert days_saved(state) == [str(first), str(DAY)]  # the four days in between stay unsaved
+    assert (state / "daymap" / "days" / f"{first}.json").read_bytes() == kept  # its rest is not read either
+    # Enabling while enabled keeps the day: changing the zone never shortens the catch-up.
+    settings_module.update(state, lambda s: settings_module.enable(s, "Europe/Madrid", noon(DAY + timedelta(days=3))))
+    assert settings_module.load(state).enabled_on == str(DAY)
+    # A long disable is no clock jump: the newest saved day is old, the day of the enable is not.
+    later = DAY + timedelta(days=loop_module.CLOCK_JUMP_DAYS + 10)
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC", noon(later)))
+    assert catch_up_days(state, settings_module.load(state), noon(later)) == 1
+    other = tmp_path / "other"
+    other.mkdir()
+    before = datetime.now(timezone.utc)
+    assert cli.main(["--state", str(other), "enable", "--timezone", "UTC"]) == 0  # the command records it
+    after = datetime.now(timezone.utc)
+    utc = settings_module.Settings(timezone="UTC")
+    assert settings_module.load(other).enabled_on in {str(utc.day_of(before)), str(utc.day_of(after))}
+    capsys.readouterr()
+
+
+def test_one_settings_snapshot_plans_and_reads_the_days(tmp_path, monkeypatch):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    loads, real = [], settings_module.load
+    monkeypatch.setattr(settings_module, "load", lambda where: loads.append(where) or real(where))
+    assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"
+    assert len(loads) == 1  # a zone changed after it cannot shift the days the scan reads
+
+
+def test_a_drain_while_the_save_waits_for_the_lock_saves_nothing(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from src.daymap import store
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T09"))
+    stop, locked = threading.Event(), store._locked
+
+    @contextmanager
+    def drained_while_waiting(where):
+        stop.set()  # the drain arrives while another holder keeps the lock
+        with locked(where) as folder:
+            yield folder
+
+    monkeypatch.setattr(store, "_locked", drained_while_waiting)
+    assert make_loop(state, config, Clock(noon(DAY))).tick(stop) == "stopped"
+    assert not (state / "daymap" / "days").exists() and read_status(state) is None
+
+
+@pytest.mark.asyncio
+async def test_a_drain_before_readiness_holds_the_scan_until_resume(tmp_path):
+    from src.daemon.app import create_app
+    release = threading.Event()
+
+    def blocked_runtime(port):
+        release.wait(10)  # the runtime loads while the drain arrives
+        return fake_runtime(port)
+
+    app = create_app(tmp_path / "service", TOKEN, runtime_loader=blocked_runtime)
+    service = app.state.service
+    headers = {"Authorization": "Bearer " + TOKEN}
+    async with app.router.lifespan_context(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://127.0.0.1:8765") as http:
+            assert (await http.post("/admin/drain", headers=headers)).json()["state"] == "draining"
+            release.set()
+            assert await _until(lambda: service.transport is not None)
+            await asyncio.sleep(0.2)
+            assert not service.daymap.alive  # readiness kept the drain
+            await http.post("/admin/resume", headers=headers)
+            assert await _until(lambda: service.daymap.alive)
+    assert not service.daymap.alive
+
+
+def test_a_lookup_git_did_not_answer_in_time_is_asked_again_at_the_next_tick(tmp_path, opened):
+    from src.daymap import records, transcripts
+    state, config, folder = enabled(tmp_path / "state", REPO), tmp_path / "config", str(tmp_path / "repo")
+    lines = rows(sid(1), at=f"{DAY}T09")
+    lines[0]["cwd"] = folder
+    path = write(config, "-work-a", sid(1), lines)
+    asked = []
+
+    def git(where):
+        asked.append(where)
+        return transcripts.TIMED_OUT if len(asked) == 1 else REPO
+
+    clock = Clock(noon(DAY))
+    service = ScanLoop(state, clock=clock, config_dirs=[config], git=git)
+    service.tick()
+    key = settings_module.digest_key(state)
+    assert saved(state)[f"{DAY}.json"]["records"][0]["workspace"] == records.private_place(key, folder)
+    for expected in ([path], []):  # read again once, then kept with the answer that came
+        opened.clear()
+        clock.moment += timedelta(minutes=5)
+        service.tick()
+        assert opened == expected
+        assert saved(state)[f"{DAY}.json"]["records"][0]["workspace"] == {"class": "open", "repo": REPO}
+
+
+def test_git_origin_answers_timed_out_when_git_does_not_answer(tmp_path, monkeypatch):
+    import subprocess
+    from src.daymap import transcripts
+
+    def hanging(command, **kwargs):
+        raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+    monkeypatch.setattr(transcripts.subprocess, "run", hanging)
+    assert transcripts._git_origin.__wrapped__(str(tmp_path)) is transcripts.TIMED_OUT

@@ -2,14 +2,18 @@
 
 ``ScanLoop`` reads the settings at every tick, so ``enable`` and ``disable`` need no restart; while the
 day map is disabled a tick opens nothing. A scan starts from the newest saved day, at most
-``CATCH_UP_DAYS`` back, so the first tick after the day changed completes yesterday and a day missed
-while the machine slept or the service was off is filled in. A ``Memory`` of the last completed scan
-keeps a transcript unchanged since then from being opened.
+``CATCH_UP_DAYS`` back and never before the day ``enable`` last turned the map on, so the first tick
+after the day changed completes yesterday and a day missed while the machine slept or the service was
+off is filled in, but a day the map was disabled stays unsaved. A tick whose day is more than
+``CLOCK_JUMP_DAYS`` after the newest saved day, or the day the map was enabled, scans nothing
+(``ClockAhead``): a clock set far ahead would otherwise save a day in the future and prune the saved
+history before it. A ``Memory`` of the last completed scan keeps a transcript unchanged since then
+from being opened.
 
 The loop runs on one daemon thread, never on the service's shared executor, and is not counted in
 ``io_pending``. ``stop`` (``/admin/drain``) and ``close`` (the lifespan's shutdown, after which it never
-starts again) end a running scan within ``STOP_EVERY`` lines, and such a scan saves nothing; ``start``
-(readiness and ``/admin/resume``) runs it again. No exception leaves the thread, since stderr goes to ``service.log``: an error is logged
+starts again) end a running scan within ``STOP_EVERY`` lines, and such a scan saves nothing; ``resume``
+(``/admin/resume``) runs it again, and ``start`` (readiness) runs it unless a drain came first. No exception leaves the thread, since stderr goes to ``service.log``: an error is logged
 and recorded by its class only, never with its message, which may hold a path. The last scan's time,
 duration and error class are kept in ``<state dir>/daymap/last-scan.json`` for ``python -m src.daymap
 status``.
@@ -37,26 +41,40 @@ logger = logging.getLogger(__name__)
 INTERVAL_SECONDS = 5 * 60
 #: The oldest day a tick scans, counted back from today.
 CATCH_UP_DAYS = 14
+#: A tick scans nothing when today is more than this many days after the newest saved day, or the
+#: day the map was last enabled: ``store`` prunes the days ``RETENTION_DAYS`` before the newest one
+#: written, so a clock jump of a year would otherwise delete the saved history (#952).
+CLOCK_JUMP_DAYS = 30
 STATUS_FILE = "last-scan.json"
 STATUS_FIELDS = ("at", "seconds", "error")
 ERROR_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
-def _newest_saved_day(state: Path) -> date | None:
-    """The date of the newest saved day file, by its name alone."""
+class ClockAhead(Exception):
+    """Today is more than ``CLOCK_JUMP_DAYS`` after the newest saved day or the day the map was enabled."""
+
+
+def _newest_named_day(state: Path) -> date | None:
+    """The date of the newest entry named as a saved day, by its name alone: a link, a directory or
+    another entry that is not a regular file counts too, so a tick never scans a range that holds one."""
     with settings_module._reading(state) as present:
-        saved = store._saved(store._folder(state)) if present else []
-    return saved[-1] if saved else None
+        named = store._named(store._folder(state)) if present else []
+    return named[-1][0] if named else None
 
 
 def catch_up_days(state: Path, current: settings_module.Settings, now: datetime) -> int:
     """The number of days the next scan covers: from the newest saved day to today, at most
-    ``CATCH_UP_DAYS`` back; one, today, when nothing is saved or the newest day is not before today.
+    ``CATCH_UP_DAYS`` back and never before ``enabled_on``; one, today, when nothing is saved or the
+    newest day is not before today. ``ClockAhead`` when today is more than ``CLOCK_JUMP_DAYS`` after
+    both the newest saved day and ``enabled_on``.
 
-    A newest day whose file cannot be read or validated is left as it is, as ``scan`` leaves an
-    earlier day it cannot read, and the range starts the day after it, so the days since are still
-    saved instead of every tick failing on that file."""
-    newest = _newest_saved_day(state)
+    A newest day whose file cannot be read or validated, or whose name a directory or a link holds,
+    is left as it is, as ``scan`` leaves an earlier day it cannot read, and the range starts the day
+    after it, so the days since are still saved instead of every tick failing on that entry."""
+    today, newest, since = current.day_of(now), _newest_named_day(state), current.enabled_day()
+    anchor = max((day for day in (newest, since) if day is not None), default=None)
+    if anchor is not None and (today - anchor).days > CLOCK_JUMP_DAYS:
+        raise ClockAhead()
     if newest is None:
         return 1
     first = newest
@@ -64,8 +82,17 @@ def catch_up_days(state: Path, current: settings_module.Settings, now: datetime)
         store.load_days(state, [newest])
     except (SettingsError, OSError):
         first = newest + timedelta(days=1)
-    behind = (current.day_of(now) - first).days
+    if since is not None:
+        first = max(first, since)
+    behind = (today - first).days
     return min(max(behind, 0), CATCH_UP_DAYS) + 1
+
+
+def earliest_day(current: settings_module.Settings, now: datetime) -> date:
+    """The oldest day a tick may write: ``CATCH_UP_DAYS`` back, and not before ``enabled_on``."""
+    oldest = current.day_of(now) - timedelta(days=CATCH_UP_DAYS)
+    since = current.enabled_day()
+    return max(oldest, since) if since is not None else oldest
 
 
 def record_status(state: Path, at: datetime, seconds: float, error: str | None) -> None:
@@ -80,9 +107,13 @@ def record_status(state: Path, at: datetime, seconds: float, error: str | None) 
 
 def read_status(state: Path) -> dict | None:
     """The last scan's ``{at, seconds, error}``; None before the first scan or when the file is not
-    in its closed form, since it only informs ``status``."""
-    with settings_module._reading(state) as present:
-        data = settings_module._read_bytes(settings_module.directory(state) / STATUS_FILE) if present else None
+    in its closed form or cannot be read (a directory or a link holds its name), since it only informs
+    ``status``."""
+    try:
+        with settings_module._reading(state) as present:
+            data = settings_module._read_bytes(settings_module.directory(state) / STATUS_FILE) if present else None
+    except (SettingsError, OSError):
+        return None
     if data is None or len(data) > settings_module.MAX_FILE_BYTES:
         return None
     try:
@@ -118,6 +149,7 @@ class ScanLoop:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._closed = False
+        self._held = False  # a drain came and no resume since: readiness starts nothing
 
     @property
     def alive(self) -> bool:
@@ -125,21 +157,34 @@ class ScanLoop:
         return thread is not None and thread.is_alive()
 
     def start(self) -> None:
-        """Run the loop, its first tick at once; nothing changes while it already runs and is not stopped.
-
-        A loop stopped a moment ago may still be ending its scan: the new thread waits for it, so only
-        one scan reads the transcripts and the memory at a time. After ``close`` it does nothing."""
+        """Readiness: run the loop, its first tick at once, unless a drain came first, which only
+        ``resume`` ends; nothing changes while it already runs and is not stopped. After ``close`` it
+        does nothing."""
         with self._guard:
-            if self._closed or (self.alive and not self._stop.is_set()):
-                return
-            previous, self._stop = self._thread, threading.Event()
-            self._thread = threading.Thread(target=self._run, args=(self._stop, previous),
-                                            name="agents-daymap", daemon=True)
-            self._thread.start()
+            if not self._held:
+                self._launch()
+
+    def resume(self) -> None:
+        """``/admin/resume``: end a drain and run the loop again at once, as ``start`` does."""
+        with self._guard:
+            self._held = False
+            self._launch()
+
+    def _launch(self) -> None:
+        """Start a thread under ``_guard``. A loop stopped a moment ago may still be ending its scan:
+        the new thread waits for it, so only one scan reads the transcripts and the memory at a time."""
+        if self._closed or (self.alive and not self._stop.is_set()):
+            return
+        previous, self._stop = self._thread, threading.Event()
+        self._thread = threading.Thread(target=self._run, args=(self._stop, previous),
+                                        name="agents-daymap", daemon=True)
+        self._thread.start()
 
     def stop(self) -> None:
-        """End the loop: a running scan stops within ``STOP_EVERY`` lines and saves nothing. Never waits."""
+        """End the loop until ``resume``: a running scan stops within ``STOP_EVERY`` lines, or before
+        its save writes anything, and saves nothing. Never waits."""
         with self._guard:
+            self._held = True
             self._stop.set()
 
     def close(self) -> None:
@@ -168,12 +213,15 @@ class ScanLoop:
             current = settings_module.load(self.state)
             if not current.enabled:
                 return "disabled"
+            days = catch_up_days(self.state, current, started)
             if self.git is None:
                 # The lookup is cached per process, and the service runs for days: a session read
                 # again looks its folder up again, as a scan from the command line would.
                 _git_origin.cache_clear()
-            scan(self.state, catch_up_days(self.state, current, started), started, config_dirs=self.config_dirs,
-                 git=self.git, link_check=self.link_check, memory=self.memory, stop=stop)
+            # The days are planned and read with one snapshot of the settings, so a zone changed
+            # meanwhile cannot shift them; the save reads them again under its lock.
+            scan(self.state, days, started, config_dirs=self.config_dirs, git=self.git, link_check=self.link_check,
+                 memory=self.memory, stop=stop, settings=current, earliest=earliest_day(current, started))
         except Stopped:
             return "stopped"
         except Exception as caught:  # its message may hold a path; only the class is kept

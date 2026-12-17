@@ -283,7 +283,9 @@ def test_settings_commands_and_a_linked_directory(tmp_path, monkeypatch, capsys)
     assert cli.main(["--state", str(state), "enable", "--timezone", "Europe/Madrid"]) == 0
     assert settings_module.load(state).timezone == "Europe/Madrid" and settings_module.load(state).enabled
     assert cli.main(["--state", str(state), "disable"]) == 0
-    assert settings_module.load(state) == Settings(timezone="Europe/Madrid", open_repositories=("github.com/owner/name",))
+    loaded = settings_module.load(state)  # the day of the enable stays recorded (#917)
+    assert loaded.enabled_on is not None and loaded == Settings(
+        timezone="Europe/Madrid", open_repositories=("github.com/owner/name",), enabled_on=loaded.enabled_on)
     assert "no service.json" in capsys.readouterr().err
     monkeypatch.setattr("src.schedules.tick.local_zone", lambda: timezone(timedelta(hours=1)))
     with pytest.raises(SettingsError):

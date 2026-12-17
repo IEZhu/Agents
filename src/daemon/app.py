@@ -181,7 +181,7 @@ class Service:
                 self.transport = transport
                 self.state = "ready"
                 self.user_sync.wake()  # automatic sync waits for readiness
-                self.daymap.start()
+                self.daymap.start()  # unless a drain came before readiness: then from /admin/resume on
                 if self.cooperation is not None:
                     maintenance = asyncio.create_task(self.retain_cooperation(self.cooperation, maintenance_stop))
                 await self.stop.wait()
@@ -340,7 +340,7 @@ class Service:
         if path == "/admin/resume" and request.method == "POST":
             if self.transport is not None:
                 self.state = "ready"
-                self.daymap.start()
+                self.daymap.resume()
                 self.user_sync.resume()
                 self.mcp_proxy.resume()
                 self.local_inference.resume()

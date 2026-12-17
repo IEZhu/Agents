@@ -89,8 +89,10 @@ the two agree where a clock change skips the start hour.
 ## Settings
 
 `<state dir>/daymap/settings.json` holds `enabled` (false), `timezone`, `day_start_hour` (4),
-`open_repositories` ([]), `weekly_cap` (85) and `page_titles` (false); the last two are for later
-parts of the day map. Files in that directory are written only with `private_dir`, `atomic_private`
+`open_repositories` ([]), `weekly_cap` (85), `page_titles` (false) and `enabled_on` (null);
+`weekly_cap` and `page_titles` are for later parts of the day map. `enabled_on` is the day, in the
+saved zone, on which `enable` last turned a disabled day map on; the service's scan never reaches a
+day before it. Files in that directory are written only with `private_dir`, `atomic_private`
 and `write_json` (`src/daemon/state.py`) under `file_lock` (`src/file_lock.py`), and read only
 through `open_regular` under a shared `file_lock`, so a writer waits for a reader instead of failing
 on Windows; a linked `daymap` directory is refused before anything is created in it.
@@ -180,15 +182,23 @@ nobody has to ask for it.
 - **When.** The first tick runs as soon as the service is ready, then one every 5 minutes. Each tick
   reads the settings again, so `enable` and `disable` take effect without a restart; while the day
   map is disabled a tick lists, opens and writes nothing.
-- **Catching up.** A tick scans from the newest saved day to today, at most 14 days back, as
-  `backfill` would: the first tick after the day changed completes yesterday, and the days the
-  machine slept through or the service was off get their files. A day further back stays unsaved;
-  `backfill --days N` still reaches 30. When the newest saved day's file cannot be read or does not
-  validate, it is left as it is, as `scan` leaves such an earlier day, and the tick starts with the
-  day after it, so a broken file never stops later days from being saved. The days count from the
-  newest saved day whatever happened since: the first tick after `enable` that follows a `disable`
-  saves the days the day map was disabled too, at most 14 back, from the transcripts Claude Code
-  still keeps.
+- **Catching up.** A tick scans from the newest saved day to today, at most 14 days back and never
+  before `enabled_on`, as `backfill` would: the first tick after the day changed completes
+  yesterday, and the days the machine slept through or the service was off get their files. A day
+  further back stays unsaved; `backfill --days N` still reaches 30. The days the day map was
+  disabled stay unsaved too: `enable` after a `disable` records its day, so the first tick after it
+  saves that day only, and the unfinished day saved before the `disable` is not read again either.
+  `scan`'s reading again of an unfinished earlier day (above) reaches no day the tick could not
+  scan. When the newest saved day's file cannot be read or does not validate, or a directory or a
+  link holds its name, it is left as it is, as `scan` leaves such an earlier day, and the tick
+  starts with the day after it, so a broken entry never stops later days from being saved. The days
+  are planned and read with one reading of the settings.
+- **A clock far ahead.** A tick whose day is more than 30 days after both the newest saved day and
+  `enabled_on` scans nothing and records the error `ClockAhead`: saving a day a year in the future
+  would prune every saved day more than 400 days before it. After a real absence of more than 30
+  days, run `python -m src.daymap scan` once (or `disable` and `enable`); the ticks after it scan
+  again. A smaller jump is not caught: it can still save a day in the future and prune the oldest
+  days ([#952](https://github.com/IEZhu/Agents/issues/952)).
 - **Unchanged transcripts are not opened.** The loop keeps, in memory only, each session's files
   with their size and modification time and what the last completed scan took from them for each day
   (`Memory` in `src/daymap/transcripts.py`). A session whose files all match is taken from there
@@ -203,20 +213,23 @@ nobody has to ask for it.
   without such a change (its permissions changed, or on Windows another program holds it), which a
   full read would count in `unreadable` and leave out of the day's counts, and a folder whose
   `origin` remote changed, since a session taken from memory keeps the workspace found when its
-  files last changed.
+  files last changed. A session whose folder git did not answer for within its five seconds is saved
+  with the folder's digest and not kept, so the next tick asks git again.
 - **Its own thread.** The scan runs on one daemon thread, `agents-daymap`, never on the service's
-  shared executor, and is not counted in `io_pending`. It checks a stop event between sessions and
-  before every 1,000th line of a transcript; a stopped scan saves nothing. `/admin/drain` stops it
-  and `/admin/resume` starts it again at once. The lifespan's shutdown stops it for good, so a
-  readiness that comes after the shutdown began starts nothing, and waits for it within the
-  service's drain deadline.
+  shared executor, and is not counted in `io_pending`. It checks a stop event between sessions,
+  before every 1,000th line of a transcript and once the save holds the day map's lock; a scan
+  stopped by then saves nothing. A stop that comes while the save writes lets it finish: a few files
+  under the lock, each replaced whole. `/admin/drain` stops it until `/admin/resume` starts it again
+  at once; a drain that comes before the service is ready holds too, so readiness starts nothing.
+  The lifespan's shutdown stops it for good, so a readiness that comes after the shutdown began
+  starts nothing, and waits for it within the service's drain deadline.
 - **Errors.** No exception leaves the thread, since the service's stderr goes to `service.log`: an
   error is logged as `Day map scan failed: <class>`, never with its message, which may hold a path,
   and the next tick tries again.
 - **Status.** Each tick but a disabled or stopped one writes `<state dir>/daymap/last-scan.json`,
   with `at` (when it started), `seconds` (how long it took) and `error` (the class, or null), under
   the day map's lock. `python -m src.daymap status` shows it as `last_scan`: null before the first
-  scan, or when the file is not in exactly that form. The temporary copy that a write killed midway
+  scan, or when the file is not in exactly that form or cannot be read. The temporary copy that a write killed midway
   leaves beside it is not swept, unlike those of the day files and `settings.json`; it holds the
   same three values.
 
@@ -244,7 +257,8 @@ one given with `--timezone`; when the machine has no zone name, it asks for `--t
 has no zone database of its own and none is found there, so on Windows run `pip install tzdata` in
 the installation's environment first: without it no zone name, `--timezone` included, can be saved. Commands that write print the state directory and warn when it
 holds no `service.json`: a state directory belongs to one installation, and the running service may
-use another.
+use another. `enable` on a disabled day map records the day as `enabled_on`; on an enabled one it
+keeps it, so changing the zone never shortens the service's catch-up.
 
 ## Verification
 
@@ -257,6 +271,10 @@ remove`, the kept bounds and retention, `coverage`, and the planted string in no
 directory. `tests/test_daymap_loop.py` covers the service's scan: missed days filled in at the next
 tick with a fake clock and the 14-day limit, no transcript opened while the day map is disabled, none
 opened by a second tick over unchanged transcripts and the same files as scans without a memory
-across the day change, a scan stopped within 1,000 lines that saves nothing, a drain and a resume of
-the service while a scan runs, a shutdown while a scan runs and one before readiness, the status,
-and errors that leave only their class in the state directory and the log.
+across the day change, a scan stopped within 1,000 lines that saves nothing, one stopped while its
+save waits for the lock, a drain and a resume of the service while a scan runs, a drain before
+readiness, a shutdown while a scan runs and one before readiness, the status and a status file that
+cannot be read, a clock far ahead, a directory named as the newest day, the disabled days left
+unsaved after `enable`, the carry kept within 14 days, one reading of the settings per tick, a git
+lookup that timed out asked again, and errors that leave only their class in the state directory
+and the log.

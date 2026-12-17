@@ -182,7 +182,8 @@ def main(argv=None) -> int:
             return _open_repo(state, arguments)
         _note_write(state)
         if arguments.command == "enable":
-            saved = settings_module.update(state, lambda s: settings_module.enable(s, arguments.timezone))
+            saved = settings_module.update(state, lambda s: settings_module.enable(
+                s, arguments.timezone, datetime.now(timezone.utc)))
             print(f"enabled, time zone {saved.timezone}")
         else:
             settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
