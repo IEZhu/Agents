@@ -1,7 +1,11 @@
-// The roadmap map: four zoom levels over data.json, drawn with the web UI's own components.
+// The roadmap map: its levels over data.json, drawn with the web UI's own components.
 // 1 Map (#map): the summary and the waves on a timeline. 2 Wave (#wave/W3): the wave's issues as
 // Work map cards in pipeline columns. 3 Issue (#issue/640): the wave with the issue's panel open.
-// 4 Server (#server): what the cloud autodev shows in its public comments.
+// 4 Server (#server): what the cloud autodev shows in its public comments. For you (#owner): what
+// waits for the owner's decision, merge or reading, and the owner's pull requests. Stack (#stack):
+// the cloud's self-development pull requests from dev upward, and the usage gate. Changes (#changes):
+// what changed in the last 1, 3 or 7 days. Review rounds (#rounds): each open pull request's bot rounds,
+// their findings by severity, and a flag where findings keep landing in one file or folder.
 // Every text from the data is set with textContent, and a link is followed only to this page's
 // own hashes or to github.com, so nothing the data holds can run here.
 "use strict";
@@ -30,7 +34,7 @@
   const STAGE_WORDS = { queued: "queued", ready: "ready", next: "next", in_progress: "in work", in_review: "in review",
     waiting_for_owner: "waiting for you", in_dev: "in dev", done: "done", dropped: "dropped", blocked: "blocked" };
   const STATUS_ICON = { planned: null, prepared: "dot", validated: "check", accepted: "check", verified: "check",
-    superseded: "replaced", blocked: "slash" };
+    superseded: "replaced", blocked: "slash", needs_attention: "bang", disputed: "neq" };
   // The board's columns, left to right in the order work moves; the last two only when they hold a card.
   const COLUMNS = [["queued", "Queued"], ["ready", "Ready/Next"], ["work", "In work"], ["review", "In review"],
     ["you", "Waiting for you"], ["dev", "In dev"], ["done", "Done"], ["blocked", "Blocked", true],
@@ -45,7 +49,7 @@
     ["ready", "Ready or next", "labelled autodev:ready or autodev:next"],
     ["in_progress", "In work", "a draft pull request, or autodev:in-progress"],
     ["in_review", "In review", "a pull request is open for review"],
-    ["waiting_for_owner", "Waiting for you", "the pipeline's review of the pull request is complete"],
+    ["waiting_for_owner", "Waiting for you", "the pipeline's review is complete, or it holds the pull request for you"],
     ["in_dev", "In dev", "merged into dev; open until a promotion to main or the owner closes it"],
     ["done", "Done", "closed"]];
   const SERVER_STEPS = [["gate", "Gate", "the usage gate decides whether a run may start"],
@@ -55,7 +59,26 @@
     ["state", "State", "the review is complete: the pull request waits for the owner"],
     ["close_report", "Close report", "an issue that records what a run closed"]];
 
-  const app = { data: null, route: null, filter: null, lastWave: "W0" };
+  // The Changes level's windows in days, the last choice kept in this browser.
+  const WINDOW_KEY = "agents-core.roadmap.changes-days";
+  const WINDOWS = [1, 3, 7];
+  // The kinds of change: [kind, one, many, the status whose disc its tile borrows, its chip in the feed,
+  // the tone of that chip].
+  const CHANGE_KINDS = [["pull_merged", "pull request merged", "pull requests merged", "accepted", "merged", "ok"],
+    ["pull_opened", "pull request opened", "pull requests opened", "prepared", "opened", "busy"],
+    ["issue_opened", "issue opened", "issues opened", "planned", "new issue", ""],
+    ["issue_closed", "issue closed", "issues closed", "verified", "closed", "ok"],
+    ["close_report", "close report", "close reports", "validated", "close report", ""],
+    ["risk", "risk issue", "risk issues", "disputed", "risk issue", "warn"],
+    ["pipeline", "pipeline change", "pipeline changes", "needs_attention", "pipeline", "busy"],
+    ["state_report", "unverified state report", "unverified state reports", "planned", "unverified state", ""],
+    ["decision", "decision", "decisions", "needs_attention", "decision", "warn"]];
+  const REVIEW_WORDS = { blocked: "blocked", waiting_bots: "waiting for the bots", complete: "review complete",
+    complete_with_followups: "review complete with follow-ups" };
+  // A round's findings by severity, highest first: the bands of both bots' own words.
+  const SEVERITIES = ["high", "medium", "low", "unrated"];
+
+  const app = { data: null, route: null, filter: null, lastWave: "W0", days: 7 };
   const $ = (id) => document.getElementById(id);
 
   // --- building blocks ----------------------------------------------------------------------------
@@ -175,6 +198,32 @@
     return Object.values(counts).reduce((total, count) => total + count, 0);
   }
 
+  // A list the data may lack, as when a page meets a data.json written before the field existed.
+  function asList(value) {
+    return Array.isArray(value) ? value : [];
+  }
+
+  // The owner's pull requests that are ready to merge: the Map's Waiting for you slot lists them.
+  function readyPulls(data) {
+    return asList(data.owner_pulls).filter((pull) => pull && pull.ready === true);
+  }
+
+  function counted(count, one, many) {
+    return `${count} ${count === 1 ? one : many}`;
+  }
+
+  // The For you level's count, a chip in the Map's Waiting for you slot that opens the level.
+  function forYouLead(data) {
+    const owner = data.owner || {};
+    const parts = [[asList(owner.decisions).length, "decision", "decisions"],
+      [asList(owner.ready).length, "pull request ready to merge", "pull requests ready to merge"],
+      [asList(owner.close_reports).length, "close report", "close reports"],
+      [asList(owner.risks).length, "new risk issue", "new risk issues"]];
+    const count = parts.reduce((all, [number]) => all + number, 0);
+    return { href: "#owner", words: `${count} for you`,
+      title: `${parts.map(([number, one, many]) => counted(number, one, many)).join(", ")}: open For you` };
+  }
+
   // --- the stacked bar, as the Work map draws it --------------------------------------------------
 
   function barParts(counts) {
@@ -228,21 +277,38 @@
     step.hidden = !options.step || !options.step.length;
     for (const [href, words, label] of options.step || []) link(step, href, words).setAttribute("aria-label", label);
 
-    const counts = options.counts;
+    // A level that counts groups rather than the map's progress (For you, Stack) shows a tile per group
+    // and no progress bar.
+    const groups = options.groups || null;
+    const counts = options.counts || emptyCounts();
     const total = sum(counts);
-    wmBar($("wm-progress"), barParts(counts), barLabel(counts));
+    const bar = wmBar($("wm-progress"), barParts(counts), barLabel(counts));
     const progress = $("wm-progress-text");
     progress.replaceChildren();
+    for (const element of [bar, progress]) {
+      if (groups) element.setAttribute("hidden", ""); else element.removeAttribute("hidden");
+    }
     el("b", progress, String(counts.done));
     text(progress, ` of ${total} done`);
     if (counts.in_dev) text(progress, ` · ${counts.in_dev} in dev`);
     const tiles = $("wm-tiles");
     tiles.replaceChildren();
-    tiles.setAttribute("aria-label", options.filterable ? "Dim all but one stage" : "Stages");
+    tiles.setAttribute("aria-label", options.tilesLabel || (groups ? "What waits for you"
+      : options.filterable ? "Dim all but one stage" : "Stages"));
+    // A level with more groups than one row holds (Changes) lets its tiles wrap.
+    if (options.wrap) tiles.dataset.wrap = ""; else delete tiles.dataset.wrap;
     if (app.filter && !CATEGORIES.some(([cat, , , stages]) => cat === app.filter && stages.some((s) => counts[s]))) {
       app.filter = null;
     }
-    for (const [category, words, face, stages] of CATEGORIES) {
+    for (const [category, words, face, count] of groups || []) {
+      const tile = el("span", tiles, null, "wm-tile");
+      tile.dataset.cat = category;
+      tile.dataset.status = face;
+      disc(face, tile);
+      el("b", tile, String(count));
+      text(tile, " " + words);
+    }
+    for (const [category, words, face, stages] of groups ? [] : CATEGORIES) {
       const count = stages.reduce((all, stage) => all + counts[stage], 0);
       if (!count) continue;
       const tile = el(options.filterable ? "button" : "span", tiles, null, "wm-tile");
@@ -264,19 +330,29 @@
     const lists = $("wm-lists");
     lists.replaceChildren();
     lists.hidden = !options.lists;
-    for (const [key, label, numbers, pulls] of options.lists || []) renderSlot(lists, key, label, numbers, pulls || []);
+    for (const [key, label, numbers, pulls, lead] of options.lists || []) {
+      renderSlot(lists, key, label, numbers, pulls || [], lead);
+    }
   }
 
-  // A slot of the summary: a label and the issues it names, each a chip that opens the issue, then the
-  // pull requests it names, each a chip that opens the pull request on GitHub.
-  function renderSlot(parent, key, label, numbers, pulls) {
+  // A slot of the summary: a label, a lead chip when the slot has one (the For you count), the issues it
+  // names, each a chip that opens the issue, then the pull requests it names, each a chip that opens the
+  // pull request on GitHub.
+  function renderSlot(parent, key, label, numbers, pulls, lead) {
     const list = el("div", parent, null, "wm-list");
     list.dataset.list = key;
     const head = el("span", list, null, "wm-list-label");
     if (key === "run" && numbers.length) el("span", head, null, "wm-pulse").setAttribute("aria-hidden", "true");
     text(head, label);
+    if (lead) {
+      const chip = link(list, lead.href, null, "wm-jump");
+      chip.dataset.status = "needs_attention";
+      chip.title = lead.title;
+      disc("needs_attention", chip);
+      el("span", chip, lead.words);
+    }
     if (!numbers.length && !pulls.length) {
-      el("span", list, "none", "wm-list-none");
+      if (!lead) el("span", list, "none", "wm-list-none");
       return;
     }
     for (const number of numbers.slice(0, 4)) {
@@ -299,11 +375,11 @@
     }
   }
 
-  // pulls: the open pull requests into dev that no issue on the map names and that wait only for the
-  // owner's merge (data.owner_pulls); Waiting for you shows them after its issues.
-  function slots(numbers, pulls) {
+  // pulls: the owner's pull requests that no mapped issue names and that are ready to merge
+  // (readyPulls); Waiting for you shows them after its issues, and lead, the For you count, before them.
+  function slots(numbers, pulls, lead) {
     const by = (stages) => numbers.filter((number) => stages.includes((issueOf(number) || {}).stage));
-    return [["you", "Waiting for you", by(["waiting_for_owner"]), Array.isArray(pulls) ? pulls : []],
+    return [["you", "Waiting for you", by(["waiting_for_owner"]), Array.isArray(pulls) ? pulls : [], lead || null],
       ["run", "In work", by(["in_progress", "in_review"])], ["next", "Next", by(["next", "ready"])],
       ["attn", "Blocked", by(["blocked"])]];
   }
@@ -382,7 +458,7 @@
     const allNumbers = Object.keys(data.issues).map(Number);
     renderSummary({ title: roadmap.title, flag: data.mode === "fixture" ? "fixture" : "live",
       flagClosed: data.mode !== "fixture", ids: ids.join(" · "), counts: mapped,
-      lists: slots(allNumbers.concat(data.unplaced.map((item) => item.number)), data.owner_pulls) });
+      lists: slots(allNumbers.concat(data.unplaced.map((item) => item.number)), readyPulls(data), forYouLead(data)) });
 
     const scroll = el("div", view, null, "rm-scroll rm-view");
     if (data.mode === "fixture") {
@@ -641,7 +717,11 @@
     }
 
     const rule = section(article, "Stage");
-    el("p", rule, `Rule ${issue.rule.n} of 10: ${issue.rule.text}.`);
+    const decided = el("p", rule, `Rule ${issue.rule.n} of 10: ${issue.rule.text}.`);
+    if (issue.rule.url) {
+      text(decided, " ");
+      link(decided, issue.rule.url, "Read the comment");
+    }
     el("p", rule, "The first rule that matches decides; the roadmap map's reference lists all ten.", "wm-quiet");
 
     const pipeline = section(article, "Pipeline");
@@ -675,7 +755,7 @@
         : pull.state === "open" && pull.draft ? "draft" : pull.state;
       el("span", item, words, "chip");
       if (pull.released) el("span", item, "released", "chip");
-      if (pull.owner_review) el("span", item, "waiting for you", "chip warn");
+      if (pull.owner_review) el("span", item, pull.hold ? "blocked for you" : "waiting for you", "chip warn");
       el("small", item, pull.title);
       if (pull.autodev) autodevFacts(pulls, pull.autodev);
       else if (pull.headline) el("p", pulls, `Autodev: ${pull.headline}.`, "wm-quiet");
@@ -838,6 +918,560 @@
     }
   }
 
+  // --- pull requests in words: their checks, bots and threads -------------------------------------
+
+  // A head's check runs in words, and a tone that the chip's colour only repeats.
+  function ciWords(ci) {
+    if (!ci || !ci.read) return ["checks not read", ""];
+    if (!ci.total) return ["no check ran", "warn"];
+    const parts = [`${ci.success + ci.skipped} of ${ci.total} passed or skipped`];
+    if (ci.failed) parts.push(`${ci.failed} failed`);
+    if (ci.cancelled) parts.push(`${ci.cancelled} cancelled`);
+    if (ci.running + ci.queued) parts.push(`${ci.running + ci.queued} running or queued`);
+    if (ci.other) parts.push(`${ci.other} neutral or other`);
+    if (!ci.complete) parts.push("more than the page read");
+    const tone = { green: "ok", failing: "danger", pending: "busy", cancelled: "warn", other: "warn" }[ci.state] || "";
+    return [`CI ${parts.join(", ")}`, tone];
+  }
+
+  function botWords(bots) {
+    const word = (name, done) => `${name} ${done === true ? "on this head" : done === false ? "not on this head" : "not read"}`;
+    return [word("CodeRabbit", (bots || {}).coderabbit), word("Copilot", (bots || {}).copilot)];
+  }
+
+  function threadWords(threads) {
+    if (!threads || !threads.read) return "threads not read";
+    const words = threads.open ? counted(threads.open, "open thread", "open threads") : "no open thread";
+    return threads.complete ? words : `${words}, more than the page read`;
+  }
+
+  function chip(parent, words, tone) {
+    const element = el("span", parent, words, "chip");
+    if (tone) element.dataset.tone = tone;
+    return element;
+  }
+
+  // A pull request's state as chips: its base, a draft, its checks, its bots and its threads.
+  function pullChips(parent, pull) {
+    const chips = el("span", parent, null, "rm-chips");
+    chip(chips, pull.stacked_on ? `on #${pull.stacked_on}, ${pull.base}` : `into ${pull.base}`);
+    if (pull.draft) chip(chips, "draft");
+    if (!pull.checked) {
+      chip(chips, "not checked");
+      return chips;
+    }
+    chip(chips, ...ciWords(pull.ci));
+    const [rabbit, copilot] = botWords(pull.bots);
+    chip(chips, rabbit, pull.bots && pull.bots.coderabbit ? "ok" : "");
+    chip(chips, copilot, pull.bots && pull.bots.copilot ? "ok" : "");
+    chip(chips, threadWords(pull.threads), pull.threads && pull.threads.read && !pull.threads.open ? "ok" : "warn");
+    return chips;
+  }
+
+  function percent(value) {
+    return typeof value === "number" && Number.isFinite(value) ? `${Math.round(value * 100)}%` : "";
+  }
+
+  // --- 5. for you ---------------------------------------------------------------------------------
+
+  // The Decisions card's note on the bot-round limit, with the default the map assumes as data.json gives it.
+  function roundLimitNote(owner) {
+    const limit = Number.isInteger((owner || {}).bot_round_limit) ? owner.bot_round_limit : 3;
+    return `${limit} is the default bot-round limit the map assumes, since it cannot read the runner's ` +
+      "configuration: a limit the pipeline's own state comment names is used instead, and each reason says " +
+      "which applies.";
+  }
+
+  function renderOwner(view) {
+    const data = app.data;
+    const owner = data.owner || {};
+    const decisions = asList(owner.decisions), ready = asList(owner.ready), reports = asList(owner.close_reports);
+    const risks = asList(owner.risks), pulls = asList(data.owner_pulls);
+    const days = Number.isInteger(owner.risk_days) ? owner.risk_days : 7;
+    const lead = forYouLead(data);
+    const one = (count, single, many) => count === 1 ? single : many;
+    renderSummary({ crumbs: [["#map", "Map"], ["#owner", "For you"]], title: "For you", flag: lead.words,
+      ids: `what waits for your decision, your merge or your reading · data ${stamp(data.generated_at)}`, lists: null,
+      groups: [["you", one(decisions.length, "decision", "decisions"), "needs_attention", decisions.length],
+        ["dev", "ready to merge", "accepted", ready.length],
+        ["review", one(reports.length, "close report", "close reports"), "validated", reports.length],
+        ["risk", one(risks.length, "new risk", "new risks"), "disputed", risks.length],
+        ["mine", one(pulls.length, "pull request of yours", "pull requests of yours"), "planned", pulls.length]] });
+
+    const scroll = el("div", view, null, "rm-scroll rm-view rm-cards");
+    const grid = el("div", scroll);
+    grid.id = "landing-grid";
+
+    const decide = cardBlock(grid, "Decisions", true);
+    if (!decisions.length) el("p", decide, "Nothing waits for your decision.", "meta");
+    const decideList = el("ul", decide, null, "rm-list");
+    for (const item of decisions) {
+      const row = el("li", decideList);
+      link(row, item.url, `${item.kind === "pull" ? "PR " : ""}#${item.number}`);
+      chip(row, item.kind === "pull" ? "blocked for you" : "on hold for you", "warn");
+      if (item.kind === "issue" && issueOf(item.number)) link(row, `#issue/${item.number}`, "on the map", "chip");
+      for (const number of asList(item.issues)) if (issueOf(number)) link(row, `#issue/${number}`, `#${number}`, "chip");
+      el("small", row, item.title);
+      const why = el("small", row, `Why: ${item.why}. `, "rm-why");
+      if (item.comment) link(why, item.comment, "Read the comment");
+    }
+    el("p", decide, roundLimitNote(owner), "meta");
+
+    const merge = cardBlock(grid, "Ready to merge");
+    if (!ready.length) el("p", merge, "No pull request is ready to merge.", "meta");
+    const mergeList = el("ul", merge, null, "rm-list");
+    for (const pull of ready) {
+      const row = el("li", mergeList);
+      link(row, pull.url, `PR #${pull.number}`);
+      chip(row, ...ciWords(pull.ci));
+      el("small", row, pull.title);
+      el("small", row, `${pull.why}.`, "rm-why");
+    }
+    el("p", merge, "Ready means every check run concluded success or skipped, CodeRabbit and Copilot reviewed the " +
+      "current head, and no review thread is open on its current lines. GitHub's REST answers do not say whether " +
+      "a thread is resolved, so a thread counts as open until a push outdates it.", "meta");
+
+    const wait = cardBlock(grid, "Close reports waiting");
+    if (!reports.length) el("p", wait, "No close report waits.", "meta");
+    const waitList = el("ul", wait, null, "rm-list");
+    for (const report of reports) {
+      const row = el("li", waitList);
+      link(row, report.url, `#${report.number}`);
+      text(row, " closes ");
+      link(row, issueOf(report.issue) ? `#issue/${report.issue}` : null, `#${report.issue}`);
+      chip(row, (report.created_at || "").slice(0, 10));
+      el("small", row, report.title);
+    }
+    el("p", wait, "A close report lists what its run proposes and waits for you until you close it.", "meta");
+
+    const fresh = cardBlock(grid, `Risks of the last ${days} days`);
+    if (!risks.length) el("p", fresh, "No risk issue opened in that time.", "meta");
+    const riskList = el("ul", fresh, null, "rm-list");
+    for (const risk of risks) {
+      const row = el("li", riskList);
+      link(row, risk.url, `#${risk.number}`);
+      chip(row, (risk.created_at || "").slice(0, 10));
+      for (const number of asList(risk.issues)) if (issueOf(number)) link(row, `#issue/${number}`, `#${number}`, "chip");
+      el("small", row, risk.title);
+    }
+
+    const mine = cardBlock(grid, "Your pull requests", true);
+    if (!pulls.length) el("p", mine, "No open pull request of yours that no mapped issue names.", "meta");
+    const mineList = el("ul", mine, null, "rm-list");
+    for (const pull of pulls) {
+      const row = el("li", mineList);
+      link(row, pull.url, `PR #${pull.number}`);
+      if (pull.ready) chip(row, "ready to merge", "ok");
+      pullChips(row, pull);
+      for (const number of asList(pull.issues)) if (issueOf(number)) link(row, `#issue/${number}`, `#${number}`, "chip");
+      el("small", row, pull.title);
+      if (!pull.ready) el("small", row, `Not ready: ${pull.why}.`, "rm-why");
+    }
+    el("p", mine, "A member's open pull request toward dev that is not a self-development one and that no issue in " +
+      "a wave names. The map reads no account name, so it cannot tell your account from another member's.", "meta");
+  }
+
+  // --- 6. the stack and the usage gate -----------------------------------------------------------
+
+  // The stack top first, as it is drawn above dev: each pull request with whether the next one down is
+  // the one it is stacked on, so an arrow joins them.
+  function stackSteps(stack) {
+    const top = asList(stack).slice().reverse();
+    return top.map((pull, index) => ({ pull, arrow: index + 1 < top.length && pull.stacked_on === top[index + 1].number }));
+  }
+
+  function gateFacts(gate) {
+    return [["Seven-day use", percent(gate.seven_day)], ["Cap", percent(gate.limit)], ["Line", percent(gate.line)],
+      ["Resets", gate.reset ? stamp(gate.reset) : ""], ["Five-hour use", percent(gate.five_hour)], ["Stage", gate.stage],
+      ["Reported", gate.reported]];
+  }
+
+  // The seven-day use as a bar: the line dashed, the cap in the danger colour; drawn with attributes only.
+  function meter(parent, gate) {
+    if (typeof gate.seven_day !== "number") return null;
+    const clamp = (value) => Math.max(0, Math.min(1, value));
+    const level = typeof gate.limit === "number" && gate.seven_day >= gate.limit ? "over"
+      : typeof gate.line === "number" && gate.seven_day >= gate.line ? "near" : "under";
+    const svg = svgEl("svg", parent, { class: "rm-meter", viewBox: "0 0 100 8", preserveAspectRatio: "none", role: "img",
+      "aria-label": `Seven-day use ${percent(gate.seven_day)}` + (typeof gate.limit === "number" ? ` of a ${percent(gate.limit)} cap` : "") });
+    svgEl("rect", svg, { class: "rm-meter-track", x: 0, y: 0, width: 100, height: 8 });
+    svgEl("rect", svg, { class: "rm-meter-used", "data-level": level, x: 0, y: 0,
+      width: (clamp(gate.seven_day) * 100).toFixed(2), height: 8 });
+    for (const [value, className] of [[gate.line, "rm-meter-line"], [gate.limit, "rm-meter-cap"]]) {
+      if (typeof value !== "number") continue;
+      const x = (clamp(value) * 100).toFixed(2);
+      svgEl("line", svg, { class: className, x1: x, x2: x, y1: 0, y2: 8 });
+    }
+    return svg;
+  }
+
+  function renderStack(view) {
+    const data = app.data;
+    const stack = asList(data.stack);
+    const gate = (data.autodev || {}).gate || null;
+    const counts = emptyCounts();
+    for (const pull of stack) if (counts[pull.stage] !== undefined) counts[pull.stage] += 1;
+    // A tile per stage the stack holds, then one per kind of notice: the stack never reaches done, so the
+    // summary counts stages, not progress.
+    const groups = CATEGORIES.map(([category, words, face, stages]) =>
+      [category, words, face, stages.reduce((all, stage) => all + counts[stage], 0)]).filter((group) => group[3]);
+    for (const [kind, single, many] of [["held", "held update", "held updates"], ["conflict", "conflict", "conflicts"]]) {
+      const count = stack.filter((pull) => pull.notice && pull.notice.kind === kind).length;
+      if (count) groups.push(["you", count === 1 ? single : many, "needs_attention", count]);
+    }
+    const ids = [`self-development pull requests from dev upward · data ${stamp(data.generated_at)}`];
+    if (gate && typeof gate.seven_day === "number") {
+      ids.unshift(`gate ${percent(gate.seven_day)}` + (typeof gate.limit === "number" ? ` of ${percent(gate.limit)}` : ""));
+    }
+    renderSummary({ crumbs: [["#map", "Map"], ["#stack", "Stack"]], title: "Autodev stack",
+      flag: counted(stack.length, "pull request", "pull requests"), ids: ids.join(" · "), groups, lists: null });
+
+    const scroll = el("div", view, null, "rm-scroll rm-view rm-cards");
+    const grid = el("div", scroll);
+    grid.id = "landing-grid";
+
+    const chain = cardBlock(grid, "From dev upward", true);
+    if (!stack.length) el("p", chain, "No open self-development pull request.", "meta");
+    const steps = el("ol", chain, null, "rm-stack");
+    for (const { pull, arrow } of stackSteps(stack)) {
+      const stage = STAGES[pull.stage] || STAGES.in_review;
+      const item = el("li", steps, null, "rm-stack-pr");
+      if (stage.you) item.dataset.who = "you";
+      const head = el("div", item, null, "rm-stack-head");
+      const word = el("span", head, null, "wm-chip");
+      word.dataset.status = stage.status;
+      disc(stage.status, word);
+      text(word, STAGE_WORDS[pull.stage] || pull.stage);
+      if (stage.you) el("span", head, "you", "wm-you");
+      link(head, pull.url, `PR #${pull.number}`);
+      el("span", head, pull.title, "rm-stack-title");
+      const chips = pullChips(item, pull);
+      if (pull.autodev) {
+        const state = pull.autodev.unreadable ? "autodev state unreadable"
+          : `autodev ${pull.autodev.review_status || "state"}${Number.isInteger(pull.autodev.rounds) ? `, round ${pull.autodev.rounds}` : ""}`;
+        link(chips, pull.autodev.url, state, "chip");
+      }
+      for (const number of asList(pull.issues)) if (issueOf(number)) link(chips, `#issue/${number}`, `#${number}`, "chip");
+      const why = el("p", item, `${pull.rule}.`, "wm-quiet");
+      if (pull.comment && pull.hold) {
+        text(why, " ");
+        link(why, pull.comment, "Read the comment");
+      }
+      if (pull.notice) {
+        const notice = el("div", item, pull.notice.kind === "held"
+          ? "The newest pipeline comment on it says a stack update was held: the branch below did not merge into this one. "
+          : "The newest pipeline comment on it says it conflicts with its base. ", "notice");
+        link(notice, pull.notice.url, "Read the comment");
+      }
+      // The lowest pull request of the first chain closes the list; it merges into dev unless it is stacked
+      // on a pull request that is not a self-development one.
+      if (arrow || (pull === stack[0] && !pull.stacked_on)) el("li", steps, "↓", "arrow").setAttribute("aria-hidden", "true");
+    }
+    if (stack.length) el("li", steps, "dev", "rm-stack-dev");
+    el("p", chain, "Each pull request merges into the one below it, and the lowest into dev; a stacked one never " +
+      "waits for your merge, only for the one below it, but a decision the pipeline leaves to you holds it too.", "meta");
+
+    const block = cardBlock(grid, "Usage gate", true);
+    if (!gate) {
+      el("p", block, "No trusted pipeline comment read has a GATE line.", "meta");
+      return;
+    }
+    meter(block, gate);
+    facts(block, gateFacts(gate));
+    const source = el("p", block, null, "meta rm-gate-line");
+    text(source, "The newest GATE line, on ");
+    link(source, gate.url, gate.number ? `#${gate.number}` : "a comment");
+    text(source, `, ${stamp(gate.when)}: `);
+    el("code", source, gate.text);
+    if (gate.unknown) el("p", block, "The pipeline could not read its usage in the usual shape, so the cap is not known.", "meta");
+  }
+
+  // --- 7. changes ---------------------------------------------------------------------------------
+
+  // The window chosen last in this browser. Storage may be blocked, full or absent: then the page shows
+  // seven days and keeps a choice for this visit only.
+  function storedWindow() {
+    try {
+      const days = Number(localStorage.getItem(WINDOW_KEY));
+      return WINDOWS.includes(days) ? days : WINDOWS[WINDOWS.length - 1];
+    } catch (_) {
+      return WINDOWS[WINDOWS.length - 1];
+    }
+  }
+
+  function storeWindow(days) {
+    try { localStorage.setItem(WINDOW_KEY, String(days)); } catch (_) { /* blocked or full: kept for this visit */ }
+  }
+
+  // The feed's events in the `days` days before the data was read, newest first as the feed holds them.
+  function changesIn(changes, days) {
+    const until = Date.parse((changes && changes.until) || "");
+    const end = Number.isNaN(until) ? Date.now() : until;
+    const start = end - days * 24 * 60 * 60 * 1000;
+    return asList(changes && changes.events).filter((event) => {
+      const at = Date.parse((event && event.at) || "");
+      return !Number.isNaN(at) && at >= start && at <= end;
+    });
+  }
+
+  function kindCounts(events) {
+    const counts = Object.fromEntries(CHANGE_KINDS.map(([kind]) => [kind, 0]));
+    for (const event of events) if (event && counts[event.kind] !== undefined) counts[event.kind] += 1;
+    return counts;
+  }
+
+  // An event in words: [the chip of its kind, the chip's tone, what the chip and the link leave unsaid].
+  function changeWords(event) {
+    const [, , , , word, tone] = CHANGE_KINDS.find(([kind]) => kind === event.kind)
+      || [event.kind, "", "", "", String(event.kind), ""];
+    const into = event.base ? `into ${event.base}` : "";
+    const review = (status) => REVIEW_WORDS[status] || String(status || "");
+    if (event.kind === "pull_merged") return [word, tone, into];
+    if (event.kind === "pull_opened") return [word, tone, into + (event.draft ? ", a draft" : "")];
+    if (event.kind === "issue_closed") {
+      return [word, tone, event.reason ? `as ${String(event.reason).replace(/_/g, " ")}` : ""];
+    }
+    if (event.kind === "close_report") return [word, tone, Number.isInteger(event.issue) ? `of #${event.issue}` : ""];
+    if (event.kind === "risk") {
+      const named = asList(event.issues).map((number) => `#${number}`);
+      return [word, tone, named.length ? `names ${named.join(", ")}` : ""];
+    }
+    if (event.kind === "pipeline" || event.kind === "state_report") {
+      // Only the pipeline's own change takes its status's tone; a report the map cannot tie to it stays quiet.
+      const status = event.kind === "pipeline"
+        ? { blocked: "warn", complete: "ok", complete_with_followups: "ok" }[event.status] || tone : tone;
+      return [word, status, review(event.status) + (event.from ? ` (was ${review(event.from)})` : "")
+        + (Number.isInteger(event.rounds) ? `, round ${event.rounds}` : "")];
+    }
+    if (event.kind === "decision") return [word, tone, event.text || ""];
+    return [word, tone, ""];
+  }
+
+  function dayWords(date) {
+    const moment = Date.parse(`${date}T00:00:00Z`);
+    if (Number.isNaN(moment)) return date;
+    return `${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][new Date(moment).getUTCDay()]}, ${shortDate(date)}`;
+  }
+
+  function renderChanges(view) {
+    const data = app.data;
+    const changes = data.changes && typeof data.changes === "object" ? data.changes : null;
+    const days = WINDOWS.includes(app.days) ? app.days : WINDOWS[WINDOWS.length - 1];
+    const events = changesIn(changes, days);
+    const counts = kindCounts(events);
+    const span = days === 1 ? "the last day" : `the last ${days} days`;
+    renderSummary({ crumbs: [["#map", "Map"], ["#changes", "Changes"]], title: "Changes", flag: span,
+      ids: `${counted(events.length, "change", "changes")} in ${span} before the data was read · data ${stamp(data.generated_at)}`,
+      lists: null, wrap: true, tilesLabel: "Changes by kind",
+      groups: CHANGE_KINDS.map(([kind, one, many, face]) => [kind === "decision" ? "you" : kind,
+        counts[kind] === 1 ? one : many, face, counts[kind]]) });
+
+    const scroll = el("div", view, null, "rm-scroll rm-view rm-cards");
+    const grid = el("div", scroll);
+    grid.id = "landing-grid";
+    const card = cardBlock(grid, "What changed", true);
+    const bar = el("div", card, null, "rm-window");
+    const seg = el("div", bar, null, "seg");
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", "Window");
+    for (const option of WINDOWS) {
+      const button = el("button", seg, option === 1 ? "1 day" : `${option} days`);
+      button.type = "button";
+      button.classList.toggle("active", option === days);
+      button.setAttribute("aria-pressed", String(option === days));
+      button.addEventListener("click", () => {
+        app.days = option;
+        storeWindow(option);
+        render(false);
+        // The level is drawn anew: the keyboard's focus moves to the button now pressed.
+        const pressed = document.querySelector('.rm-window [aria-pressed="true"]');
+        if (pressed) pressed.focus();
+      });
+    }
+    el("span", bar, "The choice is kept in this browser.", "wm-quiet");
+    if (!changes) {
+      el("p", card, "This data.json has no changes feed: the build that wrote it predates the level.", "meta");
+      return;
+    }
+    const cautions = [];
+    if (changes.cut) cautions.push(`The feed holds the newest ${asList(changes.events).length} changes only.`);
+    const truncated = asList((data.source || {}).truncated);
+    if (truncated.length) cautions.push(`These reads stopped at their page bound, so changes may be missing: ${truncated.join(", ")}.`);
+    if (cautions.length) el("div", card, cautions.join(" "), "notice");
+    if (!events.length) el("p", card, `Nothing changed in ${span} before the data was read.`, "meta");
+    const list = el("ol", card, null, "rm-feed");
+    let day = "";
+    for (const event of events) {
+      const date = String(event.at || "").slice(0, 10);
+      if (date !== day) {
+        day = date;
+        el("li", list, dayWords(date), "rm-day");
+      }
+      const [word, tone, what] = changeWords(event);
+      const row = el("li", list, null, "rm-change");
+      row.dataset.kind = event.kind;
+      const when = el("time", row, stamp(event.at).slice(11, 16), "rm-when");
+      when.setAttribute("datetime", String(event.at || ""));
+      chip(row, word, tone);
+      link(row, event.url, `${event.pull ? "PR " : ""}#${event.number}`);
+      if (!event.pull && issueOf(event.number)) link(row, `#issue/${event.number}`, "on the map", "chip");
+      if (what) el("span", row, what, "rm-what");
+      if (event.kind === "close_report" && issueOf(event.issue)) link(row, `#issue/${event.issue}`, "on the map", "chip");
+      if (event.title) el("small", row, event.title);
+    }
+    el("p", card, "Times are UTC. A pipeline change is a state comment that a self-development pull request's own " +
+      "pipeline wrote, whose review status differs from the one before it; any other marked state comment, which " +
+      "the map cannot tie to the pipeline, is an unverified state report. A decision is a member's comment that " +
+      "opens with the owner's decision, a verdict such as Approved or the owner approved, Decision: or the " +
+      "like.", "meta");
+  }
+
+  // --- 8. review rounds ---------------------------------------------------------------------------
+
+  function roundWords(round, withFiles) {
+    const findings = round.findings || {};
+    const parts = SEVERITIES.filter((severity) => findings[severity]).map((severity) => `${findings[severity]} ${severity}`);
+    const files = withFiles ? Object.keys(round.files || {}) : [];
+    return `Round ${round.n}: ${parts.length ? parts.join(", ") : "no finding"}` + (files.length ? ` in ${files.join(", ")}` : "");
+  }
+
+  // The round count the autodev limit of a self-development pull request is judged by, or null where it is
+  // not judged: the rounds its pipeline's own state names, which the gate compares with the limit, and only
+  // on a row whose reviews and review comments one page held, since beyond a page the rounds read may lack
+  // the newest. The rounds read, the heads the bots reviewed, are not the gate's count and judge nothing.
+  function limitRounds(row) {
+    return Number.isInteger(row.limit) && row.limit > 0 && row.complete === true
+      && Number.isInteger(row.pipeline_rounds) && row.pipeline_rounds >= 0 ? row.pipeline_rounds : null;
+  }
+
+  // The rounds in words, with the autodev round limit of a self-development pull request where it is judged,
+  // and a tone. The pipeline's own count is named where it differs from the rounds read or they may be cut.
+  function roundsWords(row) {
+    if (!Number.isInteger(row.count)) return ["reviews not read", ""];
+    const read = `${row.complete ? "" : "at least "}${counted(row.count, "round", "rounds")}`;
+    const named = Number.isInteger(row.pipeline_rounds);
+    const words = named && (row.pipeline_rounds !== row.count || !row.complete)
+      ? `${read} read; the pipeline counts ${row.pipeline_rounds}` : read;
+    const judged = limitRounds(row);
+    if (judged === null) return [Number.isInteger(row.limit) ? `${words}, rounds left unknown` : words, ""];
+    if (judged > row.limit) return [`${words}, past the autodev limit of ${row.limit}`, "danger"];
+    if (judged === row.limit) return [`${words}, the autodev limit`, "warn"];
+    return [`${words} of the autodev limit of ${row.limit}`, ""];
+  }
+
+  // A pull request's rounds as a strip: a column per round, its findings stacked by severity with the
+  // highest at the foot, as tall as its share of the pull request's busiest round; a round without a
+  // finding is a short tick. Where the autodev limit is judged (limitRounds), the strip also gets an empty
+  // slot for each round left before it and a dashed line after the limit's round, counted back from the
+  // newest round read, which stands for the pipeline's latest. Drawn with attributes only.
+  function roundStrip(parent, row) {
+    const rounds = asList(row.rounds);
+    const judged = limitRounds(row);
+    const left = judged === null ? 0 : Math.max(0, row.limit - judged);
+    const slots = rounds.length + left;
+    if (!slots) return null;
+    const cell = 16, bar = 12, height = 32, inset = (cell - bar) / 2;
+    const width = slots * cell + 2;
+    const most = Math.max(1, ...rounds.map((round) => Number(round.total) || 0));
+    const svg = svgEl("svg", parent, { class: "rm-strip", viewBox: `0 0 ${width} ${height}`, width, height, role: "img",
+      "aria-label": rounds.map((round) => roundWords(round, false)).join("; ") || "No round yet" });
+    rounds.forEach((round, index) => {
+      const x = index * cell + inset;
+      const column = svgEl("g", svg, { "data-round": round.n });
+      svgEl("title", column).textContent = roundWords(round, true);
+      const total = Number(round.total) || 0;
+      if (!total) {
+        svgEl("rect", column, { class: "rm-strip-clean", x, y: height - 3, width: bar, height: 3 });
+        return;
+      }
+      const tall = (height - 1) * total / most;
+      let y = height;
+      for (const severity of SEVERITIES) {
+        const count = Number((round.findings || {})[severity]) || 0;
+        if (!count) continue;
+        const part = Math.max(1.5, tall * count / total);
+        y = Math.max(0, y - part);
+        svgEl("rect", column, { class: `rm-sev-${severity}`, x, y: y.toFixed(2), width: bar, height: part.toFixed(2) });
+      }
+    });
+    for (let index = rounds.length; index < slots; index += 1) {
+      svgEl("rect", svg, { class: "rm-strip-slot", x: index * cell + inset + 0.5, y: 0.5, width: bar - 1, height: height - 1 });
+    }
+    if (judged !== null) {
+      const at = Math.max(0, rounds.length + row.limit - judged) * cell;
+      svgEl("line", svg, { class: "rm-strip-limit", x1: at, x2: at, y1: 0, y2: height });
+    }
+    return svg;
+  }
+
+  function renderRounds(view) {
+    const data = app.data;
+    const rows = asList(data.rounds).filter((row) => row && typeof row === "object");
+    const read = rows.filter((row) => row.read).length;
+    const flagged = rows.filter((row) => row.repeat).length;
+    const limited = rows.filter((row) => limitRounds(row) !== null && limitRounds(row) >= row.limit).length;
+    renderSummary({ crumbs: [["#map", "Map"], ["#rounds", "Review rounds"]], title: "Review rounds",
+      flag: counted(rows.length, "pull request", "pull requests"),
+      ids: `each head that CodeRabbit or Copilot reviewed is one round · data ${stamp(data.generated_at)}`, lists: null,
+      tilesLabel: "Review rounds at a glance",
+      groups: [["you", flagged === 1 ? "repeats in one place" : "repeat in one place", "needs_attention", flagged],
+        ["blocked", "at the round limit", "blocked", limited], ["review", "read", "validated", read],
+        ["waiting", "not read", "planned", rows.length - read]] });
+
+    const scroll = el("div", view, null, "rm-scroll rm-view rm-cards");
+    const grid = el("div", scroll);
+    grid.id = "landing-grid";
+    const card = cardBlock(grid, "Open pull requests toward dev", true);
+    const keys = el("div", card, null, "rm-keys");
+    keys.setAttribute("role", "group");
+    keys.setAttribute("aria-label", "Key");
+    for (const [key, words] of [["high", "high"], ["medium", "medium"], ["low", "low"], ["unrated", "unrated"],
+      ["clean", "no finding"], ["slot", "round left"], ["limit", "autodev round limit"]]) {
+      el("span", keys, words, "rm-key").dataset.key = key;
+    }
+    if (!Array.isArray(data.rounds)) {
+      el("p", card, "This data.json has no review rounds: the build that wrote it predates the level.", "meta");
+      return;
+    }
+    if (!rows.length) el("p", card, "No open pull request toward dev.", "meta");
+    const list = el("ul", card, null, "rm-rounds");
+    for (const row of rows) {
+      const item = el("li", list, null, "rm-round-pr");
+      if (row.repeat) item.dataset.who = "you";
+      const head = el("div", item, null, "rm-stack-head");
+      link(head, row.url, `PR #${row.number}`);
+      el("span", head, row.title, "rm-stack-title");
+      const chips = el("div", item, null, "rm-chips");
+      chip(chips, row.stacked_on ? `on #${row.stacked_on}, ${row.base}` : `into ${row.base}`);
+      if (row.draft) chip(chips, "draft");
+      if (row.self_development) chip(chips, "self-development");
+      chip(chips, ...roundsWords(row));
+      if (row.autodev) {
+        link(chips, row.autodev.url, row.autodev.unreadable ? "autodev state unreadable" : `autodev ${row.autodev.review_status
+          || "state"}${Number.isInteger(row.autodev.rounds) ? `, its round ${row.autodev.rounds}` : ""}`, "chip");
+      }
+      if (!row.read) {
+        el("p", item, `Not read: ${row.why}.`, "wm-quiet");
+        continue;
+      }
+      roundStrip(item, row);
+      el("p", item, asList(row.rounds).length ? asList(row.rounds).map((round) => roundWords(round, false)).join(" · ")
+        : "No bot has reviewed a head of it yet.", "wm-quiet");
+      if (row.repeat) {
+        el("div", item, `Findings in the ${row.repeat.kind === "file" ? "file" : "folder"} ${row.repeat.path} in ` +
+          `${row.repeat.rounds} rounds in a row, ${row.repeat.first} to ${row.repeat.last}: when fixes to one component ` +
+          "keep producing findings, its design is the likely cause.", "notice");
+      }
+      if (!row.complete) el("p", item, "More reviews or review comments than one page holds: later rounds may be missing.", "wm-quiet");
+    }
+    el("p", card, "A round is a head that CodeRabbit or Copilot reviewed with a body or a finding. Its findings are " +
+      "the threads a bot started on that head and the ones CodeRabbit states only in its review body, by each bot's " +
+      "own severity: high is CodeRabbit's Critical or Major and Copilot's high. The map reads the reviews of the " +
+      "pull requests whose checks it reads, and never those of a draft. The autodev round limit is judged by the " +
+      "rounds the pipeline's own state names, which its gate counts and which can differ from the rounds read, and " +
+      "only where one page held every review and review comment; elsewhere the rounds left are unknown.", "meta");
+  }
+
   // --- routing ------------------------------------------------------------------------------------
 
   function parseRoute() {
@@ -852,7 +1486,7 @@
       const issue = issueOf(match[1]);
       return { view: "issue", wave: issue.wave && issue.wave !== "unplaced" ? issue.wave : "unplaced", issue: issue.number };
     }
-    if (hash === "server") return { view: "server" };
+    if (["server", "owner", "stack", "changes", "rounds"].includes(hash)) return { view: hash };
     return { view: "map" };
   }
 
@@ -874,8 +1508,13 @@
     view.className = "rm-view";
     if (route.view === "map") renderMap(view);
     else if (route.view === "server") renderServer(view);
+    else if (route.view === "owner") renderOwner(view);
+    else if (route.view === "stack") renderStack(view);
+    else if (route.view === "changes") renderChanges(view);
+    else if (route.view === "rounds") renderRounds(view);
     else renderBoard(view, route.wave, route.issue || null);
-    const words = { map: "Map", wave: route.wave, issue: `#${route.issue}`, server: "Server" }[route.view];
+    const words = { map: "Map", wave: route.wave, issue: `#${route.issue}`, server: "Server", owner: "For you",
+      stack: "Stack", changes: "Changes", rounds: "Review rounds" }[route.view];
     document.title = `${words} · Agents-Core roadmap`;
     $("wm-live").textContent = `${words}: ${$("wm-title").textContent}`;
     if (focus) $("wm-title").focus({ preventScroll: true });
@@ -916,9 +1555,11 @@
 
   // --- loading ------------------------------------------------------------------------------------
 
+  // Schema 2: owner_pulls lists every pull request of the owner's with its ready flag, where schema 1 listed only
+  // the ready ones. Each page draws only its own schema, so neither takes the other's list for its own.
   function usable(data) {
     const autodev = data && data.autodev;
-    return Boolean(data && data.schema === 1 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
+    return Boolean(data && data.schema === 2 && Array.isArray(data.waves) && data.issues && typeof data.issues === "object"
       && Array.isArray(data.unplaced) && data.counts && stageCounts(data.counts.mapped) && stageCounts(data.counts.unplaced)
       && data.roadmap
       && autodev && Array.isArray(autodev.selections) && Array.isArray(autodev.close_reports)
@@ -945,7 +1586,7 @@
       const response = await fetch("data.json", { cache: "no-store" });
       if (!response.ok) throw new Error(`data.json answered HTTP ${response.status}`);
       const data = await response.json();
-      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 1)");
+      if (!usable(data)) throw new Error("data.json does not have the shape this page reads (schema 2)");
       if (app.data && !newer(data, app.data)) return;
       const previous = app.data, filter = app.filter;
       app.data = data;
@@ -975,6 +1616,7 @@
     window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => setTheme(storedTheme(), false));
   } catch (_) { /* old browsers */ }
   setTheme(storedTheme(), false);
+  app.days = storedWindow();
   window.addEventListener("hashchange", () => render(true));
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape" && app.route && app.route.view === "issue") location.hash = `#wave/${app.route.wave}`;

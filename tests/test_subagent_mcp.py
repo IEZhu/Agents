@@ -65,6 +65,24 @@ async def test_mcp_does_not_coerce_invalid_inputs(worker_tree, extra):
 
 
 @pytest.mark.asyncio
+async def test_mcp_default_context_budget_and_range(worker_tree):
+    """An omitted max_context_chars budgets the worker at the advertised 24000; the range stays 2000..64000."""
+    package = await call("get_subagent_context", inline())
+    assert package["status"] == "prepared"
+    assert package["contract"]["budgets"]["max_context_chars"] == 24000
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    advertised = tools["get_subagent_context"].inputSchema["properties"]["max_context_chars"]
+    assert advertised["default"] == 24000
+    assert advertised["description"].endswith("integer 2000..64000; default 24000.")
+    widest = await call("get_subagent_context", inline(max_context_chars=64000))
+    assert widest["contract"]["budgets"]["max_context_chars"] == 64000
+    for outside in (1999, 64001):
+        refused = await call("get_subagent_context", inline(max_context_chars=outside))
+        assert refused["status"] == "error" and "worker_context" not in refused
+        assert [error["path"] for error in refused["errors"]] == ["$.max_context_chars"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["generic", "review", "implementation", "research"])
 @pytest.mark.parametrize("status", ["completed", "partial", "input_required", "failed"])
 async def test_mcp_all_payloads_and_statuses(worker_tree, kind, status):

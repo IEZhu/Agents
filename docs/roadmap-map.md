@@ -2,8 +2,8 @@
 
 The roadmap map is a static page on the repository's GitHub Pages site that shows the
 [development roadmap](roadmap.md) as it stands now: which issues are being worked on, how far
-each wave and task is, and what the cloud autodev pipeline is doing. It looks like the
-Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
+each wave and task is, what waits for the owner, and what the cloud autodev pipeline is doing. It
+looks like the Agents-Core web UI, in both themes, because it is drawn with that UI's own styles.
 
 A workflow rebuilds it from `docs/roadmap.md` and read-only GitHub REST calls on most events that
 change what it shows, such as an issue's state, title or labels, a pipeline comment or a push, and
@@ -13,14 +13,18 @@ own `data.json`; it never calls the GitHub API.
 
 ## Zoom levels
 
-Each level is a hash link, so any view can be bookmarked or shared. Links to GitHub open in a new tab, so the map stays where it was, also inside a page that embeds it.
+Each level is a hash link, so any view can be bookmarked or shared, and the header's tabs open Map, Wave, For you, Stack, Changes, Review rounds and Server. Links to GitHub open in a new tab, so the map stays where it was, also inside a page that embeds it.
 
 | Level | Link | What it shows |
 |---|---|---|
-| 1 Map | `#map` | The summary card (stacked progress bar, a tile per stage, what waits for the owner, including the [pull requests no issue on the map names](#pull-requests-waiting-for-you), what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
+| 1 Map | `#map` | The summary card (stacked progress bar, a tile per stage, what waits for the owner, led by the count of the [For you](#for-you) level, which opens it, and followed by [the owner's pull requests](#pull-requests-waiting-for-you) that are ready to merge, what is in work, what is next) and the waves W0 to W9 on a month axis, each bar filled with the wave's stacked progress, with a line for today. W6 is drawn as dashed capacity: it has no issues of its own. Open issues that no theme names are counted in an Unplaced row. |
 | 2 Wave | `#wave/W3`, `#wave/unplaced` | The wave's issues as Work map cards in pipeline columns: Queued, Ready/Next, In work, In review, Waiting for you, In dev, Done, then Blocked and Dropped when they hold a card. A tile dims every other stage. |
-| 3 Issue | `#issue/640` | The wave with the issue's panel open: its stage and the rule that decided it, its pipeline steps with the current one outlined, its pull requests, autodev state, close report and risk issues, and its links. Escape closes the panel. |
+| 3 Issue | `#issue/640` | The wave with the issue's panel open: its stage and the rule that decided it, with a link to the pipeline comment when rule 4 decided, its pipeline steps with the current one outlined, its pull requests, autodev state, close report and risk issues, and its links. Escape closes the panel. |
 | 4 Server | `#server` | What the cloud autodev shows in public: the newest trusted pipeline comment and state comment, the pipeline Gate, Selection, Implementation, Review rounds, State, Close report with the current step outlined, recent selections with their score tables, close reports, open risk issues, and the count of each autodev label. |
+| 5 For you | `#owner` | What waits for the owner, a tile per group in the summary card and a card per group under it: decisions, pull requests ready to merge, close reports, risk issues of the last seven days, and the owner's own pull requests with their checks, review bots and threads ([For you](#for-you)). |
+| 6 Stack | `#stack` | The cloud's open self-development pull requests from `dev` upward, each with its base, stage, checks, open threads, autodev state and a notice of a held stack update or a conflict ([the autodev stack](#the-autodev-stack)), then the usage gate's newest line as a bar and its values ([the usage gate](#the-usage-gate)). |
+| 7 Changes | `#changes` | What changed in the last 1, 3 or 7 days before the data was read, newest first under a heading per day: pull requests opened and merged, issues opened and closed, close reports, risk issues, pipeline state changes, unverified state reports and the owner's decisions, each with its time and link, and a tile per kind with its count. The window's switch keeps the last choice in the viewer's browser ([Changes](#changes)). |
+| 8 Review rounds | `#rounds` | A row per open pull request toward `dev`: its bot rounds as a strip of findings by severity, the autodev round limit on a self-development one, judged by the round count its pipeline's state names, and a flag naming the file or folder where findings landed three rounds in a row ([Review rounds](#review-rounds)). |
 
 ## Stages
 
@@ -40,7 +44,7 @@ decides; the issue's panel names the rule.
 | 1 | Closed as not planned | dropped |
 | 2 | Closed | done |
 | 3 | Open, and a pull request that closes it is merged into `dev` | in_dev |
-| 4 | Open, and a linked open pull request's pipeline says the review is complete | waiting_for_owner |
+| 4 | Open, and a linked open pull request waits for the owner: its pipeline says the review is complete, or holds a self-development pull request for the owner's decision | waiting_for_owner |
 | 5 | Open, and a linked pull request is open and not a draft | in_review |
 | 6 | Open, and a linked pull request is a draft, or the issue has `autodev:in-progress` | in_progress |
 | 7 | Label `autodev:blocked` | blocked |
@@ -66,30 +70,255 @@ which is what the cloud pipeline writes today. Either counts only when it record
 request's current head (the state's `head`, or the comment's `Branch: … · head …` line): after a
 later push that head has not been reviewed, so the issue is in_review again.
 
+Rule 4 also takes a self-development pull request that the pipeline holds for the owner's
+decision. A self-development pull request has the label `autodev` and a branch
+`claude/autodev-N-…` of this repository, as [the autodev gate](../flows/autodev-gate.md#rules)
+defines it. The newest state comment that its pipeline wrote holds it when:
+
+- `review_status` is `blocked` for the pull request's current head. After a later push the gate
+  resumes the pull request, so a block recorded for an older head does not count;
+- `rounds` reached the bot-round limit, `max_bot_rounds` of the autodev flows. The map cannot read
+  the runner's configuration, so it uses the `max_bot_rounds` that the state's JSON names, a
+  positive whole number, and otherwise assumes the flows' default of 3; the reason says which of
+  the two applies. The gate never resumes the pull request after the limit, so there
+  `review_status` `blocked`, or `findings` that list or count any while `review_status` is not
+  `complete` or `complete_with_followups`, holds it at any head.
+
+The pipeline opens a self-development pull request and writes its state comments with one account,
+so on such a pull request a trusted state comment counts only when the account that opened the
+pull request wrote it. The gate counts a state comment only when its run records name it and
+ignores any other marked comment, however well formed; those records are not public, and the
+pull request's author is the closest sign of them the map can read. A marked state comment of
+another member therefore neither holds such a pull request nor lifts its hold, and rule 4's
+completion reads the same state there. The account is compared by its numeric id, which never
+reaches `data.json`.
+
+A hold counts on a stacked pull request too: a completed review there waits for the one below it,
+but a decision is the owner's wherever the pull request sits. The rule's text names the reason, the
+issue's panel links the state comment, and `rule.url` in `data.json` holds the link of whichever
+comment decided rule 4.
+
 The page draws each stage as a Work map status: queued as planned, ready and next as planned with
 a ready mark, in_progress as running, in_review as validated, waiting_for_owner as validated with
 the `you` badge, in_dev as accepted, done as verified, dropped as superseded and blocked as
 blocked. An open `autodev:risk` issue that names an issue adds the risk mark to its card.
 
+## For you
+
+The For you level, `#owner`, gathers what waits for the owner in five groups, and the Map's
+Waiting for you slot leads with the count of the first four, a chip that opens the level:
+
+- **Decisions**: the pull requests that [rule 4](#stages) holds for the owner's decision, each with
+  its reason, the state comment and the issues it links, then the open issues on the map labelled
+  `autodev:blocked`, which the pipeline sets when it stops on blockers and needs the owner. The
+  card says that 3 is the default bot-round limit the map assumes, and that a limit the state
+  comment names is used instead.
+- **Ready to merge**: the checked pull requests that are [ready to merge](#ready-to-merge).
+- **Close reports waiting**: the open [close reports](#what-counts-as-an-autodev-record). A close
+  report is written in draft mode and lists what its run proposes for the owner's yes, so it waits
+  until the owner closes it.
+- **Risks of the last 7 days**: the open risk issues opened in the seven days before the build.
+- **Your pull requests**: [the owner's pull requests](#pull-requests-waiting-for-you), with their
+  checks, review bots and threads.
+
 ## Pull requests waiting for you
 
-A pull request that no issue on the map accounts for, such as a CI or documentation change, has
-no stage, so the Map's Waiting for you slot lists it after the issues, as a `PR #N` link to the
-pull request on GitHub, once it waits only for the owner's merge. A candidate is an open pull
-request into `dev` that is not a draft, comes from a branch of this repository rather than a fork,
-and links, by the rules above (a closing keyword, `Part of #N`, or a `claude/issue-N` or
-`claude/autodev-N` branch), no issue in a wave or in the Unplaced row. It is listed when, on its
-current head:
+The owner's pull requests, `owner_pulls` in `data.json`, are the open pull requests toward `dev`
+(into it, or stacked on one that reaches it, as [What a run reads](#what-a-run-reads) says) that
+come from a branch of this repository rather than a fork, were opened by a member (author
+association `OWNER`, `MEMBER` or `COLLABORATOR`), are not self-development pull requests, and that
+no issue in a wave names by the rules above (a closing keyword, `Part of #N`, or a `claude/issue-N`
+or `claude/autodev-N` branch); one that names only an issue of the Unplaced row is listed. The map
+publishes no login and matches none but Copilot's review bot, so it cannot tell the owner's account
+from another member's: every member's pull request that is not a self-development one counts as the
+owner's.
 
-- at least one check run ran, and every check run completed as `success`, `neutral` or `skipped`;
-- the `CodeRabbit` check run of the `coderabbitai` app concluded `success`;
-- `copilot-pull-request-reviewer[bot]` left a review of that head (its `commit_id`) with a
-  body. Copilot leaves an empty `COMMENTED` review when it only replies in a thread, so an empty
-  one does not count.
+Each is listed with its base and, once it is [checked](#what-a-run-reads) (a draft never is), its
+check runs, whether each review bot finished on its head, its open threads, and whether it is
+ready to merge or why not. The Map's Waiting for you slot lists the ones ready to merge after its
+issues, as `PR #N` links to the pull requests on GitHub.
 
-A candidate that fails any of these is left out. Only the six candidates updated most recently are
-checked; when there are more, the map's notes say how many were not. `data.json` keeps each listed
-pull request's number, title, link, head and why it is listed, under `owner_pulls`.
+### Ready to merge
+
+A checked pull request is ready to merge when it is not a draft, goes into `dev` itself (a stacked
+one waits for the one below it), the pipeline does not hold it for a decision, neither its head nor
+its base changed while the map read it, and on that head:
+
+- at least one check run ran, and every check run concluded `success` or `skipped`. A `cancelled`,
+  `neutral`, `failure`, `queued` or `in_progress` one is not green, and a head with more check runs
+  than one page holds is not ready, since the runs past it are not seen;
+- both trusted review bots finished: the `CodeRabbit` check run of the `coderabbitai` app
+  concluded `success`, and `copilot-pull-request-reviewer[bot]` left a review of that head (its
+  `commit_id`) with a body. Copilot leaves an empty `COMMENTED` review when it only replies in a
+  thread, so an empty one does not count;
+- no review thread is open on its current lines.
+
+GitHub's REST answers do not say whether a review thread is resolved; its GraphQL API does, and the
+build makes only REST `GET` requests. The closest signal they give is whether a thread is outdated:
+a thread starts with a review comment that replies to none, and GitHub sets that comment's `line`
+to null once a push changes the lines it was on. So a thread counts as open while its first comment
+has a `line`, and a comment on a whole file, which never has one, always counts as open. A resolved
+thread on lines that no push changed therefore still holds a pull request back, and an unresolved
+one that a push outdated does not. On 2026-12-15 the null `line` matched GraphQL's `isOutdated` for
+all 55 threads of four open pull requests, one of which had six resolved threads on current lines.
+Review comments that do not fit one page make a pull request not ready.
+
+The check runs and reviews read are those of the head the open pull requests listed, but the
+review comments place each thread on the lines of whatever head the pull request has when they are
+read, so a push during the reads would put one head's checks and reviews next to another's threads.
+Once every checked pull request is read, the build therefore reads the open pull requests again,
+one page with the most recently updated first, where a pull request pushed since comes first. One
+whose head there is not the head read for, or that the page does not hold, is not ready, and its
+reason says so. The same page gives each one's base again: a pull request retargeted during the
+reads, such as onto the branch of the one it now stacks on, keeps its head, so one whose base
+there is not `dev`, or is not given, is not ready either, and its reason names the new base. This
+costs no request of its own.
+
+A self-development pull request is ready only when the map read a state comment of its pipeline
+and could parse it: a hold older than the comments read, or one in a state that does not parse,
+cannot be told from no hold.
+
+## The autodev stack
+
+The Stack level, `#stack`, draws the cloud's open self-development pull requests as chains from
+`dev` upward: the top of each chain first, each pull request above the one it is stacked on, `dev`
+at the foot. `stack` in `data.json` lists them from `dev` upward. A pull request into `dev`, or
+stacked on one that is not a self-development pull request, starts a chain; the ones stacked on it
+follow depth first, lower numbers first, each with its `depth`.
+
+Each shows its base branch and the pull request it is stacked on, the stage that rules 4 to 6
+would give its issue from this pull request alone, its checks and open threads when it was
+checked, its autodev state with a link to the state comment, the issues it links, and a notice
+when its newest trusted pipeline comment says that:
+
+- a stack update was held: the comment's first line after the marker, and after a state or
+  selection line, starts with `**Autodev: stack update held` or `Stack update held`, as the
+  pipeline writes when the branch below does not merge into this one;
+- it conflicts with its base: that line's bold lead, or its first sentence when it has none, names
+  a conflict.
+
+Only the newest pipeline comment on the pull request counts, so a later one that says neither
+clears the notice.
+
+## The usage gate
+
+The Stack level also shows the usage gate as the newest `GATE` line of a trusted pipeline or state
+comment states it, `autodev.gate` in `data.json`. The cloud pipeline writes lines such as
+
+```text
+GATE {"five_hour": null, "seven_day": 0.04} line 0.9 limit 0.9 stage continue reset 2026-12-22T16:00Z reported open
+```
+
+sometimes set as code in backticks, which the map strips. It reads `seven_day` as the seven-day
+utilization, `limit` as the cap and `reset` as the reset time, and keeps `five_hour`, `line`,
+`stage` and `reported` as they stand; the bar marks `line` dashed and the cap in the danger colour.
+A `GATE unknown: {JSON}` line, written when the pipeline met another shape of usage answer, gives
+the utilization and the reset time of its `seven_day` object (`utilization`, `resetsAt`) and no
+cap. An older `Gate: five_hour 0.05, seven_day 0.07 (max 0.07).` line gives the two utilizations
+only, since its `max` is the higher of them. A value that does not parse is left out. The values
+are read from the whole line, and `text` keeps the line cut to 300 characters for display.
+
+## Changes
+
+The Changes level, `#changes`, lists what changed in the seven days before the run, newest first
+under a heading per day, each change with its time in UTC and its link on GitHub; `changes` in
+`data.json` holds those seven days, at most 300 changes. A switch shows the last 1, 3 or 7 days of
+them, counted back from the time the data was read, and the summary card counts each kind of change
+in the window shown. The page keeps the last choice in the browser's local storage, under
+`agents-core.roadmap.changes-days`; where that storage is blocked or missing it shows seven days
+and keeps a choice for the visit only. The kinds are:
+
+- **Pull requests opened**: an open pull request toward `dev`, as [What a run reads](#what-a-run-reads)
+  defines it, or a closed one into `dev`, at the time it was opened.
+- **Pull requests merged**: one merged into `dev`, or into `main` as a promotion is, at the merge.
+- **Issues opened** and **issues closed**, at those times; a closed issue with its reason, such as
+  not planned. An opened close report or risk issue is a kind of its own.
+- **Close reports**: the [close reports](#what-counts-as-an-autodev-record) opened, each with the
+  issue it closes.
+- **Risk issues**: the issues labelled `autodev:risk` by a member that were opened, each with the
+  issues it names.
+- **Pipeline changes**: a self-development pull request that the map read turned blocked, waiting
+  for the bots or complete. Only the state comments its pipeline wrote count, those of the account
+  that opened the pull request, as [rule 4](#stages) reads them. One counts when its
+  `review_status` is `blocked`, `waiting_bots`, `complete` or `complete_with_followups` and differs
+  from that of the pipeline's state comment before it on the same pull request, among those read;
+  the first one read counts too. Its time is when the comment was written or last edited.
+- **Unverified state reports**: the same turn in any other trusted state comment, which the map
+  cannot tie to the pipeline: another member's on a self-development pull request, and one on a pull
+  request that is not a self-development one, on one the map did not read, or on an issue. The
+  autodev gate counts a state comment only when its run records name it, so such a comment is shown
+  as a report of the status it names, never as a pipeline change, and is compared only with the
+  reports before it on the same pull request.
+- **Decisions**: a member's comment that is not a pipeline comment and whose first line, once
+  Markdown marks are set aside, opens in any case with the owner's decision ("Owner's decision",
+  "Owner decisions" or "The owner decided"), with a verdict alone or after the owner ("Approved",
+  "Accepted", "Rejected", "Declined" or "Chose", as in "Approved: option A" or "The owner
+  approved"), or with "Decision:" or "Decided:". The map shows that first line without the
+  mentions it holds; like the rest of the map, it cannot tell the owner's account from another
+  member's.
+
+The level makes no request of its own: it sees what the other reads hold, so the comments of the
+last 14 days, the newest pages of each list, and the issues closed since the snapshot or in the last
+seven days, whichever reaches further back. A list cut at its bound is named on the level.
+
+## Review rounds
+
+The Review rounds level, `#rounds`, has a row for each open pull request toward `dev`, `rounds` in
+`data.json`: those with a repeated path first, then those with more rounds; a pull request whose
+reviews were not read says why, and a draft's never are.
+
+A round is a head that a trusted review bot reviewed: CodeRabbit or Copilot left a review of that
+head with a body, or a finding on it. Each head counts once, in the order the bots first reviewed
+it, as the [review flow](../flows/pr-review.md#keep-the-cycle-converging) counts rounds. The two
+bots are matched by their numeric account ids, the accounts `src/schedules/gate.py` allowlists:
+GitHub names Copilot's account one way on a review and another on an inline comment, and an id
+does not change.
+
+The findings of a round are:
+
+- each review thread a bot started on that head (a review comment that replies to none), counted in
+  the round of the review it belongs to, else of the commit it was made on, with its file;
+- each finding CodeRabbit states only in its review body: one listed with its file under a severity
+  group, and an architecture note, unless the body says it is also flagged inline or it belongs to
+  an inline finding's entry.
+
+Each finding has the severity its bot gave it, in four bands: high is CodeRabbit's Critical or
+Major and Copilot's high, medium is CodeRabbit's Minor and Copilot's medium, low is CodeRabbit's
+Trivial or Nitpick and Copilot's low, and unrated is a finding whose severity was not read.
+CodeRabbit writes its label at the head of each inline comment, and a badge or a severity comment
+in its review body; Copilot names each finding's severity in its review body, beside the link to
+the finding's thread.
+
+The strip draws a column per round, its findings stacked by severity with the highest at the foot,
+each column as tall as its share of the pull request's busiest round; a round without findings is a
+short tick.
+
+On a self-development pull request the row also has the autodev round limit, the `max_bot_rounds`
+its state comment names or else the default 3, as for [rule 4](#stages), and the pipeline's own
+count of its rounds: the `rounds` of the newest state comment its pipeline wrote, the count the
+gate compares with the limit. That count can differ from the rounds the strip draws: the map
+rebuilds those from the bots' public reviews and review comments, one page of each, while the
+pipeline records its own count of the bot rounds, each head with a completed bot review, as of that
+comment's last edit. The row judges the limit by the pipeline's count, and only when one page held
+every review and review comment of the pull request. Then the strip has an empty slot for each round
+left before the limit and a dashed line after the limit's round, counted back from the newest round
+read, which stands for the pipeline's latest; the chip says whether the pull request is at or past
+the limit and names both counts where they differ; and the summary's "at the round limit" tile
+counts the row. A row without the pipeline's count, or whose reviews or review comments did not fit
+one page, draws neither and says the rounds left are unknown.
+
+A pull request is flagged when three or more rounds in a row have findings in the same file, or,
+failing that, in the same folder: a file's own folder, never the repository's root. The review flow
+reads findings that keep landing in one component as a sign of its design. The flag names the path
+and its rounds; with several, the longest run wins, then the one with more findings in it. The path
+is found on every file of each round, though `data.json` lists only the 20 files of a round with the
+most findings, so a path past those 20 is still flagged. Each file is the path exactly as its
+findings name it: `data.json` shows a path with its runs of white space collapsed and cut to 200
+characters, yet two files whose shown names match are still two files.
+
+The rounds come from the reviews and review comments the map reads for at most twelve pull requests
+([What a run reads](#what-a-run-reads)), one page of 100 each; when a page does not hold them all,
+the row says that later rounds may be missing.
 
 ## What counts as an autodev record
 
@@ -97,22 +326,27 @@ Only comments and issues whose body starts with the line `<!-- autodev -->` and 
 `author_association` is `OWNER`, `MEMBER` or `COLLABORATOR` count; anything else, including a
 quoted copy of a pipeline comment, is ignored. A state comment carries
 `<!-- autodev:state {JSON} -->` with `head`, `next_attempt`, `rounds`, `review_status` and
-`findings`, and lines starting with `GATE ` (or `Gate:`) and `kit:`. A state block that does not
-parse is shown as unreadable; it never stops the build. A selection comment's second line is
-`<!-- autodev:selection -->`, followed by its score table. A close report is an issue labelled
-`autodev:close-report` titled `Close report: #N …`. A risk issue is an open issue labelled
-`autodev:risk` by a member; the issues it names get the risk mark.
+`findings`, and `max_bot_rounds` when it names its own bot-round limit ([rule 4](#stages)),
+and lines starting with `GATE ` (or `Gate:`, either also set as code in backticks)
+and `kit:`. A state block that does not parse is shown as unreadable; it never stops the build. A
+selection comment's second line is `<!-- autodev:selection -->`, followed by its score table. A
+close report is an issue labelled `autodev:close-report` titled `Close report: #N …`. A risk issue
+is an open issue labelled `autodev:risk` by a member; the issues it names get the risk mark.
 
-The data keeps no author: no account login reaches `data.json`. The only login in a committed
-file is that of Copilot's review bot, which the script and the test fixture name to recognise its
-reviews. The cloud's run list and its private journal are not visible to the page, which says so.
+The data keeps no author: no account login reaches `data.json`, and a decision's first line reaches
+it without the mentions it holds. The only login in a committed file is that of Copilot's review
+bot, which the script and the test fixture name to recognise its reviews for
+[ready to merge](#ready-to-merge); [Review rounds](#review-rounds) matches both review bots by their
+numeric account ids. The cloud's run list and its private journal are not visible to the page, which
+says so.
 
 ## What a run reads
 
 `scripts/roadmap_map.py` reads, with the workflow's `GITHUB_TOKEN` (contents, issues, pull
 requests and checks: read):
 
-- the open issues, and the issues closed since the roadmap's snapshot date;
+- the open issues, and the issues closed since the roadmap's snapshot date or in the seven days
+  before the run, whichever reaches further back;
 - the repository itself, before the lists and again after them, and the run stops unless it is
   public both times, because the site is;
 - the open pull requests into any branch, and those into `dev` closed in the 90 days before the
@@ -124,26 +358,80 @@ requests and checks: read):
   back into `dev`. A stacked pull request never waits for you, since it waits for the one below it;
   its issue is in_review, or in_progress while it is a draft, and the rule names the pull request it
   is stacked on;
-- the newest closed pull requests into `main`, until a page holds the last promotion;
+- the newest closed pull requests into `main`, most recently updated first, until a page holds the
+  last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
+  into `main` from them;
 - the repository's issue comments of the last 14 days, newest first;
 - the `autodev:close-report` and open `autodev:risk` issues;
-- for each of the [pull requests that may wait for you](#pull-requests-waiting-for-you) that pass
-  the cheap tests first (open, not a draft, from this repository, linking no issue on the map), at
-  most six, updated most recently first, two requests of one page of 100 each: the check runs on
-  its head (`commits/{sha}/check-runs`) and its reviews (`pulls/{number}/reviews`). These come
-  before the second visibility check, like the lists.
+- for each open pull request toward `dev` that a member opened from a branch of this repository
+  and that is not a draft, at most twelve, the self-development ones first and then those updated
+  most recently, three requests of one page of 100 each: the check runs on its head
+  (`commits/{sha}/check-runs`), its reviews (`pulls/{number}/reviews`) and its review comments
+  (`pulls/{number}/comments`). These come before the second visibility check, like the lists, and
+  serve the [stack](#the-autodev-stack), [the owner's pull requests](#pull-requests-waiting-for-you),
+  [ready to merge](#ready-to-merge) and [Review rounds](#review-rounds) alike.
 
 Commit statuses are not read: every check this repository runs is a check run, and the combined
 status of a head reads `total_count` 0, `state` `pending`.
 
-Every list has a page bound, and a run stays within a budget of 40 requests: at every bound it
-makes 38, 26 for the repository and the lists and 12 for six checked pull requests. Today the
-repository and the lists take about 17, plus two for each pull request checked, far below the
-token's 1,000 requests an hour. A list cut at its bound is named on the map, and so are a checked
-pull request's check runs or reviews when one page does not hold them all; a head with more check
-runs than the page holds is not listed, since the runs past it are not seen. The token is sent
-only to `https://api.github.com`, and a redirect is followed only within it and counts as a
-request.
+Every list has a page bound, and a run stays within a budget of 64 requests: at every bound it
+makes 63: 26 for the repository and the lists, 36 for twelve checked pull requests, three reads
+for each, and one that reads the open pull requests again, before the second visibility check, to
+confirm that each checked pull request still has the head its three reads were made for. The
+[Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are built from
+these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven
+pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve, before the
+read again was added, far below the token's 1,000 requests an hour. A list cut at its bound is named on the
+map, and so are a checked pull request's check runs, reviews or review comments when one page does
+not hold them all; a head with more check runs or review comments than the page holds is not ready
+to merge, since what lies past it is not seen. When more than twelve pull requests could be
+checked, the map's notes say how many were not. The token is sent only to
+`https://api.github.com`, and a redirect is followed only within it and counts as a request.
+
+## What data.json holds
+
+The page reads `data.json` and nothing else. Its `schema` is 2: in schema 1, `owner_pulls` held
+only the owner's pull requests that were ready to merge, and a page of schema 1 lists each of them
+as ready, while schema 2 lists every one with its `ready`. A page draws only the schema it was
+written for: given another, a page already open keeps its last view and its sync chip says the
+refresh failed, and a page opened afresh says that `data.json` does not have the shape it reads.
+A page of schema 1 still open after a deployment therefore never takes every listed pull request
+as ready, nor a page of schema 2 the list of an older build as none ready.
+
+Besides the roadmap, its waves and issues with their stages, the unplaced issues and the autodev
+view the levels above describe, `data.json` holds:
+
+| Field | What it holds |
+|---|---|
+| `issues.N.rule.url` | The comment that decided rule 4: a state comment, or the pipeline comment of the fallback |
+| `issues.N.prs[]` | Each linked pull request, now with `hold` (the pipeline holds it for the owner), `owner_review_url` (the comment that says it waits), `self_development` and `notice` |
+| `owner_pulls` | [The owner's pull requests](#pull-requests-waiting-for-you), as pull request records |
+| `owner.decisions` | The held pull requests (`kind` `pull`, with `number`, `title`, `url`, `why`, `comment` and `issues`), then the issues on hold (`kind` `issue`, with `number`, `title`, `url`, `why`, `stage` and `wave`) |
+| `owner.ready` | The checked pull requests ready to merge, as pull request records |
+| `owner.close_reports`, `owner.risks`, `owner.risk_days` | The open close reports, the risk issues opened in the last `risk_days` days, and that number of days, 7 |
+| `owner.bot_round_limit` | The bot-round limit [rule 4](#stages) assumes for a state comment that names no `max_bot_rounds`, 3 |
+| `owner.count` | Decisions, ready to merge, close reports and risks added up: the count the Map shows |
+| `stack` | The self-development pull requests from `dev` upward, as pull request records with their `depth` |
+| `autodev.gate` | The newest GATE line: `seven_day`, `five_hour`, `line`, `limit`, `reset`, `stage`, `reported` and `unknown`, with its `text`, `url`, `number` and `when`; null when no comment read has one |
+| `autodev.risks[].created_at` | When each risk issue was opened |
+| `changes` | The [Changes](#changes) feed: `days` (7), `windows` (1, 3 and 7), `since`, `until` (the build's time), `counts` of each kind over the seven days, `cut`, and `events`, newest first, each with `kind` (`pull_merged`, `pull_opened`, `issue_opened`, `issue_closed`, `close_report`, `risk`, `pipeline`, `state_report` or `decision`), `at`, `number`, `title`, `url` and `pull` (true for a pull request: one the map read, or any other that a comment's own link names), and by kind `base` and `self_development` (pull requests), `draft` (opened ones), `reason` (closed issues), `issue` (close reports), `issues` (risk issues), `status`, `from` and `rounds` (pipeline changes and unverified state reports) or `text` (decisions) |
+| `rounds` | A row per open pull request toward `dev` ([Review rounds](#review-rounds)) with `number`, `title`, `url`, `base`, `stacked_on`, `draft`, `self_development`, `autodev`, `read`, `complete`, `why`, `limit` (on a self-development pull request the `max_bot_rounds` its state comment names, else 3; null on any other), `pipeline_rounds` (on a self-development pull request the `rounds` the newest readable state comment of its pipeline names, the count the gate compares with `limit`; null on any other, or when none names it), `count` (the rounds read), `repeat` (`path`, `kind` `file` or `directory`, `rounds`, `findings`, `first` and `last`, or null) and `rounds`, each round with `n`, `head`, `at`, `bots`, `findings` by band (`high`, `medium`, `low` and `unrated`), `total` and `files` (the findings in each file, for the 20 files with the most findings) |
+
+The fields read from a state comment, under `autodev.latest`, `autodev.state` and the `autodev` of
+a linked pull request in `issues.N.prs[]`, also have `findings_open`: whether its `findings` list
+or count any.
+
+A pull request record has `number`, `title`, `url` (its own page on GitHub, or null), `head`,
+`base`, `stacked_on`, `draft`, `self_development`, `stage` and `rule` (what the pull request alone
+gives its issue), `hold` and `comment` (the comment that decided rule 4), `autodev`
+(`review_status`, `rounds`, `url` and `unreadable` of its newest state comment, or null), `notice`
+(`kind` `held` or `conflict`, `url` and `when`, or null), `issues` (the issues it links),
+`checked`, `ci`, `bots`, `threads`, `ready` and `why`. `ci` counts the check runs on the head as
+`success`, `skipped`, `failed`, `cancelled`, `running`, `queued` and `other` (neutral or unknown),
+with `total`, `complete` and `read`, and sums them up as a `state`: `unread`, `none`, `failing`,
+`pending`, `cancelled`, `other` or `green`. `bots` has `coderabbit` and `copilot`, each true when
+that bot finished on the head, false when it did not, and null when its answer was not read.
+`threads` has `read`, `total`, `open` and `complete`.
 
 ## Build it locally
 
@@ -156,9 +444,12 @@ python3 scripts/roadmap_map.py --repo IEZhu/Agents --out /tmp/roadmap-site
 ```
 
 The script needs only the standard library. `tests/test_roadmap_map.py` covers the parser, the
-stage rules, the trust rule, the pull requests waiting for you with their readiness rule and cap,
-the request bounds, the page's content policy and the workflow; the documentation workflow runs
-it.
+stage rules with rule 4's hold, the trust rule, the For you groups, the owner's pull requests and
+the ready-to-merge rule with each way a head falls short of it, the checked pull requests and
+their cap, the stack with its held updates, the shapes of the GATE line, the Changes feed with each
+kind, its window and the stored choice, the review rounds with each bot's severities and the
+repeated path, the request bounds, the page's levels, content policy and theme tokens, and the
+workflow; the documentation workflow runs it.
 
 ## Deployment
 
