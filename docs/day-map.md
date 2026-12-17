@@ -299,10 +299,11 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   the line that shows it, and two threads on one pull request name each other; a thread's own view
   also names the other direction (started, continued by, messages to).
 - **Naming a thread.** By `claude:<uuid>`, by `local_<uuid>` (when several threads of the day have
-  the app id, the one whose line shows them all) or by a unique prefix of at least 8 characters of
-  the session id; otherwise `unknown_thread` or `ambiguous_thread`. Any thread of the day can be
-  named, one that a line continues or leaves out included. Its view gives every field as saved, the
-  line that shows it and its links.
+  the app id, as threads that continue one desktop session can, the only one of them shown on a line
+  of its own) or by a unique prefix of at least 8 characters of the session id; otherwise
+  `unknown_thread` or `ambiguous_thread`. Any thread of the day can be named, one that a line
+  continues or leaves out included. Its view gives every field as saved, the line that shows it and
+  its links.
 - **Over budget**, the last lines of each section go, the sections in this order: carried over,
   other, working, blocked, waiting; each section's title says how many it lost (`over budget`). The
   header, the titles, the count of the waiting threads by age and the closing lines always stay.

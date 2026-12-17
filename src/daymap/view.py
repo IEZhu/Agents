@@ -280,8 +280,9 @@ def _shown_on(threads: dict) -> dict:
 
 
 def _apps(threads: dict, shown_on: dict) -> dict:
-    """App id -> the thread it names: the one thread of the day with it, or, when several have it (a chain
-    that continues one desktop session), the one of them that its line shows; None when that is not one."""
+    """App id -> the thread it names: the one thread of the day with it, or, when several have it (threads
+    that continue one desktop session), the only one of them shown on a line of its own; None when no
+    single thread is."""
     found: dict = {}
     for thread, record in sorted(threads.items()):
         if record["app"] is not None:
