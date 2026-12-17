@@ -116,19 +116,21 @@ def _fixture_day(state: Path) -> dict:
     return save_day(state, DAY, [
         record(1, "needs_user", first=at(DAY, 10), last=at(DAY, 11, 30), app=app(91), prs=[7],
                messages_from={app(94): 2}),
-        record(2, "review", last=at(yesterday, 18), status_at=at(DAY, 6)),  # carried, waiting since 06:00
+        record(2, "review", last=at(yesterday, 18), status_at=at(DAY, 11, 45)),  # carried; review since 11:45
         record(3, "blocked", first=at(DAY, 9), last=at(DAY, 9, 30), app=app(93), prs=[7]),
         record(4, "working", first=at(DAY, 8), last=at(DAY, 11, 40), app=app(94)),
         record(5, "waiting", first=at(DAY, 7), last=at(DAY, 7, 30)),
-        record(6, "paused", first=at(DAY, 8, 30), last=at(DAY, 9)),
+        record(6, "paused", first=at(DAY, 8, 30), last=at(DAY, 9), app=app(96)),
         record(7, None, first=at(DAY, 7), last=at(DAY, 7, 10)),
         record(8, "paused", last=at(before, 9)),  # carried, idle for two days
         record(9, "ready_to_close", first=at(DAY, 5), last=at(DAY, 5, 30)),
         record(10, "working", first=at(DAY, 9), last=at(DAY, 9, 5), prompted=False, started_by=4),
         record(11, "needs_user", first=at(DAY, 10), last=at(DAY, 11), prompted=False, started_by=4),
         record(12, None, first=at(DAY, 6), last=at(DAY, 6, 30), prompts=2, tokens=300),
-        record(13, "stopped", first=at(DAY, 6, 40), last=at(DAY, 7, 20), continues=12),
+        # Nobody prompted the continuer, but the thread it continues was: the line counts as prompted.
+        record(13, "stopped", first=at(DAY, 6, 40), last=at(DAY, 7, 20), continues=12, prompted=False),
         record(14, "closed", last=at(yesterday, 9)),  # carried and closed: not shown
+        record(15, "blocked", first=at(DAY, 8), last=at(DAY, 8, 10), prompted=False, started_by=4, tokens=0),
     ], scheduled=(2, 200), headless=(1, 100), unreadable=1)
 
 
@@ -140,7 +142,7 @@ def test_day_view_sections_in_order(tmp_path):
     lines = text.splitlines()
     assert lines[0] == "day 2026-12-08 (today) · Europe/Madrid, the day starts at 04:00 · last scan 5 min ago"
     assert list(titles(text)) == list(ORDER)
-    assert titles(text) == {"waiting for you": (3, 0), "blocked": (1, 0), "working": (2, 0),
+    assert titles(text) == {"waiting for you": (3, 0), "blocked": (2, 0), "working": (2, 0),
                             "other threads of the day": (3, 0), "carried over": (1, 0)}
     assert lines[-3:] == [
         "ready to close: 1",
@@ -148,18 +150,20 @@ def test_day_view_sections_in_order(tmp_path):
         "gaps: only Claude Code on this machine · unreadable files: 1 · threads without a status: 1"]
     # Most recent activity first: a carried thread counts from its title's change.
     waiting = section(text, "waiting for you")
-    assert ids(waiting) == [["needs_user", short(1)], ["needs_user", short(11)], ["review", short(2)]]
-    assert ids(section(text, "blocked")) == [["blocked", short(3)]]
+    assert ids(waiting) == [["review", short(2)], ["needs_user", short(1)], ["needs_user", short(11)]]
+    assert ids(section(text, "blocked")) == [["blocked", short(3)], ["blocked", short(15)]]
     assert ids(section(text, "working")) == [["working", short(4)], ["waiting", short(5)]]
     assert ids(section(text, "other threads of the day")[:2]) == [["paused", short(6)], ["stopped", short(13)]]
     assert section(text, "other threads of the day")[2].startswith(f"- no status {short(7)} ")
     assert ids(section(text, "carried over")) == [["paused", short(8)]]
     # The line's fields, times in the saved zone; the first three sections add the app id.
-    assert waiting[0] == (f"- needs_user {short(1)} {REPO} PR #7 · 1 prompt · 11:00-12:30 · 6% of output · "
+    assert waiting[0] == f"- review {short(2)} {REPO} · 0 prompts · last 12-07 19:00 · 0% of output"
+    assert waiting[1] == (f"- needs_user {short(1)} {REPO} PR #7 · 1 prompt · 11:00-12:30 · 6% of output · "
                           f"same PR as {short(3)} · messages from {short(4)} (2) · app {app(91)}")
-    assert waiting[1] == (f"- needs_user {short(11)} {REPO} · 1 prompt · 11:00-12:00 · 6% of output · "
+    assert waiting[2] == (f"- needs_user {short(11)} {REPO} · 1 prompt · 11:00-12:00 · 6% of output · "
                           f"started by {short(4)}")
-    assert waiting[2] == f"- review {short(2)} {REPO} · 0 prompts · last 12-07 19:00 · 0% of output"
+    assert section(text, "blocked")[1] == (f"- blocked {short(15)} {REPO} · 1 prompt · 09:00-09:10 · 0% of output · "
+                                           f"started by {short(4)}")
     assert section(text, "working")[0] == (f"- working {short(4)} {REPO} · 1 prompt · 09:00-12:40 · 6% of output · "
                                            f"last activity 20 min ago · app {app(94)}")
     assert section(text, "carried over") == [f"- paused {short(8)} {REPO} · 0 prompts · last 12-06 10:00 · "
@@ -181,6 +185,22 @@ def test_day_view_sections_in_order(tmp_path):
     assert view["counts"]["never_prompted"] == 1 and view["counts"]["ready_to_close"] == 1
 
 
+def test_the_latest_continuer_shows_a_continued_thread_and_a_cycle_folds_nothing(tmp_path):
+    state = enabled(tmp_path / "state")
+    save_day(state, DAY, [
+        record(1, "paused", first=at(DAY, 6), last=at(DAY, 7)),
+        record(2, "paused", first=at(DAY, 7), last=at(DAY, 8), continues=1),
+        record(3, "paused", first=at(DAY, 8), last=at(DAY, 9), continues=1),  # the later of the two
+        record(4, "paused", first=at(DAY, 5), last=at(DAY, 5, 10), continues=5),
+        record(5, "paused", first=at(DAY, 5), last=at(DAY, 5, 20), continues=4),
+        record(6, "paused", first=at(DAY, 5), last=at(DAY, 5, 30), continues=6),
+    ])
+    view = build(DAY, NOON, state=state)
+    assert view["shown_on"] == {thread(1): thread(3), **{thread(n): thread(n) for n in range(2, 7)}}
+    assert ids(section(render(view), "other threads of the day")) == [
+        ["paused", short(n)] for n in (3, 2, 6, 5, 4)]
+
+
 def test_a_thread_is_shown_whole_with_its_links_in_both_directions(tmp_path):
     state = enabled(tmp_path / "state")
     _fixture_day(state)
@@ -194,7 +214,7 @@ def test_a_thread_is_shown_whole_with_its_links_in_both_directions(tmp_path):
     assert f"- same pull request {REPO}#7 as {thread(1)}" in render_thread(view, thread(3)).splitlines()
     worker = render_thread(view, app(94)).splitlines()
     assert worker[worker.index("links:") + 1:] == [f"- messages to {thread(1)}: 2", f"- started {thread(10)}",
-                                                   f"- started {thread(11)}"]
+                                                   f"- started {thread(11)}", f"- started {thread(15)}"]
     continued = render_thread(view, sid(12)).splitlines()
     assert continued[0] == f"thread {thread(12)} of 2026-12-08, shown on the line of {thread(13)}"
     assert continued[-1] == f"- continued by {thread(13)}"
@@ -335,7 +355,11 @@ def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates
 
 def test_the_day_and_the_budget_take_only_their_forms(tmp_path):
     state = enabled(tmp_path / "state")
-    save_day(state, DAY, [record(n, "paused", first=at(DAY, 5), last=at(DAY, 6, n)) for n in range(1, 60)])
+    save_day(state, DAY, [record(n, "paused", first=at(DAY, 5), last=at(DAY, 6 + n // 60, n % 60))
+                          for n in range(1, 121)])
+    view = build(DAY, NOON, state=state)
+    assert render(view, 10) == render(view, view_module.MIN_BUDGET) != render(view)
+    assert render(view, 10 ** 6) == render(view, view_module.MAX_BUDGET)
 
     def answer(**arguments):
         return view_module.answer(now=NOON, state=state, **arguments)
