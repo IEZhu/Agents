@@ -42,7 +42,7 @@ from starlette.responses import HTMLResponse, JSONResponse
 from src import component_toggles, user_rules
 from src.component_catalog import known_ids, list_agents, list_components
 from src.flows import FlowCatalog, FlowError
-from src.user_flows import FlowLibrary
+from src.user_flows import PRIMARY_LIBRARY, FlowLibrary
 from src.version import agents_core_version
 from .autodev_ui import AutodevUI, is_autodev_path
 from .decisions_ui import DecisionsUI, is_decisions_path
@@ -316,11 +316,12 @@ class FlowsUI:
     def _still_admitted(self, key: bytes) -> bool:
         return auto_sign_in_enabled(self.service.directory) and read_session_key(self.service.directory) == key
 
-    def _library(self, workspace: str | None, repo: str | None = None) -> FlowLibrary:
+    def _library(self, workspace: str | None, repo: str | None = None, *, saving: bool = False) -> FlowLibrary:
         """A library for one request.
 
         An existing repository flow is addressed by its key (``repo``); a workspace
         is needed only to create one, because the key is derived from its remote.
+        A save sees every library, so it cannot create an ID an attached one holds.
         """
         root, error = None, None
         if workspace:
@@ -328,8 +329,9 @@ class FlowsUI:
                 root = self.service.registry.resolve(workspace)
             except WorkspaceError as failure:
                 error = str(failure)
+        # The editor shows the personal library only: libraries=() keeps attached ones out of it.
         return FlowLibrary(FlowCatalog(), repo_root=root, repo_error=error or "workspace_required",
-                           repo_key=repo or None)
+                           repo_key=repo or None, libraries=None if saving else ())
 
     @staticmethod
     def _with_key(library: FlowLibrary, result: dict) -> dict:
@@ -389,13 +391,13 @@ class FlowsUI:
                         library.get, query.get("id", ""), query.get("version") or None, with_history=False)
                     return self._json(self._with_key(library, result))
                 body = await self._body(request)
-                library = self._library(body.get("workspace"), body.get("repo"))
+                library = self._library(body.get("workspace"), body.get("repo"), saving=request.method == "PUT")
                 if request.method == "PUT":
                     result = await asyncio.to_thread(
                         library.save, str(body.get("id", "")), body.get("content"),
                         scope=body.get("scope") or "user",
                         expected_revision=body.get("expected_revision") or None,
-                        override=bool(body.get("override")))
+                        override=bool(body.get("override")), library=PRIMARY_LIBRARY)
                     return self._json(self._with_key(library, result))
                 if request.method == "DELETE":
                     return self._json(await asyncio.to_thread(
