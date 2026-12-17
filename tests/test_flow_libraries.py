@@ -306,29 +306,31 @@ def test_a_version_lookup_never_creates_a_missing_library(library, install, team
     assert not library.user_dir.exists()
 
 
-def test_creating_one_id_in_two_libraries_at_once_leaves_one_copy(library, monkeypatch):
+def test_one_id_created_in_two_libraries_at_once_is_an_overlap_until_one_copy_goes(library, monkeypatch):
     choose = FlowLibrary._write_target
 
     def slow(self, scope, flow_id, name):
         target = choose(self, scope, flow_id, name)
-        time.sleep(0.3)  # both creators have checked; without the lock both would write
+        time.sleep(0.3)  # both creators have checked before either writes
         return target
     monkeypatch.setattr(FlowLibrary, "_write_target", slow)
     results = {}
 
     def create(name):
-        try:
-            results[name] = library.save("same", f"# {name}\n", library=name)["status"]
-        except FlowError as error:
-            results[name] = str(error)
+        results[name] = library.save("same", f"# {name}\n", library=name)["status"]
     threads = [threading.Thread(target=create, args=(name,)) for name in ("personal", "team")]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
-    assert sorted(value == "created" for value in results.values()) == [False, True]
-    assert any(value.startswith("flow_overlap:") for value in results.values())
-    assert "overlaps" not in library.list()
+    monkeypatch.undo()
+    assert results == {"personal": "created", "team": "created"}
+    assert [entry["id"] for entry in library.list("user")["overlaps"]] == ["user:same"]
+    with pytest.raises(FlowError, match="flow_overlap"):
+        library.get("same")
+    assert library.get("same", library="team")["content"] == "# team\n"  # both copies are kept
+    library.delete("same", expected_revision=revision("# team\n"), library="team")
+    assert library.get("same")["content"] == "# personal\n"
 
 
 def test_an_unknown_library_never_redirects_a_save(install):
@@ -365,30 +367,6 @@ def test_a_personal_root_linked_to_an_attachment_is_not_attached_twice(tmp_path)
         pytest.skip("symbolic links are not available")
     libraries, issues = attached_libraries(f"team={team}", personal)
     assert libraries == [] and "overlaps the directory of library personal" in issues[0]["error"]
-
-
-def test_a_library_this_process_cannot_lock_does_not_block_saves(library, team, monkeypatch):
-    lock = user_flows.file_lock
-
-    def read_only(path, **kwargs):
-        if Path(path).parent == team.resolve():
-            raise PermissionError(errno.EACCES, "Read-only library", str(path))
-        return lock(path, **kwargs)
-    monkeypatch.setattr(user_flows, "file_lock", read_only)
-    assert library.save("mine", "# Mine\n")["status"] == "created"
-
-
-def test_every_save_to_several_libraries_decides_under_the_creation_lock(library, monkeypatch):
-    library.save("mine", "# Mine\n")
-    held = []
-    creation_lock = FlowLibrary._creation_lock
-
-    def spy(self):
-        held.append(True)
-        return creation_lock(self)
-    monkeypatch.setattr(FlowLibrary, "_creation_lock", spy)
-    library.save("mine", "# Mine 2\n", expected_revision=revision("# Mine\n"))
-    assert held  # an update takes it too: a concurrent delete may make the next save a creation
 
 
 def test_a_repository_version_wins_over_overlapping_user_copies(library, install, team):

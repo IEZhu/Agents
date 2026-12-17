@@ -34,8 +34,7 @@ listeners of ``src.user_library``, also when it failed part way.
 """
 from __future__ import annotations
 
-from contextlib import ExitStack, contextmanager
-import errno
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -305,32 +304,6 @@ class FlowLibrary:
             raise FlowError(f"flow_overlap: {scope}:{flow_id} is already in the library {others[0].name}; "
                             f"saving it in {target.name} would make two copies: choose another ID")
         return target
-
-    @contextmanager
-    def _creation_lock(self):
-        """Held by every save to a set of libraries: whether it creates an ID, and in which library,
-        is decided under it, so two processes cannot create one ID in two libraries at once.
-
-        Locks every existing library of the set once, in the order of its resolved path. A library
-        whose lock this process cannot create (read-only, or another user's) is skipped: no save of
-        this process writes there, and it must not block saves to the others."""
-        with ExitStack() as stack:
-            roots = {}
-            for member in self._members():
-                try:
-                    root = member.user_dir.resolve()
-                except (OSError, RuntimeError):
-                    root = member.user_dir
-                roots.setdefault(os.path.normcase(str(root)), root)
-            for _, root in sorted(roots.items()):
-                if not root.is_dir():
-                    continue
-                try:
-                    stack.enter_context(file_lock(root / ".tmp-libraries.lock"))
-                except OSError as error:
-                    if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
-                        raise
-            yield
 
     def libraries(self) -> list[dict]:
         """The personal library and the attached ones, with the entries that could not be attached."""
@@ -849,11 +822,11 @@ class FlowLibrary:
         if library is not None:
             self._library(library)  # an unknown or unusable library never redirects a write
         if self.attached:
-            with self._creation_lock():
-                # Chosen under the lock: another process may create or delete it meanwhile.
-                target = self._write_target(scope, flow_id, library)
-                return FlowLibrary._single(target).save(f"{scope}:{flow_id}", content,
-                                                         expected_revision=expected_revision, override=override)
+            # Two processes that create one ID in two libraries at once, or a sync that brings a copy,
+            # leave an overlap: listed, refused by run and get until one copy is deleted, never lost.
+            target = self._write_target(scope, flow_id, library)
+            return FlowLibrary._single(target).save(f"{scope}:{flow_id}", content,
+                                                     expected_revision=expected_revision, override=override)
         raw = _validate_content(content)
         flow_persona.check_known(flow_persona.declared(content))
         builtin = self._exists("builtin", flow_id)

@@ -385,9 +385,10 @@ A save, deletion or persona choice goes to the library that holds the flow, and 
 committed in that library's own Git repository. A new flow goes to the personal
 library unless `save_flow(..., library=...)` names another; saving an ID that
 another library already holds is refused with `flow_overlap`, and so is a `library`
-that is not attached. Every save locks each library of the set that this process can
-write (`.tmp-libraries.lock`) and chooses its target under that lock, so two
-processes cannot create one ID in two libraries at once. A deleted flow keeps its versions in its library, where
+that is not attached. Two processes that create one ID in two libraries at the same
+moment, or a sync that brings another machine's copy, leave an overlap like any
+other: both copies are kept, and the flow applies again once all but one are
+deleted. A deleted flow keeps its versions in its library, where
 `get_flow` still finds them. Each library syncs
 with its own remote: run sync with that library and its own state directory
 ([Several libraries](../docs/user-sync.md#several-libraries)). The web editor and
