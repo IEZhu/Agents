@@ -183,7 +183,9 @@ nobody has to ask for it.
 - **Catching up.** A tick scans from the newest saved day to today, at most 14 days back, as
   `backfill` would: the first tick after the day changed completes yesterday, and the days the
   machine slept through or the service was off get their files. A day further back stays unsaved;
-  `backfill --days N` still reaches 30.
+  `backfill --days N` still reaches 30. When the newest saved day's file cannot be read or does not
+  validate, it is left as it is, as `scan` leaves such an earlier day, and the tick starts with the
+  day after it, so a broken file never stops later days from being saved.
 - **Unchanged transcripts are not opened.** The loop keeps, in memory only, each session's files
   with their size and modification time and what the last completed scan took from them for each
   day (`Memory` in `src/daymap/transcripts.py`). A session whose files all match is taken from

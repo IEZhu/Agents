@@ -679,7 +679,8 @@ def _git_environment() -> dict:
 
 @functools.lru_cache(maxsize=256)
 def _git_origin(folder: str) -> str | None:
-    """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds).
+    """``host/owner/name`` of the folder's ``origin`` remote, asked once per folder and process (5 seconds);
+    the service's loop clears the cache at every tick, so there it is asked once per folder and tick.
 
     The folder is git's working directory, never an argument, so a process listing does not show it,
     and the variables that select another repository are left out of git's environment."""

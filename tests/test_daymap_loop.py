@@ -521,15 +521,14 @@ def test_a_stop_inside_an_over_long_line_ends_the_read(tmp_path, monkeypatch):
     assert len(parts) == transcripts.STOP_EVERY  # stopped at the next check, inside the long line
 
 
-def test_a_session_read_again_looks_its_folder_up_again(tmp_path):
+def test_a_session_read_again_looks_its_folder_up_again(tmp_path, monkeypatch):
     """The service runs for days: a changed transcript gets the folder's current origin, as a fresh scan would."""
     import subprocess
     from src.daymap import records
+    from tests.test_daymap_transcripts import _git_repository
     state, config, folder = enabled(tmp_path / "state"), tmp_path / "config", tmp_path / "repo"
     folder.mkdir()
-    subprocess.run(["git", "init", "-q", str(folder)], check=True)
-    subprocess.run(["git", "-C", str(folder), "remote", "add", "origin", "https://github.com/owner/first.git"],
-                   check=True)
+    _git_repository(monkeypatch, folder, "https://github.com/owner/first.git")  # no inherited GIT_DIR
     lines = rows(sid(1), at=f"{DAY}T09")
     lines[0]["cwd"] = str(folder)
     write(config, "-work-a", sid(1), lines)
@@ -540,7 +539,7 @@ def test_a_session_read_again_looks_its_folder_up_again(tmp_path):
     first = saved(state)[f"{DAY}.json"]["records"][0]["workspace"]
     assert first == records.private_place(key, "github.com/owner/first")
     subprocess.run(["git", "-C", str(folder), "remote", "set-url", "origin", "https://github.com/owner/second.git"],
-                   check=True)
+                   check=True, capture_output=True)
     write(config, "-work-a", sid(1), [_user(sid(1), sid(301), f"{DAY}T12:06:00Z", turnOrigin="human")])
     clock.moment += timedelta(minutes=5)
     service.tick()
@@ -599,3 +598,19 @@ def test_a_day_the_memory_lacks_is_read_when_an_unchanged_file_reaches_into_it(t
     assert opened == [path]  # the file, written now, is newer than tomorrow's start: no assumption
     record = saved(state)[f"{tomorrow}.json"]["records"][0]
     assert record["first"] == f"{tomorrow}T09:00:00Z" and record["prompts"] > 0
+
+
+def test_a_broken_newest_day_never_stops_the_days_after_it(tmp_path):
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    for back in range(4):
+        day = DAY - timedelta(days=back)
+        write(config, "-work-a", sid(10 + back), rows(sid(10 + back), at=f"{day}T09"))
+    scan(state, 1, noon(DAY - timedelta(days=3)), config_dirs=[config], git=lambda folder: None)
+    broken = state / "daymap" / "days" / f"{DAY - timedelta(days=3)}.json"
+    broken.write_text("{}", encoding="utf-8")  # a hand edit, or another schema
+    current = settings_module.load(state)
+    assert catch_up_days(state, current, noon(DAY)) == 3  # from the day after it
+    assert make_loop(state, config, Clock(noon(DAY))).tick() == "saved"
+    assert days_saved(state) == [str(DAY - timedelta(days=back)) for back in range(3, -1, -1)]
+    assert broken.read_text(encoding="utf-8") == "{}"  # left as it is
+    assert make_loop(state, config, Clock(noon(DAY) + timedelta(minutes=5))).tick() == "saved"  # and stays so

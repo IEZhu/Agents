@@ -17,7 +17,7 @@ status``.
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import logging
 from pathlib import Path
@@ -42,13 +42,29 @@ STATUS_FIELDS = ("at", "seconds", "error")
 ERROR_CLASS = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 
 
+def _newest_saved_day(state: Path) -> date | None:
+    """The date of the newest saved day file, by its name alone."""
+    with settings_module._reading(state) as present:
+        saved = store._saved(store._folder(state)) if present else []
+    return saved[-1] if saved else None
+
+
 def catch_up_days(state: Path, current: settings_module.Settings, now: datetime) -> int:
     """The number of days the next scan covers: from the newest saved day to today, at most
-    ``CATCH_UP_DAYS`` back; one, today, when nothing is saved or the newest day is not before today."""
-    newest = store.newest(state)
+    ``CATCH_UP_DAYS`` back; one, today, when nothing is saved or the newest day is not before today.
+
+    A newest day whose file cannot be read or validated is left as it is, as ``scan`` leaves an
+    earlier day it cannot read, and the range starts the day after it, so the days since are still
+    saved instead of every tick failing on that file."""
+    newest = _newest_saved_day(state)
     if newest is None:
         return 1
-    behind = (current.day_of(now) - date.fromisoformat(newest["day"])).days
+    first = newest
+    try:
+        store.load_days(state, [newest])
+    except (SettingsError, OSError):
+        first = newest + timedelta(days=1)
+    behind = (current.day_of(now) - first).days
     return min(max(behind, 0), CATCH_UP_DAYS) + 1
 
 
