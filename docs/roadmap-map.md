@@ -163,6 +163,10 @@ one that a push outdated does not. On 2026-12-15 the null `line` matched GraphQL
 all 55 threads of four open pull requests, one of which had six resolved threads on current lines.
 Review comments that do not fit one page make a pull request not ready.
 
+Whether a thread is resolved, and whose comment is its last, is therefore not seen, although
+[pr-review](../flows/pr-review.md#5-merge-when-ready) checks both before it calls a pull request
+ready. The map can list a pull request as ready to merge while that check still holds it back.
+
 The check runs and reviews read are those of the head the open pull requests listed, but the
 review comments place each thread on the lines of whatever head the pull request has when they are
 read, so a push during the reads would put one head's checks and reviews next to another's threads.

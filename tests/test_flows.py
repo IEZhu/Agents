@@ -316,7 +316,15 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    "after the last bot reply, and go on only when it lists no unresolved thread and no "
                    "resolved thread whose last comment is not yours",
                    "a thread that still needs work goes back to step 4",
-                   "A `no-merge` run makes the same check before it reports the pull request as ready to merge."):
+                   "A `no-merge` run makes the same check before it reports the pull request as ready to merge.",
+                   # Autodev mode: its completion passes the thread check, and a runner session hands a job no
+                   # runner picked up to the owner, since its broker cannot re-run one.
+                   "does not apply, except its thread check. Before the result is `review_status: complete`",
+                   "Only those threads gate: one still unresolved, or one whose last comment is a trusted bot's "
+                   "reply after the answer, goes back to",
+                   "a runner session cannot re-run it, so it names the run and the job and ends "
+                   "`review_status: blocked` with that reason, for the owner",
+                   "re-run a workflow job, merge, close or delete"):
         assert phrase in review, phrase
 
 

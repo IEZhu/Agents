@@ -257,7 +257,9 @@ optional skips explicitly under the project's rules. A job cancelled because no
 runner picked it up (its annotation says the job was not acquired by a runner)
 says nothing about the change: re-run that run's failed and cancelled jobs
 (`gh run rerun <run-id> --failed`) in every round until the head's checks pass,
-and report a job still not acquired instead of calling the head ready.
+and report a job still not acquired instead of calling the head ready. A runner
+session in [autodev mode](#autodev-mode) has no operation to re-run a job;
+its item 10 says what it does instead.
 
 When the host watches the pull request itself, as the Claude desktop app's
 Auto-fix monitor does (it wakes the session on failing checks, merge conflicts
@@ -897,8 +899,8 @@ independent review covered (item 1). Every comment starts with the line
 mention or an `<!-- autodev:` sub-marker, except the exact bot commands
 `@coderabbitai review` and `@coderabbitai full review`, which go unmarked. Name
 a bot or a person in a description without the `@`. The broker has no
-operation to request a reviewer, reply inside a review thread, merge, close or
-delete.
+operation to request a reviewer, reply inside a review thread, re-run a
+workflow job, merge, close or delete.
 
 An interactive autodev run uses the owner's `gh` within the same limits: the
 same operations, markers and labels, `gh api` only for reads and for the
@@ -1013,11 +1015,21 @@ covered (item 1). Merging, closing and deleting stay with the owner
    `mergeable_state` alone does not say which approvals and checks gate the
    base branch.
 10. **Never merge, close or delete.** [Step 5](#5-merge-when-ready) does not
-    apply. When the cycle is complete under
-    [step 4](#4-resolve-findings-and-repeat), the result is
-    `review_status: complete`. A conflict that cannot be resolved, a refused
-    push or an open security risk gives `review_status: blocked` with a
-    neutral reason.
+    apply, except its thread check. Before the result is
+    `review_status: complete`, list the threads (`{gh_cmd} threads`, or
+    `pr_threads.py N --mode autodev` in an interactive run) and resolve each
+    thread that item 6 may resolve whose finding is answered and whose answer
+    stands. Only those threads gate: one still unresolved, or one whose last
+    comment is a trusted bot's reply after the answer, goes back to
+    [step 4](#4-resolve-findings-and-repeat), and every other thread is listed
+    in the report without gating. When the cycle is complete under step 4 and
+    this check passes, the result is `review_status: complete`. A job that no
+    runner picked up is re-run by an interactive run as
+    [step 1](#1-establish-the-current-state) says; a runner session cannot
+    re-run it, so it names the run and the job and ends
+    `review_status: blocked` with that reason, for the owner. A conflict that
+    cannot be resolved, a refused push or an open security risk gives
+    `review_status: blocked` with a neutral reason.
 
 **The result** replaces the report of [step 6](#6-report-the-outcome) in a
 runner session, whose final message is exactly one JSON object that conforms
