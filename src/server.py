@@ -2998,7 +2998,7 @@ async def day_view(
     waiting lines go in that order, and the view counts them.
 
     Returns JSON {status: ok, day, view}. While the day map is disabled: {status: disabled,
-    message, command, directory}; enabling it needs the user's consent. Errors: {status:
+    message, command, argv, directory}; enabling it needs the user's consent. Errors: {status:
     error, code, message}, a fixed message per code: invalid_day, invalid_budget, not_saved,
     unknown_thread, ambiguous_thread, unreadable_settings, unknown_zone, unreadable_day or
     internal.

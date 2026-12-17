@@ -7,7 +7,8 @@ links; the day map's web page is to use ``build`` as well.
 
 The view only reads saved files, through the existing readers: the settings (``settings.load``), the
 day (``store.load_days``) and the service's last scan (``loop.read_status``). It starts no scan and
-writes, creates or repairs no file. Links are computed when read and never saved.
+writes or repairs no file; the only file it can create is the readers' empty lock file, ``daymap/.lock``,
+when it was deleted by hand. Links are computed when read and never saved.
 
 Every failure is a ``ViewError`` whose code has a fixed message (``MESSAGES``): the text of the
 exception behind it is dropped, never returned or logged, since a transcript's path names a folder.
@@ -52,6 +53,9 @@ DIGEST_CHARS = 4
 LINE_LINKS = 3
 LINE_PRS = 3
 PLACE_CHARS = 60
+#: A thread's own view names this many items of a list field (pull requests, models, senders), then counts the rest.
+RECORD_ITEMS = 3
+BACKFILL_DAYS = 30  # the most days ``backfill`` takes (``scan.MAX_DAYS``)
 PREFIX = re.compile(r"[0-9a-f][0-9a-f-]{7,35}")
 CLIENTS = "only Claude Code on this machine"
 
@@ -82,15 +86,15 @@ LINK_WORDS = {"started_by": "started by", "started": "started", "continues": "co
 class ViewError(Exception):
     """A view that cannot be made; ``code`` names its fixed message in ``MESSAGES``."""
 
-    def __init__(self, code: str, day: date | None = None):
+    def __init__(self, code: str, day: date | None = None, extra: dict | None = None):
         super().__init__(code)
-        self.code, self.day = code, day
+        self.code, self.day, self.extra = code, day, extra or {}
 
     def payload(self) -> dict:
         value = {"status": "error", "code": self.code, "message": MESSAGES[self.code]}
         if self.day is not None:
             value["day"] = self.day.isoformat()
-        return value
+        return {**value, **self.extra}
 
 
 class Disabled(Exception):
@@ -103,17 +107,28 @@ def service_state() -> Path:
     return Path(state_dir())
 
 
+def daymap_argv(state: Path, *command: str) -> list:
+    """A day-map command for ``state`` with the running interpreter, as an argument list."""
+    return [sys.executable, "-m", "src.daymap", "--state", str(state), *command]
+
+
+def command_fields(state: Path, *command: str) -> dict:
+    """``command`` quoted for this platform, ``argv`` for a client that quotes for its own shell, and
+    ``directory``, the source tree the server runs from, where ``python -m src.daymap`` resolves."""
+    from src.runtime_paths import runtime_root
+    argv = daymap_argv(state, *command)
+    return {"command": subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv), "argv": argv,
+            "directory": str(runtime_root())}
+
+
 def enable_command(state: Path) -> str:
     """The command that enables the day map of ``state``: the running interpreter, quoted for this platform."""
-    argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
-    return subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+    return command_fields(state, "enable")["command"]
 
 
 def disabled(state: Path) -> dict:
     """The answer while the day map is disabled, with the command that enables it and where to run it."""
-    from src.runtime_paths import runtime_root
-    return {"status": "disabled", "message": DISABLED, "command": enable_command(state),
-            "directory": str(runtime_root())}
+    return {"status": "disabled", "message": DISABLED, **command_fields(state, "enable")}
 
 
 def parse_day(value) -> date | None:
@@ -171,7 +186,7 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
     try:
         current = settings_module.load(state)
     except (SettingsError, OSError):
-        raise ViewError("unreadable_settings") from None
+        raise ViewError("unreadable_settings", extra=command_fields(state, "status")) from None
     if not current.enabled:
         raise Disabled()
     try:
@@ -184,7 +199,9 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
     except (SettingsError, OSError):
         raise ViewError("unreadable_day", day) from None
     if saved is None:
-        raise ViewError("not_saved", day)
+        back = (today - day).days + 1  # backfill saves the last N days, today included
+        extra = command_fields(state, "backfill", "--days", str(back)) if 1 <= back <= BACKFILL_DAYS else {}
+        raise ViewError("not_saved", day, extra)
     return _view(saved, current, day, today, now, read_status(state))
 
 
@@ -350,8 +367,11 @@ def _line(head: dict, group: list, total: int, current: settings_module.Settings
         for pr in record["prs"]:
             prs.setdefault(_pr_name(pr), pr)
     tokens = sum(record["out_tokens"] for record in group)
+    # The status of the thread most recently active on the line: normally the continuer, which a /clear or
+    # a resume starts later, but a carried continuer of a thread active in the day is older than it.
+    latest = max(group, key=lambda record: (_activity(record), record["thread"]))
     return {
-        "thread": head["thread"], "status": head["status"], "status_at": head["status_at"], "app": head["app"],
+        "thread": head["thread"], "status": latest["status"], "status_at": latest["status_at"], "app": head["app"],
         "workspace": head["workspace"], "prompted": any(record["prompted"] for record in group),
         "prs": [prs[name] for name in sorted(prs)],
         "prompts": sum(record["prompts"] for record in group),
@@ -455,14 +475,18 @@ def render(view: dict, budget: int = DEFAULT_BUDGET) -> str:
 
 
 def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
-    """One thread's whole record, every field as saved, and its links in both directions, within ``budget``:
-    over it, the last links go and the view counts them."""
+    """One thread's whole record and its links in both directions, within ``budget``: the day's header
+    (how old the last scan is), a title with the line that shows the thread and its number of links,
+    every field as saved (a list past ``RECORD_ITEMS`` items with a count of the rest), then the links;
+    over budget the last links go and the view counts them."""
     budget = _clamp(budget)
     thread = find(view, name)
     record, head = view["threads"][thread], view["shown_on"][thread]
-    title = f"thread {thread} of {view['day']}" + ("" if head == thread else f", shown on the line of {head}")
-    fields = [title] + [f"{field}: {_value(record[field])}" for field in records.FIELDS if field != "thread"]
     links = [_link_text(view, link) for link in view["links"][thread]]
+    title = (f"thread {thread} of {view['day']}" + ("" if head == thread else f", shown on the line of {head}")
+             + f" · {_plural(len(links), 'link')}")
+    fields = [_header_text(view["header"]), title] + [f"{field}: {_field_text(record[field])}"
+                                                      for field in records.FIELDS if field != "thread"]
 
     def shown(kept: int) -> list:
         if not links:
@@ -475,6 +499,16 @@ def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
         kept -= 1
     text = "\n".join(shown(kept))
     return text if len(text) <= budget else text[:budget - 1] + "…"
+
+
+def _field_text(value) -> str:
+    """A record's value, a list or a map past ``RECORD_ITEMS`` items shortened with a count of the rest."""
+    if isinstance(value, dict) and "class" not in value and len(value) > RECORD_ITEMS:
+        shown = dict(list(value.items())[:RECORD_ITEMS])
+        return f"{_value(shown)} +{len(value) - RECORD_ITEMS} more"
+    if isinstance(value, list) and len(value) > RECORD_ITEMS:
+        return f"{_value(value[:RECORD_ITEMS])} +{len(value) - RECORD_ITEMS} more"
+    return _value(value)
 
 
 def _header_text(header: dict) -> str:
@@ -546,7 +580,9 @@ def _link_text(view: dict, link: dict) -> str:
     text = f"{words} {link['pr']} as {link['thread']}" if link["kind"] == "same_pr" else f"{words} {link['thread']}"
     if "count" in link:
         text += f": {link['count']}"
-    if link["thread"] not in view["threads"]:
+    if view["apps"].get(link["thread"], "") is None:
+        text += " (several threads of this day have this app id)"
+    elif link["thread"] not in view["threads"]:
         text += " (not a thread of this day)"
     return "- " + text
 

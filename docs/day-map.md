@@ -258,7 +258,8 @@ nobody has to ask for it.
 
 The MCP tool `day_view` shows one saved day (`src/daymap/view.py`). It only reads saved files,
 through the readers above: the settings, the day's file and `last-scan.json`. It starts no scan,
-writes, creates or repairs no file, and says how old the last scan is: the age of the day's
+writes or repairs no file (the only file it can create is the readers' empty `daymap/.lock`, when it
+was deleted by hand), and says how old the last scan is: the age of the day's
 `scanned`, and the service's last error class when its last scan failed. `build(day, now)` returns
 the day as data (the header, the sections, every thread of the day, the links, the counts and the
 gaps) and `render(view, budget)` makes the text; the day map's web page is to use `build` as well.
@@ -286,8 +287,9 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
 - **Continued threads.** A thread that a later thread of the day continues (`continues`) is shown
   only on that one's line, followed to the end of the chain: the line adds up the day's prompts,
   responses and output tokens, spans their first and last times, joins their pull requests, counts
-  as prompted when any of them was, and names them after `continues`. When two threads continue one,
-  the one with the latest activity shows it; a cycle folds nothing.
+  as prompted when any of them was, and names them after `continues`. Its status is that of the
+  thread on it with the latest activity, normally the continuer. When two threads continue one, the
+  one with the latest activity shows it; a cycle folds nothing.
 - **A line**: the status, the first 8 characters of the session id, the open repository or
   `private:` with 4 characters of its digest, the pull requests (`#N` in the line's own repository),
   the prompts, the first and last time in the saved zone (with the date when it is not in the day; a
@@ -302,14 +304,19 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   the app id, as threads that continue one desktop session can, the only one of them shown on a line
   of its own) or by a unique prefix of at least 8 characters of the session id; otherwise
   `unknown_thread` or `ambiguous_thread`. Any thread of the day can be named, one that a line
-  continues or leaves out included. Its view gives every field as saved, the line that shows it and
-  its links.
+  continues or leaves out included. Its view starts with the day's header, so it too says how old
+  the last scan is, then names the line that shows the thread and counts its links, gives every
+  field as saved (a list past 3 items with a count of the rest) and its links, the last of which go
+  over budget with a count. A sender whose app id several threads of the day share is marked so.
 - **Over budget**, the last lines of each section go, the sections in this order: carried over,
   other, working, blocked, waiting; each section's title says how many it lost (`over budget`). The
   header, the titles, the count of the waiting threads by age and the closing lines always stay.
 - **Answers.** `{status: "ok", day, view}`. While the day map is disabled, `{status: "disabled",
-  message, command, directory}`: `command` is `enable` with the server's own interpreter and
-  `--state` of its state directory, to run in `directory`, the installation, once the user agrees.
+  message, command, argv, directory}`: `command` is `enable` with the server's own interpreter and
+  `--state` of its state directory, quoted for the platform (`argv` is the same as a list, for a
+  client that quotes for its own shell), to run in `directory`, the source tree the server runs
+  from, once the user agrees. `not_saved` (for a day at most 30 days back) and
+  `unreadable_settings` carry the same three fields, for `backfill --days N` and `status`.
   Errors are `{status: "error", code, message}` with a fixed message per code (and `day` once it is
   known): `invalid_day`, `invalid_budget`, `not_saved` (the day has no file), `unknown_thread`,
   `ambiguous_thread`, `unreadable_settings`, `unknown_zone` (the saved zone is not known on this

@@ -196,13 +196,17 @@ def test_the_latest_continuer_shows_a_continued_thread_and_a_cycle_folds_nothing
         record(6, "paused", first=at(DAY, 5), last=at(DAY, 5, 30), continues=6),
         record(7, "paused", first=at(DAY, 4, 30), last=at(DAY, 4, 40)),
         record(8, "paused", last=at(DAY - timedelta(days=1), 9), continues=7),  # carried, its thread active
+        record(9, "needs_user", first=at(DAY, 4, 50), last=at(DAY, 4, 55)),
+        record(16, "paused", last=at(DAY - timedelta(days=1), 8), continues=9),  # the same, its thread waiting
     ])
     view = build(DAY, NOON, state=state)
-    assert view["shown_on"] == {thread(1): thread(3), thread(7): thread(8),
-                                **{thread(n): thread(n) for n in (2, 3, 4, 5, 6, 8)}}
+    assert view["shown_on"] == {thread(1): thread(3), thread(7): thread(8), thread(9): thread(16),
+                                **{thread(n): thread(n) for n in (2, 3, 4, 5, 6, 8, 16)}}
+    # The line takes the status of its most recently active thread, here the continued one.
+    assert ids(section(render(view), "waiting for you")) == [["needs_user", short(16)]]
     other = section(render(view), "other threads of the day")
     assert ids(other) == [["paused", short(n)] for n in (3, 2, 6, 5, 4, 8)]
-    assert other[-1] == f"- paused {short(8)} {REPO} · 1 prompt · 04:30-04:40 · 14% of output · continues {short(7)}"
+    assert other[-1] == f"- paused {short(8)} {REPO} · 1 prompt · 04:30-04:40 · 12% of output · continues {short(7)}"
 
 
 def test_a_thread_is_shown_whole_with_its_links_in_both_directions(tmp_path):
@@ -210,22 +214,38 @@ def test_a_thread_is_shown_whole_with_its_links_in_both_directions(tmp_path):
     _fixture_day(state)
     view = build(DAY, NOON, state=state)
     first = render_thread(view, short(1)).splitlines()
-    assert first[0] == f"thread {thread(1)} of 2026-12-08"
-    assert [line.split(":")[0] for line in first[1:len(records.FIELDS)]] == list(records.FIELDS[1:])
+    assert first[0] == render(view).splitlines()[0] and "last scan" in first[0]  # how old the saved status is
+    assert first[1] == f"thread {thread(1)} of 2026-12-08 · 2 links"
+    assert [line.split(":")[0] for line in first[2:len(records.FIELDS) + 1]] == list(records.FIELDS[1:])
     assert f"prs: open {REPO} #7" in first and "messages_from: " + app(94) + ": 2" in first
-    assert first[len(records.FIELDS):] == ["links:", f"- messages from {thread(4)}: 2",
-                                           f"- same pull request {REPO}#7 as {thread(3)}"]
+    assert first[len(records.FIELDS) + 1:] == ["links:", f"- messages from {thread(4)}: 2",
+                                               f"- same pull request {REPO}#7 as {thread(3)}"]
     assert f"- same pull request {REPO}#7 as {thread(1)}" in render_thread(view, thread(3)).splitlines()
     worker = render_thread(view, app(94)).splitlines()
     assert worker[worker.index("links:") + 1:] == [f"- messages to {thread(1)}: 2", f"- started {thread(10)}",
                                                    f"- started {thread(11)}", f"- started {thread(15)}"]
     continued = render_thread(view, sid(12)).splitlines()
-    assert continued[0] == f"thread {thread(12)} of 2026-12-08, shown on the line of {thread(13)}"
+    assert continued[1].startswith(f"thread {thread(12)} of 2026-12-08, shown on the line of {thread(13)} · ")
     assert continued[-1] == f"- continued by {thread(13)}"
     started = render_thread(view, sid(11)).splitlines()
     assert started[-1] == f"- started by {thread(4)}"
     outside = render_thread(view, sid(4)[:8], 1000)
     assert len(outside) <= 1000
+
+
+def test_a_long_record_keeps_its_links_and_their_count_at_the_smallest_budget(tmp_path):
+    state = enabled(tmp_path / "state")
+    senders = {app(n): n for n in range(60, 72)}
+    save_day(state, DAY, [record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), prs=range(100, 130),
+                                 messages_from=senders)]
+             + [record(n, "paused", first=at(DAY, 6), last=at(DAY, 7), prs=[100 + n]) for n in range(2, 30)])
+    text = render_thread(build(DAY, NOON, state=state), short(1), view_module.MIN_BUDGET)
+    lines = text.splitlines()
+    assert len(text) <= view_module.MIN_BUDGET and "last scan" in lines[0]
+    assert lines[1] == f"thread {thread(1)} of 2026-12-08 · 40 links"
+    assert f"prs: open {REPO} #100, open {REPO} #101, open {REPO} #102 +27 more" in lines
+    assert any(line.startswith("messages_from: ") and line.endswith(" +9 more") for line in lines)
+    assert "links:" in lines and lines[-1].startswith("- … ") and lines[-1].endswith(" more links")
 
 
 def test_a_thread_last_prompted_yesterday_that_now_needs_the_user_is_waiting_also_at_the_smallest_budget(tmp_path):
@@ -303,6 +323,7 @@ def test_a_thread_is_named_by_its_id_its_app_id_or_a_unique_prefix_of_its_sessio
         record(4, "working", first=at(DAY, 8), last=at(DAY, 9), app=app(93), continues=3),  # one desktop session
         record(5, None, first=at(DAY, 6), last=at(DAY, 6, 5), app=app(95)),
         record(6, None, first=at(DAY, 7), last=at(DAY, 7, 5), app=app(95)),  # two lines with one app id
+        record(7, "paused", first=at(DAY, 8), last=at(DAY, 8, 5), messages_from={app(95): 2}),
     ])
     view = build(DAY, NOON, state=state)
     assert find(view, thread(one)) == find(view, one.upper()) == find(view, f" {one} ") == thread(one)
@@ -317,6 +338,8 @@ def test_a_thread_is_named_by_its_id_its_app_id_or_a_unique_prefix_of_its_sessio
         assert refused.value.code == code, name
     assert view_module.answer(thread="1a2b3c4d", now=NOON, state=state) == {**fixed("ambiguous_thread"),
                                                                              "day": "2026-12-08"}
+    assert render_thread(view, short(7)).splitlines()[-1] == (
+        f"- messages from {app(95)}: 2 (several threads of this day have this app id)")
 
 
 def test_the_view_says_how_old_the_last_scan_is_and_starts_no_scan(tmp_path, monkeypatch):
@@ -343,7 +366,7 @@ def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates
     payload = view_module.answer(now=NOON, state=state)
     argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
     assert payload == {"status": "disabled", "message": view_module.DISABLED, "command": payload["command"],
-                       "directory": str(runtime_root())}
+                       "argv": argv, "directory": str(runtime_root())}
     if os.name == "nt":
         assert all(part in payload["command"] for part in argv)
     else:
@@ -372,7 +395,10 @@ def test_the_day_and_the_budget_take_only_their_forms(tmp_path):
         assert answer(day=day) == fixed("invalid_day"), day
     for budget in ("4000", 4000.0, True, PLANT):
         assert answer(budget=budget) == fixed("invalid_budget"), budget
-    assert answer(day="2026-12-01") == {**fixed("not_saved"), "day": "2026-12-01"}
+    assert answer(day="2026-12-01") == {**fixed("not_saved"), "day": "2026-12-01",
+                                        **view_module.command_fields(state, "backfill", "--days", "8")}
+    assert answer(day="2026-12-01")["argv"][-3:] == ["backfill", "--days", "8"]
+    assert "command" not in answer(day="2026-10-01") and "command" not in answer(day="2026-12-09")
     assert answer()["day"] == answer(day=" ")["day"] == answer(day=" 2026-12-08 ")["day"] == "2026-12-08"
     assert len(answer(budget=10)["view"]) <= view_module.MIN_BUDGET < len(answer()["view"])
     assert view_module.DEFAULT_BUDGET < len(answer(budget=10 ** 6)["view"]) <= view_module.MAX_BUDGET
@@ -414,7 +440,8 @@ async def test_errors_answer_a_code_and_its_fixed_message_without_the_exceptions
     assert json.loads(await server.day_view())["status"] == "ok"
     for target, name, function, expected in (
             (store, "load_days", refused, {**fixed("unreadable_day"), "day": today.isoformat()}),
-            (settings_module, "load", broken, fixed("unreadable_settings")),
+            (settings_module, "load", broken, {**fixed("unreadable_settings"),
+                                                **view_module.command_fields(state, "status")}),
             (view_module, "render", failing, fixed("internal"))):
         with monkeypatch.context() as patch:
             patch.setattr(target, name, function)
@@ -462,7 +489,7 @@ async def test_day_view_changes_no_file_and_its_result_holds_no_planted_text(ser
     day = json.loads(results[0])
     assert day["status"] == "ok" and f"- needs_user {s[:8]} private:" in day["view"]
     assert "unreadable files: 1" in day["view"] and "PermissionError" in day["view"]
-    assert json.loads(results[2])["view"].startswith(f"thread claude:{s} of {today}")
+    assert json.loads(results[2])["view"].splitlines()[1].startswith(f"thread claude:{s} of {today}")
     assert [json.loads(result)["status"] for result in results] == ["ok"] * 5 + ["error"] * 4
     shown = capsys.readouterr()
     assert PLANT not in "".join(results) + repr(logged) + caplog.text + shown.out + shown.err
