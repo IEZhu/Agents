@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
+import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -12,9 +14,11 @@ import sys
 
 import pytest
 
+import src.server as server
 from src.daymap import __main__ as cli, loop as loop_module, records, settings as settings_module, store
 from src.daymap import transcripts, view as view_module
 from src.daymap.scan import scan
+from src.daymap.settings import SettingsError
 from src.daymap.view import MESSAGES, ViewError, build, find, render, render_thread
 from src.runtime_paths import runtime_root
 from tests.test_daymap_store import titled
@@ -346,3 +350,91 @@ def test_the_day_and_the_budget_take_only_their_forms(tmp_path):
     assert view_module.DEFAULT_BUDGET < len(answer(budget=10 ** 6)["view"]) <= view_module.MAX_BUDGET
     settings_module.update(state, lambda current: replace(current, timezone="Mars/Olympus_Mons"))
     assert answer() == fixed("unknown_zone")
+
+
+@pytest.mark.asyncio
+async def test_the_tool_is_read_only_answers_once_encoded_and_takes_no_workspace():
+    tool = {tool.name: tool for tool in await server.mcp.list_tools()}["day_view"]
+    assert (tool.annotations.readOnlyHint, tool.annotations.openWorldHint) == (True, False)
+    assert "day_view" in server.SINGLE_ENCODED_TOOLS and tool.outputSchema["type"] == "object"
+    assert len(tool.description) < 1200
+    assert set(tool.inputSchema["properties"]) == {"day", "thread", "budget"}
+    content, structured = await server.mcp.call_tool("day_view", {})
+    assert structured == json.loads(content[0].text) and structured["status"] == "disabled"
+    assert set(MESSAGES) <= set(tool.description.replace(",", " ").replace(".", " ").split())
+
+
+@pytest.mark.asyncio
+async def test_errors_answer_a_code_and_its_fixed_message_without_the_exceptions_text(service_state_dir, monkeypatch,
+                                                                                       caplog):
+    caplog.set_level(logging.DEBUG)
+    state = enabled(service_state_dir)
+    today = settings_module.load(state).day_of(datetime.now(timezone.utc))
+    save_day(state, today, [record(1, "needs_user", first=at(today, 9), last=at(today, 10))])
+    logged = []
+    monkeypatch.setattr(server, "debug_log", lambda *args, **kwargs: logged.append(args))
+
+    def refused(*args, **kwargs):
+        raise OSError(13, f"denied {PLANT}", f"/work/{PLANT}")
+
+    def broken(*args, **kwargs):
+        raise SettingsError(f"/work/{PLANT}/settings.json")
+
+    def failing(*args, **kwargs):
+        raise RuntimeError(f"/work/{PLANT}")
+
+    assert json.loads(await server.day_view())["status"] == "ok"
+    for target, name, function, expected in (
+            (store, "load_days", refused, {**fixed("unreadable_day"), "day": today.isoformat()}),
+            (settings_module, "load", broken, fixed("unreadable_settings")),
+            (view_module, "render", failing, fixed("internal"))):
+        with monkeypatch.context() as patch:
+            patch.setattr(target, name, function)
+            assert json.loads(await server.day_view()) == expected
+    assert "day_view failed: RuntimeError" in caplog.text
+    assert PLANT not in caplog.text + repr(logged)
+    assert ("day_view", "error", {"status": "error", "code": "internal"}) in logged
+
+
+def _files(state: Path) -> dict:
+    return {path: (path.read_bytes(), path.stat().st_mtime_ns) if path.is_file() else None
+            for path in sorted(state.rglob("*"))}
+
+
+@pytest.mark.asyncio
+async def test_day_view_changes_no_file_and_its_result_holds_no_planted_text(service_state_dir, tmp_path, monkeypatch,
+                                                                              capsys, caplog):
+    caplog.set_level(logging.DEBUG)
+    state, config = service_state_dir, tmp_path / "config"
+    today = settings_module.Settings(timezone="UTC").day_of(datetime.now(timezone.utc))
+    s = sid(30)
+    lines = rows(s, at=f"{today}T09")
+    lines[0].update(cwd=f"/work/{PLANT}", gitBranch=PLANT, slug=PLANT, message={"role": "user", "content": PLANT})
+    lines[1]["attachment"]["prompt"] = PLANT
+    lines[2]["message"]["content"].append({"type": "text", "text": PLANT})
+    lines[4]["origin"].update(name=PLANT, body=PLANT)
+    lines[5]["customTitle"] = "🙋 " + PLANT
+    lines[6].update(prRepository=f"owner/{PLANT}", prUrl=f"https://github.com/owner/{PLANT}/pull/7")
+    write(config, f"-work-{PLANT}", s, lines)
+    (config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")).mkdir()  # unreadable
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
+    monkeypatch.setattr("src.daymap.transcripts._git_origin", lambda folder: f"github.com/owner/{PLANT}")
+    for argv in (["enable", "--timezone", "UTC"], ["scan"]):
+        assert cli.main(["--state", str(state)] + argv) == 0
+    loop_module.record_status(state, datetime.now(timezone.utc), 0.5, "PermissionError")
+    capsys.readouterr()
+    before = _files(state)
+    logged = []
+    monkeypatch.setattr(server, "debug_log", lambda *args, **kwargs: logged.append(args))
+    results = [await server.day_view(**arguments) for arguments in (
+        {}, {"budget": 1000}, {"thread": s[:8]}, {"thread": "claude:" + s},
+        {"thread": "local_22222222-2222-4222-8222-222222222222"}, {"thread": PLANT}, {"day": PLANT},
+        {"budget": PLANT}, {"day": "2000-01-01"})]
+    assert _files(state) == before
+    day = json.loads(results[0])
+    assert day["status"] == "ok" and f"- needs_user {s[:8]} private:" in day["view"]
+    assert "unreadable files: 1" in day["view"] and "PermissionError" in day["view"]
+    assert json.loads(results[2])["view"].startswith(f"thread claude:{s} of {today}")
+    assert [json.loads(result)["status"] for result in results] == ["ok"] * 5 + ["error"] * 4
+    shown = capsys.readouterr()
+    assert PLANT not in "".join(results) + repr(logged) + caplog.text + shown.out + shown.err
