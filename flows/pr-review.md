@@ -811,11 +811,14 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required project checks pass, and relevant local validation has passed.
 - Every actionable finding is fixed or moved to the PR's Follow-ups; each
   declined finding has an explanation.
-- Threads have been answered and resolved. Run `pr_threads.py N` here (with
-  `--mode autodev` for a self-development pull request, where only the agent's
-  marked reply answers a thread), after the last bot reply, and go on only when
-  it lists no unresolved thread and no
-  resolved thread whose last comment is not yours. Resolve a thread that was
+- Threads have been answered and resolved. On GitHub, run `pr_threads.py N`
+  here (with `--mode autodev` for a self-development pull request, where only
+  the agent's marked reply answers a thread), after the last bot reply, and go
+  on only when it lists no unresolved thread and no resolved thread whose last
+  comment is not yours. The helper reads only GitHub: on GitLab, list the merge
+  request's discussions through the platform's supported actions after the
+  last bot reply, and go on only when none is unresolved and no resolved one
+  ends with a note that is not yours. Resolve a thread that was
   answered but left open (a cloud autodev run cannot resolve one) once you have
   checked that its answer stands, in autodev mode only the threads its item 6
   allows; a thread that still needs work goes back to step 4. A `no-merge` run
@@ -1026,8 +1029,10 @@ covered (item 1). Merging, closing and deleting stay with the owner
     bot's: a thread's last comment is not the check. A runner session's
     `{gh_cmd} threads` gives each thread's resolution and whether item 6 may
     resolve it, but not its comments, so it lists them with `{gh_cmd} read
-    '{"endpoint": "pull_comments", "number": <PR>}'`; an interactive run lists
-    them with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. When
+    '{"endpoint": "pull_comments", "number": <PR>}'`, repeated with `"page"` 2,
+    3 and so on until `next_page` is false, and a page it cannot read leaves the
+    check unpassed; an interactive run lists them with `gh api --paginate
+    repos/<owner>/<repo>/pulls/<PR>/comments`. When
     the cycle is complete under step 4 and this check passes, the result is
     `review_status: complete`. A job that no runner picked up is re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
