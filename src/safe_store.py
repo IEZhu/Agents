@@ -28,7 +28,8 @@ except ImportError:  # Windows
 NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
 # POSIX opens every component from its parent's descriptor, so neither a link nor a directory
 # swapped in between a check and an open can redirect the store. Windows has no dir_fd and checks
-# each component with lstat instead, which leaves that swap window open.
+# each component with lstat instead, which leaves that swap window open; a caller that must hold
+# its files to one directory there checks again once they are open (the decision store does).
 ANCHORED = (hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")
             and os.open in os.supports_dir_fd and os.mkdir in os.supports_dir_fd)
 # What opening a link with O_NOFOLLOW, or a non-directory with O_DIRECTORY, answers.
@@ -38,6 +39,8 @@ REFUSED_KINDS = {errno.ELOOP, errno.ENOTDIR, errno.EISDIR, getattr(errno, "EMLIN
 # another thread creates the same name in the same directory (measured: hundreds of times in
 # 200 rounds of 8 threads, with plain flags too), so a creating open is retried.
 CREATE_ATTEMPTS = 20
+# How often a writer that waits with a time limit asks for a lock another holder keeps.
+LOCK_POLL_SECONDS = 0.05
 # What a creating open writes into the store's own directory, so a repository that does not
 # ignore data/ never stages the records (a work map keeps whole worker results).
 IGNORE_FILE = ".gitignore"
@@ -174,7 +177,8 @@ def one_name(name: str) -> None:
 
 
 @contextlib.contextmanager
-def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private: bool):
+def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
+                    check: Callable[[int | Path], None] | None = None, above: list[int] | None = None):
     """Yield ``root/<parts…>``: a descriptor on POSIX, the path on Windows, None when missing.
 
     On POSIX each component is opened from its parent's descriptor with ``O_NOFOLLOW``; the
@@ -183,11 +187,43 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
     the last component must be this user's and loses group and other permissions, which
     ``mkdir``'s mode does not do for a directory that already exists.
     A part that is empty, ``.``, ``..`` or holds a path separator raises ValueError.
+    ``check`` is called with the root as it was opened (its descriptor on POSIX, so every component
+    after it is of that directory; its path on Windows) before any component is opened or made, and
+    what it raises propagates. When opening or making the root or a component fails because something
+    on the way is not found or is not a directory (FileNotFoundError, NotADirectoryError), ``check`` is
+    called once more with the root's path before that error propagates: a root that is gone or was
+    replaced is the check's to refuse, never an I/O error of the store's own. Without ``check`` every
+    error propagates as it is.
+    ``above``, when given, receives on POSIX the descriptors of the root and of every component but the
+    last, as this walk opened them and open while the context is: a caller that must make the names
+    below them durable synchronizes these, never their paths.
     """
     for name in parts:
         one_name(name)
+    opened: list[int] = []
+    try:
+        try:
+            found = _descend(root, parts, create=create, private=private, check=check, opened=opened)
+        except (FileNotFoundError, NotADirectoryError):
+            if check is not None:
+                check(root)
+            raise
+        if above is not None and isinstance(found, int):
+            above.extend(opened[:-1])
+        yield found
+    finally:
+        for descriptor in reversed(opened):
+            os.close(descriptor)
+
+
+def _descend(root: Path, parts: tuple[str, ...], *, create: bool, private: bool,
+             check: Callable[[int | Path], None] | None, opened: list[int]) -> int | Path | None:
+    """``root/<parts…>`` as ``store_directory`` yields it, every descriptor it opens kept in ``opened`` for the caller
+    to close; None for a reader that finds a component missing."""
     last = len(parts) - 1
     if not ANCHORED:
+        if check is not None:
+            check(root)
         path = root
         for index, name in enumerate(parts):
             path = path / name
@@ -198,47 +234,60 @@ def store_directory(root: Path, parts: tuple[str, ...], *, create: bool, private
                     if not plain_directory(os.lstat(path)):
                         raise not_plain(path)
                 except FileNotFoundError:
-                    yield None
-                    return
+                    return None
         if create:
             ignore_in_git(path)
-        yield path
-        return
+        return path
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    opened: list[int] = []
-    try:
-        current = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        opened.append(current)
-        path = root
-        for index, name in enumerate(parts):
-            path = path / name
+    current = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    opened.append(current)
+    if check is not None:
+        check(current)
+    path = root
+    for index, name in enumerate(parts):
+        path = path / name
+        try:
+            current = os.open(name, flags, dir_fd=current)
+        except FileNotFoundError:
+            if not create:
+                return None
+            try:
+                os.mkdir(name, 0o700, dir_fd=current)
+            except FileExistsError:  # another process may create it first
+                pass
+            else:
+                # The new name, synchronized through the descriptor it was made in: a write later answered
+                # inside it must not be stranded by a crash that loses the directory itself.
+                synchronize(current)
             try:
                 current = os.open(name, flags, dir_fd=current)
-            except FileNotFoundError:
-                if not create:
-                    yield None
-                    return
-                with contextlib.suppress(FileExistsError):  # another process may create it first
-                    os.mkdir(name, 0o700, dir_fd=current)
-                try:
-                    current = os.open(name, flags, dir_fd=current)
-                except OSError as error:
-                    if error.errno in REFUSED_KINDS:
-                        raise not_plain(path) from None
-                    raise
             except OSError as error:
                 if error.errno in REFUSED_KINDS:
                     raise not_plain(path) from None
                 raise
-            opened.append(current)
-            if private and index == last:
-                private_descriptor(current, path, 0o700)
-        if create:
-            ignore_in_git(current)
-        yield current
-    finally:
-        for descriptor in reversed(opened):
-            os.close(descriptor)
+        except OSError as error:
+            if error.errno in REFUSED_KINDS:
+                raise not_plain(path) from None
+            raise
+        opened.append(current)
+        if private and index == last:
+            private_descriptor(current, path, 0o700)
+    if create:
+        ignore_in_git(current)
+    return current
+
+
+def synchronize(descriptor: int) -> None:
+    """Flush ``descriptor`` to permanent storage. On macOS ``fsync`` can return while the drive still holds the bytes
+    in its volatile cache, so ``F_FULLFSYNC`` asks the drive itself; a file system that refuses it gets ``fsync``."""
+    full = getattr(fcntl, "F_FULLFSYNC", None)
+    if full is not None:
+        try:
+            fcntl.fcntl(descriptor, full)
+            return
+        except OSError:
+            pass
+    os.fsync(descriptor)
 
 
 def open_relative(directory: int | Path, name: str, flags: int) -> int:
@@ -316,18 +365,46 @@ def store_file(directory, name: str, flags: int, mode: str, *, private: bool):
 
 
 @contextlib.contextmanager
-def exclusive(handle, path: Path):
+def exclusive(handle, path: Path, *, timeout: float | None = None):
     """Serialize writers. POSIX locks the open file itself, so no path is resolved again;
-    Windows, which opened the file by name anyway, locks a sidecar file beside it."""
+    Windows, which opened the file by name anyway, locks a sidecar file beside it. With
+    ``timeout``, a lock another holder keeps longer than that many seconds is refused with
+    ``store_busy`` instead of waited for."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     if fcntl is not None and ANCHORED:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        if deadline is None:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        else:
+            _retry_until(deadline, lambda: fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB))
         try:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         return
-    with file_lock(path.with_name(path.name + ".lock")):
+    lock = path.with_name(path.name + ".lock")
+    if deadline is None:
+        with file_lock(lock):
+            yield
+        return
+    with contextlib.ExitStack() as held:
+        _retry_until(deadline, lambda: held.enter_context(file_lock(lock, blocking=False)))
         yield
+
+
+def _retry_until(deadline: float, attempt) -> None:
+    """``attempt`` until it does not raise BlockingIOError, or store_busy once ``deadline`` passed: the first attempt
+    never waits, no sleep runs past the deadline, and no attempt is made once it has passed, so a holder that lets go
+    just after it is never taken for one that let go in time."""
+    while True:
+        try:
+            attempt()
+            return
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(min(LOCK_POLL_SECONDS, remaining))
+            if time.monotonic() >= deadline:
+                raise StoreError("store_busy", "another process holds the store's lock; try again shortly") from None
 
 
 def read_records(raw: bytes, max_bytes: int, path: Path, *,
