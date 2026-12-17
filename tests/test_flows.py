@@ -290,7 +290,11 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
     for phrase in ("A job cancelled because no runner picked it up",
                    "`gh run rerun <run-id> --failed`) in every round until the head's checks pass",
                    "report a job still not acquired instead of calling the head ready",
-                   "Run `pr_threads.py N` here (with `--mode autodev` for a self-development pull request",
+                   "On GitHub, run `pr_threads.py N` here (with `--mode autodev` for a self-development pull request",
+                   # The helper reads GitHub only, so a GitLab merge request gets the same condition another way.
+                   "The helper reads only GitHub: on GitLab, list the merge request's discussions through the "
+                   "platform's supported actions after the last bot reply, and go on only when none is unresolved "
+                   "and no resolved one ends with a note that is not yours.",
                    "after the last bot reply, and go on only when it lists no unresolved thread and no "
                    "resolved thread whose last comment is not yours",
                    "a thread that still needs work goes back to step 4",
@@ -304,8 +308,11 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    "One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat), and so does every "
                    "review comment of a trusted bot (item 3) newer than the round's answer, even when a later comment "
                    "in its thread is not a trusted bot's: a thread's last comment is not the check.",
-                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>}'`; "
-                   "an interactive run lists them with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`.",
+                   # The broker returns one page per read, so a trusted reply on a later page would be missed.
+                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>}'`, "
+                   "repeated with `\"page\"` 2, 3 and so on until `next_page` is false, and a page it cannot read "
+                   "leaves the check unpassed; an interactive run lists them with `gh api --paginate "
+                   "repos/<owner>/<repo>/pulls/<PR>/comments`.",
                    # A blocked result has no next attempt, so the handoff names how the owner continues it.
                    "a runner session cannot re-run it, so it names the run, the job and `run-now --mode resume --pr N` "
                    "and ends `review_status: blocked` with that reason, for the owner.",
