@@ -479,9 +479,12 @@ def test_autodev_implement_tests_a_relaxed_check_against_its_property():
     not_clean = implement[start:implement.index("**The limit**", start)]
     for phrase in ("A fix that skips, narrows or relaxes a check names, in its commit message, the property "
                    "the check protects",
-                   "before the next review adds a test of the newly accepted case against that property, "
-                   "not only against the finding that asked for the change"):
+                   "the same commit adds a test of the newly accepted case against that property, "
+                   "not only against the finding that asked for the change, so the checks before the commit "
+                   "run it and the reviewed head holds it"):
         assert phrase in not_clean, phrase
+    # A test added after the commit would miss the head handed over for review.
+    assert "before the next review adds a test" not in not_clean
 
 
 def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
@@ -495,14 +498,19 @@ def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
 def test_autodev_push_check_reads_the_head_from_the_branch():
     """Report #932: the broker's change check ran first on a typed head id that named no commit."""
     autodev = FlowCatalog().load("autodev").content
-    assert ('.venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse --verify refs/heads/<branch>)" '
-            '<label>...') in autodev
+    assert ('head=$(git -C <checkout> rev-parse --verify refs/heads/<branch>) &&\n'
+            '   echo "checked head: $head" &&\n'
+            '   .venv/bin/python - <checkout> <pinned> "$head" <label>...') in autodev
     assert "rev-parse <branch>" not in autodev
     assert ("It names the branch as `refs/heads/<branch>`, so a tag or another ref with the same short name "
             "cannot stand in for it") in " ".join(autodev.split())
     assert "<checkout> <pinned> <head> <label>..." not in autodev
     assert ("the snippet reads `<head>` from the run's branch with `git rev-parse` instead of taking an id "
             "typed by hand") in " ".join(autodev.split())
+    # The push sends the SHA the check printed: a commit made after the check stays unpushed.
+    assert ("The push then names that printed SHA as `<head>` and never resolves the branch again, so a commit "
+            "made after the check cannot reach the repository unchecked") in " ".join(autodev.split())
+    assert ("`<head>` being the full SHA the checks below printed as `checked head`") in autodev
 
 
 def test_delegated_step_flows_defer_to_the_prepared_package():

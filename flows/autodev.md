@@ -130,7 +130,7 @@ With the owner present, in a checkout of Agents-Core:
    | `{gh_cmd}` | The owner's `gh`, limited to the broker's operations ([pr-review, autodev mode](pr-review.md#autodev-mode)); `gh api` only with `--method GET`, except for the thread replies and resolutions there |
    | `{heavy_cmd}` | Heavy checks one at a time, with no other test or reindexing process running |
    | `{state_copy}`, `{exchange_dir}` | The session's own notes; no handover |
-   | `{gh_cmd} push` | `git push` with the owner's credentials, only to the run's own branch and with the remote and the destination named (`git push <remote> <head>:refs/heads/<branch>`, `<remote>` being a remote whose fetch URL and every push URL, as `git remote -v` lists them, are `https://github.com/<repository>.git`, `https://github.com/<repository>` (a clone of the address without `.git`) or `git@github.com:<repository>.git` for the run's repository, `repository` in `autodev.json` and the pull request's `headRepository` once it exists, with git's certificate and host-key checks left on (no `http.sslVerify=false`); otherwise stop before pushing), never `--force` (after a rebase only `--force-with-lease`, as in [pr-review](pr-review.md#keep-the-branch-current-and-git-healthy)). This push skips the broker, so before every push the session runs the broker's checks itself, as described below the table, and reports them; a refusal or a failed check stops the push. The session then opens or updates the pull request itself; merging, closing and deleting stay with the owner |
+   | `{gh_cmd} push` | `git push` with the owner's credentials, only to the run's own branch and with the remote and the destination named (`git push <remote> <head>:refs/heads/<branch>`, `<head>` being the full SHA the checks below printed as `checked head`, `<remote>` being a remote whose fetch URL and every push URL, as `git remote -v` lists them, are `https://github.com/<repository>.git`, `https://github.com/<repository>` (a clone of the address without `.git`) or `git@github.com:<repository>.git` for the run's repository, `repository` in `autodev.json` and the pull request's `headRepository` once it exists, with git's certificate and host-key checks left on (no `http.sslVerify=false`); otherwise stop before pushing), never `--force` (after a rebase only `--force-with-lease`, as in [pr-review](pr-review.md#keep-the-branch-current-and-git-healthy)). This push skips the broker, so before every push the session runs the broker's checks itself, as described below the table, and reports them; a refusal or a failed check stops the push. The session then opens or updates the pull request itself; merging, closing and deleting stay with the owner |
 
    **Checks before an interactive push.** `<pinned>` is the run's base as a full
    SHA: the `origin/main` commit the branch was cut from, or the one it was last
@@ -141,11 +141,16 @@ With the owner present, in a checkout of Agents-Core:
    `<pinned>` and the issue's labels. The installation's code runs the check,
    never the branch's, and the snippet reads `<head>` from the run's branch
    with `git rev-parse` instead of taking an id typed by hand, which can name
-   another commit or none. It names the branch as `refs/heads/<branch>`, so a
-   tag or another ref with the same short name cannot stand in for it:
+   another commit or none, and prints it as `checked head`. It names the
+   branch as `refs/heads/<branch>`, so a tag or another ref with the same
+   short name cannot stand in for it. The push then names that printed SHA
+   as `<head>` and never resolves the branch again, so a commit made after
+   the check cannot reach the repository unchecked:
 
    ```bash
-   .venv/bin/python - <checkout> <pinned> "$(git -C <checkout> rev-parse --verify refs/heads/<branch>)" <label>... <<'PY'
+   head=$(git -C <checkout> rev-parse --verify refs/heads/<branch>) &&
+   echo "checked head: $head" &&
+   .venv/bin/python - <checkout> <pinned> "$head" <label>... <<'PY'
    import sys
    from src.schedules import paths
    repo, base, head, *labels = sys.argv[1:]
