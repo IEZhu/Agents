@@ -803,12 +803,14 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   comment is not yours. The helper reads only GitHub: on GitLab, list the merge
   request's discussions through the platform's supported actions after the
   last bot reply, and go on only when none is unresolved and no resolved one
-  ends with a note that is not yours. A runner session answers a finding in its
-  marked pull request comment, since it cannot reply in a thread, so the finding
-  stays the thread's last comment: check that the comment links the finding,
-  that its answer stands and that nothing in the thread is newer than it, then
-  reply in the thread naming that comment (in autodev mode with the marker
-  first), so the helper sees the answer. Resolve a thread that was
+  ends with a note that is not yours. Where a runner session answered a
+  finding in its marked pull request comment, since it cannot reply in a
+  thread, the finding stays the thread's last comment. You, the owner or an
+  interactive run taking over, never the runner session (it follows its item
+  10), check that the comment links the finding, that its answer stands and
+  that nothing in the thread is newer than it, then reply in the thread naming
+  that comment (in autodev mode with the marker first), so the helper sees the
+  answer. Resolve a thread that was
   answered but left open (a cloud autodev run cannot resolve one) once you have
   checked that its answer stands, in autodev mode only the threads its item 6
   allows; a thread that still needs work goes back to step 4. A `no-merge` run

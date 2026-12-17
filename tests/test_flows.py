@@ -297,11 +297,13 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    "and no resolved one ends with a note that is not yours.",
                    # A runner's answer lives in a pull request comment, so the owner's check would see only the
                    # finding as the thread's last word; the owner verifies it and carries it into the thread.
-                   "A runner session answers a finding in its marked pull request comment, since it cannot reply in "
-                   "a thread, so the finding stays the thread's last comment: check that the comment links the "
-                   "finding, that its answer stands and that nothing in the thread is newer than it, then reply in "
-                   "the thread naming that comment (in autodev mode with the marker first), so the helper sees the "
-                   "answer.",
+                   "Where a runner session answered a finding in its marked pull request comment, since it cannot "
+                   "reply in a thread, the finding stays the thread's last comment.",
+                   # The reply in the thread is the owner's or an interactive run's: the broker has no thread reply.
+                   "You, the owner or an interactive run taking over, never the runner session (it follows its item "
+                   "10), check that the comment links the finding, that its answer stands and that nothing in the "
+                   "thread is newer than it, then reply in the thread naming that comment (in autodev mode with the "
+                   "marker first), so the helper sees the answer.",
                    # The broker reads at most a bounded number of thread pages and refuses the rest.
                    "A thread listing the broker refuses (more thread pages than it reads) leaves the check unpassed "
                    "too: the run reports neither the review as complete nor the pull request as ready and ends "
