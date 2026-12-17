@@ -262,11 +262,11 @@ def _age_label(age: int) -> str:
 def _shown_on(threads: dict) -> dict:
     """Each thread's line: its own, or that of the thread of the day that continues it, followed to the
     end of the chain. When two continue one thread, the one with the latest activity shows it; a cycle,
-    which no transcript should make, folds nothing."""
+    which no transcript should make (a thread that continues itself included), folds nothing."""
     continuer = {}
     for thread in sorted(threads, key=lambda t: (_activity(threads[t]), t)):
         target = threads[thread]["continues"]
-        if target in threads and target != thread:
+        if target in threads:
             continuer[target] = thread
     shown = {}
     for thread in threads:
@@ -313,14 +313,12 @@ def _links(threads: dict, apps: dict) -> dict:
     for thread, record in sorted(threads.items()):
         for kind, back in (("started_by", "started"), ("continues", "continued_by")):
             other = record[kind]
-            if other is not None and other != thread:
+            if other is not None:
                 links[thread].append({"kind": kind, "thread": other})
                 if other in links:
                     links[other].append({"kind": back, "thread": thread})
         for app, count in record["messages_from"].items():
             sender = apps.get(app) or app
-            if sender == thread:
-                continue
             links[thread].append({"kind": "messages_from", "thread": sender, "count": count})
             if sender in links:
                 links[sender].append({"kind": "messages_to", "thread": thread, "count": count})
