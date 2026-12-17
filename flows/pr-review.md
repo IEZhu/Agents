@@ -1005,20 +1005,25 @@ covered (item 1). Merging, closing and deleting stay with the owner
     autodev` in an interactive run) and resolve each thread that item 6 may
     resolve whose finding is answered and whose answer stands. Only those
     threads gate, and every other thread is listed in the report without gating.
-    In an interactive run, one still unresolved, or one whose last comment is a
-    trusted bot's reply after the answer, goes back to [step
-    4](#4-resolve-findings-and-repeat). A runner session's `{gh_cmd} threads`
-    gives each thread's resolution and whether item 6 may resolve it, but not
-    its comments, so there one still unresolved goes back to step 4, and so does
-    every review comment of a trusted bot (item 3) newer than the round's
-    answer, which `{gh_cmd} read '{"endpoint": "pull_comments", "number":
-    <PR>}'` lists. When the cycle is complete under step 4 and this check
-    passes, the result is `review_status: complete`. A job that no runner picked
-    up is re-run by an interactive run as [step
-    1](#1-establish-the-current-state) says; a runner session cannot re-run it,
-    so it names the run and the job and ends `review_status: blocked` with that
-    reason, for the owner. A conflict that cannot be resolved, a refused push or
-    an open security risk gives `review_status: blocked` with a neutral reason.
+    One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat),
+    and so does every review comment of a trusted bot (item 3) newer than the
+    round's answer, even when a later comment in its thread is not a trusted
+    bot's: a thread's last comment is not the check. A runner session's
+    `{gh_cmd} threads` gives each thread's resolution and whether item 6 may
+    resolve it, but not its comments, so it lists them with `{gh_cmd} read
+    '{"endpoint": "pull_comments", "number": <PR>}'`; an interactive run lists
+    them with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. When
+    the cycle is complete under step 4 and this check passes, the result is
+    `review_status: complete`. A job that no runner picked up is re-run by an
+    interactive run as [step 1](#1-establish-the-current-state) says; a runner
+    session cannot re-run it, so it names the run, the job and `run-now --mode
+    resume --pr N` and ends `review_status: blocked` with that reason, for the
+    owner. A blocked result sets no `next_attempt`, so the gate does not take
+    the pull request up again by itself: the owner re-runs the job, checks that
+    the new attempt passed on the head the state records, and then runs that
+    command ([gate rule 1](autodev-gate.md#rules)) while the bot rounds are
+    below their limit. A conflict that cannot be resolved, a refused push or an
+    open security risk gives `review_status: blocked` with a neutral reason.
 
 **The result** replaces the report of [step 6](#6-report-the-outcome) in a
 runner session, whose final message is exactly one JSON object that conforms
