@@ -194,11 +194,15 @@ def test_the_latest_continuer_shows_a_continued_thread_and_a_cycle_folds_nothing
         record(4, "paused", first=at(DAY, 5), last=at(DAY, 5, 10), continues=5),
         record(5, "paused", first=at(DAY, 5), last=at(DAY, 5, 20), continues=4),
         record(6, "paused", first=at(DAY, 5), last=at(DAY, 5, 30), continues=6),
+        record(7, "paused", first=at(DAY, 4, 30), last=at(DAY, 4, 40)),
+        record(8, "paused", last=at(DAY - timedelta(days=1), 9), continues=7),  # carried, its thread active
     ])
     view = build(DAY, NOON, state=state)
-    assert view["shown_on"] == {thread(1): thread(3), **{thread(n): thread(n) for n in range(2, 7)}}
-    assert ids(section(render(view), "other threads of the day")) == [
-        ["paused", short(n)] for n in (3, 2, 6, 5, 4)]
+    assert view["shown_on"] == {thread(1): thread(3), thread(7): thread(8),
+                                **{thread(n): thread(n) for n in (2, 3, 4, 5, 6, 8)}}
+    other = section(render(view), "other threads of the day")
+    assert ids(other) == [["paused", short(n)] for n in (3, 2, 6, 5, 4, 8)]
+    assert other[-1] == f"- paused {short(8)} {REPO} · 1 prompt · 04:30-04:40 · 14% of output · continues {short(7)}"
 
 
 def test_a_thread_is_shown_whole_with_its_links_in_both_directions(tmp_path):
