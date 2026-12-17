@@ -184,9 +184,12 @@ def main() -> None:
         pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=closed&per_page=100"))
         numbers = [pr["number"] for page in pages for pr in page]
         owner, name = repo.split("/")
+        query = AUTODEV_QUERY if args.mode == AUTODEV else QUERY
         for n in sorted(numbers):
-            # A late reply in a resolved thread is outstanding too, so it keeps the PR in the scan.
-            if any(not t["isResolved"] or last_word_not_yours(t, me) for t in threads(owner, name, n)[1]):
+            # A late reply in a resolved thread is outstanding too, so it keeps the PR in the scan;
+            # the mode decides whose last word that is, as it does when `show` lists the threads.
+            _, nodes, author = threads(owner, name, n, query)
+            if any(not t["isResolved"] or last_word_not_yours(t, me, args.mode, author) for t in nodes):
                 show(repo, n, me, args.resolve_mine, args.mode)
         return
     if args.pr is None:
