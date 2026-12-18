@@ -7,6 +7,7 @@ import copy
 import datetime as dt
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -321,6 +322,84 @@ def test_a_broken_roadmap_fails_the_build_without_writing(tmp_path, capsys):
     broken.write_text("# Roadmap\n\nNo status line.\n", encoding="utf-8")
     assert rm.main(["--fixture", str(FIXTURE), "--roadmap", str(broken), "--out", str(tmp_path / "site")]) == 1
     assert "snapshot date" in capsys.readouterr().err and not (tmp_path / "site").exists()
+
+
+# --- the checkout the site is built from (#969) ---------------------------------------------------
+
+def _git(repo: Path, *args: str) -> str:
+    env = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull, "PATH": os.environ.get("PATH", "")}
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                           "-c", "commit.gpgsign=false", *args],
+                          capture_output=True, text=True, check=True, env=env).stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git to make a checkout")
+def test_the_build_names_the_branch_and_commit_of_its_checkout(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    _git(repo, "checkout", "-q", "-b", "dev")
+    _git(repo, "commit", "-q", "--allow-empty", "-m", "first")
+    commit = _git(repo, "rev-parse", "HEAD")
+    assert rm.read_checkout(repo) == {"branch": "dev", "commit": commit}
+    _git(repo, "checkout", "-q", "-b", "agent/a.b_c-1")
+    assert rm.read_checkout(repo) == {"branch": "agent/a.b_c-1", "commit": commit}
+    # A detached checkout has a commit and no branch; a name with other characters is left out.
+    _git(repo, "checkout", "-q", "--detach")
+    assert rm.read_checkout(repo) == {"branch": None, "commit": commit}
+    _git(repo, "checkout", "-q", "-b", "odd+name")
+    assert rm.read_checkout(repo) == {"branch": None, "commit": commit}
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git to make a checkout")
+def test_a_checkout_without_a_commit_or_outside_a_repository_names_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert rm.read_checkout(plain) is None
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    _git(empty, "init", "-q")
+    assert rm.read_checkout(empty) is None
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("git"), subprocess.TimeoutExpired("git", 10)])
+def test_without_git_the_build_names_nothing_and_goes_on(tmp_path, monkeypatch, failure):
+    def refuse(*args, **kwargs):
+        raise failure
+    monkeypatch.setattr(rm.subprocess, "run", refuse)
+    assert rm.read_checkout(ROOT) is None
+    assert rm.main(["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]) == 0
+    data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
+    assert data["built_from"] is None
+
+
+def test_the_site_records_the_checkout_it_was_built_from(tmp_path, monkeypatch):
+    built = {"branch": "dev", "commit": "1a777d737c3d88a26121a2125ff05888e197c3e5"}
+    monkeypatch.setattr(rm, "read_checkout", lambda root=rm.ROOT: dict(built))
+    assert rm.main(["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]) == 0
+    data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
+    assert data["built_from"] == built
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node to run the page's own functions")
+def test_the_page_names_the_branch_and_commit_beside_the_build_time():
+    commit = "1a777d737c3d88a26121a2125ff05888e197c3e5"
+    cases = {"branch": {"branch": "dev", "commit": commit}, "detached": {"branch": None, "commit": commit},
+             "none": None, "bad": {"branch": "dev", "commit": "1a777d7"}, "missing": "absent"}
+    run = _page_functions("builtFrom") + f"""
+const cases = {json.dumps(cases)};
+const out = {{}};
+for (const [name, built] of Object.entries(cases)) out[name] = builtFrom(built === "absent" ? {{}} : {{ built_from: built }});
+process.stdout.write(JSON.stringify(out));"""
+    result = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
+    assert result == {"branch": "built from dev at 1a777d7", "detached": "built from commit 1a777d7",
+                      "none": "", "bad": "", "missing": ""}
+    # The Map's summary line and the sync chip's tooltip are where it shows, beside the build time.
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    assert re.search(r"const built = builtFrom\(data\);\n    if \(built\) ids\.push\(built\);\n"
+                     r"    ids\.push\(`data \$\{stamp\(data\.generated_at\)\}`\);", script)
+    assert re.search(r"chip\.title = `Read from GitHub at \$\{stamp\(data\.generated_at\)\}\$\{built \?", script)
 
 
 # --- the page -------------------------------------------------------------------------------------

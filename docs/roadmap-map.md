@@ -196,6 +196,34 @@ place; the page names the time its data was read, so a stale map shows its age. 
 published map, for example after removing an issue it copied, unpublish the site in Settings > Pages
 or let a later run replace it.
 
+### Which branch the map shows
+
+The site is built from whichever branch the build job checked out, so the page says which: the
+summary line of the Map level and the sync chip's tooltip read "built from main at 1a777d7" beside
+the time the data was read. `scripts/roadmap_map.py` takes the branch and the commit from its own
+checkout with `git rev-parse` and `git symbolic-ref` and stores them in `data.json` as
+`built_from` (`branch`, null for a detached checkout, and `commit`). Without git, outside a
+repository or on any git error, `built_from` is null, the page leaves the words out, and the build
+goes on. A local build names the local checkout's branch the same way.
+
+The workflow checks out the branch it runs from, which for the schedule and the events above is
+`main`, so a level that exists only on `dev` shows up after the next promotion. To publish the map
+from `dev` within one build of a merge there, the `with:` of the build job's `actions/checkout`
+step gains one line, and nothing else changes:
+
+```yaml
+        with:
+          ref: dev
+          persist-credentials: false
+```
+
+The build then runs `dev`'s script, roadmap and page with the same read-only token, the deploy job
+still runs only from `main`'s copy of the workflow, and the run stays one build within the request
+budget above. A merge into `dev` already starts a run through the Documentation workflow. The page
+keeps naming the last promotion, so what has been released stays visible. Cloud self-development
+never changes `.github/`, so this step is the owner's (#969). A second site under `/dev/` next to
+the one from `main` would instead need two builds, and twice the requests, in every run.
+
 ## Design source
 
 `scripts/templates/roadmap-map/map.css` copies, verbatim, the token blocks (light, and the two

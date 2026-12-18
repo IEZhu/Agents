@@ -128,6 +128,15 @@
     return new Date(moment).toISOString().slice(0, 16).replace("T", " ") + " UTC";
   }
 
+  // The branch and commit the site was built from (data.built_from), as "built from dev at 1a777d7";
+  // empty when the build could not read them.
+  function builtFrom(data) {
+    const built = data.built_from;
+    if (!built || typeof built.commit !== "string" || !/^[0-9a-f]{40}$/.test(built.commit)) return "";
+    const commit = built.commit.slice(0, 7);
+    return typeof built.branch === "string" && built.branch ? `built from ${built.branch} at ${commit}` : `built from commit ${commit}`;
+  }
+
   function ago(value) {
     const moment = Date.parse(value || "");
     if (Number.isNaN(moment)) return "";
@@ -378,6 +387,8 @@
     if (roadmap.open_at_snapshot) ids.push(`${roadmap.open_at_snapshot} open then`);
     if (roadmap.rate_per_week) ids.push(`planned ${roadmap.rate_per_week} issues a week`);
     if (data.promotion) ids.push(`last release #${data.promotion.number} on ${(data.promotion.merged_at || "").slice(0, 10)}`);
+    const built = builtFrom(data);
+    if (built) ids.push(built);
     ids.push(`data ${stamp(data.generated_at)}`);
     const allNumbers = Object.keys(data.issues).map(Number);
     renderSummary({ title: roadmap.title, flag: data.mode === "fixture" ? "fixture" : "live",
@@ -895,7 +906,8 @@
     const age = (Date.now() - Date.parse(data.generated_at)) / 60000;
     chip.textContent = `data ${ago(data.generated_at)}`;
     chip.dataset.tone = age > STALE_MINUTES ? "warn" : "ok";
-    chip.title = `Read from GitHub at ${stamp(data.generated_at)}; the workflow refreshes it every 20 minutes`;
+    const built = builtFrom(data);
+    chip.title = `Read from GitHub at ${stamp(data.generated_at)}${built ? `, ${built}` : ""}; the workflow refreshes it every 20 minutes`;
   }
 
   // --- theme: no attribute follows the system, data-theme="light" or "dark" overrides it ----------

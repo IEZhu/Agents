@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -1031,6 +1032,36 @@ def write_site(out: Path, data: dict, templates: Path = TEMPLATES) -> list[Path]
     return written
 
 
+# A branch name the page shows: what git allows in a branch, narrowed to the plain characters this
+# repository's branches use, so an odd name is left out rather than quoted.
+BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}")
+GIT_TIMEOUT_SECONDS = 10
+
+
+def read_checkout(root: Path = ROOT) -> dict | None:
+    """The branch and commit of the checkout at ``root``, so the page can say what it was built from.
+
+    The workflow builds from whichever branch it checked out, so the page names it rather than
+    assume ``main`` (#969). A detached checkout has a commit and no branch. Without git, outside a
+    repository or on any git error this returns None and the page says nothing about it: the build
+    never fails for want of this line. Only ``rev-parse`` and ``symbolic-ref`` run, which read refs
+    and start no hook.
+    """
+    def git(*args: str) -> str:
+        try:
+            done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                                  timeout=GIT_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        return done.stdout.strip() if done.returncode == 0 else ""
+
+    commit = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    if not HEAD_SHA.fullmatch(commit):
+        return None
+    branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
+    return {"branch": branch if BRANCH_NAME.fullmatch(branch) else None, "commit": commit}
+
+
 def _parse_now(value: str | None) -> dt.datetime:
     if not value:
         return dt.datetime.now(dt.timezone.utc)
@@ -1061,6 +1092,7 @@ def main(argv: list[str] | None = None) -> int:
             source = read_live(GitHub(token), repo, roadmap["snapshot"], now, mapped=set(issue_places(roadmap)))
             mode = "live"
         data = build_data(roadmap, source, repo, now, mode)
+        data["built_from"] = read_checkout()
         written = write_site(args.out, data)
     except (RoadmapError, SourceError, OSError, ValueError) as error:
         print(f"roadmap_map: {error}", file=sys.stderr)
