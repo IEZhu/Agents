@@ -48,6 +48,13 @@ A stage configured for Codex runs as Codex only
 for ``select`` while the stored availability says so; otherwise, and always for ``implement`` and
 ``submit``, it falls back to Claude with the reason (`stages.stage_profile`).
 
+**The models.** A run reads one launch copy of ``autodev.json`` (`config.for_launch`): the
+review's Codex model, the policy reference ``policy:openai.codex.review`` by default, is chosen
+once when the sequence starts, from the installation's verified roles, and every stage, check,
+worker attempt and report of the run uses that choice (the run record's ``models``). A role
+updated meanwhile applies from the next run; a choice that stopped runs the review with the
+Claude worker and ``model_unavailable``.
+
 **The end.** ``state.json`` (stage ``done``); a run that ends other than ``completed`` after its
 claim, without a pull request and without a block comment, blocks its issue with the generic
 phrase and removes the claim (`Sequence.release_claim`); the session directories and temporary
@@ -79,6 +86,7 @@ from src.daemon.state import private_dir, read_json
 
 from . import broker as broker_module
 from . import candidates as candidate_data
+from . import config as autodev_config
 from . import automatic, codex_probes, codex_proxy, codex_sandbox, decoys, drift, heavy, integrity, preconditions, probes
 from . import records, repos, run_state, runner, sandbox, scan, socket_service, stages, workers
 from . import paths as path_check
@@ -215,7 +223,11 @@ class Sequence:
 
     def __init__(self, ctx: runner.Context, config: Mapping, run_id: str, mode: str, *, pr: int | None,
                  now: datetime, trigger: Mapping | None = None):
-        self.ctx, self.config, self.run_id, self.mode, self.pr, self.now = ctx, config, run_id, mode, pr, now
+        self.ctx, self.run_id, self.mode, self.pr, self.now = ctx, run_id, mode, pr, now
+        # The run's launch copy: the review's Codex model is chosen here, once, from the state
+        # directory's verified roles (`config.for_launch`); every stage, check and worker of the run
+        # reads this copy, so a role updated during the run takes effect with the next run.
+        self.config, self.review_model = autodev_config.for_launch(config, ctx.directory, now=now)
         self.trigger = (trigger or {}).get("kind") or "manual"
         self.repository = str(config["repository"])
         self.run_dir = records.run_dir(run_id, ctx.directory)
@@ -883,10 +895,12 @@ class Sequence:
             worker_paths=dict(ctx.session_temps or {}))
         binding = workers.Binding(self.run_id, issue, base, self._trusted().path, Path(ctx.directory),
                                   log_copy=self._state_copy(), criteria=criteria)
+        if self.review_model is not None:
+            self.note(models={autodev_config.REVIEW_FIELD: self.review_model.to_dict()})
         self.service = workers.WorkerService(
             binding, self.config, launcher, importer=workers.Handover(self._trusted(), exchange, branch),
             on_known=self.broker.add_known if self.broker is not None else None,
-            max_verifications=1 + int(self.config["limits"]["max_bot_rounds"]))
+            max_verifications=1 + int(self.config["limits"]["max_bot_rounds"]), review_model=self.review_model)
         self.registry = socket_service.Registry()
         workers.register(self.registry, self.service)
         heavy.register(self.registry, ctx.directory)

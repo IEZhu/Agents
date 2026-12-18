@@ -1,5 +1,7 @@
 """Client model catalogs: read-only, newest-version selection, failures read as empty."""
+from datetime import datetime, timedelta, timezone
 import json
+import os
 import re
 import sqlite3
 
@@ -79,13 +81,25 @@ def test_cursor_failures_read_as_empty(tmp_path, value):
     assert model_catalogs.cursor_models(tmp_path / "garbage.vscdb") == []
 
 
-def test_reads_are_cached_per_path(tmp_path, monkeypatch):
+def test_reads_are_cached_per_path_while_the_file_is_unchanged(tmp_path, monkeypatch):
+    """Changed deliberately: a list rewritten inside the 600 seconds is read again at once, keyed by
+    the file's st_mtime_ns and st_size, where the copy cached by path alone was kept until then."""
     path = write_codex(tmp_path / "models_cache.json", [{"slug": "gpt-6-luna", "visibility": "list"}])
-    assert model_catalogs.codex_models(path) == ["gpt-6-luna"]
-    write_codex(path, [{"slug": "gpt-7-luna", "visibility": "list"}])
-    assert model_catalogs.codex_models(path) == ["gpt-6-luna"]
-    monkeypatch.setattr(model_catalogs, "CACHE_SECONDS", 0)
+    first = model_catalogs.codex_catalog(path)
+    assert model_catalogs.codex_catalog(path) is first  # unchanged: served from the process cache
+    moment = path.stat().st_mtime_ns + 1_000_000
+    write_codex(path, [{"slug": "gpt-7-luna", "visibility": "list"}])  # the same size
+    os.utime(path, ns=(moment, moment))
     assert model_catalogs.codex_models(path) == ["gpt-7-luna"]
+    write_codex(path, [{"slug": "gpt-7.1-luna", "visibility": "list"}])  # another size, the same time
+    os.utime(path, ns=(moment, moment))
+    assert model_catalogs.codex_models(path) == ["gpt-7.1-luna"]
+    path.unlink()
+    assert model_catalogs.codex_catalog(path).status == "missing"
+    write_codex(path, [{"slug": "gpt-7.2-luna", "visibility": "list"}])
+    assert model_catalogs.codex_models(path) == ["gpt-7.2-luna"]  # a list that appears is read too
+    monkeypatch.setattr(model_catalogs, "CACHE_SECONDS", 0)
+    assert model_catalogs.codex_models(path) == ["gpt-7.2-luna"]
 
 
 @pytest.mark.parametrize("platform,variable,expected", [
@@ -101,3 +115,58 @@ def test_cursor_state_path_per_platform(tmp_path, monkeypatch, platform, variabl
     if variable:
         monkeypatch.setenv(variable, str(tmp_path / "xdg"))
     assert model_catalogs.cursor_state_path() == tmp_path / expected
+
+
+def test_a_catalog_tells_a_read_list_from_a_missing_or_unreadable_one(tmp_path):
+    path = write_codex(tmp_path / "models_cache.json", [
+        {"slug": "gpt-6.2-sol", "visibility": "list", "supported_reasoning_levels": [
+            {"effort": "low", "description": "x"}, {"effort": "medium", "description": "y"}]},
+        {"slug": "gpt-6-luna", "visibility": "list", "supported_reasoning_levels": []},
+        {"slug": "codex-auto-review", "visibility": "hide"},
+    ])
+    catalog = model_catalogs.codex_catalog(path)
+    assert (catalog.status, catalog.models, catalog.hidden) == ("read", ("gpt-6.2-sol", "gpt-6-luna"),
+                                                                frozenset({"codex-auto-review"}))
+    assert catalog.efforts == {"gpt-6.2-sol": frozenset({"low", "medium"})}  # an empty list names no efforts
+    assert catalog.supports("gpt-6.2-sol", "medium") and not catalog.supports("gpt-6.2-sol", "high")
+    assert catalog.supports("gpt-6-luna", "max") and catalog.supports("gpt-6.2-sol", None)
+    assert catalog.fetched_at == datetime(2026, 10, 17, tzinfo=timezone.utc)
+    assert catalog.ttl == model_catalogs.CODEX_CACHE_TTL == timedelta(seconds=300)
+    assert model_catalogs.codex_catalog(tmp_path / "absent.json").status == "missing"
+    (tmp_path / "broken.json").write_text("{not json", encoding="utf-8")
+    assert model_catalogs.codex_catalog(tmp_path / "broken.json").status == "unreadable"
+    assert model_catalogs.cursor_catalog(tmp_path / "missing.vscdb").status == "missing"
+    garbage = tmp_path / "garbage.vscdb"
+    garbage.write_bytes(b"not a database")
+    assert model_catalogs.cursor_catalog(garbage).status == "unreadable"
+    cursor = model_catalogs.cursor_catalog(write_cursor(tmp_path / "state.vscdb", json.dumps(
+        {"availableDefaultModels2": [{"serverModelName": "default"}]})))
+    assert (cursor.status, cursor.models, cursor.fetched_at, cursor.fresh()) == ("read", ("default",), None, None)
+
+
+@pytest.mark.parametrize("stamp,known", [(None, False), ("yesterday", False), ("2026-10-17T00:00:00", False),
+                                         ("2026-10-30T08:03:02.533339Z", True)])
+def test_a_list_without_a_usable_date_has_unknown_freshness(tmp_path, stamp, known):
+    path = tmp_path / "models_cache.json"
+    data = {"models": [{"slug": "gpt-6-luna", "visibility": "list"}]}
+    if stamp is not None:
+        data["fetched_at"] = stamp
+    path.write_text(json.dumps(data), encoding="utf-8")
+    catalog = model_catalogs.codex_catalog(path)
+    assert (catalog.fetched_at is not None) is known
+    assert (catalog.fresh() is None) is not known
+
+
+def test_the_process_cache_never_extends_the_freshness_of_a_list(tmp_path, monkeypatch):
+    """The process keeps a list for CACHE_SECONDS (600); the client uses it for 300 seconds from its
+    fetched_at, and a verified role holds for 30 days: three separate clocks."""
+    fetched = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+    path = tmp_path / "models_cache.json"
+    path.write_text(json.dumps({"fetched_at": "2026-12-15T12:00:00Z",
+                                "models": [{"slug": "gpt-6-luna", "visibility": "list"}]}), encoding="utf-8")
+    first = model_catalogs.codex_catalog(path)
+    assert model_catalogs.codex_catalog(path) is first  # served from the process cache
+    assert first.fresh(fetched + timedelta(seconds=300)) is True
+    assert first.fresh(fetched + timedelta(seconds=301)) is False
+    assert first.fresh(fetched - timedelta(seconds=1)) is None
+    assert model_catalogs.CACHE_SECONDS == 600 != model_catalogs.CODEX_CACHE_TTL.total_seconds()

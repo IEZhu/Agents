@@ -412,6 +412,21 @@ def test_first_work_and_the_delegation_trigger_stay_inside_the_current_window(ph
     assert phrase in text and text.index(phrase) + len(phrase) < CLAUDE_CODE_WINDOW
 
 
+@pytest.mark.parametrize("hook", [False, True])
+def test_the_managed_models_rule_reaches_the_lead_agent_outside_the_server_instructions(hook):
+    """The compact Managed models rule sat at character 5,876 of 10,043, past the 4,096 characters
+    Claude Code shows, and inside that window it would push the keep/switch rules out. So the server
+    instructions leave it out: the managed section of CLAUDE.md and AGENTS.md states the rule in
+    full and the SUCCESS instruction of a first activation in short, both before a thread's first
+    managed choice."""
+    from src.engine import protocol_text
+    compact = " ".join(protocol_text.part("models", "compact").split())
+    assert "Managed models" not in protocol_text.server_instructions(hook)
+    assert "Managed models" not in server.mcp.instructions
+    assert compact in " ".join(protocol_text.bundle_instruction(hook).split())
+    assert "## Managed models" in protocol_text.template()
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("phrase", [
     "edit identity fields to make validation pass.",

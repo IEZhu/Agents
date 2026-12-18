@@ -1,5 +1,6 @@
 """The autodev commands, configuration and run records, with fakes for GitHub, launchd and supervision (#338)."""
 import contextlib
+import copy
 from datetime import datetime, timedelta, timezone
 import io
 import json
@@ -151,6 +152,165 @@ def test_save_validates_before_writing(service_state_dir):
     with pytest.raises(autodev_config.ConfigError):
         autodev_config.save({**autodev_config.DEFAULTS, "mode": "auto"}, service_state_dir)
     assert not autodev_config.config_path(service_state_dir).exists()
+
+
+# --- the review's model: the policy reference ---------------------------------------------------------
+
+LOGIN = "keychain:autodev-codex-api-key"  # its item is the scope a verified record of the review must name
+POLICY = "policy:openai.codex.review"
+
+
+def verified(root, model, *, scope="autodev-codex-api-key"):
+    """A record of openai.codex.review, written by the trusted writer as the lead agent does after
+    its documentation check (src/model_roles.py)."""
+    from src import model_roles
+    check = model_roles.Check(role="openai.codex.review", scope=scope, model=model,
+                              source=f"https://developers.openai.com/api/docs/models/{model}", available=True,
+                              modes=frozenset({"first", "followup"}), approved=True, approved_by="the owner",
+                              decision=f"Run the autodev review on {model}.")
+    outcome = model_roles.update(root, check, base=model_roles.load(root))
+    assert outcome.status == "written", outcome.message
+
+
+def review_of(config):
+    return config["delegates"]["code-review-pass"]["codex"]
+
+
+def test_new_configurations_and_a_missing_model_follow_the_role_and_explicit_ids_stay(service_state_dir):
+    assert review_of(autodev_config.DEFAULTS) == {"model": POLICY, "effort": "high"}
+    assert POLICY == autodev_config.REVIEW_POLICY and autodev_config.REVIEW_ROLE == "openai.codex.review"
+    path = autodev_config.config_path(service_state_dir)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"delegates": {"code-review-pass": {"codex": {"effort": "xhigh"}}}}))
+    assert review_of(autodev_config.load(service_state_dir)) == {"model": POLICY, "effort": "xhigh"}
+    # A file written before the reference was the default names its model: kept, never rewritten.
+    older = {**autodev_config.DEFAULTS, "codex": {"login": LOGIN}}
+    older["delegates"] = {**older["delegates"], "code-review-pass": {
+        "client": "codex", "codex": {"model": "gpt-6.1-sol", "effort": "high"}, "effort_followup": "medium"}}
+    path.write_text(json.dumps(older))
+    before = path.read_bytes()
+    verified(service_state_dir, "gpt-6.3-sol")
+    loaded = autodev_config.load(service_state_dir)
+    launch, choice = autodev_config.for_launch(loaded, service_state_dir)
+    assert review_of(loaded)["model"] == review_of(launch)["model"] == "gpt-6.1-sol"
+    assert (choice.requested, choice.model, choice.source, choice.error) == (
+        "gpt-6.1-sol", "gpt-6.1-sol", "explicit", None)
+    assert autodev_config.review_hint(choice).endswith(f"set it to {POLICY} (the settings page or autodev.json) to "
+                                                       "take the installation's verified review model instead")
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("change, problem", [
+    ({"stages": {"select": {"client": "claude", "claude": {"model": "opus", "effort": "high"},
+                            "codex": {"model": POLICY, "effort": "high"}}}},
+     "stages.select.codex.model: a policy reference is allowed only in delegates.code-review-pass.codex.model"),
+    ({"stages": {"select": {"client": "codex", "codex": {"model": POLICY, "effort": "high"}}}},
+     "stages.select.codex.model: a policy reference is allowed only in delegates.code-review-pass.codex.model"),
+    ({"delegates": {"code-review-pass": {"claude": {"model": POLICY, "effort": "high"}}}},
+     "delegates.code-review-pass.claude.model: a policy reference is allowed only in"),
+    ({"delegates": {"change-premortem": {"client": "codex", "codex": {"model": POLICY, "effort": "high"}}}},
+     "delegates.change-premortem.codex.model: a policy reference is allowed only in"),
+    ({"delegates": {"code-review-pass": {"codex": {"model": "policy:codex.review", "effort": "high"}}}},
+     "delegates.code-review-pass.codex.model: the only policy reference is policy:openai.codex.review"),
+    ({"delegates": {"code-review-pass": {"codex": {"model": "Policy:openai.codex.review", "effort": "high"}}}},
+     "the only policy reference is policy:openai.codex.review"),
+    # The active client needs a whole block: neither a null model nor a missing one inherits anything.
+    ({"delegates": {"code-review-pass": {"codex": {"model": None, "effort": "high"}}}},
+     "delegates.code-review-pass.codex needs a model and an effort"),
+    ({"stages": {"select": {"client": "codex", "codex": {"effort": "high"}}}}, "stages.select.codex needs a model"),
+])
+def test_a_policy_reference_lives_only_in_the_review_field_and_the_active_block_is_whole(service_state_dir, change,
+                                                                                      problem):
+    path = autodev_config.config_path(service_state_dir)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(change))
+    with pytest.raises(autodev_config.ConfigError) as raised:
+        autodev_config.load(service_state_dir)
+    assert any(problem in item for item in raised.value.problems), raised.value.problems
+
+
+def test_a_null_follow_up_effort_keeps_the_first_and_the_inactive_reference_stays(service_state_dir):
+    path = autodev_config.config_path(service_state_dir)
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"delegates": {"code-review-pass": {
+        "client": "claude", "claude": {"model": "opus", "effort": "high"}, "effort_followup": None}}}))
+    loaded = autodev_config.load(service_state_dir)
+    review = loaded["delegates"]["code-review-pass"]
+    assert review["effort_followup"] is None and review["codex"] == {"model": POLICY, "effort": "high"}
+    assert autodev_config.canonical(json.loads(path.read_text())) == loaded
+
+
+def test_a_keychain_item_a_record_cannot_name_gets_a_stable_short_scope(service_state_dir):
+    """codex.login may name any keychain item; one a record cannot hold as it is (a space, a slash, a
+    name like a key) is the scope keychain- and a short hash of it, the same every time, never the
+    raw name, so its review can be verified and recorded like any other."""
+    from src import model_roles
+    names = ("Autodev Codex Key", "team/autodev", "sk-proj-autodev")
+    scopes = {name: autodev_config.review_scope({"codex": {"login": f"keychain:{name}"}}) for name in names}
+    for name, scope in scopes.items():
+        assert scope.startswith("keychain-") and name not in scope and model_roles.valid_scope(scope), name
+        assert autodev_config.review_scope({"codex": {"login": f"keychain: {name} "}}) == scope
+    assert len(set(scopes.values())) == len(names)
+    config = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": "keychain:Autodev Codex Key"}}
+    verified(service_state_dir, "gpt-6.3-sol", scope=scopes["Autodev Codex Key"])
+    launch, choice = autodev_config.for_launch(config, service_state_dir)
+    assert (review_of(launch)["model"], choice.source) == ("gpt-6.3-sol", "models.json")
+    assert model_roles.needs_check(autodev_config.REVIEW_ROLE, scope=autodev_config.review_scope(config),
+                                   root=service_state_dir) is None
+
+
+def test_the_launch_copy_chooses_once_and_never_changes_the_configuration(service_state_dir):
+    from src import model_roles
+    config = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": LOGIN}}
+    kept = copy.deepcopy(config)
+    launch, choice = autodev_config.for_launch(config, service_state_dir)
+    assert (review_of(launch)["model"], choice.source, choice.note) == ("gpt-6.2-sol", "built-in", None)
+    assert config == kept and review_of(config)["model"] == POLICY  # nothing to write back
+    assert autodev_config.review_hint(choice) is None and choice.reference
+    verified(service_state_dir, "gpt-6.3-sol")
+    launch, choice = autodev_config.for_launch(config, service_state_dir)
+    assert (review_of(launch)["model"], choice.source) == ("gpt-6.3-sol", "models.json")
+    # A record verified for another access (the interactive Codex sign-in, another key) stays a candidate.
+    for other in ({**config, "codex": {"login": "keychain:another-project-key"}}, {**config, "codex": {"login": None}}):
+        launch, choice = autodev_config.for_launch(other, service_state_dir)
+        assert (review_of(launch)["model"], choice.source) == ("gpt-6.2-sol", "built-in")
+        assert "here it stays a candidate" in choice.note
+    assert autodev_config.review_scope(config) == "autodev-codex-api-key"
+    # A retirement the installation confirmed stops the model, explicit or chosen; never a substitute.
+    model_roles.retire(service_state_dir, "openai", "codex", "gpt-6.1-sol", retires_at=datetime(2026, 1, 1,
+                       tzinfo=timezone.utc), source="https://developers.openai.com/api/docs/deprecations",
+                       base=model_roles.load(service_state_dir))
+    explicit = copy.deepcopy(config)
+    review_of(explicit)["model"] = "gpt-6.1-sol"
+    launch, choice = autodev_config.for_launch(explicit, service_state_dir)
+    assert choice.model is None and "gpt-6.1-sol was retired on 2026-01-01T00:00:00Z" in choice.error
+    # A damaged models.json stops the reference's choice; an explicit ID still works.
+    (service_state_dir / "models.json").write_text("{")
+    launch, choice = autodev_config.for_launch(config, service_state_dir)
+    assert review_of(launch)["model"] == POLICY and autodev_config.unresolved(review_of(launch)["model"])
+    assert choice.model is None and choice.error.startswith("models.json is damaged")
+    assert choice.error.endswith(f"an explicit model ID in {autodev_config.REVIEW_FIELD} of autodev.json still works")
+    review_of(explicit)["model"] = "gpt-6-sol"
+    launch, choice = autodev_config.for_launch(explicit, service_state_dir)
+    assert (review_of(launch)["model"], choice.source, choice.error) == ("gpt-6-sol", "explicit", None)
+    assert choice.note.startswith("retirements unchecked")
+
+
+def test_the_switch_keeps_the_reference_and_status_shows_the_choice(ctx):
+    autodev_config.save({**autodev_config.DEFAULTS, "codex": {"login": LOGIN}}, ctx.directory)
+    verified(ctx.directory, "gpt-6.3-sol")
+    assert call(ctx, "autodev", "enable", "--mode", "dry-run")[0] == 0
+    assert call(ctx, "autodev", "disable")[0] == 0
+    stored = json.loads(autodev_config.config_path(ctx.directory).read_text())
+    assert review_of(stored) == {"model": POLICY, "effort": "high"}
+    code, result = call(ctx, "autodev", "status")
+    # The owner's decision that applied the record's model shows with the choice: who, their words, when.
+    from src import model_roles
+    approval = model_roles.load(ctx.directory).entries["openai.codex.review"]["approval"]
+    assert (approval["approved_by"], approval["decision"]) == ("the owner", "Run the autodev review on gpt-6.3-sol.")
+    assert code == 0 and result["models"] == {"delegates.code-review-pass.codex.model": {
+        "field": "delegates.code-review-pass.codex.model", "requested": POLICY, "model": "gpt-6.3-sol",
+        "source": "models.json", "note": None, "error": None, "approval": approval, "hint": None}}
 
 
 # --- run records ----------------------------------------------------------------------------------

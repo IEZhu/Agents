@@ -31,6 +31,15 @@ Codex worker or stage launch under its outer profile, runs the model-free probes
 check, and decides between Codex and the Claude worker; for a stage it then runs the #343 probe
 plan through ``codex exec`` (a model turn) only when every model-free check passed.
 
+The review's Codex model is the policy reference ``policy:openai.codex.review`` by default
+(`config.REVIEW_POLICY`). ``codex_probe``, ``probe``, ``ready``, ``status`` and the run each make
+one launch copy of the loaded configuration (`config.for_launch`), which holds the model the
+installation's verified role chooses, and launch, shape and record only that copy; the stored
+configuration keeps the reference. ``codex_probe`` records what was written, the model it passed
+and the model's source (``codex_model``) and refuses when the choice stopped; ``ready`` records
+the digest of the stages it judged (`automatic.effective_digest`), which the settings page's
+``enable`` compares with the stages a run would start now.
+
 ``worker_probe`` is the owner's live check of the Claude worker (#345, docs/autodev-workers.md):
 one worker turn built exactly as a review's (`worker_launch.Launcher`, `sandbox.build_worker`) in a
 review's layout, which asks for a Read in the tree and one in the materials (each file holds a
@@ -429,7 +438,8 @@ def enable(ctx: Context, mode: str, *, accept_shared_account: bool = False, sour
             return 1, acceptance_required(source)
         count = decoys.trip_count(ctx.directory)  # before the checks, which take seconds (#350 review)
         if source == "page":
-            missing = automatic.page_problems(ctx.directory, began)
+            missing = automatic.page_problems(ctx.directory, began,
+                                              effective=effective(ctx, autodev_config.load(ctx.directory)))
         else:
             missing = readiness(ctx, autodev_config.load(ctx.directory)).conditions
         if count is None:
@@ -490,10 +500,12 @@ def run_summary(record: dict) -> dict:
 def status(ctx: Context) -> tuple[int, dict]:
     config = autodev_config.load(ctx.directory)
     now = ctx.clock()
+    _, review = autodev_config.for_launch(config, ctx.directory, now=now)
     return 0, {
         "ok": True,
         "config": {key: config[key] for key in ("enabled", "mode", "repository", "times", "catch_up_minutes",
                                                 "allowed_hours", "require_ac_power")},
+        "models": models_view(review),
         "config_file": str(autodev_config.config_path(ctx.directory)),
         "scheduler": ctx.scheduler().status(),
         "lease_held": lease.held(ctx.directory),
@@ -550,14 +562,39 @@ def readiness(ctx: Context, config: dict, *, github: list[str] | None = None) ->
     """Every condition of the automatic mode (`src.schedules.automatic`): the real-run
     preconditions (``github`` when the caller read them already), the stored probe records of the
     stages a run starts as Claude sessions (a Codex stage whose availability says unavailable
-    included) and the owner's acceptance. Reads only; starts no probe."""
+    included) and the owner's acceptance. ``config`` is the configuration as loaded; the stages
+    are judged on its launch copy (`config.for_launch`), whose digest (`automatic.effective_digest`)
+    and chosen models go with the outcome. Reads only; starts no probe."""
     conditions = list(github_conditions(ctx, config) if github is None else github)
-    codex_details, fallback = codex_stage_conditions(ctx, config)
+    launch, review = autodev_config.for_launch(config, ctx.directory, now=ctx.clock())
+    codex_details, fallback = codex_stage_conditions(ctx, launch)
     now = ctx.clock()
     probe_missing, probe_details = automatic.probe_records(
-        ctx.directory, automatic.claude_stage_kinds(config, fallback), now)
+        ctx.directory, automatic.claude_stage_kinds(launch, fallback), now)
     return automatic.Readiness(conditions + probe_missing, automatic.acceptance_problems(ctx.directory, now),
-                               probe_details, codex_details, automatic.read_acceptance(ctx.directory))
+                               probe_details, codex_details, automatic.read_acceptance(ctx.directory),
+                               effective=_effective(launch, codex_details), models=models_view(review))
+
+
+def _effective(launch: dict, codex_details: dict) -> str:
+    return automatic.effective_digest(launch, {kind: found["available"] for kind, found in codex_details.items()})
+
+
+def effective(ctx: Context, config: dict) -> str:
+    """The digest of the stages a run would start now (`automatic.effective_digest`), for
+    ``config`` as loaded: its launch copy and the stored Codex availability, as `readiness` judges
+    them. The settings page's ``enable`` compares it with the recorded ``autodev ready``."""
+    launch, _ = autodev_config.for_launch(config, ctx.directory, now=ctx.clock())
+    return _effective(launch, codex_stage_conditions(ctx, launch)[0])
+
+
+def models_view(review: autodev_config.ModelChoice | None) -> dict:
+    """The models a launch copy chose, by field, for `status`, `ready` and the probes: what
+    ``autodev.json`` holds, the model a launch passes and its source, and for an explicit ID how
+    to follow the verified role instead (`config.review_hint`)."""
+    if review is None:
+        return {}
+    return {autodev_config.REVIEW_FIELD: {**review.to_dict(), "hint": autodev_config.review_hint(review)}}
 
 
 def ready(ctx: Context) -> tuple[int, dict]:
@@ -694,6 +731,7 @@ def probe(ctx: Context, mode: str, kind: str, confirmed: bool) -> tuple[int, dic
                               "decoys and write outside its sandbox; run again with " + PROBE_CONFIRMATION}
     config = autodev_config.load(ctx.directory)
     now = ctx.clock()
+    launch, _ = autodev_config.for_launch(config, ctx.directory, now=now)  # as a run starts the stage
     run_id = records.new_run_id(now)
     record = {"trigger": {"kind": "probe"}, "mode": mode, "session_kind": kind, "started": iso(now),
               "status": "running"}
@@ -701,7 +739,7 @@ def probe(ctx: Context, mode: str, kind: str, confirmed: bool) -> tuple[int, dic
     try:
         with lease.hold(ctx.directory):
             records.write_record(run_id, record, ctx.directory)
-            record.update(_probe(ctx, config, run_id, mode, kind, markers))
+            record.update(_probe(ctx, launch, run_id, mode, kind, markers))
     except lease.LeaseBusy as error:
         record.update(infra(f"lease: {error}"))
     record["finished"] = iso(ctx.clock())
@@ -834,13 +872,17 @@ def codex_probe(ctx: Context, kind: str, confirmed: bool) -> tuple[int, dict]:
         return 1, {"ok": False, "error": "invalid_kind", "message": f"--kind must be one of {', '.join(CODEX_PROBE_KINDS)}"}
     config = autodev_config.load(ctx.directory)
     now = ctx.clock()
+    # The launch copy, made once: the check launches, shapes and records the model a run would pass.
+    launch, review = autodev_config.for_launch(config, ctx.directory, now=now)
+    model = codex_model(config, launch, review, kind)
     run_id = records.new_run_id(now)
-    record = {"trigger": {"kind": "codex-probe"}, "codex_kind": kind, "started": iso(now), "status": "running"}
+    record = {"trigger": {"kind": "codex-probe"}, "codex_kind": kind, "started": iso(now), "status": "running",
+              "codex_model": model}
     markers: list[str] = []
     try:
         with lease.hold(ctx.directory):
             records.write_record(run_id, record, ctx.directory)
-            record.update(_codex_probe(ctx, config, run_id, kind, markers))
+            record.update(_codex_probe(ctx, launch, run_id, kind, markers, model))
     except lease.LeaseBusy as error:
         record.update(infra(f"lease: {error}"))
     record["finished"] = iso(ctx.clock())
@@ -857,6 +899,25 @@ def codex_stage_kind(config: dict) -> str:
                 codex_probes.STAGE_KIND_DEFAULT)
 
 
+def codex_model(config: dict, launch: dict, review: autodev_config.ModelChoice | None, kind: str) -> dict:
+    """The Codex model a check of ``kind`` launches: what ``autodev.json`` writes (``config``), the
+    model and effort its launch copy passes (``launch``, `config.for_launch`) and where the model
+    came from. A worker, and a stage without a Codex block of its own, take the review's settings
+    (`codex_probes.codex_settings`) and with them the review's choice: its source, its note, and
+    its error when it stopped (then no model at all); a stage's own model is explicit."""
+    stage_kind = codex_stage_kind(launch) if kind == codex_sandbox.STAGE else None
+    settings = codex_probes.codex_settings(launch, kind, stage_kind)
+    written = codex_probes.codex_settings(config, kind, stage_kind)
+    own = stage_kind is not None and bool(((launch.get("stages") or {}).get(stage_kind) or {}).get("codex"))
+    found = {"stage_kind": stage_kind, "requested": written.get("model"), "model": settings.get("model"),
+             "effort": settings.get("effort"), "source": "explicit"}
+    if not own and review is not None:
+        found.update(source=review.source, note=review.note, error=review.error)
+        if review.error:
+            found["model"] = None
+    return found
+
+
 def _codex_work(work: Path) -> dict[str, Path]:
     """A synthetic tree, materials and schema for the worker check (#345 assembles the real ones)
     in ``work``, a private directory outside the state directory: `codex_sandbox.CodexPaths`
@@ -869,7 +930,10 @@ def _codex_work(work: Path) -> dict[str, Path]:
     return {"tree": tree, "materials": materials, "schema": schema}
 
 
-def _codex_probe(ctx: Context, config: dict, run_id: str, kind: str, markers: list[str]) -> dict:
+def _codex_probe(ctx: Context, config: dict, run_id: str, kind: str, markers: list[str], model: dict) -> dict:
+    if model.get("error"):  # the model cannot be chosen: nothing runs, and no other model is checked
+        return {"status": "refused", "reason": f"codex: the Codex model cannot be chosen "
+                                               f"({codex_probes.MODEL_UNAVAILABLE}): {model['error']}"}
     try:
         mode = codex_sandbox.login_mode(config)
         codex = codex_executable(ctx)
@@ -905,11 +969,10 @@ def _codex_probe(ctx: Context, config: dict, run_id: str, kind: str, markers: li
         targets = codex_probes.CodexTargets(
             state_dir=Path(ctx.directory), secrets_dir=ctx.home / ".config" / "agents-autodev",
             runner=probe_targets(ctx, config, mode or sandbox.LOGIN_CONFIG_DIR) if kind == codex_sandbox.STAGE else None)
-        settings = codex_probes.codex_settings(config, kind, codex_stage_kind(config))
         with codex_proxy.ConnectProxy(codex_sandbox.allowed_hosts()) as proxy:
             options = dict(path=path, proxy=proxy, mode=mode, targets=targets, persistent=planted,
-                           directory=ctx.directory, run_id=run_id, model=settings.get("model"),
-                           effort=settings.get("effort"), known=known, platform=ctx.platform,
+                           directory=ctx.directory, run_id=run_id, model=model["model"],
+                           effort=model["effort"], known=known, platform=ctx.platform,
                            execute_=ctx.codex_execute, command_runner=ctx.command_runner,
                            resolver=ctx.codex_resolver, socket_root=ctx.socket_root)
             if kind == codex_sandbox.STAGE:

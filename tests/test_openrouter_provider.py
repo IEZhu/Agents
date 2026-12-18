@@ -15,6 +15,7 @@ from evals.judges.pairwise_judge import JudgeValidationError
 from evals.runners import _providers as prov
 
 SCHEMA = {"name": "submit_verdict", "input_schema": {"type": "object", "properties": {"winner": {"type": "string"}}}}
+ANSWER = prov.Call(prov.GENERATION)
 
 
 def _client(content: str, finish: str = "stop", is_async: bool = False):
@@ -44,7 +45,7 @@ def _clean_env(monkeypatch):
 
 def test_answers_run_at_temperature_zero_with_thinking_off_and_a_fixed_seed():
     client, calls = _client("<think>hidden</think>OK.", is_async=True)
-    text, usage, _ = asyncio.run(prov.complete_openrouter(client, "google/gemma-4-31b-it", "hi", "sys", 50))
+    text, usage, _ = asyncio.run(prov.complete_openrouter(client, "google/gemma-4-31b-it", "hi", "sys", 50, call=ANSWER))
     assert text == "OK."
     kw = calls.kwargs
     assert kw["max_tokens"] == 50 and kw["temperature"] == 0 and kw["seed"] == 7
@@ -59,7 +60,7 @@ def test_provider_env_pins_the_listed_endpoints_without_fallback(monkeypatch):
     assert prov.openrouter_routing() == {"require_parameters": True, "order": ["novita/bf16", "deepinfra/bf16"],
                                          "allow_fallbacks": False}
     client, calls = _client("OK.", is_async=True)
-    asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50))
+    asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50, call=ANSWER))
     assert calls.kwargs["extra_body"]["provider"]["order"] == ["novita/bf16", "deepinfra/bf16"]
 
 
@@ -68,11 +69,11 @@ def test_sampled_answers_get_a_fresh_seed_but_graders_stay_greedy(monkeypatch):
     client, calls = _client("OK.", is_async=True)
     seeds = []
     for _ in range(2):
-        asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50))
+        asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50, call=ANSWER))
         assert calls.kwargs["temperature"] == 0.7
         seeds.append(calls.kwargs["seed"])
     assert seeds[0] != seeds[1]
-    asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 300, sample=False))
+    asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 300, call=prov.Call(prov.GRADER)))
     assert calls.kwargs["temperature"] == 0 and calls.kwargs["seed"] == 7
 
 
@@ -82,7 +83,7 @@ def test_sampled_seed_follows_the_caller_identity_across_restarts(monkeypatch):
     client, calls = _client("OK.", is_async=True)
 
     def seed(key):
-        asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50, seed_key=key))
+        asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50, call=ANSWER, seed_key=key))
         return calls.kwargs["seed"]
 
     first, retry, other = seed("arm:c1:0"), seed("arm:c1:0"), seed("arm:c1:1")
@@ -111,7 +112,7 @@ def test_request_settings_pin_hosted_sdk_endpoints(monkeypatch):
 def test_empty_answer_cut_by_max_tokens_is_an_error():
     client, _ = _client("", finish="length", is_async=True)
     with pytest.raises(RuntimeError, match="max_tokens"):
-        asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50))
+        asyncio.run(prov.complete_openrouter(client, "m", "hi", None, 50, call=ANSWER))
 
 
 def test_judge_asks_for_the_schema_and_reads_the_first_json_object(monkeypatch):

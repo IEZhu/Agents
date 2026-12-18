@@ -40,10 +40,15 @@ acceptance) asks for a new acceptance. `RESIDUAL_RISKS` holds the rows' text as 
 it; tests/test_schedules_automatic.py pins it to docs/autodev-plan.md.
 
 **The recorded result.** ``autodev ready`` stores its outcome in ``<state>/schedules/ready.json``
-(`record_ready`: when, whether it passed, what was missing). The settings page shows it and
-reads no credential itself: it offers run mode only while that result passed at most
-`READY_FRESH` seconds ago and the acceptance is current (`page_problems`), and its ``enable``
-checks the same; the tick checks everything again before a scheduled run.
+(`record_ready`: when, whether it passed, what was missing, and ``effective``, the digest of the
+stages a run would start then: `effective_digest`). The settings page shows it and reads no
+credential itself: it offers run mode only while that result passed at most `READY_FRESH` seconds
+ago, the stages a run would start now are still the ones it checked, and the acceptance is current
+(`page_problems`), and its ``enable`` checks the same; the tick checks everything again before a
+scheduled run. A change of a stage's client, model or effort, or of Codex's stored availability,
+is another digest, even within `READY_FRESH`; a new check date of a verified role, or a change of
+a role no stage uses (the review's: a Codex stage runs its own block, never the review's), is
+not. A record from an older runner names no digest and asks for ``autodev ready`` again.
 """
 from __future__ import annotations
 
@@ -51,6 +56,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -86,7 +92,7 @@ PROBE_MODES = ("dry-run", "run-now", "scheduled", "resume")
 PROBE_COMMAND = "python -m src.schedules probe --mode {mode} --kind {kind} --confirm-live-probe"
 PASSED, FAILED, STALE, MISSING = "passed", "failed", "stale", "missing"
 READY_NAME = "ready.json"
-READY_VERSION = 1
+READY_VERSION = 2  # 2: with the digest of the stages it checked (`effective_digest`)
 READY_FRESH = 15 * 60  # seconds a passing `autodev ready` lets the settings page turn run mode on
 
 
@@ -276,14 +282,36 @@ def probe_records(directory: str | Path | None, kinds: Iterable[str], now: datet
 
 # --- the recorded `autodev ready` --------------------------------------------------------------------
 
+def effective_stages(config: Mapping, available: Mapping[str, bool]) -> dict:
+    """Each stage kind as a run would start it now: the requested client, and the client, model and
+    effort it runs with (`stages.stage_profile`; a Codex stage runs as Codex only while ``available``
+    says so for its kind). ``config`` is a launch copy (`config.for_launch`), so a model a verified
+    role chooses is the chosen model; a role no stage uses never enters, nor a role's check date."""
+    found = {}
+    for kind in stages.KINDS:
+        profile = stages.stage_profile(kind, config, codex_unavailable=None if available.get(kind) is True
+                                       else "unavailable")
+        found[kind] = {key: profile[key] for key in ("requested", "client", "model", "effort")}
+    return found
+
+
+def effective_digest(config: Mapping, available: Mapping[str, bool]) -> str:
+    """SHA-256 of `effective_stages`: what a passing ``autodev ready`` covered, which the settings
+    page compares with what a run would start now (`page_problems`)."""
+    text = json.dumps(effective_stages(config, available), sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def ready_path(directory: str | Path | None = None) -> Path:
     return schedules_dir(directory) / READY_NAME
 
 
 def record_ready(directory: str | Path | None, state: "Readiness", now: datetime) -> dict:
-    """Store what ``autodev ready`` found (when, whether it passed, what was missing; 0600 in the
-    private directory) for the settings page, which reads no credential itself, and return it."""
-    entry = {"version": READY_VERSION, "checked": _utc(now), "ready": state.ready, "missing": state.missing}
+    """Store what ``autodev ready`` found (when, whether it passed, what was missing, the digest of
+    the stages it checked; 0600 in the private directory) for the settings page, which reads no
+    credential itself, and return it."""
+    entry = {"version": READY_VERSION, "checked": _utc(now), "ready": state.ready, "missing": state.missing,
+             "effective": state.effective}
     private_dir(schedules_dir(directory))
     write_json(ready_path(directory), entry)
     return entry
@@ -301,10 +329,12 @@ def read_ready(directory: str | Path | None = None) -> dict | None:
     return {**stored, "missing": [str(item) for item in stored["missing"]]}
 
 
-def page_problems(directory: str | Path | None, now: datetime) -> list[str]:
+def page_problems(directory: str | Path | None, now: datetime, *, effective: str) -> list[str]:
     """Why the settings page may not turn run mode on now, named (empty when it may): the recorded
-    ``autodev ready`` must have passed at most `READY_FRESH` seconds before ``now`` (not after it),
-    and the acceptance must be current. Reads stored state only: no credential, no GitHub read."""
+    ``autodev ready`` must have passed at most `READY_FRESH` seconds before ``now`` (not after it)
+    for the stages a run would start now (``effective``, `effective_digest`; a record without the
+    digest, from an older runner, does not count), and the acceptance must be current. Reads stored
+    state only: no credential, no GitHub read."""
     recorded = read_ready(directory)
     minutes = f"{READY_FRESH // 60} minutes"
     problems: list[str] = []
@@ -319,6 +349,13 @@ def page_problems(directory: str | Path | None, now: datetime) -> list[str]:
         elif not 0 <= age <= READY_FRESH:
             problems.append(f"the last passing `{READY_COMMAND}` ({recorded['checked']}) is not from the last "
                             f"{minutes}; run it again")
+        elif recorded.get("effective") is None:
+            problems.append(f"the last passing `{READY_COMMAND}` ({recorded['checked']}) was recorded by an older "
+                            "runner, which did not record the stages it checked; run it again")
+        elif recorded.get("effective") != effective:
+            problems.append(f"the last passing `{READY_COMMAND}` ({recorded['checked']}) checked other stages than "
+                            "a run would start now (a client, model or effort, or Codex's availability changed "
+                            "since); run it again")
     problems += [item for item in acceptance_problems(directory, now) if item not in problems]
     return problems
 
@@ -335,6 +372,8 @@ class Readiness:
     probes: dict = field(default_factory=dict)
     codex: dict = field(default_factory=dict)
     accepted: dict | None = None
+    effective: str | None = None  # `effective_digest` of the stages these conditions cover
+    models: dict = field(default_factory=dict)  # the models the launch copy chose (`config.for_launch`)
 
     @property
     def missing(self) -> list[str]:
@@ -347,7 +386,7 @@ class Readiness:
     def to_dict(self) -> dict:
         accepted = self.accepted or {}
         return {"ready": self.ready, "missing": self.missing, "conditions": list(self.conditions),
-                "probes": self.probes, "codex": self.codex,
+                "probes": self.probes, "codex": self.codex, "models": self.models, "effective": self.effective,
                 "acceptance": {"current": not self.acceptance, "problems": list(self.acceptance),
                                "accepted": accepted.get("accepted"), "source": accepted.get("source"),
                                "rows": list(RISK_ROWS), "risk_list_sha256": risk_list_version()},

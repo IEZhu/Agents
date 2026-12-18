@@ -6116,6 +6116,22 @@ function codexNote(group, name, client) {
     + (client === "codex" ? " Until it is available, the stage runs with Claude (the Claude model and effort here, else the defaults)." : "");
 }
 
+// The review's Codex model as a run would choose it now, from the saved settings (`models`): the
+// installation's verified role behind the policy reference, why that choice stopped, or, for an
+// explicit ID (every file saved before the reference was the default holds one), how to follow
+// the role instead. Nothing rewrites the saved ID.
+const MODEL_SOURCES = { "built-in": "the role's built-in model", "models.json": "verified in models.json" };
+function reviewModelNote() {
+  const found = autodev.data.models && autodev.data.models["delegates.code-review-pass.codex.model"];
+  if (!found) return "";
+  if (found.error) return "Codex model " + found.requested + " cannot be chosen now: " + found.error
+    + ". Until that is fixed, a run's review uses the Claude worker.";
+  if (found.hint) return "Codex model " + found.requested + " is explicit and stays as written; enter "
+    + "policy:openai.codex.review to take the installation's verified review model instead.";
+  return "Codex model " + found.requested + ": a run takes the installation's verified review model, now "
+    + found.model + " (" + (MODEL_SOURCES[found.source] || found.source) + ").";
+}
+
 function renderProfile(card, group, name, title, kind, profile) {
   const box = node("fieldset", card, null, "ad-profile");
   node("legend", box, title + " (" + kind + ")");
@@ -6141,6 +6157,7 @@ function renderProfile(card, group, name, title, kind, profile) {
   }
   const note = node("p", box, codexNote(group, name, profile.client), "meta");
   note.setAttribute("id", "ad-" + name + "-codex");
+  if (name === "code-review-pass") node("p", box, reviewModelNote(), "meta").setAttribute("id", "ad-" + name + "-model");
   fields.client.addEventListener("change", () => {
     note.textContent = codexNote(group, name, fields.client.value);
     if (fields.followup) fillOptions(fields.followup, effortOptions(fields.client.value, fields.followup.value, "Same as the first"), fields.followup.value);

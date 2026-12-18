@@ -1,0 +1,958 @@
+"""The installation's verified model roles (src/model_roles.py): reading, the trusted writer, roots.
+
+Every test works on a temporary state directory and stubs the documentation check; nothing here
+reaches the network or a paid model.
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+import threading
+
+import pytest
+
+from src import model_roles as roles
+from src.daemon import state
+from src.engine import protocol_text
+from src.file_lock import file_lock
+
+ROOT = Path(__file__).resolve().parents[1]
+NOW = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+JUDGE, RESPONDER, OCR = "openai.direct.eval.judge", "openai.direct.eval.responder", "anthropic.direct.ocr"
+DELEGATE = "openai.codex.delegate.standard"
+OPENAI_DOCS = "https://developers.openai.com/api/docs/models/"
+PRICE = roles.Price(2.0, 10.0)
+# The owner's decision an approved check carries: who decided and their words, quoted.
+OWNER = {"approved": True, "approved_by": "the owner", "decision": "Yes, switch the judge to the new Sol."}
+# A compatible ID that no source file names, built at run time so this file does not name it either.
+NEW_SOL = "gpt-6." + str(40 + 7) + "-sol"
+
+
+@pytest.fixture(autouse=True)
+def no_local_retirements():
+    yield
+    with roles._local_lock:
+        roles._local_retirements.clear()
+
+
+@pytest.fixture
+def root(tmp_path):
+    directory = tmp_path / "state"
+    directory.mkdir(mode=0o700)
+    return directory
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    """A home of the test's own, so that ~/.agents-core is never the live installation."""
+    directory = tmp_path / "home"
+    directory.mkdir()
+    monkeypatch.setattr(Path, "home", lambda: directory)
+    return directory
+
+
+def installation(path: Path, service: Path | None = None, owner: Path | None = None) -> Path:
+    """An Agents-Core checkout at ``path``; with ``service``, a shared service whose state directory is
+    ``service`` and whose service.json names ``owner`` (``path`` itself by default)."""
+    for relative in ("scripts/init_repo.sh", "src/server.py"):
+        (path / relative).parent.mkdir(parents=True, exist_ok=True)
+        (path / relative).write_text("", encoding="utf-8")
+    (path / ".git").mkdir(exist_ok=True)
+    if service is not None:
+        (path / "data").mkdir(exist_ok=True)
+        (path / "data" / ".shared-service.json").write_text(json.dumps({"directory": str(service)}), encoding="utf-8")
+        service.mkdir(parents=True, exist_ok=True)
+        (service / "service.json").write_text(json.dumps({"installation": str(owner or path)}), encoding="utf-8")
+    return path
+
+
+def write(root: Path, document) -> bytes:
+    data = (document if isinstance(document, str) else json.dumps(document)).encode("utf-8")
+    (root / roles.FILE_NAME).write_bytes(data)
+    return data
+
+
+def entry(model="gpt-6.2-sol", profile="openai_judge_low", scope="project-a", checked=NOW, **extra) -> dict:
+    return {"model": model, "profile": profile, "scope": scope, "checked_at": roles.stamp(checked),
+            "source": OPENAI_DOCS + model, "candidate": None, **extra}
+
+
+def document(entries=None, retirements=None) -> dict:
+    return {"schema_version": 1, "entries": entries or {}, "retirements": retirements or {}}
+
+
+def judge_check(model=NEW_SOL, scope="project-a", **extra) -> roles.Check:
+    values = dict(role=JUDGE, scope=scope, model=model, source=OPENAI_DOCS + model, available=True,
+                  modes=frozenset({"pairwise", "grader"}), prices={"gpt-6.2-sol": PRICE, model: PRICE})
+    return roles.Check(**{**values, **extra})
+
+
+def judge(root, scope="project-a", **options) -> roles.Choice:
+    return roles.choose(JUDGE, scope=scope, root=root, now=options.pop("now", NOW), **options)
+
+
+def lead_agent(root, role, scope, fetch, now=NOW, incompatible=False):
+    """What the rule of the routing protocol asks of a lead agent; ``fetch`` stands in for its reading
+    of the official pages and returns the fields of a ``Check``, or raises OSError when offline."""
+    base = roles.load(root)
+    if roles.needs_check(role, scope=scope, snapshot=base, now=now, incompatible=incompatible) is None:
+        return None
+    page = fetch(role)  # the web check, which no lock covers
+    return roles.update(root, roles.Check(role=role, scope=scope, **page), base=base, now=now)
+
+
+# --- reading ---------------------------------------------------------------------------------------
+
+def test_a_missing_file_means_built_in_values_and_reading_creates_nothing(tmp_path):
+    root = tmp_path / "absent"
+    snapshot = roles.load(root)
+    assert snapshot.state == "missing" and not root.exists()
+    assert judge(root) == roles.Choice(JUDGE, "gpt-6.2-sol", "openai_judge_low", "built-in")
+    assert roles.needs_check(JUDGE, scope="project-a", snapshot=snapshot, now=NOW) == "missing: no verified record"
+    assert roles.load(None).state == "unbound" and not root.exists()
+
+
+def test_reading_changes_no_permissions_and_no_bytes(root):
+    path = root / roles.FILE_NAME
+    data = write(root, document({JUDGE: entry()}))
+    os.chmod(path, 0o644)
+    before = (path.stat().st_mode, path.stat().st_mtime_ns, oct(root.stat().st_mode))
+    assert roles.load(root).state == "read" and judge(root).source == "models.json"
+    assert (path.stat().st_mode, path.stat().st_mtime_ns, oct(root.stat().st_mode)) == before
+    assert path.read_bytes() == data and sorted(p.name for p in root.iterdir()) == [roles.FILE_NAME]
+
+
+@pytest.mark.parametrize("age,reason", [
+    (timedelta(days=29, hours=23, minutes=59, seconds=59), None),
+    (timedelta(days=30), "stale: checked 30 days ago"),
+    (timedelta(days=-1), "the check date lies in the future"),
+])
+def test_a_record_holds_for_thirty_days_and_age_never_blocks_the_choice(root, age, reason):
+    write(root, document({JUDGE: entry(model=NEW_SOL, checked=NOW - age)}))
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) == reason
+    assert judge(root).model == NEW_SOL  # a stale or odd date still runs the last allowed choice
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW, incompatible=True) == \
+        "a model compatibility error contradicts the record"
+
+
+@pytest.mark.parametrize("text,reason", [
+    ("{not json", "is damaged"),
+    ('{"schema_version": 1, "entries": {}, "entries": {}, "retirements": {}}', "appears twice"),
+    (json.dumps(document() | {"schema_version": 2}), "schema_version 2 is not supported"),
+    (json.dumps(document() | {"schema_version": True}), "schema_version True"),
+    (json.dumps(document() | {"extra": 1}), "exactly schema_version, entries and retirements"),
+    (json.dumps([document()]), "top level must be an object"),
+    (json.dumps({"schema_version": 1, "entries": [], "retirements": {}}), "must be objects"),
+    ('{"schema_version": 1, "entries": {}, "retirements": {}, "x": NaN}', "NaN is not a JSON number"),
+    (json.dumps(document()) + " " * roles.MAX_BYTES, "larger than"),
+    (b"\xff\xfe".decode("latin-1"), "is damaged"),
+])
+def test_damage_is_never_read_as_absence(root, text, reason):
+    path = root / roles.FILE_NAME
+    path.write_bytes(text.encode("latin-1") if text.startswith("\xff") else text.encode("utf-8"))
+    before = path.read_bytes()
+    snapshot = roles.load(root)
+    assert snapshot.state == "damaged" and reason in snapshot.error
+    with pytest.raises(roles.RoleError, match="stops until the file is repaired, keeping its retirements"):
+        judge(root)
+    assert judge(root, explicit="gpt-6.2-sol").note.startswith("retirements unchecked")  # manual setting works
+    outcome = roles.update(root, judge_check(), base=snapshot, now=NOW)
+    assert outcome.status == "not_written" and "left as it is" in outcome.message
+    assert path.read_bytes() == before
+
+
+def test_a_link_or_a_directory_in_place_of_the_file_is_damage(root, tmp_path):
+    target = tmp_path / "elsewhere.json"
+    target.write_text(json.dumps(document()), encoding="utf-8")
+    try:
+        (root / roles.FILE_NAME).symlink_to(target)
+    except OSError:
+        pytest.skip("this platform does not let the test create a symbolic link")
+    assert "symbolic link" in roles.load(root).error
+    (root / roles.FILE_NAME).unlink()
+    (root / roles.FILE_NAME).mkdir()
+    assert roles.load(root).state == "damaged"
+
+
+@pytest.mark.parametrize("change,reason", [
+    ({"command": "rm -rf ~"}, "fields no code reads: command"),
+    ({"api_key": "sk-x"}, "fields no code reads: api_key"),
+    ({"base_url": "https://example.com/v1"}, "fields no code reads: base_url"),
+    ({"parameters": {"temperature": 2}}, "fields no code reads: parameters"),
+    ({"model": "gpt-6.2-sol; rm -rf /"}, "is not a model ID of openai.direct"),
+    ({"model": "openai/gpt-6.2-sol"}, "is not a model ID of openai.direct"),
+    ({"profile": "anything_goes"}, "profile 'anything_goes'"),
+    ({"profile": ["openai_judge_low"]}, "profile ['openai_judge_low']"),
+    ({"profile": {"openai_judge_low": 1}}, "profile {'openai_judge_low': 1}"),
+    ({"previous": {"model": "gpt-6.1-sol", "profile": ["openai_judge_low"], "checked_at": "2026-12-01T12:00:00Z",
+                   "source": OPENAI_DOCS + "gpt-6.1-sol"}}, "previous profile ['openai_judge_low']"),
+    ({"scope": "sk-proj-0123456789"}, "never a secret or an address"),
+    ({"scope": "https://api.example.com"}, "never a secret or an address"),
+    ({"checked_at": "2026-12-15T13:00:00+01:00"}, "is not a UTC time"),
+    ({"checked_at": "2026-12-15"}, "is not a UTC time"),
+    ({"source": "http://developers.openai.com/api/docs/models"}, "official documentation"),
+    ({"source": "https://developers.openai.com.example.net/x"}, "official documentation"),
+    ({"source": "https://user:pw@developers.openai.com/x"}, "official documentation"),
+    ({"source": "https://developers.openai.com/x?next=https://evil.example"}, "official documentation"),
+    ({"source": "https://platform.claude.com/docs/en/about-claude/models"}, "official documentation"),
+    ({"candidate": {"model": "gpt-7-sol", "reason": "new generation", "run": "now"}}, "fields no code reads: run"),
+    ({"price": {"input": float("inf"), "output": 1, "unit": roles.PRICE_UNIT, "checked_at": "2026-12-15T12:00:00Z"}},
+     "is damaged"),
+    ({"price": {"input": 1, "output": 1, "unit": "eur", "checked_at": "2026-12-15T12:00:00Z"}}, "usd_per_1m_tokens"),
+])
+def test_a_bad_record_stops_only_its_own_role(root, change, reason):
+    bad = {**entry(), **change}
+    write(root, document({JUDGE: bad, RESPONDER: entry(model="gpt-6-luna", profile="openai_responder_none")}))
+    snapshot = roles.load(root)
+    if snapshot.state == "damaged":  # a value JSON cannot hold, such as Infinity
+        assert reason in snapshot.error
+        return
+    assert reason in snapshot.problems[JUDGE], snapshot.problems
+    with pytest.raises(roles.RoleError, match="Its automatic choice stops"):
+        judge(root)
+    assert roles.choose(RESPONDER, scope="project-a", root=root, now=NOW).source == "models.json"
+    assert roles.choose(OCR, scope="project-a", root=root, now=NOW).model == "claude-sonnet-5-5"
+
+
+def test_unknown_roles_and_unreadable_retirements_are_reported_where_they_bind(root):
+    write(root, document({"openai.direct.chat": entry(), RESPONDER: entry(model="gpt-6-luna",
+                                                                           profile="openai_responder_none")},
+                         {"openai": {"direct": {"gpt-4o": {"retires_at": "soon"}}}}))
+    snapshot = roles.load(root)
+    assert "no such role" in snapshot.problems["openai.direct.chat"]
+    assert "retirements of openai.direct" in snapshot.problems[RESPONDER]  # its constraints are unknown
+    with pytest.raises(roles.RoleError):
+        roles.choose(RESPONDER, scope="project-a", root=root, now=NOW)
+    assert roles.choose(DELEGATE, scope="codex", root=root, now=NOW).model == "gpt-6.2-sol"  # another channel
+
+
+# --- trusted roots ---------------------------------------------------------------------------------
+
+def test_the_state_directory_is_the_installation_s_and_refuses_a_relative_override(tmp_path, monkeypatch, home):
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(tmp_path / "service"))
+    assert roles.installation_state_dir() == state.state_dir() == (tmp_path / "service").resolve()
+    monkeypatch.delenv("AGENTS_SERVICE_DIR")
+    installed = installation(home / ".agents-core")  # where install.sh clones by default
+    assert roles.installation_state_dir(installation=installed) == state.default_state_dir(installed)
+    for relative in ("state", "./state", "../state"):
+        with pytest.raises(roles.UnboundError, match="absolute"):
+            roles.installation_state_dir({"AGENTS_SERVICE_DIR": relative})
+        assert roles.standalone_root({"AGENTS_SERVICE_DIR": relative}) is None
+    with pytest.raises(roles.UnboundError, match="absolute"):
+        roles.installation_state_dir({}, installation="relative/checkout")
+    expanded = Path("~").expanduser() / "agents-state"
+    assert roles.installation_state_dir({"AGENTS_SERVICE_DIR": "~/agents-state"}) == expanded.resolve()
+
+
+def test_another_working_directory_never_redirects_a_read_or_a_write(root, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "project"
+    elsewhere.mkdir()
+    write(elsewhere, document({JUDGE: entry(model="gpt-6.1-sol")}))
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(root))
+    assert roles.standalone_root() == root.resolve()
+    assert judge(roles.standalone_root()).model == "gpt-6.2-sol"
+    outcome = roles.update(roles.standalone_root(), judge_check(), base=roles.load(root), now=NOW)
+    assert outcome.status == "written"
+    assert json.loads((elsewhere / roles.FILE_NAME).read_text())["entries"][JUDGE]["model"] == "gpt-6.1-sol"
+
+
+def test_a_project_env_loaded_later_cannot_redirect_a_standalone_write(root, tmp_path, monkeypatch):
+    """Evals and OCR fix the root before they load a project .env; what the .env sets afterwards,
+    an absolute path or a relative one, changes nothing."""
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(root))
+    fixed = roles.standalone_root()
+    other = tmp_path / "from-dotenv"
+    other.mkdir()
+    for value in (str(other), "relative/state"):
+        monkeypatch.setenv("AGENTS_SERVICE_DIR", value)  # what load_dotenv(override=True) would do
+        assert roles.update(fixed, judge_check(), base=roles.load(fixed), now=NOW).status == "written"
+    assert sorted(path.name for path in other.iterdir()) == []
+    assert roles.load(root).entries[JUDGE]["model"] == NEW_SOL
+
+
+def test_a_symbolic_link_cannot_redirect_a_write(root, tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / roles.FILE_NAME
+    data = write(outside, document())
+    try:
+        (root / roles.FILE_NAME).symlink_to(target)
+        linked_root = tmp_path / "linked-state"
+        linked_root.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        pytest.skip("this platform does not let the test create a symbolic link")
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "not_written"
+    refused = roles.update(linked_root, judge_check(), base=roles.load(linked_root), now=NOW)
+    assert refused.status == "not_written" and "no trusted state directory" in refused.message
+    assert target.read_bytes() == data and sorted(path.name for path in outside.iterdir()) == [roles.FILE_NAME]
+
+
+def test_a_run_bound_to_no_installation_keeps_built_ins_and_writes_nowhere(tmp_path, monkeypatch, home):
+    """A checkout with no installation to find (no shared service of its own, nothing at
+    ~/.agents-core) reads built-in values, and update, retire and rollback write nothing anywhere."""
+    monkeypatch.delenv("AGENTS_SERVICE_DIR")
+    checkout = installation(tmp_path / "unrelated-checkout")
+    with pytest.raises(roles.UnboundError, match="no installation found"):
+        roles.installation_state_dir(installation=checkout)
+    assert roles.standalone_root(installation=checkout) is None
+    assert judge(None) == roles.Choice(JUDGE, "gpt-6.2-sol", "openai_judge_low", "built-in")
+    assert roles.needs_check(JUDGE, scope="project-a", root=None).startswith("no trusted installation")
+    unbound = roles.load(None)
+    for outcome in (roles.update(None, judge_check(), base=unbound, now=NOW),
+                    roles.retire(None, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                                 base=unbound, now=NOW),
+                    roles.rollback(None, JUDGE, scope="project-a", base=unbound, now=NOW)):
+        assert outcome.status == "not_written" and "no trusted installation" in outcome.message
+    assert not state.default_state_dir(checkout).exists() and list(home.iterdir()) == []
+
+
+@pytest.mark.parametrize("shared_service", [False, True])
+def test_two_checkouts_of_one_installation_share_its_file(tmp_path, monkeypatch, home, shared_service):
+    """Without AGENTS_SERVICE_DIR, the installation, a clone and a worktree of it all read one
+    models.json: the installation's, at ~/.agents-core or where its shared service records it. No
+    checkout derives a state directory of its own. Only the installation's code writes that file:
+    run from a worktree, which this test's own code is, the writer refuses and writes nothing; the
+    installation's writer records the check, which the clone's evals then read."""
+    monkeypatch.delenv("AGENTS_SERVICE_DIR")
+    service = tmp_path / "service-state" if shared_service else None
+    installed = installation(home / ".agents-core", service=service)
+    root = service.resolve() if shared_service else state.default_state_dir(installed)
+    root.mkdir(parents=True, exist_ok=True)  # the daemon or the installer made it
+    clone, worktree = installation(tmp_path / "clone"), installation(tmp_path / "worktree")
+    assert {roles.installation_state_dir(installation=tree) for tree in (installed, clone, worktree)} == {root}
+    assert roles.standalone_root(installation=clone) == root
+    before = sorted(path.name for path in root.iterdir())
+    refused = roles.update(roles.installation_state_dir(installation=worktree), judge_check(), base=roles.load(root),
+                           now=NOW)
+    assert refused.status == "not_written" and f"run the writer in {installed} with its Python" in refused.message
+    assert sorted(path.name for path in root.iterdir()) == before  # no file, no lock
+    monkeypatch.setattr(roles.runtime_paths, "runtime_root", lambda: installed)  # the installation's own code
+    written = roles.update(roles.installation_state_dir(installation=installed), judge_check(), base=roles.load(root),
+                           now=NOW)
+    assert written.status == "written"
+    assert judge(roles.standalone_root(installation=clone)).model == NEW_SOL
+    assert not state.default_state_dir(clone).exists() and not state.default_state_dir(worktree).exists()
+
+
+def test_only_the_code_of_the_installation_that_owns_the_state_directory_writes(tmp_path, root):
+    """The installation a state directory's shared service records owns it: its code, which every
+    reader of the file runs, writes there, and any other code (another checkout, a version that may
+    read fields the installation's reader refuses) answers not_written for update, retire and
+    rollback alike, leaving the file as it was. A record that names no installation refuses too; a
+    directory no installation claims, such as the test's own, stays writable."""
+    record = root / roles.SERVICE_RECORD
+    record.write_text(json.dumps({"installation": str(ROOT)}), encoding="utf-8")  # this code's own service
+    assert roles.writer_refusal(root) is None
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    data = (root / roles.FILE_NAME).read_bytes()
+    elsewhere = tmp_path / "installed"
+    record.write_text(json.dumps({"installation": str(elsewhere)}), encoding="utf-8")
+    for outcome in (roles.update(root, judge_check(model="gpt-6.48-sol"), base=roles.load(root), now=NOW),
+                    roles.retire(root, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                                 base=roles.load(root), now=NOW),
+                    roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)):
+        assert outcome.status == "not_written", outcome
+        assert f"belongs to the installation in {elsewhere}" in outcome.message
+        assert f"run the writer in {elsewhere} with its Python" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    for broken, reason in (("{", "cannot be read"), (json.dumps({"installation": "relative/tree"}), "names no"),
+                           (json.dumps(["not", "an", "object"]), "names no")):
+        record.write_text(broken, encoding="utf-8")
+        refused = roles.update(root, judge_check(model="gpt-6.48-sol"), base=roles.load(root), now=NOW)
+        assert refused.status == "not_written" and reason in refused.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    record.unlink()
+    assert roles.writer_refusal(root) is None  # no installation claims it
+
+
+def test_a_shared_service_counts_only_for_the_installation_it_names(tmp_path, monkeypatch, home):
+    """An installation elsewhere with its own shared service keeps its own state directory; a marker
+    copied with a checkout, or one naming a relative directory, is never followed."""
+    monkeypatch.delenv("AGENTS_SERVICE_DIR")
+    custom = installation(tmp_path / "custom", service=tmp_path / "custom-state")
+    assert roles.installation_state_dir(installation=custom) == (tmp_path / "custom-state").resolve()
+    copied = installation(tmp_path / "copied", service=tmp_path / "other-state", owner=tmp_path / "original")
+    with pytest.raises(roles.UnboundError, match="no installation found"):
+        roles.installation_state_dir(installation=copied)
+    relative = installation(tmp_path / "relative")
+    (relative / "data").mkdir()
+    (relative / "data" / ".shared-service.json").write_text(json.dumps({"directory": "state"}), encoding="utf-8")
+    elsewhere = tmp_path / "cwd"
+    (elsewhere / "state").mkdir(parents=True)
+    (elsewhere / "state" / "service.json").write_text(json.dumps({"installation": str(relative)}), encoding="utf-8")
+    monkeypatch.chdir(elsewhere)
+    with pytest.raises(roles.UnboundError, match="no installation found"):
+        roles.installation_state_dir(installation=relative)
+    installed = installation(home / ".agents-core")
+    assert roles.installation_state_dir(installation=copied) == state.default_state_dir(installed)
+
+
+def test_the_writer_never_creates_a_state_directory(tmp_path):
+    """A state directory that does not exist yet is refused, never created: no checkout can start a
+    second models.json for its installation."""
+    absent = tmp_path / "absent" / "state"
+    base = roles.load(absent)
+    for outcome in (roles.update(absent, judge_check(), base=base, now=NOW),
+                    roles.retire(absent, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                                 base=base, now=NOW),
+                    roles.rollback(absent, JUDGE, scope="project-a", base=base, now=NOW)):
+        assert outcome.status == "not_written" and "does not exist, and the writer creates none" in outcome.message
+    assert not (tmp_path / "absent").exists()
+
+
+# --- the trusted writer ----------------------------------------------------------------------------
+
+def test_a_check_without_a_change_of_model_moves_only_the_date(root):
+    write(root, document({JUDGE: entry(checked=NOW - timedelta(days=40),
+                                       candidate={"model": "gpt-7-sol", "reason": "another generation"})}))
+    before = roles.load(root)
+    outcome = roles.update(root, judge_check(model="gpt-6.2-sol"), base=before, now=NOW)
+    assert outcome.status == "written" and "without a change of model" in outcome.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["checked_at"], record["candidate"]["model"]) == \
+        ("gpt-6.2-sol", "2026-12-15T12:00:00Z", "gpt-7-sol")
+    assert record["available_at"] == "2026-12-15T12:00:00Z" and record["price"]["input"] == 2.0
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
+
+
+def test_a_price_may_state_the_cache_rates(root):
+    """A price may carry cached input (cache_read) and cache writes (cache_creation) beside input and
+    output, as the evals' price table names them: each a finite number at least 0, absent or null
+    when the documentation states none. The writer records the rates a check confirmed, and a cache
+    rate that rises holds a change like any other rate."""
+    stated = {"input": 2.0, "output": 10.0, "unit": roles.PRICE_UNIT, "checked_at": "2026-12-15T12:00:00Z",
+              "cache_read": 0.2, "cache_creation": None}
+    write(root, document({JUDGE: entry(price=stated)}))
+    snapshot = roles.load(root)
+    assert not snapshot.problems and judge(root).source == "models.json"
+    assert roles.price(snapshot.entries[JUDGE]["price"]) == roles.Price(2.0, 10.0, cache_read=0.2)
+    for bad in ({"cache_read": -0.1}, {"cache_creation": "0.5"}, {"cache_read": True}, {"cache_write": 1.0}):
+        write(root, document({JUDGE: entry(price={**stated, **bad})}))
+        assert JUDGE in roles.load(root).problems, bad
+    (root / roles.FILE_NAME).unlink()
+    cached = roles.Price(2.0, 10.0, cache_read=0.2, cache_creation=2.5)
+    check = judge_check(prices={"gpt-6.2-sol": cached, NEW_SOL: cached})
+    assert roles.update(root, check, base=roles.load(root), now=NOW).status == "written"
+    written = roles.load(root).entries[JUDGE]["price"]
+    assert (written["cache_read"], written["cache_creation"]) == (0.2, 2.5)
+    dearer = judge_check(model="gpt-6.48-sol", prices={NEW_SOL: cached,
+                                                       "gpt-6.48-sol": roles.Price(2.0, 10.0, cache_read=0.3)})
+    held = roles.update(root, dearer, base=roles.load(root), now=NOW)
+    assert "price rises" in held.message and judge(root).model == NEW_SOL
+
+
+@pytest.mark.parametrize("change,reason", [
+    (dict(available=False), "availability for this scope unconfirmed"),
+    (dict(modes=frozenset({"pairwise"})), "modes not verified: grader"),
+])
+def test_a_check_of_the_model_in_use_that_verifies_less_moves_nothing(root, change, reason):
+    write(root, document({JUDGE: entry(checked=NOW - timedelta(days=40))}))
+    before = roles.load(root)
+    outcome = roles.update(root, judge_check(model="gpt-6.2-sol", **change), base=before, now=NOW)
+    assert outcome.status == "not_written" and reason in outcome.message
+    assert roles.load(root).entries[JUDGE] == before.entries[JUDGE]
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is not None
+
+
+@pytest.mark.parametrize("change,reason", [
+    (dict(model="gpt-7-sol"), "another generation or series"),
+    (dict(model="gpt-6.3-astra"), "another generation or series"),
+    (dict(model="gpt-6.1-sol"), "not newer than the model in use"),
+    (dict(stable=False), "not a stable release"),
+    (dict(available=False), "availability for this scope unconfirmed"),
+    (dict(modes=frozenset({"pairwise"})), "modes not verified: grader"),
+    (dict(prices={}), "price unconfirmed"),
+    (dict(prices={"gpt-6.2-sol": PRICE, NEW_SOL: roles.Price(2.5, 10.0)}), "price rises"),
+    (dict(explicit=True), "an explicit choice pins this role"),
+])
+def test_a_change_the_rules_do_not_allow_waits_as_the_candidate(root, change, reason):
+    check = judge_check(**change)
+    outcome = roles.update(root, check, base=roles.load(root), now=NOW)
+    assert outcome.status == "written" and reason in outcome.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["candidate"]["model"]) == ("gpt-6.2-sol", check.model)
+    assert reason in record["candidate"]["reason"]
+    choice = judge(root)
+    assert choice.model == "gpt-6.2-sol" and f"candidate {check.model}" in choice.note  # never executed
+
+
+def test_the_owner_s_decision_applies_a_held_candidate_through_data_alone(root):
+    roles.update(root, judge_check(model="gpt-7-sol"), base=roles.load(root), now=NOW)
+    approved = judge_check(model="gpt-7-sol", prices={}, **OWNER)
+    assert roles.update(root, approved, base=roles.load(root), now=NOW).status == "written"
+    assert judge(root).model == "gpt-7-sol"
+    unavailable = roles.update(root, judge_check(model="gpt-7.1-sol", available=False, **OWNER),
+                               base=roles.load(root), now=NOW)
+    assert "availability" in unavailable.message and judge(root).model == "gpt-7-sol"
+
+
+def test_an_approval_carries_the_owner_s_words_which_the_record_keeps(root):
+    """approved=True is the agent's own flag: without the owner's decision as text, who decided and
+    their words quoted, it answers not_written. With it the record keeps the decision and its time,
+    the choice shows it, and the model replaced stays the previous one, so the owner can roll back."""
+    first = roles.update(root, judge_check(model="gpt-6.3-sol", prices={"gpt-6.2-sol": PRICE, "gpt-6.3-sol": PRICE}),
+                         base=roles.load(root), now=NOW)
+    assert first.status == "written" and "approval" not in roles.load(root).entries[JUDGE]
+    data = (root / roles.FILE_NAME).read_bytes()
+    for options, reason in (({"approved": True}, "approved=True needs the owner's decision as text"),
+                            ({**OWNER, "decision": "   "}, "decision quotes the owner's words"),
+                            ({**OWNER, "approved_by": "line one\nline two"}, "approved_by names who decided"),
+                            ({**OWNER, "decision": "x" * (roles.DECISION_BYTES + 1)}, "at most 400 bytes"),
+                            ({**OWNER, "decision": "use sk-proj-0123456789abcdef as the key"}, "like a key"),
+                            ({"approved_by": "the owner", "decision": "yes"}, "which needs approved=True")):
+        refused = roles.update(root, judge_check(model="gpt-7-sol", prices={}, **options), base=roles.load(root),
+                               now=NOW)
+        assert refused.status == "not_written" and reason in refused.message, (options, refused.message)
+        assert (root / roles.FILE_NAME).read_bytes() == data
+    decided = roles.update(root, judge_check(model="gpt-7-sol", prices={}, **OWNER), base=roles.load(root), now=NOW)
+    assert decided.status == "written" and decided.message.endswith(", as the owner decided")
+    record = roles.load(root).entries[JUDGE]
+    assert record["approval"] == {"approved_by": "the owner", "decision": OWNER["decision"],
+                                  "approved_at": "2026-12-15T12:00:00Z"}
+    assert record["previous"]["model"] == "gpt-6.3-sol"
+    assert judge(root).approval == record["approval"] and judge(root, scope="project-b").approval is None
+    later = roles.update(root, judge_check(model="gpt-7-sol"), base=roles.load(root), now=NOW + timedelta(days=31))
+    assert "without a change of model" in later.message and roles.load(root).entries[JUDGE]["approval"]
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    back = roles.load(root).entries[JUDGE]
+    assert back["model"] == "gpt-6.3-sol" and "approval" not in back and judge(root).approval is None
+
+
+def test_a_rollback_to_the_built_in_asks_for_a_new_check(root):
+    """The first update away from the built-in model leaves no previous check of it: the rollback
+    dates the restored built-in as never checked, so the lead agent verifies it again."""
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    assert roles.load(root).entries[JUDGE]["previous"] is None
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["checked_at"], record["source"]) == ("gpt-6.2-sol", "1970-01-01T00:00:00Z",
+                                                                         OPENAI_DOCS + NEW_SOL)
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("unverified")
+    assert judge(root).note.startswith("not checked since a rollback")
+    checked = roles.update(root, judge_check(model="gpt-6.2-sol"), base=roles.load(root), now=NOW)
+    assert "without a change of model" in checked.message
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
+
+
+def test_scopes_never_share_confirmation_price_or_replacement(root):
+    """One installation, projects A and B on the direct API, and a CLI channel with the same ID."""
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    a = judge(root)
+    assert (a.model, a.source) == (NEW_SOL, "models.json")
+    b = judge(root, scope="project-b")
+    assert (b.model, b.source) == ("gpt-6.2-sol", "built-in") and "stays a candidate" in b.note
+    assert judge(root, scope=None).model == "gpt-6.2-sol"  # an undeterminable scope borrows nothing
+    refused = roles.update(root, judge_check(model="gpt-6.48-sol", scope="project-b"), base=roles.load(root), now=NOW)
+    assert refused.status == "not_written" and "belongs to scope project-a" in refused.message
+    assert roles.load(root).entries[JUDGE]["model"] == NEW_SOL and roles.load(root).entries[JUDGE]["price"]
+    retired = roles.retire(root, "openai", "direct", NEW_SOL, retires_at=NOW, source=OPENAI_DOCS + NEW_SOL,
+                           base=roles.load(root), now=NOW)
+    assert retired.status == "written"
+    assert roles.choose(DELEGATE, scope="codex", root=root, explicit=NEW_SOL, now=NOW).model == NEW_SOL
+    with pytest.raises(roles.RoleError, match="retired"):
+        judge(root, explicit=NEW_SOL)
+
+
+def test_a_consumer_without_a_scope_is_asked_only_about_retirements(root):
+    """Anthropic evals and OCR, or OpenAI evals without a project, name no scope: no record ever applies
+    to them, so needs_check asks only whether the model is retired, never for a full record, and an
+    update for them answers not_written instead of raising."""
+    for snapshot in (roles.load(root), roles.Snapshot(root, "read", entries={OCR: {"scope": "anthropic-key"}})):
+        answer = roles.needs_check(OCR, scope=None, snapshot=snapshot, now=NOW)
+        assert answer.startswith("retirements only") and "whether its model is retired" in answer
+    signalled = roles.needs_check(OCR, scope=None, root=root, now=NOW, incompatible=True)
+    assert signalled.startswith("a model compatibility error: retirements only")
+    pages = dict(role=OCR, model="claude-sonnet-5-5", source="https://platform.claude.com/docs/en/about-claude/models",
+                 available=True, modes=frozenset({"page"}))
+    unscoped = roles.update(root, roles.Check(scope=None, **pages), base=roles.load(root), now=NOW)
+    assert unscoped.status == "not_written" and "a consumer without a scope takes no record" in unscoped.message
+    secret = roles.update(root, roles.Check(scope="sk-proj-0123", **pages), base=roles.load(root), now=NOW)
+    assert secret.status == "not_written" and "never a secret or an address" in secret.message
+    assert not (root / roles.FILE_NAME).exists()
+    roles.retire(root, "anthropic", "direct", "claude-sonnet-5-5", retires_at=NOW, source=pages["source"],
+                 base=roles.load(root), now=NOW)
+    with pytest.raises(roles.RoleError, match="retired"):
+        roles.choose(OCR, scope=None, root=root, now=NOW)
+
+
+def test_a_retirement_outlives_the_replacement_and_blocks_its_rollback(root):
+    base = roles.load(root)
+    assert roles.update(root, judge_check(), base=base, now=NOW).status == "written"  # A -> B
+    assert roles.retire(root, "openai", "direct", "gpt-6.2-sol", retires_at=NOW - timedelta(hours=1),
+                        source=OPENAI_DOCS + "gpt-6.2-sol", base=roles.load(root), now=NOW).status == "written"
+    assert judge(root).model == NEW_SOL
+    refused = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+    assert refused.status == "not_written" and "gpt-6.2-sol was retired" in refused.message
+    assert ("openai", "direct", "gpt-6.2-sol") in roles.load(root).retirements
+    with pytest.raises(roles.RoleError, match="retired"):
+        judge(root, explicit="gpt-6.2-sol")
+    with pytest.raises(roles.RoleError, match="built-in gpt-6.2-sol"):
+        judge(root, scope="project-b")  # without its own record, B has no allowed model left
+    later = roles.update(root, judge_check(model="gpt-6.2-sol"), base=roles.load(root), now=NOW)
+    assert "retired" in later.message and judge(root).model == NEW_SOL  # the documentation cannot revive it
+
+
+def test_a_rollback_holds_over_later_checks_and_other_candidates_until_the_owner_decides(root):
+    """A rolled-back model is never applied again by a check, however many follow and whatever other
+    candidate one of them records; only the owner's decision applies it, and that ends the hold."""
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    for days in (31, 62, 93):
+        later = NOW + timedelta(days=days)
+        again = roles.update(root, judge_check(), base=roles.load(root), now=later)
+        assert again.status == "written" and "rolled back earlier" in again.message, days
+        assert judge(root, now=later).model == "gpt-6.2-sol"
+    other = "gpt-6.48-sol"
+    preview = roles.update(root, judge_check(model=other, stable=False), base=roles.load(root), now=NOW)
+    record = roles.load(root).entries[JUDGE]
+    assert "not a stable release" in preview.message and record["candidate"]["model"] == other
+    assert record["rolled_back"] == [NEW_SOL]
+    still = roles.update(root, judge_check(), base=roles.load(root), now=NOW + timedelta(days=124))
+    assert "rolled back earlier" in still.message and judge(root).model == "gpt-6.2-sol"
+    decided = roles.update(root, judge_check(**OWNER), base=roles.load(root), now=NOW)
+    assert f"now runs {NEW_SOL}" in decided.message and "rolled_back" not in roles.load(root).entries[JUDGE]
+
+
+def test_a_scheduled_retirement_binds_from_its_date(root):
+    retires = NOW + timedelta(days=30)
+    roles.retire(root, "openai", "direct", "gpt-4o", retires_at=retires, source=OPENAI_DOCS + "gpt-4o",
+                 base=roles.load(root), now=NOW)
+    assert judge(root, explicit="gpt-4o").model == "gpt-4o"
+    with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
+        judge(root, explicit="gpt-4o", now=retires)
+
+
+def test_a_retirement_that_could_not_be_written_holds_in_this_process_and_says_so(root, monkeypatch):
+    monkeypatch.setattr(roles, "file_lock", _no_lock)
+    outcome = roles.retire(root, "openai", "direct", "gpt-6.2-sol", retires_at=NOW, source=OPENAI_DOCS + "x",
+                           base=roles.load(root), now=NOW)
+    assert outcome.status == "not_written" and "other processes do not know of it yet" in outcome.message
+    assert not (root / roles.FILE_NAME).exists()
+    with pytest.raises(roles.RoleError, match="built-in gpt-6.2-sol"):
+        judge(root)
+
+
+@contextmanager
+def _no_lock(path, **options):
+    yield None
+
+
+def test_without_an_inter_process_lock_nothing_is_written(root, monkeypatch):
+    data = write(root, document({JUDGE: entry()}))
+    monkeypatch.setattr(roles, "file_lock", _no_lock)
+    outcome = roles.update(root, judge_check(), base=roles.load(root), now=NOW)
+    assert outcome.status == "not_written" and "no inter-process lock" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+
+
+def test_a_refused_write_keeps_the_old_record(root, monkeypatch):
+    data = write(root, document({JUDGE: entry()}))
+
+    def refuse(*args, **options):
+        raise PermissionError(13, "Permission denied")
+    monkeypatch.setattr(state.tempfile, "mkstemp", refuse)
+    outcome = roles.update(root, judge_check(), base=roles.load(root), now=NOW)
+    assert outcome.status == "not_written" and "old record is kept" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == data and judge(root).model == "gpt-6.2-sol"
+    other = roles.update(root, judge_check(scope="project-b"), base=roles.load(root), now=NOW)
+    assert other.status == "not_written" and (root / roles.FILE_NAME).read_bytes() == data
+
+
+def test_a_failure_before_the_replace_keeps_the_old_record(root, monkeypatch):
+    data = write(root, document({JUDGE: entry()}))
+
+    def refuse(source, target):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(state.os, "replace", refuse)
+    outcome = roles.update(root, judge_check(), base=roles.load(root), now=NOW)
+    assert outcome.status == "not_written" and "before the file was replaced" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    assert sorted(path.name for path in root.iterdir()) == [roles.LOCK_NAME, roles.FILE_NAME]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows cannot fsync a directory, so atomic_private skips it")
+def test_a_failed_directory_fsync_after_the_replace_reports_unconfirmed_durability(root, monkeypatch):
+    write(root, document({JUDGE: entry()}))
+    real = state.os.fsync
+
+    def fsync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError(5, "Input/output error")
+        return real(fd)
+    monkeypatch.setattr(state.os, "fsync", fsync)
+    outcome = roles.update(root, judge_check(), base=roles.load(root), now=NOW)
+    assert outcome.status == "unconfirmed" and "durability is not confirmed" in outcome.message
+    assert "nothing was rolled back" in outcome.message
+    assert judge(root).model == NEW_SOL  # the new record is visible and stays
+
+
+def test_a_readback_that_differs_stops_the_dependent_choice(root, monkeypatch):
+    real = roles.load
+    calls = []
+
+    def load(path):
+        calls.append(path)
+        snapshot = real(path)
+        if len(calls) == 2:  # the read back under the lock
+            return roles.Snapshot(snapshot.root, "read", document=document({JUDGE: entry(model="gpt-6.1-sol")}))
+        return snapshot
+    monkeypatch.setattr(roles, "load", load)
+    outcome = roles.update(root, judge_check(), base=real(root), now=NOW)
+    assert outcome.status == "unknown" and "stop the dependent choice" in outcome.message
+
+
+def test_the_lock_is_free_during_the_check_and_held_through_the_read_back(root, monkeypatch):
+    def fetch(role):
+        with file_lock(root / roles.LOCK_NAME, blocking=False):  # nobody holds it during the web check
+            pass
+        return dict(model=NEW_SOL, source=OPENAI_DOCS + NEW_SOL, available=True,
+                    modes=frozenset({"pairwise", "grader"}), prices={"gpt-6.2-sol": PRICE, NEW_SOL: PRICE})
+    real, held = roles.load, []
+
+    def load(path):
+        snapshot = real(path)
+        if (Path(path) / roles.FILE_NAME).exists() and os.name == "posix":
+            def probe():
+                try:
+                    with file_lock(Path(path) / roles.LOCK_NAME, blocking=False):
+                        held.append(False)
+                except BlockingIOError:
+                    held.append(True)
+            thread = threading.Thread(target=probe)
+            thread.start()
+            thread.join()
+        return snapshot
+    monkeypatch.setattr(roles, "load", load)
+    outcome = lead_agent(root, JUDGE, "project-a", fetch)
+    assert outcome.status == "written"
+    if os.name == "posix":
+        assert held == [True]  # the read back ran while the write still held the lock
+
+
+def test_a_change_of_the_same_role_during_the_check_is_decided_again(root):
+    base = roles.load(root)
+    other = roles.update(root, judge_check(model="gpt-6.3-sol", prices={"gpt-6.2-sol": PRICE, "gpt-6.3-sol": PRICE}),
+                         base=base, now=NOW)
+    assert other.status == "written"
+    late = roles.update(root, judge_check(), base=base, now=NOW)  # its check began before the other write
+    assert late.status == "written" and late.reevaluated and "decided again" in late.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["previous"]["model"]) == (NEW_SOL, "gpt-6.3-sol")
+
+
+def test_a_concurrent_retirement_is_honoured_by_a_write_that_began_before_it(root):
+    base = roles.load(root)
+    roles.retire(root, "openai", "direct", NEW_SOL, retires_at=NOW, source=OPENAI_DOCS + NEW_SOL,
+                 base=roles.load(root), now=NOW)
+    with roles._local_lock:  # as if another process had retired it: this one only reads the file
+        roles._local_retirements.clear()
+    outcome = roles.update(root, judge_check(), base=base, now=NOW)
+    assert outcome.status == "written" and f"{NEW_SOL} was retired" in outcome.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["candidate"]) == ("gpt-6.2-sol", None)
+
+
+def test_other_roles_changed_during_a_check_are_kept(root):
+    base = roles.load(root)
+    responder = roles.Check(role=RESPONDER, scope="project-a", model="gpt-6-luna", source=OPENAI_DOCS + "gpt-6-luna",
+                            available=True, modes=frozenset({"generation", "picker"}))
+    assert roles.update(root, responder, base=base, now=NOW).status == "written"
+    assert roles.update(root, judge_check(), base=base, now=NOW).status == "written"
+    assert set(roles.load(root).entries) == {RESPONDER, JUDGE}
+
+
+def test_the_writer_never_writes_a_file_the_reader_would_refuse(tmp_path):
+    """The new file is checked with the reader's size and validation before it replaces the old one:
+    exactly MAX_BYTES is written and read back, one byte more is refused and the old file stays,
+    for an update and for a retirement, which then holds in this process only."""
+    check = judge_check(model="gpt-6.2-sol")  # no change of model: the record it writes is known
+
+    def run(length):
+        """An update over a file that keeps ``length`` bytes of an entry no role of this code reads."""
+        root = tmp_path / f"state-{length}"
+        root.mkdir(mode=0o700)
+        write(root, document({"vendor.direct.notes": "x" * length}))
+        before = (root / roles.FILE_NAME).read_bytes()
+        return root, before, roles.update(root, check, base=roles.load(root), now=NOW)
+    root, _, outcome = run(0)
+    assert outcome.status == "written"
+    exact = roles.MAX_BYTES - (root / roles.FILE_NAME).stat().st_size
+    root, _, outcome = run(exact)
+    assert outcome.status == "written" and (root / roles.FILE_NAME).stat().st_size == roles.MAX_BYTES
+    assert roles.load(root).state == "read" and judge(root).source == "models.json"
+    full = (root / roles.FILE_NAME).read_bytes()
+    retired = roles.retire(root, "openai", "direct", "gpt-4o", retires_at=NOW, source=OPENAI_DOCS + "gpt-4o",
+                           base=roles.load(root), now=NOW)
+    assert retired.status == "not_written" and f"larger than {roles.MAX_BYTES} bytes" in retired.message
+    assert "holds in this process only" in retired.message and (root / roles.FILE_NAME).read_bytes() == full
+    with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
+        judge(root, explicit="gpt-4o")
+    root, before, outcome = run(exact + 1)
+    assert outcome.status == "not_written" and f"larger than {roles.MAX_BYTES} bytes" in outcome.message
+    assert (root / roles.FILE_NAME).read_bytes() == before and roles.load(root).state == "read"
+    assert sorted(path.name for path in root.iterdir()) == [roles.LOCK_NAME, roles.FILE_NAME]
+
+
+def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
+    """The largest record of ``key`` the reader accepts: every field at its longest."""
+    spec, (provider, channel) = roles.ROLES[key], roles.provider_channel(key)
+    profile = max(spec.profiles, key=len)
+
+    def model(number: int) -> str:
+        prefix = "claude-" if provider == "anthropic" else ""
+        return prefix + f"{number:03d}" + "a" * (64 - len(prefix) - 3)
+    source = "https://" + max(roles.DOC_HOSTS[provider], key=len) + "/" + "a" * 250
+    return {"model": model(0), "profile": profile, "scope": "A" * 64, "checked_at": stamp, "source": source,
+            "candidate": {"model": model(1), "reason": "\U0001F600" * 240}, "available_at": stamp,
+            "price": {"input": 1.7976931348623157e308, "output": 1.7976931348623157e308, "unit": roles.PRICE_UNIT,
+                      "checked_at": stamp, **{rate: 1.7976931348623157e308 for rate in roles.CACHE_RATES}},
+            "previous": {"model": model(2), "profile": profile, "checked_at": stamp, "source": source},
+            "rolled_back": [model(10 + number) for number in range(roles.MAX_ROLLED_BACK)],
+            "approval": {"approved_by": "\U0001F600" * (roles.APPROVER_BYTES // 4),
+                         "decision": "\U0001F600" * (roles.DECISION_BYTES // 4), "approved_at": stamp}}
+
+
+def test_a_file_at_every_bound_still_fits(root):
+    """Every role's largest valid record and MAX_RETIREMENTS of the largest valid retirements fit in
+    MAX_BYTES, so the bound on retirements never lets a valid file outgrow the reader."""
+    channels = sorted(roles.CHANNEL_IDS)
+    retirements: dict = {}
+    for number in range(roles.MAX_RETIREMENTS):
+        provider, channel = channels[number % len(channels)]
+        prefix = "claude-" if provider == "anthropic" else ""
+        model = prefix + f"{100 + number:03d}" + "a" * (64 - len(prefix) - 3)
+        retirements.setdefault(provider, {}).setdefault(channel, {})[model] = {
+            "retires_at": "2027-01-14T00:00:00Z", "checked_at": "2026-12-15T12:00:00Z",
+            "source": "https://" + max(roles.DOC_HOSTS[provider], key=len) + "/" + "a" * 250}
+    data = roles._text(document({key: _largest_record(key) for key in roles.ROLES}, retirements)).encode("utf-8")
+    assert len(data) <= roles.MAX_BYTES, len(data)
+    (root / roles.FILE_NAME).write_bytes(data)
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and not snapshot.problems, snapshot.problems or snapshot.error
+    assert len(snapshot.retirements) == roles.MAX_RETIREMENTS and set(snapshot.entries) == set(roles.ROLES)
+
+
+_WRITER = """
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from src import model_roles as roles
+root, role, model, count = Path(sys.argv[1]), sys.argv[2], sys.argv[3], int(sys.argv[4])
+start = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+statuses = set()
+for step in range(count):
+    check = roles.Check(role=role, scope="project-a", model=model, source="https://developers.openai.com/x",
+                        available=True, modes=frozenset({"pairwise", "grader", "generation", "picker"})
+                        & {m for ms in roles.ROLES[role].profiles.values() for m in ms})
+    outcome = roles.update(root, check, base=roles.load(root), now=start + timedelta(minutes=step))
+    statuses.add(outcome.status)
+print(",".join(sorted(statuses)))
+"""
+
+
+@pytest.mark.parametrize("second", [RESPONDER, JUDGE])
+def test_two_processes_writing_the_same_or_different_roles_lose_nothing(root, second):
+    count = 25
+    environment = {**os.environ, "PYTHONPATH": str(ROOT), "PYTHONDONTWRITEBYTECODE": "1"}
+    models = {JUDGE: "gpt-6.2-sol", RESPONDER: "gpt-6-luna"}
+    processes = [subprocess.Popen([sys.executable, "-B", "-c", _WRITER, str(root), role, models[role], str(count)],
+                                  cwd=ROOT, env=environment, stdout=subprocess.PIPE, text=True)
+                 for role in (JUDGE, second)]
+    results = [process.communicate(timeout=120)[0].strip() for process in processes]
+    assert [process.returncode for process in processes] == [0, 0] and results == ["written", "written"]
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and not snapshot.problems
+    last = roles.stamp(datetime(2026, 12, 15, 12, tzinfo=timezone.utc) + timedelta(minutes=count - 1))
+    for role in {JUDGE, second}:
+        assert snapshot.entries[role]["checked_at"] == last
+
+
+# --- the rule, the demonstration and recovery ------------------------------------------------------
+
+def test_offline_the_record_and_its_date_stay(root):
+    data = write(root, document({JUDGE: entry(checked=NOW - timedelta(days=31))}))
+
+    def offline(role):
+        raise OSError("network unreachable")
+    with pytest.raises(OSError):
+        lead_agent(root, JUDGE, "project-a", offline)
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    assert judge(root).model == "gpt-6.2-sol"
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("stale")
+
+
+def test_a_new_compatible_model_reaches_the_next_call_through_data_alone(root, monkeypatch):
+    """The main demonstration: a model no source names is verified against stubbed official pages,
+    written only into models.json and picked up by the next call of the same process, while a run
+    already started keeps its model, an explicit choice wins, neighbours and Git stay as they were,
+    and one record rolls back."""
+    assert subprocess.run(["git", "grep", "-q", "-F", NEW_SOL], cwd=ROOT).returncode == 1  # absent from sources
+    rule = " ".join(protocol_text.part("models", "full").split())
+    assert "check that role's entry" in rule and "trusted writer" in rule  # what the lead agent is told
+    git_before = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout
+    ocr = {"model": "claude-sonnet-5-5", "profile": "anthropic_vision", "scope": "anthropic-key",
+           "checked_at": "2026-12-10T08:00:00Z", "source": "https://platform.claude.com/docs/en/about-claude/models",
+           "candidate": None}
+    responder = entry(model="gpt-6-luna", profile="openai_responder_none")
+    write(root, document({OCR: ocr, RESPONDER: responder}))
+    neighbours = {key: roles.load(root).entries[key] for key in (OCR, RESPONDER)}
+    started = judge(root)  # a run fixes its model once, at its start
+    pages = {JUDGE: dict(model=NEW_SOL, source=OPENAI_DOCS + NEW_SOL, available=True,
+                         modes=frozenset({"pairwise", "grader"}), prices={"gpt-6.2-sol": PRICE, NEW_SOL: PRICE})}
+    half = lead_agent(root, JUDGE, "project-a", lambda role: {**pages[role], "modes": frozenset({"pairwise"})})
+    assert "modes not verified: grader" in half.message and judge(root).model == "gpt-6.2-sol"
+    outcome = lead_agent(root, JUDGE, "project-a", pages.get, incompatible=True)
+    assert outcome.status == "written" and f"now runs {NEW_SOL}" in outcome.message
+    assert judge(root).model == NEW_SOL  # the next call, same process, no restart
+    assert started.model == "gpt-6.2-sol"  # the run that had started keeps its model
+    assert judge(root, explicit="gpt-6.2-sol").model == "gpt-6.2-sol"  # an explicit choice wins
+    assert judge(root, explicit="gpt-4o").model == "gpt-4o"  # so does an earlier explicit judge
+    assert {key: roles.load(root).entries[key] for key in (OCR, RESPONDER)} == neighbours
+    assert roles.choose(OCR, scope="anthropic-key", root=root, now=NOW).model == "claude-sonnet-5-5"
+    assert roles.choose(DELEGATE, scope="codex", root=root, now=NOW).model == "gpt-6.2-sol"  # the CLI channel
+    assert sorted(path.name for path in root.iterdir()) == [roles.LOCK_NAME, roles.FILE_NAME]
+    assert subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True,
+                          text=True).stdout == git_before
+    back = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+    assert back.status == "written" and judge(root).model == "gpt-6.2-sol"
+    assert roles.load(root).entries[JUDGE]["candidate"] == {"model": NEW_SOL, "reason": roles.ROLLED_BACK}
+    assert {key: roles.load(root).entries[key] for key in (OCR, RESPONDER)} == neighbours
+    again = roles.update(root, judge_check(), base=roles.load(root), now=NOW + timedelta(days=31))
+    assert "rolled back earlier" in again.message and judge(root).model == "gpt-6.2-sol"
+
+
+def test_the_worked_example_of_the_documentation_runs(root, monkeypatch):
+    """docs/model-roles.md shows a lead agent reading and updating a role; this runs its code."""
+    text = (ROOT / "docs" / "model-roles.md").read_text(encoding="utf-8")
+    example = text.split("```python\n", 1)[1].split("```", 1)[0]
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(root))
+    printed = []
+    namespace = {"print": lambda *values: printed.append(" ".join(map(str, values)))}
+    exec(compile(example, "docs/model-roles.md", "exec"), namespace)  # noqa: S102 - the repository's own text
+    assert printed[0] == "missing: no verified record"
+    assert printed[-1].startswith("openai.codex.delegate.standard checked without a change of model")
+    assert roles.load(root).entries[DELEGATE]["model"] == "gpt-6.2-sol"
+
+
+def test_a_damaged_record_or_retirement_is_never_overwritten(root):
+    write(root, document({JUDGE: {**entry(), "command": "x"}},
+                         {"anthropic": {"direct": {"claude-sonnet-4-20250514": "retired"}}}))
+    data = (root / roles.FILE_NAME).read_bytes()
+    assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "not_written"
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "not_written"
+    refused = roles.retire(root, "anthropic", "direct", "claude-opus-4-8", retires_at=NOW,
+                           source="https://platform.claude.com/docs/en/about-claude/model-deprecations",
+                           base=roles.load(root), now=NOW)
+    assert refused.status == "not_written" and "left as it is" in refused.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    responder = roles.Check(role=RESPONDER, scope="project-a", model="gpt-6-luna", source=OPENAI_DOCS + "gpt-6-luna",
+                            available=True, modes=frozenset({"generation", "picker"}))
+    assert roles.update(root, responder, base=roles.load(root), now=NOW).status == "written"  # its neighbour
+    assert roles.load(root).document["entries"][JUDGE]["command"] == "x"  # kept as it was

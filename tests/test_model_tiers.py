@@ -1,11 +1,29 @@
 """Tier policy: complexity mapping, floors, latest-model resolution, spawn hints, escalation."""
+from datetime import datetime, timedelta, timezone
+import json
+import logging
+
 import pytest
 
+from src import model_roles
 from src.engine import model_catalogs, model_tiers
 from src.schemas.subagent import ContractExecution, PreparationRequest
 
 CODEX = ["gpt-5.6-luna", "gpt-6-luna", "gpt-6-sol", "gpt-6.1-sol", "gpt-6-astra"]
 CURSOR = ["default", "composer-2.5", "claude-sonnet-5-5"]
+NOW = datetime(2026, 12, 15, 12, tzinfo=timezone.utc)
+SOURCE = "https://learn.chatgpt.com/docs/models"
+
+
+def catalog(models, **details):
+    return model_catalogs.Catalog.listing(models, **details)
+
+
+def use(monkeypatch, codex=None, cursor=None):
+    if codex is not None:
+        monkeypatch.setattr(model_catalogs, "codex_catalog", lambda path=None: codex)
+    if cursor is not None:
+        monkeypatch.setattr(model_catalogs, "cursor_catalog", lambda path=None: cursor)
 
 
 @pytest.fixture(autouse=True)
@@ -13,8 +31,20 @@ def catalogs(monkeypatch):
     for name in list(__import__("os").environ):
         if name.startswith("AGENTS_SUBAGENT_"):
             monkeypatch.delenv(name)
-    monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: list(CODEX))
-    monkeypatch.setattr(model_catalogs, "cursor_models", lambda path=None: list(CURSOR))
+    use(monkeypatch, catalog(CODEX), catalog(CURSOR))
+
+
+@pytest.fixture
+def state(service_state_dir):
+    """The installation's state directory of this test, where model_tiers reads models.json."""
+    return service_state_dir
+
+
+def record(state, role, model, **check):
+    check = model_roles.Check(role=role, scope=model_tiers.codex_scope(), model=model, source=SOURCE,
+                              available=True, modes=frozenset({"spawn"}), **check)
+    outcome = model_roles.update(state, check, base=model_roles.load(state), now=NOW)
+    assert outcome.status == "written", outcome.message
 
 
 def req(complexity="low", **extra):
@@ -47,19 +77,186 @@ def test_resolve_defaults(client, tier, model, effort, source):
 
 
 def test_resolve_follows_newer_catalog_entries(monkeypatch):
-    monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: CODEX + ["gpt-7-luna", "gpt-7.2-sol"])
-    monkeypatch.setattr(model_catalogs, "cursor_models", lambda path=None: CURSOR + ["composer-3"])
+    """A new generation the client itself offers is taken at once: the limit on generations binds only
+    an update of models.json from the documentation."""
+    use(monkeypatch, catalog(CODEX + ["gpt-7-luna", "gpt-7.2-sol"]), catalog(CURSOR + ["composer-3"]))
     assert model_tiers.resolve("codex", "light").model == "gpt-7-luna"
     assert model_tiers.resolve("codex", "standard").model == "gpt-7.2-sol"
     assert model_tiers.resolve("cursor", "standard").model == "composer-3"
 
 
-def test_resolve_falls_back_to_pinned_models(monkeypatch):
-    monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: [])
-    monkeypatch.setattr(model_catalogs, "cursor_models", lambda path=None: ["default"])
+@pytest.mark.parametrize("status", ["missing", "unreadable"])
+def test_resolve_falls_back_to_pinned_models(monkeypatch, status):
+    """No list could be read: the built-in models of the roles, Sol now 6.2 (formerly 6.1)."""
+    use(monkeypatch, model_catalogs.Catalog(status), model_catalogs.Catalog(status))
     assert model_tiers.resolve("codex", "light") == model_tiers.Resolution("gpt-6-luna", "medium", "pinned")
-    assert model_tiers.resolve("codex", "standard") == model_tiers.Resolution("gpt-6.1-sol", "medium", "pinned")
+    assert model_tiers.resolve("codex", "standard") == model_tiers.Resolution("gpt-6.2-sol", "medium", "pinned")
     assert model_tiers.resolve("cursor", "standard") == model_tiers.Resolution("composer-2.5", None, "pinned")
+
+
+def test_a_cursor_list_offering_only_auto_is_not_forced_onto_composer(monkeypatch):
+    """Re-examined: a list that was read and offers no Composer keeps the worker on the client's Auto
+    instead of naming a model Cursor does not offer (it was composer-2.5 before)."""
+    use(monkeypatch, cursor=catalog(["default"]))
+    assert model_tiers.resolve("cursor", "standard") == model_tiers.Resolution("default", None, "catalog")
+    assert model_tiers.resolve("cursor", "light") == model_tiers.Resolution("default", None, "pinned")
+
+
+@pytest.mark.parametrize("models,standard", [
+    (["gpt-6-luna", "gpt-6.1-sol"], "gpt-6.1-sol"), (["gpt-6-luna", "gpt-6-sol"], "gpt-6-sol"),
+    (["gpt-6.9-sol", "gpt-6.10-sol"], "gpt-6.10-sol"),
+])
+def test_older_clients_keep_their_newest_sol_and_versions_compare_as_numbers(monkeypatch, models, standard):
+    use(monkeypatch, catalog(models))
+    assert model_tiers.resolve("codex", "standard") == model_tiers.Resolution(standard, "medium", "catalog")
+
+
+def test_hidden_entries_and_unsupported_efforts_are_passed_over(monkeypatch):
+    efforts = {"gpt-6.3-sol": frozenset({"low", "high"}), "gpt-6.1-sol": frozenset({"low", "medium"})}
+    use(monkeypatch, catalog(["gpt-6.3-sol", "gpt-6.1-sol", "gpt-6-luna"], hidden=frozenset({"gpt-7-luna"}),
+                             efforts=efforts))
+    assert model_tiers.resolve("codex", "light").model == "gpt-6-luna"
+    assert model_tiers.resolve("codex", "standard").model == "gpt-6.1-sol"
+    assert model_tiers.resolve("codex", "standard", {"AGENTS_SUBAGENT_EFFORT_CODEX_STANDARD": "high"}) == \
+        model_tiers.Resolution("gpt-6.3-sol", "high", "catalog")
+
+
+def test_a_fresh_list_without_a_fitting_pair_refuses_before_spawn(monkeypatch):
+    """Codex uses its list for 300 seconds; freshness is judged when the tier resolves, not when the
+    process cached the list, and a list without a date has unknown freshness."""
+    fetched = NOW - timedelta(seconds=200)
+    use(monkeypatch, catalog(["gpt-6.1-sol"], fetched_at=fetched, ttl=model_catalogs.CODEX_CACHE_TTL))
+    with pytest.raises(model_tiers.ModelUnavailable, match="fresh codex model list offers no light model"):
+        model_tiers.resolve("codex", "light", now=NOW)
+    later = NOW + timedelta(seconds=200)  # the same cached list, now older than the client's 300 seconds
+    assert model_tiers.resolve("codex", "light", now=later) == model_tiers.Resolution("gpt-6-luna", "medium", "pinned")
+    use(monkeypatch, catalog(["gpt-6.1-sol"]))
+    assert model_tiers.resolve("codex", "light", now=NOW).model == "gpt-6-luna"
+    future = catalog(["gpt-6.1-sol"], fetched_at=NOW + timedelta(hours=1), ttl=model_catalogs.CODEX_CACHE_TTL)
+    use(monkeypatch, future)
+    assert model_tiers.resolve("codex", "light", now=NOW).model == "gpt-6-luna"
+
+
+def test_a_fresh_list_without_the_tier_effort_refuses(monkeypatch):
+    efforts = {"gpt-6-luna": frozenset({"low", "high"})}
+    use(monkeypatch, catalog(["gpt-6-luna"], efforts=efforts, fetched_at=NOW, ttl=model_catalogs.CODEX_CACHE_TTL))
+    with pytest.raises(model_tiers.ModelUnavailable, match="effort medium"):
+        model_tiers.resolve("codex", "light", now=NOW)
+
+
+def test_overrides_are_checked_on_their_own_against_a_fresh_list(monkeypatch):
+    fresh = dict(fetched_at=NOW, ttl=model_catalogs.CODEX_CACHE_TTL)
+    use(monkeypatch, catalog(["gpt-6.1-sol"], efforts={"gpt-6.1-sol": frozenset({"low"})}, **fresh))
+    environ = {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-6.1-sol"}
+    with pytest.raises(model_tiers.ModelUnavailable, match="no effort medium"):
+        model_tiers.resolve("codex", "standard", environ, now=NOW)
+    environ["AGENTS_SUBAGENT_EFFORT_CODEX_STANDARD"] = "low"
+    assert model_tiers.resolve("codex", "standard", environ, now=NOW) == \
+        model_tiers.Resolution("gpt-6.1-sol", "low", "override")
+    with pytest.raises(model_tiers.ModelUnavailable, match="does not offer"):
+        model_tiers.resolve("codex", "standard", {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-9-sol"}, now=NOW)
+    use(monkeypatch, catalog(["gpt-6.1-sol"]))  # unknown freshness: the override stands as before
+    assert model_tiers.resolve("codex", "standard", {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-9-sol"},
+                               now=NOW).model == "gpt-9-sol"
+
+
+def test_an_override_the_fresh_list_hides_is_taken_with_its_effort_checked(monkeypatch):
+    """Codex's spawn_agent takes a model its list hides by its exact name and checks the effort against
+    that model's levels (find_model and ensure_reasoning_effort_supported in openai/codex), so an
+    override may name it; no automatic choice ever takes a hidden entry."""
+    fresh = dict(fetched_at=NOW, ttl=model_catalogs.CODEX_CACHE_TTL)
+    use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"], hidden=frozenset({"gpt-6.2-sol"}),
+                             efforts={"gpt-6.2-sol": frozenset({"low", "medium"})}, **fresh))
+    environ = {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-6.2-sol"}
+    assert model_tiers.resolve("codex", "standard", environ, now=NOW) == \
+        model_tiers.Resolution("gpt-6.2-sol", "medium", "override")
+    environ["AGENTS_SUBAGENT_EFFORT_CODEX_STANDARD"] = "high"
+    with pytest.raises(model_tiers.ModelUnavailable, match="gives gpt-6.2-sol no effort high"):
+        model_tiers.resolve("codex", "standard", environ, now=NOW)
+    assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6.1-sol"
+    with pytest.raises(model_tiers.ModelUnavailable, match="does not offer"):
+        model_tiers.resolve("codex", "standard", {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-9-sol"}, now=NOW)
+
+
+def test_the_verified_record_replaces_the_builtin_only_when_the_catalog_has_no_fit(monkeypatch, state, caplog):
+    record(state, "openai.codex.delegate.standard", "gpt-6.4-sol")
+    use(monkeypatch, model_catalogs.Catalog("missing"))
+    caplog.set_level(logging.INFO, logger=model_tiers.__name__)
+    resolution = model_tiers.resolve("codex", "standard", now=NOW)
+    assert resolution == model_tiers.Resolution("gpt-6.4-sol", "medium", "catalog")
+    assert resolution.origin == "models.json" and "gpt-6.4-sol (models.json" in caplog.text
+    plan = model_tiers.plan(req("standard"), "codex")
+    assert (plan.model, plan.source) == ("gpt-6.4-sol", "catalog")  # ExecutionPlan.source keeps its closed set
+    use(monkeypatch, catalog(["gpt-6.1-sol"]))  # an older client: its own catalog comes first
+    assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6.1-sol"
+
+
+def test_the_codex_scope_follows_the_codex_home_and_holds_no_path(monkeypatch, state, tmp_path):
+    """A record verified for one Codex sign-in (its CODEX_HOME) never applies to another, and the
+    scope in the file is a short hash, not the path."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "first"))
+    first = model_tiers.codex_scope()
+    assert first.startswith("codex-") and model_roles.valid_scope(first) and "/" not in first
+    assert first == model_tiers.codex_scope()
+    record(state, "openai.codex.delegate.standard", "gpt-6.4-sol")
+    use(monkeypatch, model_catalogs.Catalog("missing"))
+    assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6.4-sol"
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "second"))
+    assert model_tiers.codex_scope() != first
+    assert model_tiers.resolve("codex", "standard", now=NOW) == model_tiers.Resolution("gpt-6.2-sol", "medium",
+                                                                                        "pinned")
+
+
+def test_retired_models_are_never_chosen(monkeypatch, state):
+    base = model_roles.load(state)
+    outcome = model_roles.retire(state, "openai", "codex", "gpt-6.1-sol", retires_at=NOW - timedelta(days=1),
+                                 source=SOURCE, base=base, now=NOW)
+    assert outcome.status == "written"
+    assert model_tiers.resolve("codex", "standard", now=NOW).model == "gpt-6-sol"
+    with pytest.raises(model_tiers.ModelUnavailable, match="retired"):
+        model_tiers.resolve("codex", "standard", {"AGENTS_SUBAGENT_MODEL_CODEX_STANDARD": "gpt-6.1-sol"}, now=NOW)
+    model_roles.retire(state, "openai", "codex", "gpt-6-luna", retires_at=NOW - timedelta(days=1), source=SOURCE,
+                       base=model_roles.load(state), now=NOW)
+    use(monkeypatch, model_catalogs.Catalog("missing"))
+    with pytest.raises(model_tiers.ModelUnavailable, match="built-in gpt-6-luna"):
+        model_tiers.resolve("codex", "light", now=NOW)
+
+
+def test_a_damaged_models_json_stops_only_the_codex_tiers(state):
+    """A syntax error stops the automatic choice, and the error names the two routes Codex
+    delegation really has; both still work: an override and complexity high."""
+    (state / model_roles.FILE_NAME).write_text("{not json", encoding="utf-8")
+    with pytest.raises(model_tiers.ModelUnavailable,
+                       match="damaged.*set AGENTS_SUBAGENT_MODEL_CODEX_LIGHT or rate complexity high"):
+        model_tiers.resolve("codex", "light", now=NOW)
+    assert model_tiers.resolve("claude", "light").model == "haiku"
+    assert model_tiers.resolve("cursor", "standard").model == "composer-2.5"
+    assert model_tiers.plan(req("high"), "codex").tier == "inherit"
+    explicit = {"AGENTS_SUBAGENT_MODEL_CODEX_LIGHT": "gpt-6-luna"}
+    assert model_tiers.resolve("codex", "light", explicit, now=NOW).model == "gpt-6-luna"
+    assert (state / model_roles.FILE_NAME).read_text(encoding="utf-8") == "{not json"
+
+
+def test_a_damaged_record_stops_only_the_fallback_to_it(monkeypatch, state):
+    """The client's own catalog still chooses when the role's record is damaged but its retirements
+    read; the record stops only the fallback to it. Unreadable retirements stop the catalog pick."""
+    bad = {"model": "gpt-6.4-sol", "profile": "codex_medium", "scope": "codex-sign-in",
+           "checked_at": "2026-12-15T12:00:00Z", "source": SOURCE, "candidate": None, "notes": "by hand"}
+    (state / model_roles.FILE_NAME).write_text(json.dumps({"schema_version": 1, "retirements": {},
+                                                            "entries": {"openai.codex.delegate.standard": bad}}))
+    use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"]))
+    assert model_tiers.resolve("codex", "standard", now=NOW) == model_tiers.Resolution("gpt-6.1-sol", "medium",
+                                                                                        "catalog")
+    use(monkeypatch, model_catalogs.Catalog("missing"))
+    with pytest.raises(model_tiers.ModelUnavailable,
+                       match="fields no code reads: notes.*AGENTS_SUBAGENT_MODEL_CODEX_STANDARD"):
+        model_tiers.resolve("codex", "standard", now=NOW)
+    assert model_tiers.resolve("codex", "light", now=NOW).model == "gpt-6-luna"  # another role
+    (state / model_roles.FILE_NAME).write_text(json.dumps({"schema_version": 1, "entries": {},
+                                                            "retirements": {"openai": {"codex": {"gpt-6-sol": "x"}}}}))
+    use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"]))
+    with pytest.raises(model_tiers.ModelUnavailable, match="retirements of openai.codex are unusable"):
+        model_tiers.resolve("codex", "standard", now=NOW)
 
 
 def test_overrides_replace_models_and_efforts(monkeypatch, caplog):

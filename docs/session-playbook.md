@@ -162,6 +162,17 @@ reviewer spoke after the resolution, are still answered:
 - Judges may use web search for facts that decide a verdict, because their knowledge
   cutoff can make a correct recent fact look wrong.
 - Long fan-out evals run in cloud sessions: [cloud-runs.md](cloud-runs.md).
+- A responder, picker or judge that an eval takes from a programmatic default runs a managed
+  model: before the first run of a thread, the Managed models rule of the routing protocol says
+  when to verify its role ([verified model roles](model-roles.md)). A model named on the
+  command line or in `JUDGE_MODEL` is an explicit choice and stays as it is.
+- An answer, pick, grade or verdict that cannot be used (refused, empty, cut off, malformed
+  after its retries) makes its query or sample invalid: it is excluded and listed, never a
+  FAIL, a tie, a win or a loss. A gate or a paired result without complete data says
+  "insufficient data", and `bench_significance` compares two reports only when their judges
+  match. The bench reads "insufficient data" above a tenth of invalid queries, and retries a
+  verdict its budget cut once with twice the budget
+  ([the pairwise judge's budget](model-roles.md#evals-and-ocr)).
 
 ## Telemetry
 

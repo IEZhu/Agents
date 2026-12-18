@@ -127,11 +127,40 @@ requests only. The `gh` token is never used.
 
 ### Codex (optional)
 
-By default `delegates.code-review-pass` asks for Codex (`gpt-6.1-sol`, effort `high`); every
-stage and the pre-mortem ask for Claude. These are autodev's explicit profiles in
-`autodev.json`; the general prepared-worker model tiers do not choose them
-([worker profiles](autodev-workers.md#profiles-and-model-tiers)).
+By default `delegates.code-review-pass` asks for Codex with the model
+`policy:openai.codex.review` and effort `high`; every stage and the pre-mortem ask for Claude.
+These are autodev's explicit profiles in `autodev.json`; the general prepared-worker model tiers
+do not choose them ([worker profiles](autodev-workers.md#profiles-and-model-tiers)).
+Preparing autodev is a managed choice of the review model, the role `openai.codex.review` of
+the installation's [verified model roles](model-roles.md): the Managed models rule of the
+routing protocol says when the lead agent verifies it before the first run of a thread.
 
+- **The review's model is a policy reference.** `policy:openai.codex.review` is allowed in
+  `delegates.code-review-pass.codex.model` only. A run, `codex-probe`, `ready`, `status` and the
+  settings page each choose the model once from the role: its record in `models.json` when the
+  record was verified for this autodev's access, else the role's built-in `gpt-6.2-sol`. The
+  access, the record's `scope`, is the keychain item that `codex.login` names
+  (`autodev-codex-api-key` in the example below; a name a scope cannot hold as it is, such as
+  one with a space, becomes `keychain-` and a short hash of it), so a record verified for the
+  interactive Codex sign-in or for another project's key stays a candidate here. A run keeps
+  the model it started with; an update applies from the next run, with no commit and no daemon
+  restart.
+  `autodev.json` keeps the reference itself: the settings page, `enable`, `disable` and the
+  tripwire never write the chosen model back. The run report shows the requested reference,
+  the chosen model and its source, and the model each attempt actually ran. When the owner's
+  decision applied the record's model (another generation, a higher price), `status` and the run
+  report also show that decision as the record keeps it: who decided, their words and when
+  ([known limits](model-roles.md#known-limits)).
+- **An explicit ID stays as written.** Any other model there is explicit and is not replaced
+  by the role; only a retirement the installation confirmed stops it. When the model cannot be
+  chosen (a damaged `models.json`, a retired model), `codex-probe` refuses with
+  `model_unavailable` and the reason, and a run's review uses the Claude worker with
+  `fallback_reason: model_unavailable`, never another model.
+- **Older configurations.** A file saved before this default (by the settings page, `enable` or
+  `disable`, which write every key) names `gpt-6.1-sol` explicitly, and nothing rewrites it. To
+  let the verified role choose, set the review's Codex model to `policy:openai.codex.review` on
+  the [settings page](#settings-page), or in `autodev.json`; the page and `autodev status`
+  show the hint while the ID is explicit.
 - **What Codex needs.** The `codex` CLI and an API key of a separate OpenAI project with a
   spending limit, never your own account's key. Store it so that it never appears on a command
   line (`security` prompts for it):
@@ -231,9 +260,13 @@ chip under the version, or go to `/ui#autodev`
 ([flow editor](shared-mcp-daemon.md#flow-editor)). The page edits the slots, the catch-up
 window, the allowed hours of continuations and the AC-power rule; the limits `max_reviews`,
 `max_bot_rounds` and `max_wait_minutes`; the client, model and effort of every stage and
-delegated step, with the follow-up reviews' `effort_followup`; and the pre-mortem role. Its
+delegated step, with the follow-up reviews' `effort_followup`; and the pre-mortem role. Under the
+review's profile it shows the model a run would choose now for `policy:openai.codex.review`, or
+how an explicit ID can follow the verified role instead. Its
 switch turns the schedule on in `dry-run`, or in `run` while the last `autodev ready` you ran in
-a terminal passed less than 15 minutes ago and your acceptance is current (it asks you to accept
+a terminal passed less than 15 minutes ago for the stages a run would start now (a changed
+stage client, model or effort, or Codex's availability, asks for another `autodev ready`) and
+your acceptance is current (it asks you to accept
 the residual risks again). The daemon reads no credential, so the page shows that recorded result
 with its time instead of checking GitHub itself; since turning off withdraws the acceptance, run
 mode is in practice turned on with the CLI command above. Its status lists what is missing and

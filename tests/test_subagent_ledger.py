@@ -18,7 +18,8 @@ SECRET_TASK = "Rename helper in classified-project-x"
 @pytest.fixture(autouse=True)
 def catalogs(monkeypatch):
     monkeypatch.delenv("AGENTS_SUBAGENT_TIERING", raising=False)
-    monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: ["gpt-6-luna", "gpt-6.1-sol"])
+    monkeypatch.setattr(model_catalogs, "codex_catalog",
+                        lambda path=None: model_catalogs.Catalog.listing(["gpt-6-luna", "gpt-6.1-sol"]))
 
 
 @pytest.fixture

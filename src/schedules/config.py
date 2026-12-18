@@ -12,16 +12,29 @@ Every writer holds `writing` from its load to its save: the settings page (#348)
 ``enable`` and ``disable`` and the decoy tripwire (`src.schedules.decoys.trip`), so none of them
 writes back a configuration it loaded before another one's save (a tripwire's ``enabled: false``
 is never undone by a save that loaded the file earlier).
+
+**The review's model.** ``delegates.code-review-pass.codex.model`` alone may hold the policy
+reference `REVIEW_POLICY` (``policy:openai.codex.review``): the run takes the model the
+installation's verified role chooses (`src.model_roles`, docs/model-roles.md), else the role's
+built-in model. It is the default, so a new configuration and a file without that field follow
+the role; an ID written there, or anywhere else, is explicit and kept as written. `load`, `save`
+and every writer keep the reference itself. Only a copy made for one run, probe or page view
+(`for_launch`) holds the chosen model, once, before anything checks a model, probes Codex or
+computes a launch shape.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from contextlib import contextmanager
 import copy
+from dataclasses import dataclass
+from datetime import datetime, timezone
 import os
 import re
 from pathlib import Path
 from typing import Any, Iterator
 
+from src import model_roles
 from src.daemon.state import private_dir, read_json, write_json
 from src.file_lock import file_lock
 from src.flow_execution import CLIENTS, CODEX_EFFORTS
@@ -44,6 +57,13 @@ REMOVED_CODEX_LOGINS = ("api-key", "chatgpt")
 MAX_CATCH_UP_MINUTES = 24 * 60
 # Canonical content/state identity, including an explicit daemon runtime override.
 INSTALLATION = installation_root()
+# The policy reference of the review's Codex model, and the one field that may hold it.
+POLICY_PREFIX = "policy:"
+REVIEW_ROLE = "openai.codex.review"
+REVIEW_POLICY = POLICY_PREFIX + REVIEW_ROLE
+REVIEW_FIELD = "delegates.code-review-pass.codex.model"
+# The route a stopped choice of the role names (`src.model_roles.choose`): an explicit ID there.
+REVIEW_ROUTE = f"an explicit model ID in {REVIEW_FIELD} of autodev.json still works"
 
 DEFAULTS: dict[str, Any] = {
     "id": "autodev",
@@ -63,7 +83,8 @@ DEFAULTS: dict[str, Any] = {
     },
     "delegates": {
         # effort_followup: the later reviews' effort (Q10); null keeps the first review's effort.
-        "code-review-pass": {"client": "codex", "codex": {"model": "gpt-6.1-sol", "effort": "high"},
+        # The model is the verified role's (REVIEW_POLICY); an explicit ID written instead is kept.
+        "code-review-pass": {"client": "codex", "codex": {"model": REVIEW_POLICY, "effort": "high"},
                              "effort_followup": "medium"},
         # role: the pre-mortem worker's agent (Q2), a setting of the autodev settings page (#348).
         "change-premortem": {"client": "claude", "claude": {"model": "opus", "effort": "high"}, "role": "sysadmin"},
@@ -184,6 +205,14 @@ def _profile(where: str, profile: Any, problems: list[str], extra: tuple[str, ..
     settings = profile.get(client)
     if not isinstance(settings, dict) or not _text(settings.get("model")) or not _text(settings.get("effort")):
         problems.append(f"{where}.{client} needs a model and an effort")
+    for name in CLIENTS:  # the active client's and the kept one's alike
+        found = profile.get(name)
+        model = found.get("model") if isinstance(found, dict) else None
+        if isinstance(model, str) and model.strip().lower().startswith(POLICY_PREFIX):
+            if f"{where}.{name}.model" != REVIEW_FIELD:
+                problems.append(f"{where}.{name}.model: a policy reference is allowed only in {REVIEW_FIELD}")
+            elif model != REVIEW_POLICY:
+                problems.append(f"{where}.{name}.model: the only policy reference is {REVIEW_POLICY}")
     unknown = set(profile) - {"client", *CLIENTS, *extra}
     if unknown:
         problems.append(f"{where} has unknown keys: {', '.join(sorted(unknown))}")
@@ -300,6 +329,16 @@ def validate(config: Any) -> dict:
     return config
 
 
+def canonical(stored: Any) -> dict:
+    """The configuration `load` returns for a file holding ``stored``: merged over the defaults and
+    validated. A writer that answers with what it wrote (the settings page) answers with this, so
+    its answer, its revision and the next `load` describe one configuration: a block the write left
+    out reads as the default's again."""
+    if not isinstance(stored, dict):
+        raise ConfigError(["autodev.json must hold a JSON object"])
+    return validate(_merge(DEFAULTS, stored))
+
+
 def load(directory: str | Path | None = None) -> dict:
     """The validated configuration: the file merged over the defaults, or the defaults alone."""
     path = config_path(directory)
@@ -309,9 +348,7 @@ def load(directory: str | Path | None = None) -> dict:
         raise ConfigError([f"{path} cannot be read: {type(error).__name__}"]) from None
     if stored is None:
         return copy.deepcopy(DEFAULTS)
-    if not isinstance(stored, dict):
-        raise ConfigError(["autodev.json must hold a JSON object"])
-    return validate(_merge(DEFAULTS, stored))
+    return canonical(stored)
 
 
 def save(config: dict, directory: str | Path | None = None) -> Path:
@@ -321,3 +358,92 @@ def save(config: dict, directory: str | Path | None = None) -> Path:
     private_dir(path.parent)
     write_json(path, config)
     return path
+
+
+# --- the review's model for one run --------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ModelChoice:
+    """The review's Codex model as one run, probe or page view chose it (`for_launch`).
+
+    ``requested`` is what ``autodev.json`` holds: `REVIEW_POLICY` or an explicit ID. ``model`` is
+    what a Codex launch passes, None when the choice stopped; ``source`` is ``explicit``,
+    ``models.json`` or ``built-in`` (`src.model_roles.Choice`); ``note`` says why a record did not
+    apply or how old it is; ``error`` why the choice stopped (a damaged ``models.json``, a retired
+    model). A stopped choice never becomes another model: a Codex step then runs the Claude worker
+    with ``model_unavailable`` and this reason. ``approval`` is the owner's decision that applied
+    the record's model (who decided, their words and when), which ``status`` and the run report
+    show with the choice."""
+    requested: str
+    model: str | None
+    source: str | None
+    note: str | None = None
+    error: str | None = None
+    approval: dict | None = None
+
+    @property
+    def reference(self) -> bool:
+        return self.requested == REVIEW_POLICY
+
+    def to_dict(self) -> dict:
+        return {"field": REVIEW_FIELD, "requested": self.requested, "model": self.model, "source": self.source,
+                "note": self.note, "error": self.error, **({"approval": self.approval} if self.approval else {})}
+
+
+def review_scope(config: Mapping) -> str | None:
+    """The access a verified record of `REVIEW_ROLE` must belong to (the ``scope`` of
+    `src.model_roles.choose`): the keychain item ``codex.login`` names, which holds the API key of
+    autodev's own OpenAI project (Q8), never the key itself; None without such a login. An item
+    name a record cannot hold as it is (a space, another sign, a name like a key) becomes
+    ``keychain-`` and a short hash of it, the same for the same name. A record verified for another
+    item, or for the interactive Codex sign-in, stays a candidate here."""
+    login = (config.get("codex") or {}).get("login")
+    service = login[len("keychain:"):].strip() if isinstance(login, str) and login.startswith("keychain:") else ""
+    if not service:
+        return None
+    return service if model_roles.valid_scope(service) else model_roles.opaque_scope("keychain", service)
+
+
+def for_launch(config: Mapping, root: str | Path | None, *,
+               now: datetime | None = None) -> tuple[dict, ModelChoice | None]:
+    """A copy of ``config`` for one run, probe or page view, and how it chose the review's model.
+
+    The role is read once, here, from ``root`` (the runner's or the daemon's own state directory):
+    `REVIEW_POLICY` becomes the model the role's record for this autodev's access names
+    (`review_scope`), else the role's built-in model. An explicit ID stays as written and is only
+    checked against the retirements the installation confirmed. When the choice stops
+    (`src.model_roles.RoleError`), the copy keeps what the configuration holds (a reference, which
+    no launch takes, or the retired ID), the choice's ``error`` says why, and a Codex step must not
+    start with it. Every other setting is copied as it is, and ``config`` itself is never changed,
+    so no writer can store the chosen model in place of the reference. The choice is None when the
+    configuration names no review model at all."""
+    launch = copy.deepcopy(dict(config))
+    codex = ((launch.get("delegates") or {}).get("code-review-pass") or {}).get("codex")
+    requested = codex.get("model") if isinstance(codex, dict) else None
+    if not isinstance(requested, str) or not requested.strip():
+        return launch, None
+    moment = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    reference = requested == REVIEW_POLICY
+    try:
+        chosen = model_roles.choose(REVIEW_ROLE, scope=review_scope(config), root=root,
+                                    explicit=None if reference else requested, now=moment, route=REVIEW_ROUTE)
+    except model_roles.RoleError as error:
+        return launch, ModelChoice(requested, None, None, error=str(error))
+    if reference:
+        codex["model"] = chosen.model
+    return launch, ModelChoice(requested, codex["model"], chosen.source, chosen.note, approval=chosen.approval)
+
+
+def unresolved(model: Any) -> bool:
+    """Whether ``model`` is a policy reference that no launch copy resolved (`for_launch`)."""
+    return isinstance(model, str) and model.strip().lower().startswith(POLICY_PREFIX)
+
+
+def review_hint(choice: ModelChoice | None) -> str | None:
+    """For a review model written as an explicit ID (every file saved before the reference was the
+    default holds one): how to let the verified role choose it instead, by hand. Nothing rewrites
+    an existing file."""
+    if choice is None or choice.reference:
+        return None
+    return (f"{REVIEW_FIELD} names {choice.requested}, which stays as written; set it to {REVIEW_POLICY} (the "
+            "settings page or autodev.json) to take the installation's verified review model instead")

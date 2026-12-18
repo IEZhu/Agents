@@ -21,20 +21,28 @@ network access (#343), and the state directory is closed to them.
   installed, the newest runs (`runner.run_summary` of the run records) and the automatic mode
   (#350, ``automatic``), from stored state only: the last ``autodev ready`` the CLI recorded
   (``checked``, ``passed``; `automatic.read_ready`), whether run mode can be turned on here
-  (``can_enable``: that result passed at most `automatic.READY_FRESH` seconds ago and the
-  acceptance is current, `automatic.page_problems`), what is missing, when the owner's acceptance
-  was given and the risks it covers. A file that does not validate gives ``problems`` and no
-  settings.
+  (``can_enable``: that result passed at most `automatic.READY_FRESH` seconds ago for the stages a
+  run would start now and the acceptance is current, `automatic.page_problems`), what is missing,
+  when the owner's acceptance was given and the risks it covers. ``models`` shows the review's
+  Codex model as a run would choose it now (`config.for_launch`): what ``autodev.json`` holds (the
+  policy reference ``policy:openai.codex.review`` or an explicit ID, which ``settings`` keep as
+  written), the model and its source, why the choice stopped, and for an explicit ID how to let
+  the verified role choose instead. Codex's availability and the stages' digest are judged on that
+  launch copy, never on the stored settings. A file that does not validate gives ``problems`` and
+  no settings.
 - ``PUT /ui/api/autodev`` with ``{expected_revision, settings}``: the settings applied over the
   stored configuration (keys left out keep their values; the stage ``budget`` and the GitHub,
   sandbox and Codex login settings are never touched), then checked by ``config.validate`` and
-  by `src.flow_execution` (``check_effort`` against the table, ``check_model``; a model warning
-  does not block) and the role against the agents, then saved by ``config.save``. 400
+  by `src.flow_execution` (``check_effort`` against the table, ``check_model`` on the launch copy,
+  where the review's reference is the chosen model; a model warning does not block) and the role
+  against the agents, then saved by ``config.save``. 400
   ``invalid_settings`` lists every problem and leaves the file as it was; 409 ``config_changed``
   when the configuration changed since the page read it. ``enabled`` and ``mode`` change only
   with the switch: a save takes them from the file as it is when it writes.
-  A successful response returns the settings and revision of the exact written snapshot,
-  even if another writer changes the file before the response is built.
+  A successful response returns the settings and revision of the exact written snapshot as
+  `config.load` will read it (`config.canonical`: a block the save removed, as an emptied
+  inactive client, shows the default again), even if another writer changes the file before the
+  response is built, so the next save of that form is not refused.
 - ``POST /ui/api/autodev/enable`` with ``{mode, accept_shared_account}``: ``runner.enable`` with
   ``source="page"``. ``run`` (the automatic mode, #350) is refused with 409
   ``acceptance_required`` without ``accept_shared_account: true``, 409 ``not_ready`` unless a
@@ -113,6 +121,8 @@ REASONS = {
     "workspace_write_network_open": "the Codex sandbox in workspace-write mode did not block network access",
     "stage_probe_failed": "the stage probe session failed; see the check's report",
     "deny_probe_succeeded": "a probe the sandbox must deny got through, or a decoy was read or leaked",
+    "model_unavailable": "the Codex model this check takes from the review cannot be chosen now (models.json is "
+                         "damaged, or the model was retired); see the review's model below",
 }
 
 
@@ -167,10 +177,13 @@ def editable(config: Mapping) -> dict:
 
 def _profile(where: str, stored: dict, given: Any, keys: tuple[str, ...], problems: list[str],
              default: Mapping) -> dict:
-    """``stored`` with the keys ``given`` names; an empty client setting removes that client's object
-    and an empty role the role (the default applies). An empty ``effort_followup`` is stored as null
-    where the ``default`` profile has one (the later passes keep the first effort; without the key,
-    `config.load` would merge the default's back), else removed."""
+    """``stored`` with the keys ``given`` names; a key left out keeps its value, down to a client's
+    model and effort (the review's policy reference or explicit ID stays as stored). A client
+    setting given empty or null removes that setting, and a client object left with neither, or
+    given as null, is removed (`config.load` then merges the default's back, which the save's answer
+    shows); an empty role removes the role (the default applies). An empty ``effort_followup`` is
+    stored as null where the ``default`` profile has one (the later passes keep the first effort;
+    without the key, `config.load` would merge the default's back), else removed."""
     if not isinstance(given, dict):
         problems.append(f"{where} must be an object")
         return stored
@@ -188,8 +201,10 @@ def _profile(where: str, stored: dict, given: Any, keys: tuple[str, ...], proble
                                   not all(item is None or isinstance(item, str) for item in value.values())):
             problems.append(f"{where}.{client} must be an object with a model and an effort")
             continue
-        settings = {key: value[key].strip() for key in CLIENT_KEYS
-                    if value and isinstance(value.get(key), str) and value[key].strip()}
+        kept = profile.get(client) if isinstance(profile.get(client), dict) and value is not None else {}
+        settings = {key: kept[key] for key in CLIENT_KEYS if key in kept and key not in (value or {})}
+        settings.update({key: value[key].strip() for key in CLIENT_KEYS
+                         if value and isinstance(value.get(key), str) and value[key].strip()})
         if settings:
             profile[client] = settings
         else:
@@ -252,7 +267,9 @@ def apply(config: dict, settings: Any) -> dict:
 def execution_problems(config: Mapping, table: Mapping, agents: set[str]) -> tuple[list[str], list[str]]:
     """Problems and warnings of every profile against `src.flow_execution` (each client's model and
     effort, ``effort_followup`` of the `FOLLOWUPS` for the profile's client) and of the role against
-    ``agents``."""
+    ``agents``. ``config`` is the launch copy (`config.for_launch`): the review's policy reference
+    is checked as the model it chooses; one whose choice stopped is valid as written (the run says
+    why, and its review then uses the Claude worker)."""
     problems: list[str] = []
     warnings: list[str] = []
 
@@ -273,7 +290,9 @@ def execution_problems(config: Mapping, table: Mapping, agents: set[str]) -> tup
                 if not isinstance(settings, dict):
                     continue
                 try:
-                    warnings += [f"{where}.{client}.model: {text}" for text in check_model(settings.get("model"), client)]
+                    if not autodev_config.unresolved(settings.get("model")):  # `config.validate` placed it
+                        warnings += [f"{where}.{client}.model: {text}"
+                                     for text in check_model(settings.get("model"), client)]
                 except FlowInvalid as error:
                     problems.append(f"{where}.{client}.model: {error}")
                 effort(f"{where}.{client}.effort", client, settings.get("effort"))
@@ -390,14 +409,15 @@ class AutodevUI:
                                   "checked": checked if isinstance(checked, str) else None}
         return {"installed": bool(facts["codex"]), "version": version, "stages": found_stages}
 
-    def _automatic(self, ctx, config: Mapping) -> dict:
+    def _automatic(self, ctx, config: Mapping, effective: str) -> dict:
         """The automatic mode (#350), from stored state only (no credential, no GitHub read): the
         last ``autodev ready`` the CLI recorded, whether run mode can be turned on here and why not
-        (masked), the acceptance and the risks it covers."""
+        (masked; ``effective`` is the digest of the stages a run would start now), the acceptance
+        and the risks it covers."""
         from src.schedules import automatic
         now = ctx.clock()
         recorded = automatic.read_ready(ctx.directory) or {}
-        problems = automatic.page_problems(ctx.directory, now)
+        problems = automatic.page_problems(ctx.directory, now, effective=effective)
         accepted = (automatic.read_acceptance(ctx.directory) or {}).get("accepted")
         return {"can_enable": not problems, "missing": records.mask(problems, secret_paths(config)),
                 "checked": recorded.get("checked"), "passed": recorded.get("ready"),
@@ -405,7 +425,7 @@ class AutodevUI:
                 "accepted": accepted if not automatic.acceptance_problems(ctx.directory, now) else None,
                 "risks": automatic.risks(), "risk_list_sha256": automatic.risk_list_version()}
 
-    def _status(self, ctx, config: Mapping | None) -> dict:
+    def _status(self, ctx, config: Mapping | None, effective: str | None = None) -> dict:
         runner = _runner()
         known = secret_paths(config)
         runs = [records.mask(runner.run_summary(record), known)
@@ -413,7 +433,17 @@ class AutodevUI:
         return {"enabled": config["enabled"] if config else None, "mode": config["mode"] if config else None,
                 "next_slot": iso(next_slot(config["times"], ctx.clock())) if config else None,
                 "scheduler": {"installed": ctx.scheduler().plist.is_file(), "supported": ctx.platform == "darwin"},
-                "runs": runs, "automatic": self._automatic(ctx, config) if config else None}
+                "runs": runs, "automatic": self._automatic(ctx, config, effective) if config else None}
+
+    @staticmethod
+    def _models(review: autodev_config.ModelChoice | None) -> dict:
+        """The review's Codex model as a run would choose it now. The choice's note stays out: it
+        may name a record's scope, a keychain item, which the page never shows (`autodev status`
+        and the run records keep it)."""
+        if review is None:
+            return {}
+        found = {key: review.to_dict()[key] for key in ("field", "requested", "model", "source", "error")}
+        return {autodev_config.REVIEW_FIELD: {**found, "hint": autodev_config.review_hint(review)}}
 
     def read(self, body: dict | None = None) -> dict:
         ctx = self.context()
@@ -424,9 +454,19 @@ class AutodevUI:
         return self._view(ctx, config, problems)
 
     def _view(self, ctx, config: Mapping | None, problems: list[str] | None = None) -> dict:
-        """Build the page from one configuration snapshot, including a save's exact write."""
+        """Build the page from one configuration snapshot, including a save's exact write. Codex's
+        availability and the digest of the stages a run would start are judged on one launch copy
+        of it (`config.for_launch`), made here once; the settings and the revision stay the
+        snapshot's own."""
         facts = self._facts(ctx)
         table = facts["table"]
+        launch, review = autodev_config.for_launch(config, ctx.directory, now=ctx.clock()) if config else (None, None)
+        codex = self._codex(ctx, launch, facts) if config else None
+        effective = None
+        if config:
+            from src.schedules import automatic
+            effective = automatic.effective_digest(launch, {kind: found["available"]
+                                                            for kind, found in codex["stages"].items()})
         return {
             "revision": revision(config) if config else "",  # an invalid file has no form to save
             "problems": problems,
@@ -436,8 +476,9 @@ class AutodevUI:
                         "efforts": {client: list(capability.efforts) for client, capability in table.items()},
                         "agents": sorted(self.agents())},
             "capabilities": {client: capability.to_dict() for client, capability in table.items()},
-            "codex": self._codex(ctx, config, facts) if config else None,
-            "status": self._status(ctx, config),
+            "codex": codex,
+            "models": self._models(review) if config else None,
+            "status": self._status(ctx, config, effective),
         }
 
     # --- what the page changes ------------------------------------------------------------------------
@@ -460,15 +501,23 @@ class AutodevUI:
                                    409)
             try:
                 updated = autodev_config.validate(apply(config, body.get("settings")))
+                written = autodev_config.canonical(updated)  # what the next load reads back
             except ConfigError as error:
                 raise self._invalid(error.problems) from None
-            problems, warnings = execution_problems(updated, table, agents)
+            launch, review = autodev_config.for_launch(updated, ctx.directory, now=ctx.clock())
+            problems, warnings = execution_problems(launch, table, agents)
             if problems:
                 raise self._invalid(problems)
+            if review is not None and review.error:
+                warnings.append(f"{autodev_config.REVIEW_FIELD}: {review.requested} cannot be chosen now "
+                                f"({review.error}); until that is fixed a run's review uses the Claude worker "
+                                "(model_unavailable)")
             autodev_config.save(updated, ctx.directory)
         # Another writer may change the file after the lock ends. Its revision must not be
-        # paired with the submitted form, which the page keeps when later edits are pending.
-        return {**self._view(ctx, updated), "saved": True, "warnings": warnings}
+        # paired with the submitted form, which the page keeps when later edits are pending; and
+        # the answer is the write as `config.load` reads it, so the form's next save, with this
+        # revision, is not refused when nothing else changed.
+        return {**self._view(ctx, written), "saved": True, "warnings": warnings}
 
     def enable(self, body: dict) -> dict:
         mode = body.get("mode", "dry-run")

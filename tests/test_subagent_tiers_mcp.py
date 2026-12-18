@@ -17,8 +17,10 @@ from tests.test_subagent_mcp import call, inline
 def catalogs(monkeypatch):
     monkeypatch.delenv("AGENTS_SUBAGENT_TIERING", raising=False)
     monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER", raising=False)
-    monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: ["gpt-6-luna", "gpt-6.1-sol"])
-    monkeypatch.setattr(model_catalogs, "cursor_models", lambda path=None: ["default", "composer-2.5"])
+    monkeypatch.setattr(model_catalogs, "codex_catalog",
+                        lambda path=None: model_catalogs.Catalog.listing(["gpt-6-luna", "gpt-6.1-sol"]))
+    monkeypatch.setattr(model_catalogs, "cursor_catalog",
+                        lambda path=None: model_catalogs.Catalog.listing(["default", "composer-2.5"]))
 
 
 async def schemas():

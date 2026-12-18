@@ -83,7 +83,10 @@ keeps every record. The session never names a command, a ref or a path.
 * **One service per run** (#347): the implement and submit stages share it, because a new
   service clears the push gate (`WorkerService._clear_stale`); `WorkerService.rebind_importer`
   points it at the submit stage's exchange directory between them. Each attempt record keeps the
-  ``requested`` client, model and effort beside the applied ones, for the run report.
+  ``requested`` client, model and effort beside the applied ones, for the run report; for the
+  review's Codex model also the policy reference and the source the run chose it from
+  (``review_model``, `config.for_launch`, once per run), and a choice that stopped runs the
+  Claude worker with ``model_unavailable``.
   `open_security_risks` and `risk_candidates` read the pre-mortem record and the decision log for
   the run sequence: a security-marked risk that is not ``fixed`` and verified blocks the pull
   request (design 5.8; the session's own ``mitigated`` or ``known_risk`` does not close it, #347
@@ -112,9 +115,11 @@ from src.engine.subagent_validation import canonical_json, validate_result
 from src.schemas.subagent import PreparedPackage, ReviewResult, ValidationResponse
 
 from . import broker as broker_records
+from . import config as autodev_config
 from . import decoys as decoy_store
 from . import materials as mat
 from . import records, repos
+from .config import ModelChoice
 from .scan import KnownSecret
 from .socket_service import Field, Registry, RequestContext, RequestRefused
 from .worker_launch import CLAUDE_EFFORTS, DEFAULT_TIMEOUT, LaunchRefused, Launcher, LaunchResult, decoy_findings
@@ -395,13 +400,16 @@ class WorkerService:
                  validate: Callable[[Any, Any], ValidationResponse] = validate_result,
                  repository: mat.ReviewRepository | None = None, importer: Importer | None = None,
                  on_known: Callable[[Sequence[KnownSecret]], None] | None = None,
-                 max_verifications: int = MAX_VERIFICATIONS):
+                 max_verifications: int = MAX_VERIFICATIONS, review_model: ModelChoice | None = None):
         self._check_importer(importer, binding)
         if not isinstance(max_verifications, int) or isinstance(max_verifications, bool) or max_verifications < 1:
             raise ValueError("max_verifications must be a positive integer")
         self.max_verifications = max_verifications
         self.binding = binding
+        # The run's launch copy (`config.for_launch`) and how it chose the review's Codex model,
+        # once for every attempt of the run.
         self.config = config
+        self.review_model = review_model
         self.launcher = launcher
         self.prepare = prepare
         self.validate = validate
@@ -479,6 +487,25 @@ class WorkerService:
         if task.followup and followup in CLAUDE_EFFORTS:
             fallback["effort"] = followup
         return client, settings.get("model"), effort, fallback
+
+    def model_choice(self, task: Task, client: str, model: str | None) -> tuple[str | None, dict, str | None]:
+        """The model a Codex attempt of ``task`` passes, what its record adds about that model's
+        choice (the policy reference, the source, the note or the error) and why Codex cannot run
+        it (None when it can). Only the review's Codex model is chosen (`config.for_launch`); a
+        reference the run did not resolve stops Codex too, and neither becomes another model."""
+        if client != "codex":
+            return model, {}, None
+        choice = self.review_model if STEPS[task.kind] == "code-review-pass" else None
+        if choice is not None:
+            extra = {key: value for key, value in (("reference", choice.requested if choice.reference else None),
+                                                   ("source", choice.source), ("note", choice.note),
+                                                   ("error", choice.error)) if value is not None}
+            if choice.error:
+                return None, extra, choice.error
+            return model, extra, None
+        if autodev_config.unresolved(model):
+            return None, {"reference": model}, f"{model} was not resolved for this run"
+        return model, {}, None
 
     def timeout(self, kind: str) -> float:
         minutes = (self._profile(kind).get("budget") or {}).get("timeout_minutes")
@@ -797,12 +824,13 @@ class WorkerService:
                                        f"infra: worker_context has {len(package.worker_context)} characters, not its "
                                        f"context_chars {package.context_chars}; the worker was not started")
         client, model, effort, fallback = self.client(task)
-        record["requested"] = {"client": client, "model": model, "effort": effort, "fallback": dict(fallback)}
+        model, chosen, unavailable = self.model_choice(task, client, model)
+        record["requested"] = {"client": client, "model": model, "effort": effort, "fallback": dict(fallback), **chosen}
         try:
             launch = self.launcher.run(client=client, step=STEPS[task.kind], context=package.worker_context,
                                        schema=package.result_schema, tree=tree, materials=materials,
                                        attempt_dir=attempt_dir, model=model, effort=effort, fallback=fallback,
-                                       timeout=self.timeout(task.kind))
+                                       timeout=self.timeout(task.kind), unavailable=unavailable)
         except LaunchRefused as error:
             self._close_attempt(task, number, record, FAILED, f"infra: {error}")
             raise
