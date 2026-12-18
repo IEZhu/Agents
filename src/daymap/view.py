@@ -6,7 +6,8 @@ makes the text the ``day_view`` tool returns and ``render_thread`` one thread's 
 links (``thread_links``); the day map's web page is to use ``build`` as well.
 
 The view only reads saved files, through the existing readers: the settings (``settings.load``), the
-day (``store.load_days``) and the service's last scan (``loop.read_status``). It starts no scan and
+day (``store.load_days``), the service's last scan (``loop.read_status``) and, for a day that still names
+a repository taken off the open list, the digest key (``_unlisted_hidden``). It starts no scan and
 writes or repairs no file; the only file it can create is the readers' empty lock file, ``daymap/.lock``,
 when it was deleted by hand. Links are computed when read and never saved.
 
@@ -59,6 +60,9 @@ PLACE_CHARS = 60
 RECORD_ITEMS = (3, 1)
 PREFIX = re.compile(r"[0-9a-f][0-9a-f-]{7,35}")
 CLIENTS = "only Claude Code on this machine"
+#: What ``cmd.exe`` reads outside double quotes as a command separator, a redirection, a group or, for the
+#: command's name, a delimiter.
+CMD_OPERATORS = "&|<>^(),;="
 
 MESSAGES = {
     "invalid_day": "day takes a date as YYYY-MM-DD.",
@@ -87,6 +91,14 @@ DISABLED_NO_SERVICE = ("The day map is disabled, and no service is installed wit
 #: Added to the disabled message when this machine has no time zone name, which ``enable`` needs.
 NEEDS_ZONE = (" This machine has no time zone name: add --timezone and an IANA zone name, such as Europe/Madrid, "
               "to command; on Windows install the tzdata package in the installation's environment first.")
+#: The ``unreadable_day`` message for a day that names a repository no longer on the open list when the
+#: digest key that would hide it cannot be read.
+UNLISTED_WITHOUT_KEY = ("This day still names a repository that is no longer on the open list, and the day map's "
+                        "digest key could not be read to hide it. python -m src.daymap open-repo remove with that "
+                        "repository rewrites the saved days; when daymap/key in the state directory is there but "
+                        "damaged or not a regular file, that command refuses until the file is repaired. Deleting "
+                        "the file instead makes the command create a new key, so the digests saved before no longer "
+                        "match those of later days.")
 #: The ``not_saved`` message when no service is installed with the state directory.
 NOT_SAVED_NO_SERVICE = ("This day has no saved file, and no service is installed with this state directory to save "
                         "days by itself; python -m src.daymap scan saves the current day and backfill --days N the "
@@ -144,12 +156,37 @@ def daymap_argv(state: Path, *command: str) -> list:
     return [sys.executable, "-m", "src.daymap", "--state", str(state), *command]
 
 
+def windows_command(argv: list) -> str:
+    """``argv`` as one command line for ``cmd.exe``: each argument as ``subprocess.list2cmdline`` quotes it
+    by the C runtime's rules, and between double quotes also when it holds one of ``CMD_OPERATORS``, which
+    ``cmd.exe`` reads as a separator, a redirection or a delimiter outside them (``list2cmdline`` quotes only
+    for a space or a tab). ``cmd.exe`` still expands ``%NAME%``, and ``!NAME!`` with delayed expansion on,
+    between quotes, so ``argv`` stays the exact form; a
+    Windows path cannot hold ``"``, which would end ``cmd.exe``'s quoting early."""
+    return " ".join(_quoted(arg) if any(character in arg for character in CMD_OPERATORS)
+                    else subprocess.list2cmdline([arg]) for arg in argv)
+
+
+def _quoted(arg: str) -> str:
+    """``arg`` between double quotes by the C runtime's rules, as ``subprocess.list2cmdline`` quotes an
+    argument with a space: a quote is escaped, and the backslashes before it or the closing quote doubled."""
+    text, slashes = ['"'], 0
+    for character in arg:
+        if character == "\\":
+            slashes += 1
+            continue
+        text.append("\\" * (2 * slashes + 1) + '"' if character == '"' else "\\" * slashes + character)
+        slashes = 0
+    return "".join(text) + "\\" * (2 * slashes) + '"'
+
+
 def command_fields(state: Path, *command: str) -> dict:
-    """``command`` quoted for this platform, ``argv`` for a client that quotes for its own shell, and
-    ``directory``, the source tree the server runs from, where ``python -m src.daymap`` resolves."""
+    """``command`` quoted for this platform's shell, ``cmd.exe`` on Windows (``windows_command``) and
+    ``sh`` elsewhere, ``argv`` for a client that quotes for its own shell, and ``directory``, the source
+    tree the server runs from, where ``python -m src.daymap`` resolves."""
     from src.runtime_paths import runtime_root
     argv = daymap_argv(state, *command)
-    return {"command": subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv), "argv": argv,
+    return {"command": windows_command(argv) if os.name == "nt" else shlex.join(argv), "argv": argv,
             "directory": str(runtime_root())}
 
 
@@ -214,7 +251,8 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
     """The saved ``day`` (today, by the day map's own day, when None) as data at the aware time ``now``.
 
     Raises ``Disabled`` while the day map is disabled, and ``ViewError`` for settings or a day file that
-    cannot be read, a zone this machine does not know, or a day without a saved file."""
+    cannot be read, a zone this machine does not know, a day without a saved file, or a day that names a
+    repository taken off the open list while the digest key cannot be read."""
     state = Path(state) if state is not None else service_state()
     try:
         current = settings_module.load(state)
@@ -239,7 +277,27 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
         service = service_installed(state)
         fields = command_fields(state, "backfill", "--days", str(back)) if offered else {}
         raise ViewError("not_saved", day, {**fields, "service": service}, None if service else NOT_SAVED_NO_SERVICE)
-    return _view(saved, current, day, today, now, read_status(state))
+    return _view(_unlisted_hidden(saved, current, state, day), current, day, today, now, read_status(state))
+
+
+def _unlisted_hidden(saved: dict, current: settings_module.Settings, state: Path, day: date) -> dict:
+    """``saved`` with each repository that is no longer on the open list replaced by its digest, as the next
+    save writes it (``store._privatized``): an ``open-repo remove`` interrupted after the list changed
+    leaves days that still name the repository. The key is read as saved and never created, unlike
+    ``settings.digest_key``; without a readable key such a day is not shown."""
+    listed = current.open_repositories
+    if all(place is None or place["class"] != "open" or place["repo"] in listed
+           for record in saved["records"] for place in (record["workspace"], *record["prs"])):
+        return saved
+    try:
+        with settings_module._reading(state) as present:
+            path = settings_module.directory(state) / settings_module.KEY_FILE
+            key = settings_module._key_from(settings_module._read_bytes(path)) if present else None
+    except (SettingsError, OSError):
+        key = None
+    if key is None:
+        raise ViewError("unreadable_day", day, message=UNLISTED_WITHOUT_KEY)
+    return {**saved, "records": [store._privatized(record, listed, key) for record in saved["records"]]}
 
 
 def _view(saved: dict, current: settings_module.Settings, day: date, today: date, now: datetime,
@@ -333,13 +391,24 @@ def _shown_on(threads: dict) -> dict:
         if target in threads:
             continuer[target] = thread
     # A thread continues one thread at most and has one continuer at most, so a walk either ends where
-    # nobody continues the thread or comes back to its start, on a cycle.
-    shown = {}
+    # nobody continues the thread or comes back to its start, on a cycle, and every thread it passes ends
+    # where it does. A walk stops at the first thread already placed, so all the chains cost one pass.
+    shown: dict = {}
     for thread in threads:
-        current = thread
-        while current in continuer and continuer[current] != thread:
+        if thread in shown:
+            continue
+        path, current = [thread], thread
+        while current in continuer and continuer[current] != thread and continuer[current] not in shown:
             current = continuer[current]
-        shown[thread] = thread if current in continuer else current
+            path.append(current)
+        if current not in continuer:
+            end = current
+        elif continuer[current] == thread:
+            end = None  # back at the start: each thread of the cycle keeps its own line
+        else:
+            end = shown[continuer[current]]
+        for member in path:
+            shown[member] = member if end is None else end
     return shown
 
 

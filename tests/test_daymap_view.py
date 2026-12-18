@@ -8,9 +8,12 @@ import json
 import logging
 import os
 from pathlib import Path
+import random
 import re
 import shlex
+import subprocess
 import sys
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -35,7 +38,9 @@ TITLE = re.compile(r"(waiting for you|blocked|working|other threads of the day|c
 
 
 def enabled(state: Path, zone: str = "UTC") -> Path:
-    settings_module.update(state, lambda current: settings_module.enable(current, zone))
+    """The day map enabled with ``REPO`` on the open list, as the records of ``record`` name it."""
+    settings_module.update(state, lambda current: settings_module.with_repository(
+        settings_module.enable(current, zone), REPO, present=True))
     return state
 
 
@@ -273,6 +278,7 @@ def test_a_record_too_long_for_three_items_keeps_one_of_each_list_and_its_links(
                                 for size in range(1, 140)]:
         state = enabled(tmp_path / f"state-{model[0]}-{size}")
         long_repo = "github.com/" + "o" * 39 + "/" + "n" * size
+        settings_module.update(state, lambda current: settings_module.with_repository(current, long_repo, present=True))
         heavy = record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), app=app(91), started_by=2,
                        continues=3, messages_from={app(n): n for n in range(60, 67)})
         heavy = records.validate({**heavy, "workspace": {"class": "open", "repo": long_repo},
@@ -678,3 +684,158 @@ def test_a_line_names_the_lines_that_share_its_pull_requests_once_with_a_continu
     # A thread's own view names the threads, not the lines: the folded thread 1 shares #7 with 4 and 5.
     assert [(link["thread"], link["pr"]) for link in thread_links(view, thread(1))
             if link["kind"] == "same_pr"] == [(thread(4), f"{REPO}#7"), (thread(5), f"{REPO}#7")]
+
+
+def test_a_repository_taken_off_the_open_list_is_shown_by_its_digest_before_the_days_are_rewritten(tmp_path,
+                                                                                                    monkeypatch):
+    """An ``open-repo remove`` interrupted after the open list changed leaves days that still name the
+    repository: the view shows it as the next save writes it, reads the key without creating it, and
+    without a key shows nothing of the day."""
+    other = "github.com/owner/other"
+
+    def elsewhere(n: int, last: str) -> dict:
+        """A thread in ``other``, which stays on the open list, on its pull request #4 and on #9 of ``REPO``."""
+        return records.validate({**record(n, "paused", first=at(DAY, 7), last=last),
+                                 "workspace": {"class": "open", "repo": other},
+                                 "prs": [{"class": "open", "repo": other, "number": 4},
+                                         {"class": "open", "repo": REPO, "number": 9}]})
+
+    def unlisted(state: Path) -> None:
+        settings_module.update(state, lambda current: settings_module.with_repository(current, REPO, present=False))
+
+    state = enabled(tmp_path / "state")
+    settings_module.update(state, lambda current: settings_module.with_repository(current, other, present=True))
+    key = settings_module.digest_key(state)
+    saved = [record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), prs=[7]),
+             record(2, "paused", first=at(DAY, 8), last=at(DAY, 9), prs=[7]), elsewhere(3, at(DAY, 7, 30))]
+    save_day(state, DAY, saved)
+    unlisted(state)
+    folder = settings_module.directory(state)
+    before = {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()}
+    view = build(DAY, NOON, state=state)
+    text, one = render(view), render_thread(view, short(1))
+    digest = records.digest(key, REPO)
+    assert REPO not in text + one + json.dumps(view, default=str)
+    assert f"- needs_user {short(1)} private:{digest[:4]} PR #7 ·" in text
+    assert f"workspace: private {digest}" in one and f"prs: private {digest} #7" in one
+    assert view["same_pr"] == {f"private:{digest}#7": [thread(1), thread(2)], f"{other}#4": [thread(3)],
+                               f"private:{digest}#9": [thread(3)]}
+    assert f"- paused {short(3)} {other} PR #4, private:{digest[:4]}#9 ·" in text  # the listed one keeps its name
+    assert f"prs: open {other} #4, private {digest} #9" in render_thread(view, short(3))
+    assert {path: path.read_bytes() for path in folder.rglob("*") if path.is_file()} == before
+    # Removing it again rewrites the days, and the view of the rewritten day is the same.
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert REPO not in (folder / "days" / f"{DAY.isoformat()}.json").read_text()
+    assert render(build(DAY, NOON, state=state)) == text
+    # Without the key such a day is not shown, and no key is created.
+    save_day(state, DAY, saved)
+    (folder / settings_module.KEY_FILE).unlink()
+    payload = view_module.answer(now=NOON, state=state)
+    assert payload == {**fixed("unreadable_day"), "message": view_module.UNLISTED_WITHOUT_KEY, "day": DAY.isoformat()}
+    assert not (folder / settings_module.KEY_FILE).exists() and REPO not in json.dumps(payload)
+    # A key file that is there but cannot be used is read as none, and left as it is.
+    target = tmp_path / "a-key-elsewhere"
+    target.write_text(key.hex() + "\n")
+    for damage in ("bytes", "link"):
+        path = folder / settings_module.KEY_FILE
+        if damage == "bytes":
+            path.write_text("not a key\n")
+        else:
+            try:
+                path.symlink_to(target)
+            except (OSError, NotImplementedError):  # no symbolic links for this user on Windows
+                continue
+        kept = os.readlink(path) if path.is_symlink() else path.read_bytes()
+        assert view_module.answer(now=NOON, state=state) == payload, damage
+        # The message's command refuses such a key, as the message says, and leaves the day as it was.
+        assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 2, damage
+        assert REPO in (folder / "days" / f"{DAY.isoformat()}.json").read_text()
+        assert (os.readlink(path) if path.is_symlink() else path.read_bytes()) == kept, damage
+        assert target.read_text() == key.hex() + "\n"
+        path.unlink()
+    # A key that cannot be read for another reason is read as none as well.
+    reader = settings_module._read_bytes
+
+    def denied(path: Path):
+        if path.name == settings_module.KEY_FILE:
+            raise PermissionError(13, "denied")
+        return reader(path)
+
+    (folder / settings_module.KEY_FILE).write_text(key.hex() + "\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(settings_module, "_read_bytes", denied)
+        assert view_module.answer(now=NOON, state=state) == payload
+    # A day whose places are all on the open list needs no key.
+    settings_module.update(state, lambda current: settings_module.with_repository(current, REPO, present=True))
+    assert view_module.answer(now=NOON, state=state)["status"] == "ok"
+    # A day that names the repository only in a pull request is shown by its digest as well.
+    alone = enabled(tmp_path / "pull-request-only")
+    settings_module.update(alone, lambda current: settings_module.with_repository(current, other, present=True))
+    hidden = records.digest(settings_module.digest_key(alone), REPO)
+    save_day(alone, DAY, [elsewhere(3, at(DAY, 7, 30))])
+    unlisted(alone)
+    text = render(build(DAY, NOON, state=alone))
+    assert REPO not in text and f"- paused {short(3)} {other} PR #4, private:{hidden[:4]}#9 ·" in text
+    # And one that names it only as a thread's workspace, with no pull request.
+    worked = enabled(tmp_path / "workspace-only")
+    hidden = records.digest(settings_module.digest_key(worked), REPO)
+    save_day(worked, DAY, [record(4, "paused", first=at(DAY, 7), last=at(DAY, 8))])
+    unlisted(worked)
+    view = build(DAY, NOON, state=worked)
+    text = render(view)
+    assert REPO not in text + render_thread(view, short(4)) + json.dumps(view, default=str)
+    assert f"- paused {short(4)} private:{hidden[:4]} · 1 prompt ·" in text
+
+
+def test_continued_threads_are_placed_as_a_walk_from_each_thread_places_them_in_any_order():
+    """``_shown_on`` places every thread as a full walk from each thread does, on chains, forks, cycles and
+    a thread that continues itself, whatever the order the day lists its threads in; the test pins the
+    placement, not the time its early stop saves."""
+
+    def walked(threads: dict) -> dict:
+        continuer = {}
+        for name in sorted(threads, key=lambda t: (view_module._activity(threads[t]), t)):
+            if threads[name]["continues"] in threads:
+                continuer[threads[name]["continues"]] = name
+        shown = {}
+        for name in threads:
+            current = name
+            while current in continuer and continuer[current] != name:
+                current = continuer[current]
+            shown[name] = name if current in continuer else current
+        return shown
+
+    rng = random.Random(918)
+    for size in (1, 2, 3, 5, 8, 30, 200):
+        for _ in range(40):
+            names = [f"claude:{n:08d}" for n in range(size)]
+            threads = {name: {"continues": rng.choice(names + [None, "claude:elsewhere"]),
+                              "last": at(DAY, rng.randrange(24)), "status_at": None} for name in names}
+            for order in range(3):
+                listed = dict(rng.sample(list(threads.items()), size) if order else threads.items())
+                assert view_module._shown_on(listed) == walked(threads), (size, order)
+    chain = {f"claude:{n:08d}": {"continues": f"claude:{n - 1:08d}" if n else None, "last": at(DAY, 9),
+                                 "status_at": None} for n in range(5000)}
+    assert set(view_module._shown_on(chain).values()) == {"claude:00004999"}
+
+
+def test_the_windows_command_quotes_cmd_operators_as_list2cmdline_quotes_a_space(tmp_path, monkeypatch):
+    """``cmd.exe`` reads ``& | < > ^ ( )`` and, in a command's name, ``, ; =`` outside double quotes, which
+    ``list2cmdline`` adds only for a space or a tab: an argument holding one is quoted the same way, and
+    ``argv`` stays as it is."""
+    assert view_module.windows_command(["C:\\py\\python.exe", "-m", "src.daymap", "--state", "C:\\day&map", "enable"]) \
+        == 'C:\\py\\python.exe -m src.daymap --state "C:\\day&map" enable'
+    for operator in "&|<>^(),;=":
+        assert view_module.windows_command([f"C:\\a{operator}b"]) == f'"C:\\a{operator}b"'
+    tricky = ["a b", "a b\\", "a b\\\\", 'a "b"', 'a \\"b', "a\\ b", "a b\\c\\", "\\\\host\\share dir\\"]
+    for arg in tricky:  # with a space list2cmdline quotes it, and the operators are quoted the same way
+        assert view_module._quoted(arg) == subprocess.list2cmdline([arg])
+        assert view_module._quoted(arg.replace(" ", "&")) == subprocess.list2cmdline([arg]).replace(" ", "&")
+    assert view_module.windows_command(["plain", "C:\\no operators\\"]) == subprocess.list2cmdline(
+        ["plain", "C:\\no operators\\"])
+    state = tmp_path / "day&map"  # no space, for which list2cmdline would quote it anyway
+    monkeypatch.setattr(view_module, "os", SimpleNamespace(name="nt"))
+    fields = view_module.command_fields(state, "enable")
+    assert fields["argv"] == [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
+    assert fields["command"] == view_module.windows_command(fields["argv"])
+    assert f'--state "{state}" enable' in fields["command"]

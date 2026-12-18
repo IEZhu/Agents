@@ -261,12 +261,20 @@ activity across every project, so its description asks the model to show it to t
 copy it into a commit, pull request, issue or message only when the user asks, and to log an answer
 that shows it with `log_interaction` and `journal=false`, which writes no journal entry and keeps a
 Stop hook that logs turns from writing one, unless the user asks to keep it. It only reads saved files,
-through the readers above: the settings, the day's file and `last-scan.json`. It starts no scan,
+through the readers above: the settings, the day's file, `last-scan.json` and, for a day that still
+names a repository taken off the open list, the digest key. It starts no scan,
 writes or repairs no file (the only file it can create is the readers' empty `daymap/.lock`, when it
 was deleted by hand), and says how old the last scan is: the age of the day's
 `scanned`, and the service's last error class when its last scan failed. `build(day, now)` returns
 the day as data (the header, the sections, every thread of the day, the links, the counts and the
 gaps) and `render(view, budget)` makes the text; the day map's web page is to use `build` as well.
+A saved day that still names a repository which is no longer on the open list, as one does after an
+`open-repo remove` interrupted before it rewrote the days, is shown with that repository replaced
+by its digest, as the next save writes it; the view reads the digest key as saved and never creates
+it, and when the key cannot be read it answers `unreadable_day` with its own message instead of
+showing the day. That message names `open-repo remove` again, which refuses while `daymap/key` is
+there but damaged or not a regular file, until that file is repaired; deleting it instead makes the
+command create a new key, so the digests saved before no longer match those of later days.
 
 - **Arguments.** `day` (`YYYY-MM-DD`, default today, by the day map's own day), `thread` (one
   thread's whole record with its links instead of the day) and `budget` (1,000 to 8,000 characters,
@@ -328,9 +336,12 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   header, the titles, the count of the waiting threads by age and the closing lines always stay.
 - **Answers.** `{status: "ok", day, view}`. While the day map is disabled, `{status: "disabled",
   message, service, timezone_required, command, argv, directory}`: `command` is `enable` with the
-  server's own interpreter and `--state` of its state directory, quoted for the platform (`argv` is
-  the same as a list, for a client that quotes for its own shell), to run in `directory`, the source
-  tree the server runs from, once the user agrees. `service` says whether a service is installed
+  server's own interpreter and `--state` of its state directory, quoted for the platform's shell:
+  `sh`, or on Windows `cmd.exe`, where an argument that holds one of its operators `& | < > ^ ( )` or
+  delimiters `, ; =` is quoted as one with a space is, although `cmd.exe` still expands `%NAME%`, and
+  `!NAME!` with delayed expansion on, between quotes (`argv` is
+  the same as a list, exact for any shell, for a client that quotes for its own), to run in
+  `directory`, the source tree the server runs from, once the user agrees. `service` says whether a service is installed
   with that state directory (it holds `service.json`): a server started on its own resolves the
   default directory, which the service may not use, and without a service nothing scans the
   directory by itself, so the message then says that `scan` saves the current day instead of
@@ -402,5 +413,8 @@ read, the disabled answer and its command, the day and budget forms, the tool's 
 that carry no exception text, a call that changes no file and shows none of the privacy test's
 planted text, the header of a day saved before a change of zone or start hour, the disabled and
 `not_saved` answers with and without a service and on a machine with no zone name, 400 threads
-on one pull request kept as one group, with a thread's links trimmed to its budget, and the lines
-that share pull requests with a continued thread folded into its continuer's line.
+on one pull request kept as one group, with a thread's links trimmed to its budget, the lines
+that share pull requests with a continued thread folded into its continuer's line, a repository
+taken off the open list shown by its digest as workspace and as pull request (a day with no readable
+key not shown, and no key created), continued threads placed as a walk from each thread places
+them, in any order, and the Windows command with `cmd.exe`'s operators quoted.
