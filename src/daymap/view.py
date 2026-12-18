@@ -475,7 +475,8 @@ def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
     (how old the last scan is), a title with the line that shows the thread and its number of links,
     every field as saved, then the links. Over budget the lists of the fields are shortened first, to
     each limit of ``RECORD_ITEMS`` in turn with a count of the rest, until they leave room for the
-    links' header and count; then the last links go and the view counts them."""
+    links' header and count; then the last links go and the view counts them. Fields too long even then
+    are cut before the links' header."""
     budget = _clamp(budget)
     thread = find(view, name)
     record, head = view["threads"][thread], view["shown_on"][thread]
@@ -498,7 +499,11 @@ def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
     while kept and len("\n".join(shown(fields, kept))) > budget:
         kept -= 1
     text = "\n".join(shown(fields, kept))
-    return text if len(text) <= budget else text[:budget - 1] + "…"
+    if len(text) <= budget:
+        return text
+    # Even one item of each list leaves no room: the fields are cut, never the links' header and count.
+    tail = "\n".join(shown([], kept)[len(top):])
+    return "\n".join(top + fields)[:max(budget - len(tail) - 2, 0)] + "…\n" + tail
 
 
 def _field_text(value, limit: int | None = None) -> str:

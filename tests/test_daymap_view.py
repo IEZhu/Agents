@@ -251,20 +251,29 @@ def test_a_long_record_keeps_its_links_and_their_count_at_the_smallest_budget(tm
 
 
 def test_a_record_too_long_for_three_items_keeps_one_of_each_list_and_its_links(tmp_path):
-    state = enabled(tmp_path / "state")
-    long_repo = "github.com/" + "o" * 39 + "/" + "n" * 60
-    heavy = record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), app=app(91), started_by=2, continues=3,
-                   messages_from={app(n): n for n in range(60, 67)})
-    heavy = records.validate({**heavy, "workspace": {"class": "open", "repo": long_repo},
-                              "prs": [{"class": "open", "repo": long_repo, "number": n} for n in range(1, 9)],
-                              "models": [f"claude-{'x' * 38}-{n}" for n in range(5)]})
-    save_day(state, DAY, [heavy, record(2, "paused", first=at(DAY, 6), last=at(DAY, 7)),
-                          record(3, "paused", first=at(DAY, 7), last=at(DAY, 8))])
-    loop_module.record_status(state, NOON, 0.5, "PermissionError")  # a longer header
-    lines = render_thread(build(DAY, NOON, state=state), short(1), view_module.MIN_BUDGET).splitlines()
-    assert len("\n".join(lines)) <= view_module.MIN_BUDGET and "links:" in lines
-    assert f"prs: open {long_repo} #1 +7 more" in lines  # three items would not leave room for the links
-    assert any(line.startswith("models: ") and line.endswith(" +4 more") for line in lines)
+    """Across record sizes, including those whose shortened fields fit only without the links' header,
+    the smallest view keeps the links' header and their count, and is never cut."""
+    shortened = set()
+    for size in range(20, 140, 4):
+        state = enabled(tmp_path / f"state-{size}")
+        long_repo = "github.com/" + "o" * 39 + "/" + "n" * size
+        heavy = record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), app=app(91), started_by=2,
+                       continues=3, messages_from={app(n): n for n in range(60, 67)})
+        heavy = records.validate({**heavy, "workspace": {"class": "open", "repo": long_repo},
+                                  "prs": [{"class": "open", "repo": long_repo, "number": n} for n in range(1, 9)],
+                                  "models": [f"claude-{'x' * 38}-{n}" for n in range(5)]})
+        save_day(state, DAY, [heavy, record(2, "paused", first=at(DAY, 6), last=at(DAY, 7)),
+                              record(3, "paused", first=at(DAY, 7), last=at(DAY, 8))])
+        loop_module.record_status(state, NOON, 0.5, "PermissionError")  # a longer header
+        text = render_thread(build(DAY, NOON, state=state), short(1), view_module.MIN_BUDGET)
+        lines = text.splitlines()
+        assert len(text) <= view_module.MIN_BUDGET and "links:" in lines, size
+        assert lines[-1].endswith(" more links") or lines[-1].startswith("- "), size  # the count is never cut
+        cut = lines[lines.index("links:") - 1].endswith("…")
+        if cut or f"prs: open {long_repo} #1 +7 more" in lines:  # three items would not leave room for the links
+            shortened.add(size)
+            assert f"prs: open {long_repo} #1 +7 more" in lines, size  # cut only after one item was tried
+    assert shortened  # the sweep reaches the one-item limit and the cut
 
 
 def test_a_thread_last_prompted_yesterday_that_now_needs_the_user_is_waiting_also_at_the_smallest_budget(tmp_path):

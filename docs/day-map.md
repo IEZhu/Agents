@@ -308,7 +308,7 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   the last scan is, then names the line that shows the thread and counts its links, gives every
   field as saved and its links. Over budget the lists of the fields are shortened first, to 3 items
   and then to 1, each with a count of the rest, until the links' header and count fit; then the
-  last links go, with a count. A sender whose app id several threads of the day share is marked so.
+  last links go, with a count. Fields too long even then are cut before the links' header. A sender whose app id several threads of the day share is marked so.
 - **Over budget**, the last lines of each section go, the sections in this order: carried over,
   other, working, blocked, waiting; each section's title says how many it lost (`over budget`). The
   header, the titles, the count of the waiting threads by age and the closing lines always stay.
