@@ -27,6 +27,7 @@ import sys
 
 from . import records, settings as settings_module, store
 from .loop import read_status
+from .scan import MAX_DAYS
 from .settings import SettingsError
 
 DEFAULT_BUDGET = 4_000
@@ -53,9 +54,9 @@ DIGEST_CHARS = 4
 LINE_LINKS = 3
 LINE_PRS = 3
 PLACE_CHARS = 60
-#: A thread's own view names this many items of a list field (pull requests, models, senders), then counts the rest.
-RECORD_ITEMS = 3
-BACKFILL_DAYS = 30  # the most days ``backfill`` takes (``scan.MAX_DAYS``)
+#: A thread's own view gives every item of a list field (pull requests, models, senders) while the budget
+#: holds them with the links' header and count; otherwise this many, then one, each with a count of the rest.
+RECORD_ITEMS = (3, 1)
 PREFIX = re.compile(r"[0-9a-f][0-9a-f-]{7,35}")
 CLIENTS = "only Claude Code on this machine"
 
@@ -119,11 +120,6 @@ def command_fields(state: Path, *command: str) -> dict:
     argv = daymap_argv(state, *command)
     return {"command": subprocess.list2cmdline(argv) if os.name == "nt" else shlex.join(argv), "argv": argv,
             "directory": str(runtime_root())}
-
-
-def enable_command(state: Path) -> str:
-    """The command that enables the day map of ``state``: the running interpreter, quoted for this platform."""
-    return command_fields(state, "enable")["command"]
 
 
 def disabled(state: Path) -> dict:
@@ -200,7 +196,7 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
         raise ViewError("unreadable_day", day) from None
     if saved is None:
         back = (today - day).days + 1  # backfill saves the last N days, today included
-        extra = command_fields(state, "backfill", "--days", str(back)) if 1 <= back <= BACKFILL_DAYS else {}
+        extra = command_fields(state, "backfill", "--days", str(back)) if 1 <= back <= MAX_DAYS else {}
         raise ViewError("not_saved", day, extra)
     return _view(saved, current, day, today, now, read_status(state))
 
@@ -477,37 +473,40 @@ def render(view: dict, budget: int = DEFAULT_BUDGET) -> str:
 def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
     """One thread's whole record and its links in both directions, within ``budget``: the day's header
     (how old the last scan is), a title with the line that shows the thread and its number of links,
-    every field as saved (a list past ``RECORD_ITEMS`` items with a count of the rest), then the links;
-    over budget the last links go and the view counts them."""
+    every field as saved, then the links. Over budget the lists of the fields are shortened first, to
+    each limit of ``RECORD_ITEMS`` in turn with a count of the rest, until they leave room for the
+    links' header and count; then the last links go and the view counts them."""
     budget = _clamp(budget)
     thread = find(view, name)
     record, head = view["threads"][thread], view["shown_on"][thread]
     links = [_link_text(view, link) for link in view["links"][thread]]
     title = (f"thread {thread} of {view['day']}" + ("" if head == thread else f", shown on the line of {head}")
              + f" · {_plural(len(links), 'link')}")
-    fields = [_header_text(view["header"]), title] + [f"{field}: {_field_text(record[field])}"
-                                                      for field in records.FIELDS if field != "thread"]
+    top = [_header_text(view["header"]), title]
 
-    def shown(kept: int) -> list:
+    def shown(fields: list, kept: int) -> list:
         if not links:
-            return fields + ["links: none"]
+            return top + fields + ["links: none"]
         more = len(links) - kept
-        return fields + ["links:"] + links[:kept] + ([f"- … {more} more links"] if more else [])
+        return top + fields + ["links:"] + links[:kept] + ([f"- … {more} more links"] if more else [])
 
+    for limit in (None, *RECORD_ITEMS):
+        fields = [f"{field}: {_field_text(record[field], limit)}" for field in records.FIELDS if field != "thread"]
+        if len("\n".join(shown(fields, 0))) <= budget:
+            break
     kept = len(links)
-    while kept and len("\n".join(shown(kept))) > budget:
+    while kept and len("\n".join(shown(fields, kept))) > budget:
         kept -= 1
-    text = "\n".join(shown(kept))
+    text = "\n".join(shown(fields, kept))
     return text if len(text) <= budget else text[:budget - 1] + "…"
 
 
-def _field_text(value) -> str:
-    """A record's value, a list or a map past ``RECORD_ITEMS`` items shortened with a count of the rest."""
-    if isinstance(value, dict) and "class" not in value and len(value) > RECORD_ITEMS:
-        shown = dict(list(value.items())[:RECORD_ITEMS])
-        return f"{_value(shown)} +{len(value) - RECORD_ITEMS} more"
-    if isinstance(value, list) and len(value) > RECORD_ITEMS:
-        return f"{_value(value[:RECORD_ITEMS])} +{len(value) - RECORD_ITEMS} more"
+def _field_text(value, limit: int | None = None) -> str:
+    """A record's value; with ``limit``, a list or a map past that many items shortened with a count of the rest."""
+    if limit is not None and isinstance(value, dict) and "class" not in value and len(value) > limit:
+        return f"{_value(dict(list(value.items())[:limit]))} +{len(value) - limit} more"
+    if limit is not None and isinstance(value, list) and len(value) > limit:
+        return f"{_value(value[:limit])} +{len(value) - limit} more"
     return _value(value)
 
 

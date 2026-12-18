@@ -306,8 +306,9 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   `unknown_thread` or `ambiguous_thread`. Any thread of the day can be named, one that a line
   continues or leaves out included. Its view starts with the day's header, so it too says how old
   the last scan is, then names the line that shows the thread and counts its links, gives every
-  field as saved (a list past 3 items with a count of the rest) and its links, the last of which go
-  over budget with a count. A sender whose app id several threads of the day share is marked so.
+  field as saved and its links. Over budget the lists of the fields are shortened first, to 3 items
+  and then to 1, each with a count of the rest, until the links' header and count fit; then the
+  last links go, with a count. A sender whose app id several threads of the day share is marked so.
 - **Over budget**, the last lines of each section go, the sections in this order: carried over,
   other, working, blocked, waiting; each section's title says how many it lost (`over budget`). The
   header, the titles, the count of the waiting threads by age and the closing lines always stay.
@@ -315,7 +316,7 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   message, command, argv, directory}`: `command` is `enable` with the server's own interpreter and
   `--state` of its state directory, quoted for the platform (`argv` is the same as a list, for a
   client that quotes for its own shell), to run in `directory`, the source tree the server runs
-  from, once the user agrees. `not_saved` (for a day at most 30 days back) and
+  from, once the user agrees. `not_saved` (for one of the last 30 days, today included) and
   `unreadable_settings` carry the same three fields, for `backfill --days N` and `status`.
   Errors are `{status: "error", code, message}` with a fixed message per code (and `day` once it is
   known): `invalid_day`, `invalid_budget`, `not_saved` (the day has no file), `unknown_thread`,

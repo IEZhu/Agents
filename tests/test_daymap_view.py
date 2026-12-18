@@ -246,6 +246,25 @@ def test_a_long_record_keeps_its_links_and_their_count_at_the_smallest_budget(tm
     assert f"prs: open {REPO} #100, open {REPO} #101, open {REPO} #102 +27 more" in lines
     assert any(line.startswith("messages_from: ") and line.endswith(" +9 more") for line in lines)
     assert "links:" in lines and lines[-1].startswith("- … ") and lines[-1].endswith(" more links")
+    whole = render_thread(build(DAY, NOON, state=state), short(1), view_module.MAX_BUDGET).splitlines()
+    assert "prs: " + ", ".join(f"open {REPO} #{n}" for n in range(100, 130)) in whole  # the budget holds them all
+
+
+def test_a_record_too_long_for_three_items_keeps_one_of_each_list_and_its_links(tmp_path):
+    state = enabled(tmp_path / "state")
+    long_repo = "github.com/" + "o" * 39 + "/" + "n" * 60
+    heavy = record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), app=app(91), started_by=2, continues=3,
+                   messages_from={app(n): n for n in range(60, 67)})
+    heavy = records.validate({**heavy, "workspace": {"class": "open", "repo": long_repo},
+                              "prs": [{"class": "open", "repo": long_repo, "number": n} for n in range(1, 9)],
+                              "models": [f"claude-{'x' * 38}-{n}" for n in range(5)]})
+    save_day(state, DAY, [heavy, record(2, "paused", first=at(DAY, 6), last=at(DAY, 7)),
+                          record(3, "paused", first=at(DAY, 7), last=at(DAY, 8))])
+    loop_module.record_status(state, NOON, 0.5, "PermissionError")  # a longer header
+    lines = render_thread(build(DAY, NOON, state=state), short(1), view_module.MIN_BUDGET).splitlines()
+    assert len("\n".join(lines)) <= view_module.MIN_BUDGET and "links:" in lines
+    assert f"prs: open {long_repo} #1 +7 more" in lines  # three items would not leave room for the links
+    assert any(line.startswith("models: ") and line.endswith(" +4 more") for line in lines)
 
 
 def test_a_thread_last_prompted_yesterday_that_now_needs_the_user_is_waiting_also_at_the_smallest_budget(tmp_path):
@@ -399,6 +418,11 @@ def test_the_day_and_the_budget_take_only_their_forms(tmp_path):
                                         **view_module.command_fields(state, "backfill", "--days", "8")}
     assert answer(day="2026-12-01")["argv"][-3:] == ["backfill", "--days", "8"]
     assert "command" not in answer(day="2026-10-01") and "command" not in answer(day="2026-12-09")
+    for day, days in (("2026-11-09", "30"), ("2026-12-07", "2")):  # backfill --days N saves N days, today included
+        assert answer(day=day)["argv"][-1] == days
+    assert "command" not in answer(day="2026-11-08")  # 31 days: more than backfill takes
+    unsaved_today = view_module.answer(now=NOON + timedelta(days=1), state=state)
+    assert unsaved_today["code"] == "not_saved" and unsaved_today["argv"][-3:] == ["backfill", "--days", "1"]
     assert answer()["day"] == answer(day=" ")["day"] == answer(day=" 2026-12-08 ")["day"] == "2026-12-08"
     assert len(answer(budget=10)["view"]) <= view_module.MIN_BUDGET < len(answer()["view"])
     assert view_module.DEFAULT_BUDGET < len(answer(budget=10 ** 6)["view"]) <= view_module.MAX_BUDGET

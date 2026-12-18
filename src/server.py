@@ -3001,7 +3001,7 @@ async def day_view(
     message, command, argv, directory}; enabling it needs the user's consent. Errors: {status:
     error, code, message}, a fixed message per code: invalid_day, invalid_budget, not_saved,
     unknown_thread, ambiguous_thread, unreadable_settings, unknown_zone, unreadable_day or
-    internal.
+    internal. not_saved and unreadable_settings also give command, argv and directory.
     """
     debug_log("day_view", "req", {"day": day is not None, "thread": thread is not None,
                                   "budget": budget if isinstance(budget, int) else None})
