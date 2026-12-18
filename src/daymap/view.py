@@ -196,8 +196,10 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
         raise ViewError("unreadable_day", day) from None
     if saved is None:
         back = (today - day).days + 1  # backfill saves the last N days, today included
-        extra = command_fields(state, "backfill", "--days", str(back)) if 1 <= back <= MAX_DAYS else {}
-        raise ViewError("not_saved", day, extra)
+        since = current.enabled_day()
+        # A day before the last enable was left unsaved on purpose (#917): saving it needs the user's word.
+        offered = 1 <= back <= MAX_DAYS and (since is None or day >= since)
+        raise ViewError("not_saved", day, command_fields(state, "backfill", "--days", str(back)) if offered else {})
     return _view(saved, current, day, today, now, read_status(state))
 
 

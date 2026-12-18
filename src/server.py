@@ -2989,19 +2989,21 @@ async def day_view(
 ) -> str:
     """Show a saved day of the day map: this machine's Claude Code threads of one day.
 
-    It reads only what the service saved, says how old the last scan is and starts no scan.
-    Sections: waiting for you (needs_user, review; 12 at most, the rest counted by age),
-    blocked, working (a saved status, so never call a thread live), other threads of the day
-    and carried over; then ready to close, scheduled and headless sessions, and the gaps. A
-    line names a thread by 8 characters of its session id, and a continued thread is shown on
-    the line of the one that continues it. Over budget, carried, other, working, blocked and
-    waiting lines go in that order, and the view counts them.
+    It reads only what the service saved, says how old the last scan is, starts no scan.
+    It is the user's own activity across projects: show it to them, and copy it into a
+    commit, pull request, issue or message only at their request. Sections: waiting for you
+    (needs_user, review; 12 at most, the rest by age), blocked, working (a saved
+    status: never call a thread live), other threads of the day, carried over; then ready to
+    close, scheduled and headless sessions, gaps. A continued thread shows on its
+    continuer's line. Over budget, carried, other, working, blocked, waiting lines go in that
+    order, counted.
 
-    Returns JSON {status: ok, day, view}. While the day map is disabled: {status: disabled,
-    message, command, argv, directory}; enabling it needs the user's consent. Errors: {status:
-    error, code, message}, a fixed message per code: invalid_day, invalid_budget, not_saved,
+    Returns JSON {status: ok, day, view}. Disabled: {status: disabled, message, command,
+    argv, directory}; enabling needs the user's consent. Errors: {status: error, code,
+    message}, a fixed message per code: invalid_day, invalid_budget, not_saved,
     unknown_thread, ambiguous_thread, unreadable_settings, unknown_zone, unreadable_day or
-    internal. not_saved and unreadable_settings also give command, argv and directory.
+    internal. unreadable_settings and a not_saved day open to backfill also give command,
+    argv and directory.
     """
     debug_log("day_view", "req", {"day": day is not None, "thread": thread is not None,
                                   "budget": budget if isinstance(budget, int) else None})

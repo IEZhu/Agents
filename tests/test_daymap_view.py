@@ -446,7 +446,7 @@ async def test_the_tool_is_read_only_answers_once_encoded_and_takes_no_workspace
     tool = {tool.name: tool for tool in await server.mcp.list_tools()}["day_view"]
     assert (tool.annotations.readOnlyHint, tool.annotations.openWorldHint) == (True, False)
     assert "day_view" in server.SINGLE_ENCODED_TOOLS and tool.outputSchema["type"] == "object"
-    assert len(tool.description) < 1200
+    assert len(tool.description) < 1200 and "user's own activity" in tool.description
     assert set(tool.inputSchema["properties"]) == {"day", "thread", "budget"}
     content, structured = await server.mcp.call_tool("day_view", {})
     assert structured == json.loads(content[0].text) and structured["status"] == "disabled"
@@ -528,3 +528,14 @@ async def test_day_view_changes_no_file_and_its_result_holds_no_planted_text(ser
     assert [json.loads(result)["status"] for result in results] == ["ok"] * 5 + ["error"] * 4
     shown = capsys.readouterr()
     assert PLANT not in "".join(results) + repr(logged) + caplog.text + shown.out + shown.err
+
+
+def test_a_day_before_the_last_enable_is_offered_no_backfill(tmp_path):
+    """The days before the last ``enable`` were left unsaved on purpose: saving one needs the user's word."""
+    state = enabled(tmp_path / "state")
+    settings_module.update(state, lambda current: replace(current, enabled_on="2026-12-05"))
+    save_day(state, DAY, [record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10))])
+    before = view_module.answer(day="2026-12-04", now=NOON, state=state)
+    assert before == {**fixed("not_saved"), "day": "2026-12-04"}
+    on = view_module.answer(day="2026-12-05", now=NOON, state=state)
+    assert on["code"] == "not_saved" and on["argv"][-3:] == ["backfill", "--days", "4"]

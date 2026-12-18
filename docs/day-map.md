@@ -256,7 +256,9 @@ nobody has to ask for it.
 
 ## The day view
 
-The MCP tool `day_view` shows one saved day (`src/daymap/view.py`). It only reads saved files,
+The MCP tool `day_view` shows one saved day (`src/daymap/view.py`). Its answer is the user's own
+activity across every project, so its description asks the model to show it to the user and to
+copy it into a commit, pull request, issue or message only when the user asks. It only reads saved files,
 through the readers above: the settings, the day's file and `last-scan.json`. It starts no scan,
 writes or repairs no file (the only file it can create is the readers' empty `daymap/.lock`, when it
 was deleted by hand), and says how old the last scan is: the age of the day's
@@ -316,7 +318,8 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   message, command, argv, directory}`: `command` is `enable` with the server's own interpreter and
   `--state` of its state directory, quoted for the platform (`argv` is the same as a list, for a
   client that quotes for its own shell), to run in `directory`, the source tree the server runs
-  from, once the user agrees. `not_saved` (for one of the last 30 days, today included) and
+  from, once the user agrees. `not_saved` (for one of the last 30 days, today included, and not
+  before `enabled_on`, since the days before it were left unsaved on purpose) and
   `unreadable_settings` carry the same three fields, for `backfill --days N` and `status`.
   Errors are `{status: "error", code, message}` with a fixed message per code (and `day` once it is
   known): `invalid_day`, `invalid_budget`, `not_saved` (the day has no file), `unknown_thread`,
