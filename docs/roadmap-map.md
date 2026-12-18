@@ -203,13 +203,15 @@ summary line of the Map level and the sync chip's tooltip read "built from main 
 commit's first seven digits, beside the time the data was read. `scripts/roadmap_map.py` takes the
 branch and the commit from its own checkout with `git rev-parse` and `git symbolic-ref` and stores
 them in `data.json` as `built_from`, with `branch` and `commit`. `branch` is null for a detached
-checkout and for a name with characters other than letters, digits, `.`, `_`, `/` and `-`, and the
-page then reads "built from commit" and the seven digits. Only the script's own checkout counts:
-git runs without the caller's `GIT_*` variables, and a tree without a `.git` of its own is never
-read as the repository around it. When the commit cannot be read (no git, no `.git`, a time-out or
-any git error) `built_from` is null, the page leaves the words out, and the build goes on. A local
-build names the local checkout's branch the same way; a build from the fixture shows it in the
-summary line only, since its chip says that the data is the fixture's.
+checkout and for a name that does not start with an ASCII letter or digit, holds characters other
+than ASCII letters, digits, `.`, `_`, `/` and `-`, or is longer than 120 characters, and the page
+then reads "built from commit" and the seven digits. Only the script's own checkout counts: git
+runs without the caller's `GIT_*` variables and stops its search at the checkout, so a tree without
+a `.git` of its own, or with one that is not a repository, is never read as the repository around
+it. When the commit cannot be read (no git, no `.git`, a time-out or any git error) `built_from` is
+null, the page leaves the words out, and the build goes on. A local build names the local
+checkout's branch the same way; a build from the fixture shows it in the summary line only, since
+its chip says that the data is the fixture's.
 
 The workflow checks out the branch it runs from, which for the schedule and the events above is
 `main`, so a level that exists only on `dev` shows up after the next promotion. To publish the map

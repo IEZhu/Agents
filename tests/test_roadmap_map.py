@@ -369,11 +369,14 @@ def test_a_checkout_without_a_commit_or_a_repository_of_its_own_names_nothing(tm
     empty.mkdir()
     _git(empty, "init", "-q")
     assert rm.read_checkout(empty) is None
-    # A tree inside another repository's working tree, such as an unpacked copy, is not that repository.
+    # A tree inside another repository's working tree, such as an unpacked copy, is not that repository,
+    # nor is it when it holds a .git that is not a repository.
     _git(empty, "commit", "-q", "--allow-empty", "-m", "first")
     inner = empty / "copy"
     inner.mkdir()
     assert rm.read_checkout(empty) is not None and rm.read_checkout(inner) is None
+    (inner / ".git").mkdir()
+    assert rm.read_checkout(inner) is None
 
 
 @pytest.mark.parametrize("failure", [FileNotFoundError("git"), subprocess.TimeoutExpired("git", 10),
@@ -386,13 +389,36 @@ def test_without_git_the_build_names_nothing_and_goes_on(tmp_path, monkeypatch, 
         raise failure
     monkeypatch.setattr(rm.subprocess, "run", refuse)
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
-    assert rm.read_checkout(ROOT) is None
-    # Each git call is bounded in time, decodes any bytes and runs without the caller's GIT_* variables.
+    root = tmp_path / "repo"
+    (root / ".git").mkdir(parents=True)
+    assert rm.read_checkout(root) is None
+    # Each git call is bounded in time, decodes any bytes, runs without the caller's GIT_* variables
+    # and stops its search at the checkout.
+    ceiling = {"GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(root))}
     assert calls and all(call["timeout"] == rm.GIT_TIMEOUT_SECONDS and call["errors"] == "replace"
-                         and not any(name.startswith("GIT_") for name in call["env"]) for call in calls)
+                         and {name: value for name, value in call["env"].items() if name.startswith("GIT_")}
+                         == ceiling for call in calls)
     assert rm.main(["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]) == 0
     data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
     assert data["built_from"] is None
+
+
+@pytest.mark.parametrize("commit, recorded", [("ab" * 20, True), ("ab" * 32, True), ("ab" * 25, False),
+                                              ("AB" * 20, False)])
+def test_a_commit_of_either_object_format_is_recorded(tmp_path, monkeypatch, commit, recorded):
+    def answer(argv, **kwargs):
+        out = commit if "rev-parse" in argv else "dev"
+        return subprocess.CompletedProcess(argv, 0, stdout=out + "\n", stderr="")
+    monkeypatch.setattr(rm.subprocess, "run", answer)
+    (tmp_path / ".git").mkdir()
+    expected = {"branch": "dev", "commit": commit} if recorded else None
+    assert rm.read_checkout(tmp_path) == expected
+
+
+def test_the_page_applies_the_scripts_branch_and_commit_patterns():
+    script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
+    body = re.search(r"  function builtFrom\(.*?\n  \}", script, re.S).group(0)
+    assert f"/^{rm.COMMIT_ID.pattern}$/" in body and f"/^{rm.BRANCH_NAME.pattern}$/" in body
 
 
 def test_the_site_records_the_checkout_it_was_built_from(tmp_path, monkeypatch):

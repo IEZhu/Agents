@@ -1047,14 +1047,16 @@ def read_checkout(root: Path = ROOT) -> dict | None:
     assume ``main`` (#969). A detached checkout, or a branch whose name has other characters than
     ``BRANCH_NAME`` allows, gives a commit and no branch. Only ``root``'s own repository counts:
     without a ``.git`` there, an enclosing repository is never read, and git runs without the
-    caller's ``GIT_*`` variables, so an inherited ``GIT_DIR`` cannot point it elsewhere. Without
-    git, on a time-out or on any git error this returns None and the page says nothing about it:
-    the build never fails for want of this line. Only ``rev-parse`` and ``symbolic-ref`` run,
-    which read refs and start no hook.
+    caller's ``GIT_*`` variables, so an inherited ``GIT_DIR`` cannot point it elsewhere, and with
+    its search stopped at ``root``, so a ``.git`` there that is not a repository does not let it
+    read the one around it either. Without git, on a time-out or on any git error this returns
+    None and the page says nothing about it: the build never fails for want of this line. Only
+    ``rev-parse`` and ``symbolic-ref`` run, which read refs and start no hook.
     """
-    if not (root / ".git").exists():
+    if not os.path.exists(root / ".git"):  # False, not an error, on any OSError
         return None
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(root))
 
     def git(*args: str) -> str:
         try:
