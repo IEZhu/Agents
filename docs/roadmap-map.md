@@ -196,6 +196,60 @@ place; the page names the time its data was read, so a stale map shows its age. 
 published map, for example after removing an issue it copied, unpublish the site in Settings > Pages
 or let a later run replace it.
 
+### Which branch the map shows
+
+The site is built from whichever branch the build job checked out, so the page says which: the
+summary line of the Map level and the sync chip's tooltip read "built from main at" and the
+commit's first seven digits, beside the time the data was read. `scripts/roadmap_map.py` takes the
+branch and the commit from its own checkout with `git rev-parse` and `git symbolic-ref` and stores
+them in `data.json` as `built_from`, with `branch` and `commit`. The branch is read as its full ref,
+so a tag of the same name does not turn `dev` into `heads/dev`. `branch` is null for a detached
+checkout and for a name that does not start with an ASCII letter or digit, holds characters other
+than ASCII letters, digits, `.`, `_`, `/` and `-`, or is longer than 120 characters, and the page
+then reads "built from commit" and the seven digits. Only the script's own checkout counts: git
+runs without the caller's `GIT_*` variables and stops its search at the checkout, so a tree without
+a `.git` of its own, or with one that is not a repository, is never read as the repository around
+it. When the commit or the branch cannot be read (no git, no `.git`, a time-out or any git error)
+`built_from` is null, the page leaves the words out, and the build goes on. A local build names the local
+checkout's branch the same way; a build from the fixture shows it in the summary line only, since
+its chip says that the data is the fixture's.
+
+The workflow checks out the branch it runs from, which for the schedule and the events above is
+`main`, so a level that exists only on `dev` shows up after the next promotion. To publish the map
+from `dev` within one build of a merge there, the `with:` of the build job's `actions/checkout`
+step gains one line:
+
+```yaml
+        with:
+          ref: dev
+          persist-credentials: false
+```
+
+The build then runs `dev`'s script, roadmap and page with the same read-only token, the deploy job
+still runs only from `main`'s copy of the workflow, and the run stays one build within the request
+budget above. A merge into `dev` already starts a run through the Documentation workflow. The page
+keeps naming the last promotion, so what has been released stays visible. The line also applies to
+a manual run started from another branch, which today builds that branch's own script and page and
+would then build `dev`'s; `ref: ${{ github.ref == 'refs/heads/main' && 'dev' || github.ref }}`
+keeps such a run on its own branch. Cloud self-development never changes `.github/`, so this step
+is the owner's (#969). A second site under `/dev/` next to the one from `main` would instead need
+two builds, and twice the requests, in every run.
+
+What stays `main`'s is the workflow file itself: the build job's permissions, its command line and
+its Python version. A change on `dev` that needs a change to one of them runs without it until the
+next promotion, so it has to keep working with `main`'s copy until then. If it does not, every
+build fails and deploys nothing, the published map stays at the last good build, and its sync chip
+turns to the warning tone after 90 minutes.
+
+Nothing stands between a merge into `dev` and the public page: a Documentation run that failed on
+`dev`'s newest commit still starts a build of it, and so does the next schedule or issue event. A
+page that draws wrongly is taken back by a revert on `dev`, or by removing the line on `main`;
+Settings > Pages unpublishes the site at once.
+
+The words name the build of `data.json`, not the page code a reader's tab is running: an open tab
+fetches `data.json` again every five minutes but keeps the script it first loaded, so after a
+deployment it names the newer commit until it is reloaded.
+
 ## Design source
 
 `scripts/templates/roadmap-map/map.css` copies, verbatim, the token blocks (light, and the two

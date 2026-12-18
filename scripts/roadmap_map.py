@@ -25,6 +25,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 import sys
 import urllib.parse
 import urllib.request
@@ -1031,6 +1032,54 @@ def write_site(out: Path, data: dict, templates: Path = TEMPLATES) -> list[Path]
     return written
 
 
+# A branch name the page shows: what git allows in a branch, narrowed to the plain characters this
+# repository's branches use, so an odd name is left out rather than quoted.
+BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}")
+# A commit ID of a SHA-1 or a SHA-256 repository.
+COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+GIT_TIMEOUT_SECONDS = 10
+
+
+def read_checkout(root: Path = ROOT) -> dict | None:
+    """The branch and commit of the checkout at ``root``, so the page can say what it was built from.
+
+    The workflow builds from whichever branch it checked out, so the page names it rather than
+    assume ``main`` (#969). A detached checkout, or a branch whose name has other characters than
+    ``BRANCH_NAME`` allows, gives a commit and no branch. Only ``root``'s own repository counts:
+    without a ``.git`` there, an enclosing repository is never read, and git runs without the
+    caller's ``GIT_*`` variables, so an inherited ``GIT_DIR`` cannot point it elsewhere, and with
+    its search stopped at ``root``, so a ``.git`` there that is not a repository does not let it
+    read the one around it either. Without git, on a time-out or on any git error in either read
+    this returns None and the page says nothing about it: the build never fails for want of this
+    line. Only ``rev-parse`` and ``symbolic-ref`` run, which read refs and start no hook.
+    """
+    if not os.path.exists(root / ".git"):  # False, not an error, on any OSError
+        return None
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(root))
+
+    def git(*args: str) -> tuple[int, str] | None:
+        try:
+            done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
+                                  errors="replace", env=env, timeout=GIT_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return None
+        return done.returncode, (done.stdout or "").strip()
+
+    read = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    commit = read[1] if read and read[0] == 0 else ""
+    if not COMMIT_ID.fullmatch(commit):
+        return None
+    # With --quiet a detached HEAD exits 1 and says nothing; any other failure is a git error. The
+    # full ref is read, not --short, which answers heads/dev when a tag is also named dev.
+    read = git("symbolic-ref", "--quiet", "HEAD")
+    if read is None or read[0] not in (0, 1):
+        return None
+    ref = read[1] if read[0] == 0 else ""
+    branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
+    return {"branch": branch if BRANCH_NAME.fullmatch(branch) else None, "commit": commit}
+
+
 def _parse_now(value: str | None) -> dt.datetime:
     if not value:
         return dt.datetime.now(dt.timezone.utc)
@@ -1061,6 +1110,7 @@ def main(argv: list[str] | None = None) -> int:
             source = read_live(GitHub(token), repo, roadmap["snapshot"], now, mapped=set(issue_places(roadmap)))
             mode = "live"
         data = build_data(roadmap, source, repo, now, mode)
+        data["built_from"] = read_checkout()
         written = write_site(args.out, data)
     except (RoadmapError, SourceError, OSError, ValueError) as error:
         print(f"roadmap_map: {error}", file=sys.stderr)
