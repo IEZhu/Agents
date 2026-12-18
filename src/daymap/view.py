@@ -99,11 +99,13 @@ UNLISTED_WITHOUT_KEY = ("This day still names a repository that is no longer on 
                         "digest key could not be read to hide it. python -m src.daymap open-repo remove with that "
                         "repository rewrites the saved days; when daymap/key in the state directory is there but "
                         "damaged or not a regular file, that command refuses until the file is repaired. An empty "
-                        "file counts as none: the command then creates a new key, as it does when the file is "
-                        "deleted, so the digests saved before no longer match those of later days.")
-#: ``command_note`` on Windows when an argument holds one of ``CMD_EXPANSION``, where ``command`` is null.
-NO_WINDOWS_COMMAND = ("An argument holds % or !, which cmd.exe expands even between double quotes, so no command "
-                      "line is given: run argv as an argument list in directory.")
+                        "file (zero bytes) counts as none: the command then creates a new key, as it does when the "
+                        "file is deleted, so the digests saved before no longer match those of later days.")
+#: ``command_note`` on Windows when an argument or the directory holds one of ``CMD_EXPANSION``, where
+#: ``command`` is null.
+NO_WINDOWS_COMMAND = ("An argument or the directory holds % or !, which cmd.exe expands even between double "
+                      "quotes, so command is null: run argv as an argument list in directory instead, with any "
+                      "arguments the message adds to command appended to it.")
 #: The ``not_saved`` message when no service is installed with the state directory.
 NOT_SAVED_NO_SERVICE = ("This day has no saved file, and no service is installed with this state directory to save "
                         "days by itself; python -m src.daymap scan saves the current day and backfill --days N the "
@@ -191,12 +193,16 @@ def _quoted(arg: str) -> str:
 def command_fields(state: Path, *command: str) -> dict:
     """``command`` quoted for this platform's shell, ``cmd.exe`` on Windows (``windows_command``) and
     ``sh`` elsewhere, ``argv`` for a client that quotes for its own shell, and ``directory``, the source
-    tree the server runs from, where ``python -m src.daymap`` resolves. On Windows an argument that
-    ``cmd.exe`` would expand makes ``command`` null and adds ``command_note``, which says to run ``argv``."""
+    tree the server runs from, where ``python -m src.daymap`` resolves. On Windows an argument or a
+    ``directory`` that ``cmd.exe`` would expand makes ``command`` null and adds ``command_note``, which says
+    to run ``argv``: a client changes into ``directory`` with ``cmd.exe`` too."""
     from src.runtime_paths import runtime_root
-    argv = daymap_argv(state, *command)
-    line = windows_command(argv) if os.name == "nt" else shlex.join(argv)
-    fields = {"command": line, "argv": argv, "directory": str(runtime_root())}
+    argv, directory = daymap_argv(state, *command), str(runtime_root())
+    if os.name != "nt":
+        line = shlex.join(argv)
+    else:
+        line = None if any(character in directory for character in CMD_EXPANSION) else windows_command(argv)
+    fields ={"command": line, "argv": argv, "directory": directory}
     return fields if line is not None else {**fields, "command_note": NO_WINDOWS_COMMAND}
 
 

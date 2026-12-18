@@ -419,9 +419,11 @@ def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates
     payload = view_module.answer(now=NOON, state=state)
     argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
     assert payload == {"status": "disabled", "message": view_module.DISABLED, "service": True,
-                       "timezone_required": False, "command": payload["command"], "argv": argv,
-                       "directory": str(runtime_root())}
-    if os.name == "nt":
+                       "timezone_required": False, **view_module.command_fields(state, "enable")}
+    assert payload["argv"] == argv and payload["directory"] == str(runtime_root())
+    if payload["command"] is None:  # on a Windows host whose paths hold % or !, which cmd.exe expands
+        assert os.name == "nt" and payload["command_note"] == view_module.NO_WINDOWS_COMMAND
+    elif os.name == "nt":
         assert all(part in payload["command"] for part in argv)
     else:
         assert shlex.split(payload["command"]) == argv
@@ -758,7 +760,7 @@ def test_a_repository_taken_off_the_open_list_is_shown_by_its_digest_before_the_
     path = folder / settings_module.KEY_FILE
     path.write_bytes(b"")
     assert view_module.answer(now=NOON, state=state) == payload and path.read_bytes() == b""
-    assert "An empty file counts as none" in view_module.UNLISTED_WITHOUT_KEY
+    assert "An empty file (zero bytes) counts as none" in view_module.UNLISTED_WITHOUT_KEY
     assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
     assert REPO not in (folder / "days" / f"{DAY.isoformat()}.json").read_text()
     assert settings_module.digest_key(state) != key
@@ -844,10 +846,13 @@ def test_the_windows_command_quotes_cmd_operators_as_list2cmdline_quotes_a_space
         assert view_module._quoted(arg.replace(" ", "&")) == subprocess.list2cmdline([arg]).replace(" ", "&")
     assert view_module.windows_command(["plain", "C:\\no operators\\"]) == subprocess.list2cmdline(
         ["plain", "C:\\no operators\\"])
-    state = tmp_path / "day&map"  # no space, for which list2cmdline would quote it anyway
+    state = Path("C:\\day&map")  # no space, for which list2cmdline would quote it anyway; never created
+    # Fixed paths, so a host whose interpreter or source tree holds % or ! still gets a line here.
+    monkeypatch.setattr(view_module.sys, "executable", "C:\\py\\python.exe")
+    monkeypatch.setattr("src.runtime_paths.runtime_root", lambda: Path("C:\\agents"))
     monkeypatch.setattr(view_module, "os", SimpleNamespace(name="nt"))
     fields = view_module.command_fields(state, "enable")
-    assert fields["argv"] == [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
+    assert fields["argv"] == ["C:\\py\\python.exe", "-m", "src.daymap", "--state", str(state), "enable"]
     assert fields["command"] == view_module.windows_command(fields["argv"])
     assert f'--state "{state}" enable' in fields["command"] and "command_note" not in fields
 
@@ -868,6 +873,15 @@ def test_no_windows_command_is_given_for_an_argument_cmd_would_expand(tmp_path, 
         answer = view_module.disabled(state)
         assert answer["command"] is None and answer["command_note"] == view_module.NO_WINDOWS_COMMAND
         assert answer["argv"] == fields["argv"]
+    # The directory too: a client changes into it with cmd.exe, which would expand it as well.
+    monkeypatch.setattr(view_module.sys, "executable", "C:\\py\\python.exe")
+    plain = Path("C:\\day")
+    for directory, given in (("C:\\agents", True), ("C:\\100%TEMP%\\agents", False), ("C:\\dev!\\agents", False)):
+        monkeypatch.setattr("src.runtime_paths.runtime_root", lambda: Path(directory))
+        fields = view_module.command_fields(plain, "enable")
+        assert fields["directory"] == str(Path(directory)), directory
+        assert (fields["command"] is not None) is given and ("command_note" not in fields) is given, directory
+        assert fields["argv"] == ["C:\\py\\python.exe", "-m", "src.daymap", "--state", str(plain), "enable"]
     monkeypatch.setattr(view_module, "os", SimpleNamespace(name="posix"))
     state = tmp_path / "day%TEMP%!x!map"
     fields = view_module.command_fields(state, "enable")
