@@ -631,12 +631,22 @@ def test_threads_on_one_pull_request_are_kept_as_a_group_not_linked_pair_by_pair
     others = [head for head in view["pr_heads"][f"{REPO}#7"] if head != thread(1)][:3]
     names = ", ".join(head[len("claude:"):][:8] for head in others)
     assert f"· same PR as {names} +{many - 3} ·" in view_module._line_text(view, alone, "other") + " ·"
-    for budget in (1000, 4000, 8000):
+    for budget in range(view_module.MIN_BUDGET, view_module.MAX_BUDGET + 1, 7):
         text = render_thread(view, thread(1), budget)
         lines = text.splitlines()
         shown = lines[lines.index("links:") + 1:]
         more = int(shown[-1].split()[2])  # "- … N more links"
         assert len(text) <= budget and len(shown) - 1 + more == many
+        # The links were counted right: the fields fit whole, never cut to make room for them.
+        fields = lines[2:lines.index("links:")]
+        assert [line.split(":")[0] for line in fields] == list(records.FIELDS[1:]) and "…" not in "".join(fields)
         # One more link would not fit: the view keeps as many as the budget holds.
         bigger = lines[:-1] + [view_module._link_text(view, first[len(shown) - 1]), f"- … {more - 1} more links"]
         assert len("\n".join(bigger)) > budget
+    # At the exact length of a view the same view comes back, and one character less drops a link.
+    for budget in (2000, 4000, 8000):
+        text = render_thread(view, thread(1), budget)
+        assert len(text) - 1 > view_module.MIN_BUDGET  # a smaller budget is taken as the minimum
+        assert render_thread(view, thread(1), len(text)) == text
+        shorter = render_thread(view, thread(1), len(text) - 1)
+        assert len(shorter) < len(text) and shorter.count("\n- same pull request") == text.count("\n- same pull request") - 1
