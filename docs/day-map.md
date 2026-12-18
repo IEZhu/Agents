@@ -10,9 +10,12 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
 - `<config dir>/projects/<project>/<session id>.jsonl` of every directory that
   `claude_config_dirs(<state dir>)` (`src/daemon/client_dirs.py`) returns, and
   `<project>/<session id>/**/*.jsonl`, the subagents' transcripts, for output tokens only.
-- Files are opened with `open_regular` (`src/memory/native.py`): a link, a junction and anything that
-  is not a regular file is refused, no linked directory is listed, and nothing else in a
-  configuration directory is opened. A file last modified before the day starts is not opened, but
+- Files are opened with `open_in_store` (`src/memory/native.py`) from their configuration directory:
+  a link, a junction and anything that is not a regular file is refused, and so is a file below a
+  directory that was swapped for a link after the listing checked it (on POSIX every component is
+  opened without following a link; on Windows the opened handle must be the listed file). A
+  directory found to be a link is not listed, and nothing else in a configuration directory is
+  opened. A file last modified before the day starts is not opened, but
   once a session has a transcript modified in the day, the subagents' directory beside each of its
   transcripts is listed, an old one's included.
 - A transcript is read line by line. A line that does not parse (a torn last line, bytes that are not

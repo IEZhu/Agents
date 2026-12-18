@@ -616,3 +616,59 @@ def test_the_settings_ceiling_is_the_size_on_disk(tmp_path, monkeypatch):
     with pytest.raises(SettingsError, match="too large"):
         settings_module.update(state, lambda s: Settings(open_repositories=(exact + "n",)))
     assert path.read_bytes() == on_disk
+
+
+def _swap_when_asked(real, target: Path, outside: Path, *, about: Path, nth: int = 1):
+    """A link test that answers like ``real`` but, when asked about ``about`` for the ``nth`` time, first
+    replaces the directory ``target`` with a link to ``outside``: the race between a check and its use."""
+    asked = {"count": 0}
+
+    def check(path):
+        answer = real(path)
+        if Path(path) == about:
+            asked["count"] += 1
+            if asked["count"] == nth:
+                target.rename(target.with_name(target.name + "-moved"))
+                target.symlink_to(outside, target_is_directory=True)
+        return answer
+    return check
+
+
+def _symlinks_or_skip(tmp_path):
+    try:
+        (tmp_path / "probe").symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+
+def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path):
+    from src.environments import is_link
+    _symlinks_or_skip(tmp_path)
+    outside = tmp_path / "outside"
+    write(outside, "real", sid(70), rows(sid(70)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    # The second question about the project is the listing's own, after _directory examined it.
+    check = _swap_when_asked(is_link, project, outside / "projects" / "real", about=project, nth=2)
+    result = Reader(UTC, [config], KEY, link_check=check).read(DAY)
+    assert (result.threads, result.skipped_files) == ([], 1)
+
+
+def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused(tmp_path):
+    from src.environments import is_link
+    _symlinks_or_skip(tmp_path)
+    write(tmp_path, "p", SID, ROWS)
+    nested = tmp_path / "projects" / "p" / SID / "subagents"
+    nested.mkdir(parents=True)
+    listed = nested / "agent-a1.jsonl"
+    listed.write_text(json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    outside = tmp_path / "outside-subagents"
+    outside.mkdir()
+    (outside / listed.name).write_text(
+        json.dumps(_assistant(SID, sid(802), "2026-12-08T09:30:00Z", "m-out", 999)) + "\n")
+    check = _swap_when_asked(is_link, nested, outside, about=listed)
+    result = Reader(UTC, [tmp_path], KEY, link_check=check).read(DAY)
+    # 120 are the session's own; neither the listed file's 100 nor the outside file's 999 count.
+    assert (result.threads[0]["out_tokens"], result.skipped_files) == (120, 1)
+
