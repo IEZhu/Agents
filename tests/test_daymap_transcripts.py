@@ -672,3 +672,42 @@ def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refus
     # 120 are the session's own; neither the listed file's 100 nor the outside file's 999 count.
     assert (result.threads[0]["out_tokens"], result.skipped_files) == (120, 1)
 
+
+@pytest.mark.parametrize("url, identity", [
+    ("https://Host.example:8443/Owner/Name.git", "host.example:8443/owner/name"),
+    ("ssh://git@host.example:2222/owner/name.git", "host.example:2222/owner/name"),
+    ("https://user@host.example:08443/owner/name", "host.example:8443/owner/name"),
+    ("git@host.example:owner/name.git", "host.example/owner/name"),
+    ("https://host.example/owner/name", "host.example/owner/name"),
+])
+def test_a_remote_keeps_its_explicit_port(url, identity):
+    from src.daymap.transcripts import origin_identity
+    assert origin_identity(url) == identity
+
+
+def test_git_origin_keeps_the_port_of_the_folders_remote(tmp_path, monkeypatch):
+    from src.daymap.transcripts import _git_origin
+    _git_repository(monkeypatch, tmp_path, "https://host.example:8443/Owner/Name.git")
+    assert _git_origin(str(tmp_path)) == "host.example:8443/owner/name"
+
+
+def test_a_repository_on_another_port_is_not_the_open_one(tmp_path):
+    from src.daymap.transcripts import origin_identity
+    s, t = sid(90), "2026-12-08T10:00:00Z"
+
+    def link(number, url):
+        return {"type": "pr-link", "sessionId": s, "timestamp": t, "prNumber": number,
+                "prRepository": "owner/name", "prUrl": url}
+    write(tmp_path, "p", s, [_user(s, sid(901), t, turnOrigin="human", cwd="/work/ported"),
+                             link(3, "https://host.example:8443/owner/name/pull/3"),
+                             link(4, "https://host.example:99999/owner/name/pull/4"),
+                             link(5, "https://host.example/owner/name/pull/5")])
+    listed = Settings(timezone="UTC", open_repositories=("host.example/owner/name",))
+    record = read(tmp_path, listed,
+                  git=lambda folder: origin_identity("https://host.example:8443/owner/name.git")).threads[0]
+    assert record["workspace"] == {"class": "private", "digest": digest("host.example:8443/owner/name")}
+    # A port out of range names no repository, so that link is left out.
+    assert record["prs"] == [
+        {"class": "open", "repo": "host.example/owner/name", "number": 5},
+        {"class": "private", "digest": digest("host.example:8443/owner/name"), "number": 3},
+    ]

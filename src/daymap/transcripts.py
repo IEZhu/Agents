@@ -22,6 +22,7 @@ import hmac
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 from urllib.parse import urlsplit
@@ -37,6 +38,8 @@ STARTED_VIA = ("launch", "fork", "subprocess")
 ENTRYPOINTS = {"claude-desktop": "desktop", "cli": "cli"}
 MAX_LINE_BYTES = 8 << 20
 EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
+# The explicit port of a URL-form remote, which ``normalize_origin`` drops.
+REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:([0-9]+)/", re.I)
 ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OverflowError,
        UnicodeError)
 
@@ -425,8 +428,13 @@ class Reader:
             return
         if not (isinstance(name, str) and isinstance(url, str)):
             return
-        host = urlsplit(url).hostname
-        repo = records.repository(f"{host}/{name}") if host else None
+        parts = urlsplit(url)
+        try:
+            port = parts.port
+        except ValueError:  # a port that is not a number in range
+            return
+        host = parts.hostname if port is None else f"{parts.hostname}:{port}"
+        repo = records.repository(f"{host}/{name}") if parts.hostname else None
         if repo is not None:
             state.prs[(repo, number)] = self._place(repo)
 
@@ -526,11 +534,25 @@ def _git_origin(folder: str) -> str | None:
     The folder is git's working directory, never an argument, so a process listing does not show it,
     and the variables that select another repository are left out of git's environment."""
     from src import executables
-    from src.user_flows import normalize_origin
     try:
         result = subprocess.run([executables.path("git"), "config", "--local", "--get", "remote.origin.url"],
                                 cwd=folder, env=_git_environment(), capture_output=True, text=True, timeout=5,
                                 stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return normalize_origin(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
+    return origin_identity(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
+
+
+def origin_identity(url: str) -> str | None:
+    """``host[:port]/owner/name`` of a remote URL: ``normalize_origin`` with an explicit port kept.
+
+    Two repositories that differ only by port must not share an identity, or one would be shown under
+    the other's open name. ``normalize_origin`` itself drops the port, because repository flow
+    directories are named after what it returns."""
+    from src.user_flows import normalize_origin
+    origin = normalize_origin(url)
+    port = REMOTE_PORT.match(url.strip())
+    if origin is None or port is None:
+        return origin
+    host, _, path = origin.partition("/")
+    return f"{host}:{int(port.group(1))}/{path}"

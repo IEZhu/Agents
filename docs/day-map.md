@@ -65,6 +65,10 @@ session is only counted with its output tokens: `headless` when every entrypoint
 otherwise `scheduled`. `records.validate` refuses any other key or value, and its errors name the
 field, never the value.
 
+A repository is named `host/owner/name` after its `origin` remote or a linked pull request's URL, with
+an explicit port kept (`host:8443/owner/name`), so a repository on another port of a listed host
+is never shown under the listed name.
+
 A private digest is an HMAC-SHA256, cut to 16 hexadecimal characters, of the repository's origin or,
 without one, of the folder, keyed with a random key in `<state dir>/daymap/key`. The same repository
 gives the same digest on one installation and nothing that can be reversed elsewhere.
