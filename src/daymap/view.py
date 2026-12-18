@@ -3,7 +3,7 @@
 ``build(day, now)`` returns the day as data: the header with the age of the last scan, the sections,
 every thread of the day, the links between threads, the counts and the gaps. ``render(view, budget)``
 makes the text the ``day_view`` tool returns and ``render_thread`` one thread's whole record with its
-links; the day map's web page is to use ``build`` as well.
+links (``thread_links``); the day map's web page is to use ``build`` as well.
 
 The view only reads saved files, through the existing readers: the settings (``settings.load``), the
 day (``store.load_days``) and the service's last scan (``loop.read_status``). It starts no scan and
@@ -77,22 +77,35 @@ MESSAGES = {
     "internal": "The day view failed.",
 }
 DISABLED = ("The day map is disabled. Enabling it lets the service read this machine's Claude Code transcripts "
-            "every five minutes and save each day's threads. With the user's consent, run command in directory; "
-            "add --timezone and an IANA zone name, such as Europe/Madrid, when it asks for one.")
+            "every five minutes and save each day's threads. With the user's consent, run command in directory.")
+#: ``DISABLED`` when no service is installed with the state directory (it holds no ``service.json``): nothing
+#: there scans by itself, so only the day-map commands save days.
+DISABLED_NO_SERVICE = ("The day map is disabled, and no service is installed with this state directory, so "
+                       "enabling it saves no day by itself: python -m src.daymap scan then saves the current day "
+                       "from this machine's Claude Code transcripts. With the user's consent, run command in "
+                       "directory.")
+#: Added to the disabled message when this machine has no time zone name, which ``enable`` needs.
+NEEDS_ZONE = (" This machine has no time zone name: add --timezone and an IANA zone name, such as Europe/Madrid, "
+              "to command; on Windows install the tzdata package in the installation's environment first.")
+#: The ``not_saved`` message when no service is installed with the state directory.
+NOT_SAVED_NO_SERVICE = ("This day has no saved file, and no service is installed with this state directory to save "
+                        "days by itself; python -m src.daymap scan saves the current day and backfill --days N the "
+                        "last N days.")
 LINK_WORDS = {"started_by": "started by", "started": "started", "continues": "continues",
               "continued_by": "continued by", "same_pr": "same pull request", "messages_from": "messages from",
               "messages_to": "messages to"}
 
 
 class ViewError(Exception):
-    """A view that cannot be made; ``code`` names its fixed message in ``MESSAGES``."""
+    """A view that cannot be made; ``code`` names its fixed message in ``MESSAGES``, or ``message`` is
+    another fixed message of this module for the same code."""
 
-    def __init__(self, code: str, day: date | None = None, extra: dict | None = None):
+    def __init__(self, code: str, day: date | None = None, extra: dict | None = None, message: str | None = None):
         super().__init__(code)
-        self.code, self.day, self.extra = code, day, extra or {}
+        self.code, self.day, self.extra, self.message = code, day, extra or {}, message
 
     def payload(self) -> dict:
-        value = {"status": "error", "code": self.code, "message": MESSAGES[self.code]}
+        value = {"status": "error", "code": self.code, "message": self.message or MESSAGES[self.code]}
         if self.day is not None:
             value["day"] = self.day.isoformat()
         return {**value, **self.extra}
@@ -106,6 +119,16 @@ def service_state() -> Path:
     """The service's state directory, where its scan saves the days (``state_dir``)."""
     from src.daemon.state import state_dir
     return Path(state_dir())
+
+
+def service_installed(state: Path) -> bool:
+    """Whether a service is installed with ``state``: its ``service.json`` is there. Without one nothing
+    scans that directory by itself (a server started on its own resolves the default directory, which
+    the service may not use)."""
+    try:
+        return (Path(state) / "service.json").is_file()
+    except OSError:
+        return False
 
 
 def daymap_argv(state: Path, *command: str) -> list:
@@ -123,8 +146,14 @@ def command_fields(state: Path, *command: str) -> dict:
 
 
 def disabled(state: Path) -> dict:
-    """The answer while the day map is disabled, with the command that enables it and where to run it."""
-    return {"status": "disabled", "message": DISABLED, **command_fields(state, "enable")}
+    """The answer while the day map is disabled, with the command that enables it and where to run it:
+    ``service`` says whether a service scans the state directory by itself, ``timezone_required``
+    whether the command needs ``--timezone`` on this machine."""
+    service = service_installed(state)
+    zone = settings_module.machine_zone_name() is not None
+    message = (DISABLED if service else DISABLED_NO_SERVICE) + ("" if zone else NEEDS_ZONE)
+    return {"status": "disabled", "message": message, "service": service, "timezone_required": not zone,
+            **command_fields(state, "enable")}
 
 
 def parse_day(value) -> date | None:
@@ -199,7 +228,9 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
         since = current.enabled_day()
         # A day before the last enable was left unsaved on purpose (#917): saving it needs the user's word.
         offered = 1 <= back <= MAX_DAYS and (since is None or day >= since)
-        raise ViewError("not_saved", day, command_fields(state, "backfill", "--days", str(back)) if offered else {})
+        service = service_installed(state)
+        raise ViewError("not_saved", day, {**(command_fields(state, "backfill", "--days", str(back)) if offered else {}),
+                                           "service": service}, None if service else NOT_SAVED_NO_SERVICE)
     return _view(saved, current, day, today, now, read_status(state))
 
 
@@ -208,6 +239,7 @@ def _view(saved: dict, current: settings_module.Settings, day: date, today: date
     threads = {record["thread"]: record for record in saved["records"]}
     shown_on = _shown_on(threads)
     apps = _apps(threads, shown_on)
+    same_pr = _pr_groups(threads)
     groups: dict = {}
     for thread in sorted(threads, key=lambda t: (_activity(threads[t]), t)):  # oldest first in a group
         groups.setdefault(shown_on[thread], []).append(threads[thread])
@@ -236,6 +268,9 @@ def _view(saved: dict, current: settings_module.Settings, day: date, today: date
         "header": {
             "day": day.isoformat(), "today": day == today, "timezone": current.timezone,
             "day_start_hour": current.day_start_hour, "start": saved["start"], "end": saved["end"],
+            # The day keeps the bounds it was saved with when the zone or the start hour changes later.
+            "starts": _start_clock(saved["start"], current, day),
+            "rebounded": (store.moment(saved["start"]), store.moment(saved["end"])) != current.bounds(day),
             "scanned": saved["scanned"], "scan_age": _seconds(now, saved["scanned"]),
             "service": None if service is None else {**service, "age": _seconds(now, service["at"])},
         },
@@ -244,6 +279,9 @@ def _view(saved: dict, current: settings_module.Settings, day: date, today: date
         "shown_on": shown_on,
         "apps": apps,
         "links": _links(threads, apps),
+        "same_pr": same_pr,
+        "pr_heads": {name: list(dict.fromkeys(shown_on[thread] for thread in members))
+                     for name, members in same_pr.items()},
         "counts": {
             "waiting_by_age": by_age, "ready_to_close": ready, "never_prompted": unprompted, "out_tokens": total,
             **{name: {**saved[name], "share": saved[name]["out_tokens"] / total if total else 0.0}
@@ -320,9 +358,10 @@ def _pr_name(pr: dict) -> str:
 
 
 def _links(threads: dict, apps: dict) -> dict:
-    """Thread -> its links in both directions, computed when read: started by and started, continues and
-    continued by, the same pull request, and messages from and to with their count. A sender is found by
-    its app id, and stays that app id when no thread of the day has it alone."""
+    """Thread -> its direct links in both directions, computed when read: started by and started, continues
+    and continued by, and messages from and to with their count. A sender is found by its app id, and stays
+    that app id when no thread of the day has it alone. The same pull request is kept by pull request
+    (``_pr_groups``), so one that n threads share costs n entries, not n²; ``thread_links`` adds it."""
     links: dict = {thread: [] for thread in threads}
     for thread, record in sorted(threads.items()):
         for kind, back in (("started_by", "started"), ("continues", "continued_by")):
@@ -336,14 +375,29 @@ def _links(threads: dict, apps: dict) -> dict:
             links[thread].append({"kind": "messages_from", "thread": sender, "count": count})
             if sender in links:
                 links[sender].append({"kind": "messages_to", "thread": thread, "count": count})
-    by_pr: dict = {}
-    for thread, record in sorted(threads.items()):
-        for pr in record["prs"]:
-            by_pr.setdefault(_pr_name(pr), []).append(thread)
-    for name, members in sorted(by_pr.items()):
-        for thread in members:
-            links[thread] += [{"kind": "same_pr", "thread": other, "pr": name} for other in members if other != thread]
     return links
+
+
+def _pr_names(record: dict) -> list:
+    """The record's pull requests by name, each once, sorted."""
+    return sorted({_pr_name(pr) for pr in record["prs"]})
+
+
+def _pr_groups(threads: dict) -> dict:
+    """Pull request name -> the threads of the day on it, each once, sorted."""
+    groups: dict = {}
+    for thread, record in sorted(threads.items()):
+        for name in _pr_names(record):
+            groups.setdefault(name, []).append(thread)
+    return groups
+
+
+def thread_links(view: dict, thread: str) -> list:
+    """A thread's links: its direct ones, then one for each other thread on each of its pull requests, by
+    pull request name."""
+    same = [{"kind": "same_pr", "thread": other, "pr": name} for name in _pr_names(view["threads"][thread])
+            for other in view["same_pr"][name] if other != thread]
+    return view["links"][thread] + same
 
 
 def _clock(text: str, current: settings_module.Settings, day: date) -> str:
@@ -352,6 +406,14 @@ def _clock(text: str, current: settings_module.Settings, day: date) -> str:
     local = moment.astimezone(current.zone())
     clock = f"{local.hour:02d}:{local.minute:02d}"
     return clock if current.day_of(moment) == day else f"{local.month:02d}-{local.day:02d} {clock}"
+
+
+def _start_clock(text: str, current: settings_module.Settings, day: date) -> str:
+    """Where a saved day's start lies in the saved zone: ``HH:MM``, with ``MM-DD`` before it when that is
+    another date, as after a change to a zone further west."""
+    local = store.moment(text).astimezone(current.zone())
+    clock = f"{local.hour:02d}:{local.minute:02d}"
+    return clock if local.date() == day else f"{local.month:02d}-{local.day:02d} {clock}"
 
 
 def _line(head: dict, group: list, total: int, current: settings_module.Settings, day: date,
@@ -482,7 +544,7 @@ def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
     budget = _clamp(budget)
     thread = find(view, name)
     record, head = view["threads"][thread], view["shown_on"][thread]
-    links = [_link_text(view, link) for link in view["links"][thread]]
+    links = [_link_text(view, link) for link in thread_links(view, thread)]
     title = (f"thread {thread} of {view['day']}" + ("" if head == thread else f", shown on the line of {head}")
              + f" · {_plural(len(links), 'link')}")
     top = [_header_text(view["header"]), title]
@@ -497,8 +559,17 @@ def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
         fields = [f"{field}: {_field_text(record[field], limit)}" for field in records.FIELDS if field != "thread"]
         if len("\n".join(shown(fields, 0))) <= budget:
             break
+    # The length of shown(fields, kept) from the lengths of the links, so a thread with many links costs one
+    # pass over them, not one join per link dropped.
+    head = len("\n".join(top + fields + ["links:"]))
+    sizes = list(accumulate((len(link) + 1 for link in links), initial=0))
+
+    def length(kept: int) -> int:
+        more = len(links) - kept
+        return head + sizes[kept] + (len(f"- … {more} more links") + 1 if more else 0)
+
     kept = len(links)
-    while kept and len("\n".join(shown(fields, kept))) > budget:
+    while kept and length(kept) > budget:
         kept -= 1
     text = "\n".join(shown(fields, kept))
     if len(text) <= budget:
@@ -518,8 +589,10 @@ def _field_text(value, limit: int | None = None) -> str:
 
 
 def _header_text(header: dict) -> str:
+    """The day, the zone and where the saved day starts in it, and how old the last scan is."""
     text = (f"day {header['day']}" + (" (today)" if header["today"] else "")
-            + f" · {header['timezone'] or 'the machine zone'}, the day starts at {header['day_start_hour']:02d}:00"
+            + f" · {header['timezone'] or 'the machine zone'}, the day starts at {header['starts']}"
+            + (" as saved, before a change of zone or start hour" if header["rebounded"] else "")
             + f" · last scan {_ago(header['scan_age'])}")
     service = header["service"]
     if service is not None and service["error"]:
@@ -565,10 +638,12 @@ def _line_links(view: dict, line: dict) -> list:
             if link["kind"] == "messages_from":
                 messages[other] = messages.get(other, 0) + link["count"]
                 continue
-            label = {"started_by": "started by", "continues": "continues", "same_pr": "same PR as"}.get(link["kind"])
+            label = {"started_by": "started by", "continues": "continues"}.get(link["kind"])
             if label is not None and other not in found[label]:
                 found[label].append(other)
-    texts = [f"{label} {_names(values)}" for label, values in found.items() if values]
+    found["same PR as"], same = _same_pr(view, line["thread"], mine)
+    texts = [f"{label} {_names(values, same if label == 'same PR as' else None)}"
+             for label, values in found.items() if values]
     if messages:
         senders = sorted(messages.items())
         named = ", ".join(f"{_short(sender)} ({count})" for sender, count in senders[:LINE_LINKS])
@@ -576,8 +651,28 @@ def _line_links(view: dict, line: dict) -> list:
     return texts
 
 
-def _names(values: list) -> str:
-    more = len(values) - LINE_LINKS
+def _same_pr(view: dict, shown: str, mine: set) -> tuple:
+    """The first ``LINE_LINKS`` lines that share a pull request with the threads of the line ``shown``, in
+    the order of its threads and of their pull requests' names, and how many such lines there are."""
+    names = list(dict.fromkeys(name for member in sorted(mine) for name in _pr_names(view["threads"][member])))
+    heads = view["pr_heads"]
+    first: list = []
+    for name in names:
+        for head in heads[name]:
+            if len(first) == LINE_LINKS:
+                break
+            if head != shown and head not in first:
+                first.append(head)
+    if len(names) == 1:  # the usual case, no union to build: the line's own thread is among the heads
+        return first, len(heads[names[0]]) - 1
+    others = set().union(*(heads[name] for name in names))
+    others.discard(shown)
+    return first, len(others)
+
+
+def _names(values: list, total: int | None = None) -> str:
+    """The first ``LINE_LINKS`` names, then how many more of ``total`` (all of ``values`` when None)."""
+    more = (len(values) if total is None else total) - LINE_LINKS
     return ", ".join(_short(value) for value in values[:LINE_LINKS]) + (f" +{more}" if more > 0 else "")
 
 

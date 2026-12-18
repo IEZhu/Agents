@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import shlex
 import sys
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,8 +20,9 @@ from src.daymap import __main__ as cli, loop as loop_module, records, settings a
 from src.daymap import transcripts, view as view_module
 from src.daymap.scan import scan
 from src.daymap.settings import SettingsError
-from src.daymap.view import MESSAGES, ViewError, build, find, render, render_thread
+from src.daymap.view import MESSAGES, ViewError, build, find, render, render_thread, thread_links
 from src.runtime_paths import runtime_root
+from src.schedules import tick
 from tests.test_daymap_store import titled
 from tests.test_daymap_transcripts import PLANT, rows, sid, write
 
@@ -110,6 +112,18 @@ def fixed(code: str) -> dict:
     return {"status": "error", "code": code, "message": MESSAGES[code]}
 
 
+def unsaved(day: str, *, service: bool = False, **fields) -> dict:
+    """The ``not_saved`` answer for ``day``: without a service on the state directory, its own message."""
+    message = MESSAGES["not_saved"] if service else view_module.NOT_SAVED_NO_SERVICE
+    return {**fixed("not_saved"), "message": message, "day": day, **fields, "service": service}
+
+
+def installed(state: Path) -> Path:
+    """``state`` with a service installed on it: its ``service.json``."""
+    (state / "service.json").write_text("{}", encoding="utf-8")
+    return state
+
+
 def _fixture_day(state: Path) -> dict:
     """A day with a thread in every section, a continued thread, a worker nobody prompted and every kind of link."""
     yesterday, before = DAY - timedelta(days=1), DAY - timedelta(days=2)
@@ -171,8 +185,9 @@ def test_day_view_sections_in_order(tmp_path):
     assert not any(" · app " in line for line in section(text, "other threads of the day"))
     assert "live" not in text.lower()
     # Two threads on one pull request are linked both ways, in the data and on both lines.
-    assert {"kind": "same_pr", "thread": thread(3), "pr": f"{REPO}#7"} in view["links"][thread(1)]
-    assert {"kind": "same_pr", "thread": thread(1), "pr": f"{REPO}#7"} in view["links"][thread(3)]
+    assert view["same_pr"][f"{REPO}#7"] == [thread(1), thread(3)]
+    assert {"kind": "same_pr", "thread": thread(3), "pr": f"{REPO}#7"} in thread_links(view, thread(1))
+    assert {"kind": "same_pr", "thread": thread(1), "pr": f"{REPO}#7"} in thread_links(view, thread(3))
     assert section(text, "blocked")[0].endswith(f"· same PR as {short(1)} · app {app(93)}")
     # A continued thread is only on its continuer's line, with the day's numbers added up.
     other = section(text, "other threads of the day")
@@ -390,18 +405,21 @@ def test_the_view_says_how_old_the_last_scan_is_and_starts_no_scan(tmp_path, mon
     assert later.startswith("day 2026-12-08 · UTC") and "last scan 2 days ago" in later
 
 
-def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates_nothing(tmp_path):
+def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates_nothing(tmp_path, monkeypatch):
     state = tmp_path / "state"
     state.mkdir()
+    installed(state)
+    monkeypatch.setattr(settings_module, "machine_zone_name", lambda: "Europe/Madrid")
     payload = view_module.answer(now=NOON, state=state)
     argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
-    assert payload == {"status": "disabled", "message": view_module.DISABLED, "command": payload["command"],
-                       "argv": argv, "directory": str(runtime_root())}
+    assert payload == {"status": "disabled", "message": view_module.DISABLED, "service": True,
+                       "timezone_required": False, "command": payload["command"], "argv": argv,
+                       "directory": str(runtime_root())}
     if os.name == "nt":
         assert all(part in payload["command"] for part in argv)
     else:
         assert shlex.split(payload["command"]) == argv
-    assert list(state.iterdir()) == []
+    assert list(state.iterdir()) == [state / "service.json"]
     enabled(state)
     save_day(state, DAY, [record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10))])
     settings_module.update(state, lambda current: settings_module.replace_enabled(current, False))
@@ -425,8 +443,8 @@ def test_the_day_and_the_budget_take_only_their_forms(tmp_path):
         assert answer(day=day) == fixed("invalid_day"), day
     for budget in ("4000", 4000.0, True, PLANT):
         assert answer(budget=budget) == fixed("invalid_budget"), budget
-    assert answer(day="2026-12-01") == {**fixed("not_saved"), "day": "2026-12-01",
-                                        **view_module.command_fields(state, "backfill", "--days", "8")}
+    assert answer(day="2026-12-01") == unsaved("2026-12-01",
+                                               **view_module.command_fields(state, "backfill", "--days", "8"))
     assert answer(day="2026-12-01")["argv"][-3:] == ["backfill", "--days", "8"]
     assert "command" not in answer(day="2026-10-01") and "command" not in answer(day="2026-12-09")
     for day, days in (("2026-11-09", "30"), ("2026-12-07", "2")):  # backfill --days N saves N days, today included
@@ -536,6 +554,89 @@ def test_a_day_before_the_last_enable_is_offered_no_backfill(tmp_path):
     settings_module.update(state, lambda current: replace(current, enabled_on="2026-12-05"))
     save_day(state, DAY, [record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10))])
     before = view_module.answer(day="2026-12-04", now=NOON, state=state)
-    assert before == {**fixed("not_saved"), "day": "2026-12-04"}
+    assert before == unsaved("2026-12-04")
     on = view_module.answer(day="2026-12-05", now=NOON, state=state)
     assert on["code"] == "not_saved" and on["argv"][-3:] == ["backfill", "--days", "4"]
+
+
+def test_the_header_gives_the_saved_start_after_a_change_of_zone_or_start_hour(tmp_path):
+    """A saved day keeps the bounds it was saved with (docs/day-map.md, saved days): the header shows where
+    its start lies in the zone now saved, not where the start hour would put it today."""
+    state = enabled(tmp_path / "state")
+    save_day(state, DAY, [record(1, "working", first=at(DAY, 9), last=at(DAY, 11))])
+    assert render(build(DAY, NOON, state=state)).startswith("day 2026-12-08 (today) · UTC, the day starts at 04:00 · ")
+    settings_module.update(state, lambda current: settings_module.enable(current, "Europe/Madrid"))
+    view = build(DAY, NOON, state=state)
+    header = ("day 2026-12-08 (today) · Europe/Madrid, the day starts at 05:00 as saved, before a change of zone "
+              "or start hour · last scan 5 min ago")
+    assert render(view).splitlines()[0] == render_thread(view, short(1)).splitlines()[0] == header
+    assert store.moment(view["header"]["start"]) == datetime(2026, 12, 8, 4, tzinfo=timezone.utc)
+    rebounded = " as saved, before a change of zone or start hour · "
+    settings_module.update(state, lambda current: replace(current, timezone="UTC", day_start_hour=6))
+    assert render(build(DAY, NOON, state=state)).startswith("day 2026-12-08 (today) · UTC, the day starts at 04:00"
+                                                            + rebounded)
+    settings_module.update(state, lambda current: replace(current, timezone="America/New_York", day_start_hour=4))
+    assert render(build(DAY, NOON, state=state)).startswith(
+        "day 2026-12-08 (today) · America/New_York, the day starts at 12-07 23:00" + rebounded)
+
+
+def test_the_answers_say_when_no_service_scans_the_state_and_when_enable_needs_a_zone(tmp_path, monkeypatch, capsys):
+    """Without service.json nothing scans the state directory by itself, so neither answer promises it; on a
+    machine with only a fixed offset (Windows) the disabled answer asks for --timezone, as enable does."""
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(tick, "local_zone", lambda: timezone(timedelta(hours=1)))
+    assert settings_module.machine_zone_name() is None
+    payload = view_module.answer(now=NOON, state=state)
+    assert payload["message"] == view_module.DISABLED_NO_SERVICE + view_module.NEEDS_ZONE
+    assert (payload["service"], payload["timezone_required"]) == (False, True)
+    assert "service saves" not in payload["message"] and "every five minutes" not in payload["message"]
+    assert cli.main(payload["argv"][3:]) == 2 and "pass --timezone" in capsys.readouterr().err
+    enabled(state)
+    backfill = view_module.command_fields(state, "backfill", "--days", "2")
+    assert view_module.answer(day="2026-12-07", now=NOON, state=state) == unsaved("2026-12-07", **backfill)
+    installed(state)
+    assert view_module.answer(day="2026-12-07", now=NOON, state=state) == unsaved("2026-12-07", service=True,
+                                                                                  **backfill)
+    settings_module.update(state, lambda current: settings_module.replace_enabled(current, False))
+    monkeypatch.setattr(tick, "local_zone", lambda: ZoneInfo("Europe/Madrid"))
+    payload = view_module.answer(now=NOON, state=state)
+    assert (payload["message"], payload["service"], payload["timezone_required"]) == (view_module.DISABLED, True, False)
+
+
+def test_threads_on_one_pull_request_are_kept_as_a_group_not_linked_pair_by_pair(tmp_path):
+    """n threads on one pull request cost one group of n in the view, not n² links; a line still names three
+    and counts the rest, and a thread's own view lists as many links as its budget holds."""
+    state = enabled(tmp_path / "state")
+    many = 400
+    save_day(state, DAY, [record(n, "paused", first=at(DAY, 5), last=at(DAY, 5 + n // 60, n % 60), prs=[7])
+                          for n in range(1, many + 1)] + [
+        record(401, "paused", first=at(DAY, 5), last=at(DAY, 11, 50), prs=[7, 8]),
+        record(402, "paused", first=at(DAY, 5), last=at(DAY, 11, 51), prs=[8, 8]),  # a pull request listed twice
+        record(403, "paused", first=at(DAY, 5), last=at(DAY, 11, 52), prs=[8])])
+    view = build(DAY, NOON, state=state)
+    assert not any(link["kind"] == "same_pr" for links in view["links"].values() for link in links)
+    assert view["same_pr"][f"{REPO}#7"] == sorted(thread(n) for n in range(1, many + 2))
+    assert view["same_pr"][f"{REPO}#8"] == sorted([thread(401), thread(402), thread(403)])
+    first = thread_links(view, thread(1))
+    assert len(first) == many and {link["thread"] for link in first} == {thread(n) for n in range(2, many + 2)}
+    assert [link["thread"] for link in thread_links(view, thread(403))] == sorted([thread(401), thread(402)])
+    assert [link["thread"] for link in thread_links(view, thread(402))] == sorted([thread(401), thread(403)])
+    # The line of a thread on two pull requests names the first three others and counts every other one once.
+    line = next(line for line in view["sections"]["other"] if line["thread"] == thread(401))
+    others = [head for head in view["pr_heads"][f"{REPO}#7"] if head != thread(401)][:3]
+    names = ", ".join(head[len("claude:"):][:8] for head in others)
+    assert f"· same PR as {names} +{many + 2 - 3} ·" in view_module._line_text(view, line, "other") + " ·"
+    alone = next(line for line in view["sections"]["other"] if line["thread"] == thread(1))
+    others = [head for head in view["pr_heads"][f"{REPO}#7"] if head != thread(1)][:3]
+    names = ", ".join(head[len("claude:"):][:8] for head in others)
+    assert f"· same PR as {names} +{many - 3} ·" in view_module._line_text(view, alone, "other") + " ·"
+    for budget in (1000, 4000, 8000):
+        text = render_thread(view, thread(1), budget)
+        lines = text.splitlines()
+        shown = lines[lines.index("links:") + 1:]
+        more = int(shown[-1].split()[2])  # "- … N more links"
+        assert len(text) <= budget and len(shown) - 1 + more == many
+        # One more link would not fit: the view keeps as many as the budget holds.
+        bigger = lines[:-1] + [view_module._link_text(view, first[len(shown) - 1]), f"- … {more - 1} more links"]
+        assert len("\n".join(bigger)) > budget

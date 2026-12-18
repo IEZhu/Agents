@@ -242,6 +242,13 @@ def _key_from(data: bytes | None) -> bytes | None:
     return key
 
 
+def machine_zone_name() -> str | None:
+    """The machine's time zone name, which ``enable`` saves without ``--timezone``; None when only a fixed
+    offset is found (Windows, and any machine without ``TZ`` or ``/etc/localtime``)."""
+    from src.schedules.tick import local_zone
+    return getattr(local_zone(), "key", None) or None
+
+
 def enable(settings: Settings, zone_name: str | None = None, now: datetime | None = None) -> Settings:
     """Enabled with a zone name: the given one, or the machine's; a fixed offset is not a name.
 
@@ -251,8 +258,7 @@ def enable(settings: Settings, zone_name: str | None = None, now: datetime | Non
     waits out (``BeforeEnabled``): moving the day back instead would outlast a later change back east
     and open a day on which the map was disabled."""
     if zone_name is None:
-        from src.schedules.tick import local_zone
-        zone_name = getattr(local_zone(), "key", None)
+        zone_name = machine_zone_name()
         if not zone_name:
             raise SettingsError("no time zone name found on this machine; pass --timezone, for example Europe/Madrid")
     _zone(zone_name)

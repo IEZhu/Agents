@@ -257,8 +257,10 @@ nobody has to ask for it.
 ## The day view
 
 The MCP tool `day_view` shows one saved day (`src/daymap/view.py`). Its answer is the user's own
-activity across every project, so its description asks the model to show it to the user and to
-copy it into a commit, pull request, issue or message only when the user asks. It only reads saved files,
+activity across every project, so its description asks the model to show it to the user, to
+copy it into a commit, pull request, issue or message only when the user asks, and to log an answer
+that shows it with `log_interaction` and `journal=false`, which writes no journal entry and keeps a
+Stop hook that logs turns from writing one, unless the user asks to keep it. It only reads saved files,
 through the readers above: the settings, the day's file and `last-scan.json`. It starts no scan,
 writes or repairs no file (the only file it can create is the readers' empty `daymap/.lock`, when it
 was deleted by hand), and says how old the last scan is: the age of the day's
@@ -270,6 +272,11 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   thread's whole record with its links instead of the day) and `budget` (1,000 to 8,000 characters,
   default 4,000; a number outside the range is taken as its nearest bound). There is no `workspace`:
   a day spans every project, and the state directory is the server's (`state_dir()`).
+- **Header.** The day, the zone saved now and where the saved day starts in it, with its date when
+  that is another date. A saved day keeps the bounds it was saved with when the zone or the start
+  hour changes later (above), so the start is read from the day's `start`, and the header adds `as
+  saved` when those bounds differ from what the settings would give the day now. Then the age of the
+  last scan, and the service's last error class when its last scan failed.
 - **Sections**, one line per thread, most recent activity first (the latest `last` or `status_at`
   of the threads on the line, so a carried thread whose title changed in the day counts from that
   change):
@@ -301,7 +308,11 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
 - **Links**, computed when read and never saved: started by, continues, same pull request and
   messages with a count, the sender found by its app id. On a line each linked thread is named by
   the line that shows it, and two threads on one pull request name each other; a thread's own view
-  also names the other direction (started, continued by, messages to).
+  also names the other direction (started, continued by, messages to). The view keeps the threads of
+  each pull request as one group (`same_pr`) instead of a link per pair, so a pull request that n
+  threads share costs n entries, not n²: a line names three of the lines that share one of its pull
+  requests and counts the rest, and `thread_links` gives one thread's links with its pull requests'
+  threads, which its own view lists while the budget holds them.
 - **Naming a thread.** By `claude:<uuid>`, by `local_<uuid>` (when several threads of the day have
   the app id, as threads that continue one desktop session can, the only one of them shown on a line
   of its own) or by a unique prefix of at least 8 characters of the session id; otherwise
@@ -315,12 +326,20 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   other, working, blocked, waiting; each section's title says how many it lost (`over budget`). The
   header, the titles, the count of the waiting threads by age and the closing lines always stay.
 - **Answers.** `{status: "ok", day, view}`. While the day map is disabled, `{status: "disabled",
-  message, command, argv, directory}`: `command` is `enable` with the server's own interpreter and
-  `--state` of its state directory, quoted for the platform (`argv` is the same as a list, for a
-  client that quotes for its own shell), to run in `directory`, the source tree the server runs
-  from, once the user agrees. `not_saved` (for one of the last 30 days, today included, and not
-  before `enabled_on`, since the days before it were left unsaved on purpose) and
-  `unreadable_settings` carry the same three fields, for `backfill --days N` and `status`.
+  message, service, timezone_required, command, argv, directory}`: `command` is `enable` with the
+  server's own interpreter and `--state` of its state directory, quoted for the platform (`argv` is
+  the same as a list, for a client that quotes for its own shell), to run in `directory`, the source
+  tree the server runs from, once the user agrees. `service` says whether a service is installed
+  with that state directory (it holds `service.json`): a server started on its own resolves the
+  default directory, which the service may not use, and without a service nothing scans the
+  directory by itself, so the message then says that `scan` saves the current day instead of
+  promising the service's scan. `timezone_required` is true when this machine has no time zone
+  name, only a fixed offset (as on Windows): `enable` then refuses without `--timezone`, and the
+  message asks for it and, on Windows, for the `tzdata` package first. `not_saved` (for one of the
+  last 30 days, today included, and not before `enabled_on`, since the days before it were left
+  unsaved on purpose) and `unreadable_settings` carry the same three command fields, for
+  `backfill --days N` and `status`; `not_saved` also carries `service`, and without a service its
+  message names `scan` and `backfill` instead of the service's scan.
   Errors are `{status: "error", code, message}` with a fixed message per code (and `day` once it is
   known): `invalid_day`, `invalid_budget`, `not_saved` (the day has no file), `unknown_thread`,
   `ambiguous_thread`, `unreadable_settings`, `unknown_zone` (the saved zone is not known on this
@@ -379,5 +398,7 @@ with its links, a thread last prompted the day before that now has `needs_user` 
 you also at the smallest budget, 60 waiting threads with the 12 most recent listed and the rest
 counted by age, the budget's drop order, thread names, the age of the last scan with no transcript
 read, the disabled answer and its command, the day and budget forms, the tool's registration, errors
-that carry no exception text, and a call that changes no file and shows none of the privacy test's
-planted text.
+that carry no exception text, a call that changes no file and shows none of the privacy test's
+planted text, the header of a day saved before a change of zone or start hour, the disabled and
+`not_saved` answers with and without a service and on a machine with no zone name, and 400 threads
+on one pull request kept as one group, with a thread's links trimmed to its budget.
