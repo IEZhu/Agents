@@ -409,7 +409,7 @@ def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates
     state = tmp_path / "state"
     state.mkdir()
     installed(state)
-    monkeypatch.setattr(settings_module, "machine_zone_name", lambda: "Europe/Madrid")
+    monkeypatch.setattr(view_module, "machine_zone_name", lambda: "Europe/Madrid")
     payload = view_module.answer(now=NOON, state=state)
     argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
     assert payload == {"status": "disabled", "message": view_module.DISABLED, "service": True,
@@ -564,7 +564,8 @@ def test_the_header_gives_the_saved_start_after_a_change_of_zone_or_start_hour(t
     its start lies in the zone now saved, not where the start hour would put it today."""
     state = enabled(tmp_path / "state")
     save_day(state, DAY, [record(1, "working", first=at(DAY, 9), last=at(DAY, 11))])
-    assert render(build(DAY, NOON, state=state)).startswith("day 2026-12-08 (today) · UTC, the day starts at 04:00 · ")
+    assert render(build(DAY, NOON, state=state)).startswith(
+        "day 2026-12-08 (today) · UTC, the day starts at 04:00 · last scan")
     settings_module.update(state, lambda current: settings_module.enable(current, "Europe/Madrid"))
     view = build(DAY, NOON, state=state)
     header = ("day 2026-12-08 (today) · Europe/Madrid, the day starts at 05:00 as saved, before a change of zone "
@@ -586,7 +587,7 @@ def test_the_answers_say_when_no_service_scans_the_state_and_when_enable_needs_a
     state = tmp_path / "state"
     state.mkdir()
     monkeypatch.setattr(tick, "local_zone", lambda: timezone(timedelta(hours=1)))
-    assert settings_module.machine_zone_name() is None
+    assert view_module.machine_zone_name() is None
     payload = view_module.answer(now=NOON, state=state)
     assert payload["message"] == view_module.DISABLED_NO_SERVICE + view_module.NEEDS_ZONE
     assert (payload["service"], payload["timezone_required"]) == (False, True)
@@ -649,4 +650,31 @@ def test_threads_on_one_pull_request_are_kept_as_a_group_not_linked_pair_by_pair
         assert len(text) - 1 > view_module.MIN_BUDGET  # a smaller budget is taken as the minimum
         assert render_thread(view, thread(1), len(text)) == text
         shorter = render_thread(view, thread(1), len(text) - 1)
-        assert len(shorter) < len(text) and shorter.count("\n- same pull request") == text.count("\n- same pull request") - 1
+        links = text.count("\n- same pull request")
+        assert len(shorter) < len(text) and shorter.count("\n- same pull request") == links - 1
+
+
+def test_a_line_names_the_lines_that_share_its_pull_requests_once_with_a_continued_thread_folded(tmp_path):
+    """A pull request of a continued thread belongs to its continuer's line, and a line on two pull
+    requests names each other line once and counts it once."""
+    state = enabled(tmp_path / "state")
+    save_day(state, DAY, [
+        record(1, "paused", first=at(DAY, 9), last=at(DAY, 9, 30), prs=[7]),
+        record(2, "paused", first=at(DAY, 10), last=at(DAY, 11), prs=[9], continues=1),
+        record(4, "paused", first=at(DAY, 8), last=at(DAY, 8, 30), prs=[5, 7]),
+        record(5, "paused", first=at(DAY, 7), last=at(DAY, 7, 30), prs=[5, 7])])
+    view = build(DAY, NOON, state=state)
+    lines = {line["thread"]: line for line in view["sections"]["other"]}
+    assert set(lines) == {thread(2), thread(4), thread(5)}  # thread 1 is on the line of thread 2
+
+    def same(n):
+        text = view_module._line_text(view, lines[thread(n)], "other")
+        return next(part for part in text.split(" · ") if part.startswith("same PR as "))
+
+    assert same(2) == f"same PR as {short(4)}, {short(5)}"
+    assert same(4) == f"same PR as {short(5)}, {short(2)}"
+    assert same(5) == f"same PR as {short(4)}, {short(2)}"
+    assert [line["same_pr"]["count"] for line in (lines[thread(2)], lines[thread(4)], lines[thread(5)])] == [2, 2, 2]
+    # A thread's own view names the threads, not the lines: the folded thread 1 shares #7 with 4 and 5.
+    assert [(link["thread"], link["pr"]) for link in thread_links(view, thread(1))
+            if link["kind"] == "same_pr"] == [(thread(4), f"{REPO}#7"), (thread(5), f"{REPO}#7")]

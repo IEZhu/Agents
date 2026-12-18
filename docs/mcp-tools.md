@@ -69,7 +69,7 @@ project, and it starts no scan and writes nothing.
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|
-| `day_view` | Show a saved day within a character budget, with the age of the last scan: the threads waiting for the user, blocked, working, the other threads of the day and those carried over, then a count of those ready to close, the scheduled and headless sessions and the gaps; or one thread's whole record with its links. Read-only; while the day map is disabled it answers `disabled` with the command that enables it, which needs the user's consent, and says whether a service scans its state directory. An answer that shows the view is logged with `journal=false` unless the user asks to keep it | [Day map](day-map.md#the-day-view) |
+| `day_view` | Show a saved day within a character budget, with the age of the last scan: the threads waiting for the user, blocked, working, the other threads of the day and those carried over, then a count of those ready to close, the scheduled and headless sessions and the gaps; or one thread's whole record with its links. Read-only; while the day map is disabled it answers `disabled` with the command that enables it, which needs the user's consent, and says whether a service is installed with its state directory. An answer that shows the view is logged with `journal=false` unless the user asks to keep it | [Day map](day-map.md#the-day-view) |
 
 ## Reusable flows and user rules
 

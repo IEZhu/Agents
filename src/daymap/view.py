@@ -124,11 +124,19 @@ def service_state() -> Path:
 def service_installed(state: Path) -> bool:
     """Whether a service is installed with ``state``: its ``service.json`` is there. Without one nothing
     scans that directory by itself (a server started on its own resolves the default directory, which
-    the service may not use)."""
+    the service may not use). It says installed, not running: a stopped service still has the file."""
     try:
         return (Path(state) / "service.json").is_file()
     except OSError:
         return False
+
+
+def machine_zone_name() -> str | None:
+    """The machine's time zone name, the one ``settings.enable`` saves without ``--timezone``; None when
+    only a fixed offset is found (Windows, and any machine without ``TZ`` or ``/etc/localtime``), where
+    ``enable`` asks for ``--timezone``."""
+    from src.schedules.tick import local_zone
+    return getattr(local_zone(), "key", None) or None
 
 
 def daymap_argv(state: Path, *command: str) -> list:
@@ -147,10 +155,10 @@ def command_fields(state: Path, *command: str) -> dict:
 
 def disabled(state: Path) -> dict:
     """The answer while the day map is disabled, with the command that enables it and where to run it:
-    ``service`` says whether a service scans the state directory by itself, ``timezone_required``
+    ``service`` says whether a service is installed with the state directory, ``timezone_required``
     whether the command needs ``--timezone`` on this machine."""
     service = service_installed(state)
-    zone = settings_module.machine_zone_name() is not None
+    zone = machine_zone_name() is not None
     message = (DISABLED if service else DISABLED_NO_SERVICE) + ("" if zone else NEEDS_ZONE)
     return {"status": "disabled", "message": message, "service": service, "timezone_required": not zone,
             **command_fields(state, "enable")}
@@ -229,8 +237,8 @@ def build(day: date | None, now: datetime, *, state: Path | None = None) -> dict
         # A day before the last enable was left unsaved on purpose (#917): saving it needs the user's word.
         offered = 1 <= back <= MAX_DAYS and (since is None or day >= since)
         service = service_installed(state)
-        raise ViewError("not_saved", day, {**(command_fields(state, "backfill", "--days", str(back)) if offered else {}),
-                                           "service": service}, None if service else NOT_SAVED_NO_SERVICE)
+        fields = command_fields(state, "backfill", "--days", str(back)) if offered else {}
+        raise ViewError("not_saved", day, {**fields, "service": service}, None if service else NOT_SAVED_NO_SERVICE)
     return _view(saved, current, day, today, now, read_status(state))
 
 
@@ -246,6 +254,10 @@ def _view(saved: dict, current: settings_module.Settings, day: date, today: date
     total = (sum(record["out_tokens"] for record in threads.values()) + saved["scheduled"]["out_tokens"]
              + saved["headless"]["out_tokens"])
     lines = [_line(threads[head], group, total, current, day, now) for head, group in groups.items()]
+    pr_heads = {name: list(dict.fromkeys(shown_on[thread] for thread in members)) for name, members in same_pr.items()}
+    unions: dict = {}
+    for line in lines:
+        line["same_pr"] = _same_pr(threads, pr_heads, line, unions)
     lines.sort(key=lambda line: line["thread"])
     lines.sort(key=lambda line: line["activity"], reverse=True)  # most recent activity first
     sections: dict = {key: [] for key, _ in SECTIONS}
@@ -280,8 +292,7 @@ def _view(saved: dict, current: settings_module.Settings, day: date, today: date
         "apps": apps,
         "links": _links(threads, apps),
         "same_pr": same_pr,
-        "pr_heads": {name: list(dict.fromkeys(shown_on[thread] for thread in members))
-                     for name, members in same_pr.items()},
+        "pr_heads": pr_heads,
         "counts": {
             "waiting_by_age": by_age, "ready_to_close": ready, "never_prompted": unprompted, "out_tokens": total,
             **{name: {**saved[name], "share": saved[name]["out_tokens"] / total if total else 0.0}
@@ -561,12 +572,12 @@ def render_thread(view: dict, name: str, budget: int = DEFAULT_BUDGET) -> str:
             break
     # The length of shown(fields, kept) from the lengths of the links, so a thread with many links costs one
     # pass over them, not one join per link dropped.
-    head = len("\n".join(top + fields + ["links:"]))
+    base = len("\n".join(top + fields + ["links:"]))
     sizes = list(accumulate((len(link) + 1 for link in links), initial=0))
 
     def length(kept: int) -> int:
         more = len(links) - kept
-        return head + sizes[kept] + (len(f"- … {more} more links") + 1 if more else 0)
+        return base + sizes[kept] + (len(f"- … {more} more links") + 1 if more else 0)
 
     kept = len(links)
     while kept and length(kept) > budget:
@@ -641,7 +652,7 @@ def _line_links(view: dict, line: dict) -> list:
             label = {"started_by": "started by", "continues": "continues"}.get(link["kind"])
             if label is not None and other not in found[label]:
                 found[label].append(other)
-    found["same PR as"], same = _same_pr(view, line["thread"], mine)
+    found["same PR as"], same = line["same_pr"]["first"], line["same_pr"]["count"]
     texts = [f"{label} {_names(values, same if label == 'same PR as' else None)}"
              for label, values in found.items() if values]
     if messages:
@@ -651,11 +662,15 @@ def _line_links(view: dict, line: dict) -> list:
     return texts
 
 
-def _same_pr(view: dict, shown: str, mine: set) -> tuple:
-    """The first ``LINE_LINKS`` lines that share a pull request with the threads of the line ``shown``, in
-    the order of its threads and of their pull requests' names, and how many such lines there are."""
-    names = list(dict.fromkeys(name for member in sorted(mine) for name in _pr_names(view["threads"][member])))
-    heads = view["pr_heads"]
+def _same_pr(threads: dict, heads: dict, line: dict, unions: dict) -> dict:
+    """The first ``LINE_LINKS`` other lines that share a pull request with the threads of ``line``, in the
+    order of its threads and of their pull requests' names, and how many other lines do. ``heads`` maps a
+    pull request to the lines of its threads; ``unions`` keeps the count of each set of pull requests, so
+    lines on the same ones build it once. The line itself is among the lines of each of its pull requests,
+    since every thread on it shows on it, so the count is the size of their union minus one."""
+    shown = line["thread"]
+    names = tuple(dict.fromkeys(name for member in sorted({shown, *line["continues"]})
+                                for name in _pr_names(threads[member])))
     first: list = []
     for name in names:
         for head in heads[name]:
@@ -663,11 +678,11 @@ def _same_pr(view: dict, shown: str, mine: set) -> tuple:
                 break
             if head != shown and head not in first:
                 first.append(head)
-    if len(names) == 1:  # the usual case, no union to build: the line's own thread is among the heads
-        return first, len(heads[names[0]]) - 1
-    others = set().union(*(heads[name] for name in names))
-    others.discard(shown)
-    return first, len(others)
+    if not names:
+        return {"first": first, "count": 0}
+    if names not in unions:
+        unions[names] = len(heads[names[0]]) if len(names) == 1 else len(set().union(*(heads[n] for n in names)))
+    return {"first": first, "count": unions[names] - 1}
 
 
 def _names(values: list, total: int | None = None) -> str:

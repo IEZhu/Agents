@@ -311,8 +311,9 @@ gaps) and `render(view, budget)` makes the text; the day map's web page is to us
   also names the other direction (started, continued by, messages to). The view keeps the threads of
   each pull request as one group (`same_pr`) instead of a link per pair, so a pull request that n
   threads share costs n entries, not n²: a line names three of the lines that share one of its pull
-  requests and counts the rest, and `thread_links` gives one thread's links with its pull requests'
-  threads, which its own view lists while the budget holds them.
+  requests and counts the rest, each line once (lines on the same pull requests share one count),
+  and `thread_links` gives one thread's links with its pull requests' threads, which its own view
+  lists while the budget holds them.
 - **Naming a thread.** By `claude:<uuid>`, by `local_<uuid>` (when several threads of the day have
   the app id, as threads that continue one desktop session can, the only one of them shown on a line
   of its own) or by a unique prefix of at least 8 characters of the session id; otherwise
@@ -400,5 +401,6 @@ counted by age, the budget's drop order, thread names, the age of the last scan 
 read, the disabled answer and its command, the day and budget forms, the tool's registration, errors
 that carry no exception text, a call that changes no file and shows none of the privacy test's
 planted text, the header of a day saved before a change of zone or start hour, the disabled and
-`not_saved` answers with and without a service and on a machine with no zone name, and 400 threads
-on one pull request kept as one group, with a thread's links trimmed to its budget.
+`not_saved` answers with and without a service and on a machine with no zone name, 400 threads
+on one pull request kept as one group, with a thread's links trimmed to its budget, and the lines
+that share pull requests with a continued thread folded into its continuer's line.

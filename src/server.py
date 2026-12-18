@@ -2989,14 +2989,14 @@ async def day_view(
 ) -> str:
     """Show a saved day of the day map: this machine's Claude Code threads of one day.
 
-    It reads only what the service saved, says how old the last scan is, starts no scan.
-    It is the user's own activity across projects: show it to them, copy it into a commit,
-    pull request, issue or message only at their request, and log an answer showing it
-    with log_interaction journal=false unless they ask to keep it in the journal.
-    Sections: waiting for you (needs_user, review; 12 at most, the rest by age), blocked,
-    working (a saved status: never call a thread live), other threads of the day, carried
-    over; then ready to close, scheduled and headless sessions, gaps. A continued thread is
-    on its continuer's line. Over budget the last sections lose lines first, counted.
+    It reads only saved days, says how old the last scan is and starts no scan. It is
+    the user's own activity across projects: show it to them, copy it into a commit, pull
+    request, issue or message only at their request, and log an answer showing it with
+    log_interaction journal=false unless they ask to keep it in the journal. Sections:
+    waiting for you (needs_user, review; 12 at most, the rest by age), blocked, working (a
+    saved status: never call a thread live), other threads of the day, carried over; then
+    ready to close, scheduled and headless sessions, gaps. Over budget the last sections
+    lose lines first, counted.
 
     Returns JSON {status: ok, day, view}. Disabled: {status: disabled, message, service,
     timezone_required, command, argv, directory}; enabling needs the user's consent. Errors:
