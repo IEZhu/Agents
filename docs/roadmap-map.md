@@ -199,12 +199,17 @@ or let a later run replace it.
 ### Which branch the map shows
 
 The site is built from whichever branch the build job checked out, so the page says which: the
-summary line of the Map level and the sync chip's tooltip read "built from main at 1a777d7" beside
-the time the data was read. `scripts/roadmap_map.py` takes the branch and the commit from its own
-checkout with `git rev-parse` and `git symbolic-ref` and stores them in `data.json` as
-`built_from` (`branch`, null for a detached checkout, and `commit`). Without git, outside a
-repository or on any git error, `built_from` is null, the page leaves the words out, and the build
-goes on. A local build names the local checkout's branch the same way.
+summary line of the Map level and the sync chip's tooltip read "built from main at" and the
+commit's first seven digits, beside the time the data was read. `scripts/roadmap_map.py` takes the
+branch and the commit from its own checkout with `git rev-parse` and `git symbolic-ref` and stores
+them in `data.json` as `built_from`, with `branch` and `commit`. `branch` is null for a detached
+checkout and for a name with characters other than letters, digits, `.`, `_`, `/` and `-`, and the
+page then reads "built from commit" and the seven digits. Only the script's own checkout counts:
+git runs without the caller's `GIT_*` variables, and a tree without a `.git` of its own is never
+read as the repository around it. When the commit cannot be read (no git, no `.git`, a time-out or
+any git error) `built_from` is null, the page leaves the words out, and the build goes on. A local
+build names the local checkout's branch the same way; a build from the fixture shows it in the
+summary line only, since its chip says that the data is the fixture's.
 
 The workflow checks out the branch it runs from, which for the schedule and the events above is
 `main`, so a level that exists only on `dev` shows up after the next promotion. To publish the map
@@ -220,9 +225,12 @@ step gains one line, and nothing else changes:
 The build then runs `dev`'s script, roadmap and page with the same read-only token, the deploy job
 still runs only from `main`'s copy of the workflow, and the run stays one build within the request
 budget above. A merge into `dev` already starts a run through the Documentation workflow. The page
-keeps naming the last promotion, so what has been released stays visible. Cloud self-development
-never changes `.github/`, so this step is the owner's (#969). A second site under `/dev/` next to
-the one from `main` would instead need two builds, and twice the requests, in every run.
+keeps naming the last promotion, so what has been released stays visible. The line also applies to
+a manual run started from another branch, which today builds that branch's own script and page and
+would then build `dev`'s; `ref: ${{ github.ref == 'refs/heads/main' && 'dev' || github.ref }}`
+keeps such a run on its own branch. Cloud self-development never changes `.github/`, so this step
+is the owner's (#969). A second site under `/dev/` next to the one from `main` would instead need
+two builds, and twice the requests, in every run.
 
 ## Design source
 

@@ -334,7 +334,7 @@ def _git(repo: Path, *args: str) -> str:
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git to make a checkout")
-def test_the_build_names_the_branch_and_commit_of_its_checkout(tmp_path):
+def test_the_build_names_the_branch_and_commit_of_its_checkout(tmp_path, monkeypatch):
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -344,6 +344,15 @@ def test_the_build_names_the_branch_and_commit_of_its_checkout(tmp_path):
     assert rm.read_checkout(repo) == {"branch": "dev", "commit": commit}
     _git(repo, "checkout", "-q", "-b", "agent/a.b_c-1")
     assert rm.read_checkout(repo) == {"branch": "agent/a.b_c-1", "commit": commit}
+    # An inherited GIT_DIR, as a build started from a Git hook has, does not point the read elsewhere.
+    other = tmp_path / "other"
+    other.mkdir()
+    _git(other, "init", "-q")
+    _git(other, "checkout", "-q", "-b", "elsewhere")
+    _git(other, "commit", "-q", "--allow-empty", "-m", "other")
+    monkeypatch.setenv("GIT_DIR", str(other / ".git"))
+    assert rm.read_checkout(repo) == {"branch": "agent/a.b_c-1", "commit": commit}
+    monkeypatch.delenv("GIT_DIR")
     # A detached checkout has a commit and no branch; a name with other characters is left out.
     _git(repo, "checkout", "-q", "--detach")
     assert rm.read_checkout(repo) == {"branch": None, "commit": commit}
@@ -352,8 +361,7 @@ def test_the_build_names_the_branch_and_commit_of_its_checkout(tmp_path):
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="needs git to make a checkout")
-def test_a_checkout_without_a_commit_or_outside_a_repository_names_nothing(tmp_path, monkeypatch):
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+def test_a_checkout_without_a_commit_or_a_repository_of_its_own_names_nothing(tmp_path):
     plain = tmp_path / "plain"
     plain.mkdir()
     assert rm.read_checkout(plain) is None
@@ -361,14 +369,27 @@ def test_a_checkout_without_a_commit_or_outside_a_repository_names_nothing(tmp_p
     empty.mkdir()
     _git(empty, "init", "-q")
     assert rm.read_checkout(empty) is None
+    # A tree inside another repository's working tree, such as an unpacked copy, is not that repository.
+    _git(empty, "commit", "-q", "--allow-empty", "-m", "first")
+    inner = empty / "copy"
+    inner.mkdir()
+    assert rm.read_checkout(empty) is not None and rm.read_checkout(inner) is None
 
 
-@pytest.mark.parametrize("failure", [FileNotFoundError("git"), subprocess.TimeoutExpired("git", 10)])
+@pytest.mark.parametrize("failure", [FileNotFoundError("git"), subprocess.TimeoutExpired("git", 10),
+                                     ValueError("undecodable output")])
 def test_without_git_the_build_names_nothing_and_goes_on(tmp_path, monkeypatch, failure):
+    calls = []
+
     def refuse(*args, **kwargs):
+        calls.append(kwargs)
         raise failure
     monkeypatch.setattr(rm.subprocess, "run", refuse)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
     assert rm.read_checkout(ROOT) is None
+    # Each git call is bounded in time, decodes any bytes and runs without the caller's GIT_* variables.
+    assert calls and all(call["timeout"] == rm.GIT_TIMEOUT_SECONDS and call["errors"] == "replace"
+                         and not any(name.startswith("GIT_") for name in call["env"]) for call in calls)
     assert rm.main(["--fixture", str(FIXTURE), "--out", str(tmp_path / "site")]) == 0
     data = json.loads((tmp_path / "site" / "data.json").read_text(encoding="utf-8"))
     assert data["built_from"] is None
@@ -386,7 +407,9 @@ def test_the_site_records_the_checkout_it_was_built_from(tmp_path, monkeypatch):
 def test_the_page_names_the_branch_and_commit_beside_the_build_time():
     commit = "1a777d737c3d88a26121a2125ff05888e197c3e5"
     cases = {"branch": {"branch": "dev", "commit": commit}, "detached": {"branch": None, "commit": commit},
-             "none": None, "bad": {"branch": "dev", "commit": "1a777d7"}, "missing": "absent"}
+             "odd": {"branch": "odd+name", "commit": commit}, "number": {"branch": 5, "commit": commit},
+             "sha256": {"branch": "dev", "commit": "ab" * 32}, "none": None,
+             "bad": {"branch": "dev", "commit": "1a777d7"}, "missing": "absent"}
     run = _page_functions("builtFrom") + f"""
 const cases = {json.dumps(cases)};
 const out = {{}};
@@ -394,7 +417,8 @@ for (const [name, built] of Object.entries(cases)) out[name] = builtFrom(built =
 process.stdout.write(JSON.stringify(out));"""
     result = json.loads(subprocess.run(["node", "-"], input=run, capture_output=True, text=True, check=True).stdout)
     assert result == {"branch": "built from dev at 1a777d7", "detached": "built from commit 1a777d7",
-                      "none": "", "bad": "", "missing": ""}
+                      "odd": "built from commit 1a777d7", "number": "built from commit 1a777d7",
+                      "sha256": "built from dev at abababa", "none": "", "bad": "", "missing": ""}
     # The Map's summary line and the sync chip's tooltip are where it shows, beside the build time.
     script = (TEMPLATES / "map.js").read_text(encoding="utf-8")
     assert re.search(r"const built = builtFrom\(data\);\n    if \(built\) ids\.push\(built\);\n"

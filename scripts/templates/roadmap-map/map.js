@@ -129,12 +129,14 @@
   }
 
   // The branch and commit the site was built from (data.built_from), as "built from dev at 1a777d7";
-  // empty when the build could not read them.
+  // empty when the build could not read them. The patterns are BRANCH_NAME and COMMIT_ID of
+  // scripts/roadmap_map.py: a branch they do not allow is left out, as the script leaves it out.
   function builtFrom(data) {
     const built = data.built_from;
-    if (!built || typeof built.commit !== "string" || !/^[0-9a-f]{40}$/.test(built.commit)) return "";
+    if (!built || typeof built.commit !== "string" || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(built.commit)) return "";
     const commit = built.commit.slice(0, 7);
-    return typeof built.branch === "string" && built.branch ? `built from ${built.branch} at ${commit}` : `built from commit ${commit}`;
+    const named = typeof built.branch === "string" && /^[A-Za-z0-9][A-Za-z0-9._/-]{0,119}$/.test(built.branch);
+    return named ? `built from ${built.branch} at ${commit}` : `built from commit ${commit}`;
   }
 
   function ago(value) {

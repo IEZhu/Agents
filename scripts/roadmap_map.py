@@ -1035,6 +1035,8 @@ def write_site(out: Path, data: dict, templates: Path = TEMPLATES) -> list[Path]
 # A branch name the page shows: what git allows in a branch, narrowed to the plain characters this
 # repository's branches use, so an odd name is left out rather than quoted.
 BRANCH_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,119}")
+# A commit ID of a SHA-1 or a SHA-256 repository.
+COMMIT_ID = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 GIT_TIMEOUT_SECONDS = 10
 
 
@@ -1042,21 +1044,28 @@ def read_checkout(root: Path = ROOT) -> dict | None:
     """The branch and commit of the checkout at ``root``, so the page can say what it was built from.
 
     The workflow builds from whichever branch it checked out, so the page names it rather than
-    assume ``main`` (#969). A detached checkout has a commit and no branch. Without git, outside a
-    repository or on any git error this returns None and the page says nothing about it: the build
-    never fails for want of this line. Only ``rev-parse`` and ``symbolic-ref`` run, which read refs
-    and start no hook.
+    assume ``main`` (#969). A detached checkout, or a branch whose name has other characters than
+    ``BRANCH_NAME`` allows, gives a commit and no branch. Only ``root``'s own repository counts:
+    without a ``.git`` there, an enclosing repository is never read, and git runs without the
+    caller's ``GIT_*`` variables, so an inherited ``GIT_DIR`` cannot point it elsewhere. Without
+    git, on a time-out or on any git error this returns None and the page says nothing about it:
+    the build never fails for want of this line. Only ``rev-parse`` and ``symbolic-ref`` run,
+    which read refs and start no hook.
     """
+    if not (root / ".git").exists():
+        return None
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
     def git(*args: str) -> str:
         try:
             done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
-                                  timeout=GIT_TIMEOUT_SECONDS, check=False)
-        except (OSError, subprocess.SubprocessError):
+                                  errors="replace", env=env, timeout=GIT_TIMEOUT_SECONDS, check=False)
+        except (OSError, subprocess.SubprocessError, ValueError):
             return ""
-        return done.stdout.strip() if done.returncode == 0 else ""
+        return (done.stdout or "").strip() if done.returncode == 0 else ""
 
     commit = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
-    if not HEAD_SHA.fullmatch(commit):
+    if not COMMIT_ID.fullmatch(commit):
         return None
     branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
     return {"branch": branch if BRANCH_NAME.fullmatch(branch) else None, "commit": commit}
