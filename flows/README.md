@@ -360,6 +360,42 @@ Repository folders without an origin stay on this machine.
 `repo:` flows need the caller's workspace, like `run_flow`; without one,
 `get_flow`, `save_flow` and `delete_flow` return `repo_scope_unavailable` for them.
 
+### Attached libraries
+
+`AGENTS_FLOW_LIBRARIES` attaches more libraries of the same layout, for example a
+team's library with its own Git repository and sync, beside the personal one:
+`name=/absolute/path` entries separated by `;` or new lines, such as
+`AGENTS_FLOW_LIBRARIES=team=/srv/team-library`. The name is a lowercase ID other
+than `personal`; each directory must exist and must neither be nor contain nor lie
+inside another library. `list_flows` reports every library in `libraries` and an
+entry it could not attach there with `library_invalid`.
+
+The `user:` and `repo:` flows of every library join under the same IDs, and each
+flow names its `library`. Libraries must not overlap: a flow that two libraries
+hold is applied from neither. `list_flows` leaves it out of `flows` and lists it in
+`overlaps` with the libraries that hold it, `run_flow` and every tool without
+`library` refuse it with `flow_overlap`, and a bare ID that overlaps never falls
+back to a built-in of the same name: the built-in is marked `overridden_by`. An ID
+under `overlaps` is ambiguous, not absent, so a named flow there is reported to the
+user rather than skipped. To resolve an overlap, read each copy with
+`get_flow(flow, library=...)` and delete or rename all copies but one with
+`delete_flow(flow, revision, library=...)`.
+
+A save, deletion or persona choice goes to the library that holds the flow, and is
+committed in that library's own Git repository. A new flow goes to the personal
+library unless `save_flow(..., library=...)` names another; saving an ID that
+another library already holds is refused with `flow_overlap`, and so is a `library`
+that is not attached. Two processes that create one ID in two libraries at the same
+moment, or a sync that brings another machine's copy, leave an overlap like any
+other: both copies are kept, and the flow applies again once all but one are
+deleted. A deleted flow keeps its versions in its library, where
+`get_flow` still finds them. Each library syncs
+with its own remote: run sync with that library and its own state directory
+([Several libraries](../docs/user-sync.md#several-libraries)). The web editor and
+the overview's counts show the personal library only. The revision a save or delete
+checks is the text's hash, which does not name a library: with several libraries
+attached, pass `library` to pin a change to the copy that was read.
+
 Ask in chat, for example "save this as my flow", "save it only for this
 repository", "change pr-review for me" or "restore the previous version". The
 model uses these tools and says which scope it chose:
@@ -367,9 +403,9 @@ model uses these tools and says which scope it chose:
 | Tool | Purpose |
 |---|---|
 | `list_flows(scope="all")` | `all`, `builtin`, `user` or `repo`; `repo` reports whether the repository scope is available |
-| `get_flow(flow, version=None)` | Text, revision and saved versions; for a local copy of a built-in, `upstream` holds the current built-in text |
-| `save_flow(flow, content, scope="user", expected_revision=None, override=False)` | Create (no revision) or update (revision from `get_flow`) a personal or repository flow |
-| `delete_flow(flow, expected_revision)` | Delete a personal or repository flow; its text stays in history |
+| `get_flow(flow, version=None, library=None)` | Text, revision and saved versions; for a local copy of a built-in, `upstream` holds the current built-in text; `library` reads one copy of an overlapping flow |
+| `save_flow(flow, content, scope="user", expected_revision=None, override=False, library=None)` | Create (no revision) or update (revision from `get_flow`) a personal or repository flow; `library` names where a new flow goes |
+| `delete_flow(flow, expected_revision, library=None)` | Delete a personal or repository flow; its text stays in history; `library` picks one copy of an overlapping flow |
 
 A bare name resolves `repo:`, then `user:`, then the built-in. Built-in flows are
 never edited in place; saving or deleting `builtin:<id>` returns `flow_read_only`.

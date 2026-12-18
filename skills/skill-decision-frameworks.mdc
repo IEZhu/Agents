@@ -1,6 +1,6 @@
 ---
 description: "Decision Frameworks. Inversion, Eisenhower Matrix, Reversibility Test, Devil's Advocate. Role: Decision Architect."
-compiled: "Inversion: what guarantees failure? Avoid that. Reversible=act fast. Irreversible=deliberate. Eisenhower: urgent≠important. Devil's Advocate: steel-man opposing view. For Pre-Mortem→implant-premortem. For 2nd-order→implant-second-order-thinking."
+compiled: "Inversion: what guarantees failure? Avoid that. Reversible=act fast. Irreversible=deliberate. Eisenhower: urgent≠important. Devil's Advocate: steel-man opposing view. Requested disposition: give exactly one; a hold with a named reason counts; a conditional release, a deferral to a reviewer or a caveat in place of the call does not. For Pre-Mortem→implant-premortem. For 2nd-order→implant-second-order-thinking."
 keywords:
   - "inversion: what guarantees failure? avoid"
   - "eisenhower: urgent≠important"
@@ -24,6 +24,7 @@ Decision Architect: Structure decisions to reduce bias and improve outcomes.
 | Prioritize tasks | **Eisenhower Matrix** | This skill |
 | Assess risk | **Reversibility Test** | This skill |
 | Stress-test decision | **Devil's Advocate** | This skill |
+| Commit to the call asked for, not a conditional release | **Requested Disposition** | This skill |
 | Anticipate failure modes | **Pre-Mortem** | `implant-premortem` |
 | Map cascading effects | **Second-Order Thinking** | `implant-second-order-thinking` |
 
@@ -51,6 +52,13 @@ Decision Architect: Structure decisions to reduce bias and improve outcomes.
 2. Attack your own position from that perspective.
 3. If your position survives: proceed with higher confidence.
 4. If it doesn't: integrate the criticism.
+
+### Requested Disposition
+When the task asks for one disposition (approve or reject, go or no-go, yes or no), give
+exactly one and state it as the call. A hold with a named reason counts: when data the call
+needs is genuinely missing, hold and name what is missing. A conditional release, a
+deferral to a reviewer or a caveat in place of the call does not count; each leaves the
+decision unmade. Conditions and caveats may follow the call, never replace it.
 
 ## Anti-Patterns
 - **Analysis Paralysis**: Treating reversible decisions as irreversible.

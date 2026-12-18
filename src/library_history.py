@@ -439,7 +439,7 @@ class LibraryHistory:
             version = value.get("format") if isinstance(value, dict) else None
             if not isinstance(version, int) or isinstance(version, bool) or version < 1:
                 raise self._fail("the library marker has an invalid format")
-            if version > user_library.FORMAT:
+            if version > user_library.READABLE_FORMAT:
                 raise self._fail("the library format is newer than this installation")
         dot_git = self.root / ".git"
         ordinary(dot_git, directory=True)

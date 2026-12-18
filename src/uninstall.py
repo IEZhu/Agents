@@ -117,6 +117,8 @@ INSTRUCTION_BACKUP = r"\.backup\.(?:[0-9]{10}|[0-9]{19,})$"
 # backup_file.py (mkstemp): eight characters a user's own name can have too, so only reported.
 MKSTEMP_BACKUP = r"\.backup\.[a-z0-9_]{8}$"
 KEEP_IN_STATE = ("user-sync", "unresolved")  # the library's sync state and the fallback journal
+# What the tools write into a registered workspace, reported as project files the uninstaller keeps, never removes.
+PROJECT_FILES = ("history.md", "history", "data/memory", "data/claims", "data/workmap", "data/decisions", "logs")
 REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)  # a Windows junction or link
 DEFAULT_REPOSITORY = "IEZhu/Agents"  # src/schedules/config.py DEFAULTS['repository']
 SETTINGS = ("FASTEMBED_CACHE_DIR", "AGENTS_USER_FLOWS_DIR")  # also read from the installation's .env
@@ -1812,11 +1814,11 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
             items.append(Item("data", str(flows), "keep", "src/user_flows.py (AGENTS_USER_FLOWS_DIR)",
                               f"named by AGENTS_USER_FLOWS_DIR, but it has no {LIBRARY_MARKER}; delete it yourself"))
     for root in workspace_roots(states):
-        written = [name for name in ("history.md", "history", "data/memory", "data/claims", "data/workmap", "logs")
-                   if (root / name).exists()]
+        written = [name for name in PROJECT_FILES if (root / name).exists()]
         if written:
             items.append(Item("data", str(root), "keep", "src/memory (log_interaction, describe_repo), "
-                              "src/claims (claim_record), src/workmap (workmap_update)",
+                              "src/claims (claim_record), src/workmap (workmap_update), "
+                              "src/decisions (decision_update)",
                               "project files, possibly tracked by Git: " + ", ".join(written)
                               + " and the Repository Memory section of CLAUDE.md; delete them yourself"))
     autodev = ctx.home / ".local/share/agents-autodev"
@@ -1877,6 +1879,14 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
         if keep_data:  # states inside the checkout (Windows) keep user sync and the fallback journal too
             keep += [state / name for state in states if _within(state, [installation])
                      for name in KEEP_IN_STATE if (state / name).exists()]
+        # A registered workspace inside the installation (the checkout itself used as a project): its project files
+        # are reported as kept above, so the removal keeps them, with or without --keep-data, and so is the CLAUDE.md of
+        # a project inside it, which holds its Repository Memory section. The installation's own CLAUDE.md is the
+        # checkout's, into which no repository summary is written (src/memory/describer.py).
+        inside = [root for root in workspace_roots(states) if _within(root, [installation])]
+        keep += [root / name for root in inside for name in PROJECT_FILES if (root / name).exists()]
+        keep += [root / "CLAUDE.md" for root in inside
+                 if _real(root) != _real(installation) and (root / "CLAUDE.md").exists()]
         def remove_installation():
             """Recheck selected-checkout work after confirmation, immediately before removal."""
             check_removable(ctx, installation, owned=owned)
@@ -1889,7 +1899,9 @@ def build_plan(ctx: Context, *, keep_data: bool = False) -> list[Item]:
         items.append(Item("installation", str(installation), "remove", "install.sh (git clone into AGENTS_HOME, "
                           "default ~/.agents-core), scripts/init_repo.sh (.venv, .env, data/), auto-update (.venvs)",
                           "the one-command installation" + ("; keeps " + ", ".join(
-                              str(path.relative_to(installation)) for path in keep) + " (--keep-data)" if keep else ""),
+                              str(path.relative_to(installation)) for path in keep)
+                              + (" (--keep-data and the project files of a workspace registered there)" if keep_data
+                                 else " (the project files of a workspace registered there)") if keep else ""),
                           remove_installation))
     elif ctx.env_path("AGENTS_HOME") and installation.is_dir():
         items.append(Item("installation", str(installation), "keep", "AGENTS_HOME",

@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import sys
 
 import pytest
 
@@ -16,6 +17,8 @@ pr_threads = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pr_threads)
 
 REPO, ME, HEAD, OLD = "IEZhu/Agents", "WonderMr", "a" * 40, "b" * 40
+PR_AUTHOR = ME  # the pull request's author; a cloud run opens its own from another account
+AGENT = "agent-account"
 OWNER_ID, BOT, BOT_ID = 5370211, "coderabbitai", 136622811  # GraphQL names the bot without `[bot]`
 COPILOT, COPILOT_ID = "copilot-pull-request-reviewer[bot]", 175728472
 
@@ -98,8 +101,11 @@ def fake_gh(monkeypatch):
             first, last = selection(query, "first"), selection(query, "last")
             nodes = [{**item, "first": {"nodes": [answer(item["first"], first)]},
                       "last": {"nodes": [answer(item["last"], last)]}} for item in THREADS]
+            pull = {"headRefOid": HEAD}
+            if "author{login} reviewThreads" in query:
+                pull["author"] = {"login": PR_AUTHOR}
             return json.dumps({"data": {"repository": {"pullRequest": {
-                "headRefOid": HEAD,
+                **pull,
                 "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}})
         if args[:3] == ("api", "--paginate", "--slurp") and args[3] == f"repos/{REPO}/pulls/7/reviews":
             return json.dumps(REVIEWS)
@@ -248,23 +254,42 @@ def test_resolve_mine_still_lists_but_never_touches_a_resolved_thread(monkeypatc
     assert all('threadId:"T_late"' not in m for m in mutations(fake_gh))
 
 
-def test_closed_scan_keeps_a_pr_whose_only_outstanding_thread_is_resolved(monkeypatch, capsys, fake_gh):
-    per_pr = {7: [THREADS[3], LATE], 8: [THREADS[3]]}
+def serve_closed(monkeypatch, per_pr):
+    """Answer the closed scan: the pull requests ``per_pr`` names, each with its own threads."""
     answer_recorded = pr_threads.gh
 
     def gh(*args):
         if args[:3] == ("api", "--paginate", "--slurp") and args[3].startswith(f"repos/{REPO}/pulls?state=closed"):
-            return json.dumps([[{"number": 8}, {"number": 7}]])
+            return json.dumps([[{"number": n} for n in sorted(per_pr, reverse=True)]])
         if args[:2] == ("api", "graphql") and not args[3].startswith("query=mutation"):
             number = int(next(arg for arg in args if arg.startswith("n="))[2:])
             monkeypatch.setitem(globals(), "THREADS", per_pr[number])
         return answer_recorded(*args)
 
     monkeypatch.setattr(pr_threads, "gh", gh)
+
+
+def test_closed_scan_keeps_a_pr_whose_only_outstanding_thread_is_resolved(monkeypatch, capsys, fake_gh):
+    serve_closed(monkeypatch, {7: [THREADS[3], LATE], 8: [THREADS[3]]})
     run(monkeypatch, "--closed")
     out = capsys.readouterr().out
     assert "#7 head" in out and "LAST WORD NOT YOURS src/x.py:7" in out
     assert "#8 head" not in out
+
+
+def test_closed_scan_in_autodev_mode_picks_prs_by_the_autodev_rule(monkeypatch, capsys, fake_gh):
+    """The scan picks pull requests by the rule `show` lists threads with: in autodev mode a resolved
+    thread whose last word is the cloud run's marked reply is answered and keeps no pull request in."""
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", AGENT)
+    cloud = thread("T_cloud", 3, comment(31, BOT, "Finding three"),
+                   comment(32, AGENT, "<!-- autodev -->\nMoved to Follow-ups.", "User", 7), resolved=True)
+    serve_closed(monkeypatch, {7: [cloud, LATE], 8: [cloud]})
+    run(monkeypatch, "--closed", "--mode", "autodev")
+    out = capsys.readouterr().out
+    assert "#7 head" in out and "LAST WORD NOT YOURS src/x.py:7" in out
+    assert "#8 head" not in out
+    reads = [args[3] for args in fake_gh if args[:2] == ("api", "graphql") and not args[3].startswith("query=mutation")]
+    assert reads and set(reads) == {f"query={pr_threads.AUTODEV_QUERY}"}
 
 
 def test_autodev_mode_marks_the_trust_of_the_last_word(monkeypatch, capsys, fake_gh):
@@ -274,3 +299,25 @@ def test_autodev_mode_marks_the_trust_of_the_last_word(monkeypatch, capsys, fake
     assert "  LAST WORD NOT YOURS src/x.py:7 coderabbitai c71, resolved; last: coderabbitai c72 TRUSTED\n" in out
     # The shared account's last word on a resolved thread is the owner's or the agent's: not listed.
     assert "src/x.py:4" not in out
+
+
+def test_autodev_mode_counts_a_marked_reply_of_the_pull_requests_author(monkeypatch, capsys, fake_gh):
+    """A cloud run opens its pull request and replies from an account of its own: its marked reply
+    answers a thread, its unmarked comment does not, and in the default mode neither counts."""
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", AGENT)
+    monkeypatch.setattr(sys.modules[__name__], "THREADS", [
+        thread("T_cloud", 1, comment(11, BOT, "Finding one"),
+               comment(12, AGENT, "<!-- autodev -->\nFixed in abc1234.", "User", 7)),
+        thread("T_plain", 2, comment(21, BOT, "Finding two"), comment(22, AGENT, "Fixed.", "User", 7)),
+        thread("T_late", 3, comment(31, BOT, "Finding three"),
+               comment(32, AGENT, "<!-- autodev -->\nMoved to Follow-ups.", "User", 7), resolved=True),
+    ])
+    run(monkeypatch, "7", "--mode", "autodev")
+    out = capsys.readouterr().out
+    assert "  answered src/x.py:1 coderabbitai c11 TRUSTED\n" in out
+    assert "  UNANSWERED src/x.py:2 coderabbitai c21 TRUSTED\n" in out
+    assert "LAST WORD NOT YOURS src/x.py:3" not in out
+    run(monkeypatch, "7")
+    out = capsys.readouterr().out
+    assert "  UNANSWERED src/x.py:1 coderabbitai c11\n" in out
+    assert "LAST WORD NOT YOURS src/x.py:3" in out

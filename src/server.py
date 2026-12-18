@@ -75,6 +75,13 @@ from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
+from src.decisions import fold as decisions_fold
+from src.decisions import validation as decisions_validation
+from src.decisions.heads import HeadBook
+from src.decisions.signers import SignerBook
+from src.decisions.store import DecisionStore, directory_changed
+from src.decisions.trust import Trust
+from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
                                    WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
@@ -172,7 +179,7 @@ from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
 # and one still holding the former schema would reject anything without "result".
 SINGLE_ENCODED_TOOLS = frozenset({
     "route_and_load", "get_agent_context", "refresh_persona_context", "log_interaction", "describe_repo",
-    "workmap_view", "workmap_update", "workmap_submit",
+    "workmap_view", "workmap_update", "workmap_submit", "decision_update", "decision_view",
 })
 
 
@@ -678,6 +685,10 @@ TOOL_HINTS = {
     # invalid one counted toward the limit while the node still takes one.
     "workmap_submit": tool_hints("Submit a work-map result", read_only=False, destructive=False,
                                  idempotent=False),
+    # Appends events to the workspace's decision queue; nothing is overwritten or deleted.
+    "decision_update": tool_hints("Update the decision queue", read_only=False, destructive=False,
+                                  idempotent=False),
+    "decision_view": tool_hints("View the decision queue", read_only=True),
     "local_inference_status": tool_hints("Read local inference status", read_only=True, idempotent=True),
     "local_context_create": tool_hints("Capture local inference context", read_only=False, destructive=False, idempotent=False),
     "local_context_grant": tool_hints("Grant local context access", read_only=False, destructive=False, idempotent=False),
@@ -1048,6 +1059,10 @@ async def delete_user_rule(rule_id: str, expected_revision: str) -> str:
     return await _user_rule_call("delete", rule_id, expected_revision)
 
 
+LIBRARY_DESC = ("Optional library name from list_flows (personal, or one AGENTS_FLOW_LIBRARIES "
+                "attaches): the copy to use when several libraries hold the flow, or where a new flow goes.")
+
+
 @mcp.tool(**TOOL_HINTS["list_flows"])
 async def list_flows(
     scope: str = "all", ctx: Context | None = None, workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -1059,7 +1074,11 @@ async def list_flows(
     repo:<id> (only the caller's repository). overridden_by marks a built-in
     replaced by a local copy; upstream_changed marks a copy whose built-in has
     changed since it was saved. sync_conflicts marks a flow whose versions from
-    two machines library sync could not merge: tell the user. No workspace is
+    two machines library sync could not merge: tell the user. With libraries
+    attached (AGENTS_FLOW_LIBRARIES), each flow names its library; overlaps lists
+    flows that several libraries hold, which are not applied. An ID under overlaps exists but
+    is ambiguous, not absent: do not continue without it, tell the user which libraries hold
+    it (a built-in it hides is marked overridden_by). No workspace is
     needed except for repo flows. Over HTTP the registered workspace answers: a
     scope=repo listing for another one returns workspace_mismatch, and a wider
     scope lists what it can with that mismatch in repo.error.
@@ -1074,22 +1093,24 @@ async def list_flows(
 
 @mcp.tool(**TOOL_HINTS["get_flow"], meta=FLOW_RESULT_META)
 async def get_flow(flow: str, version: ta.opt_str("Optional version id of the flow; defaults to the current one.") = None, ctx: Context | None = None,
-                   workspace: ta.opt_str(ta.WORKSPACE_DESC) = None) -> str:
+                   workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+                   library: ta.opt_str(LIBRARY_DESC) = None) -> str:
     """Read a flow's Markdown, revision and saved versions before editing it.
 
     flow: a bare ID or builtin:/user:/repo:<id>. version: an entry from history,
     to view or restore older text (restore = save_flow with that content).
     For a local copy of a built-in, upstream holds the current built-in text.
     flow.sync_conflicts: library sync could not merge two machines' versions
-    (reason, local_version); tell the user before editing.
+    (reason, local_version); tell the user before editing. flow_overlap: several
+    libraries hold the flow; library reads one copy.
     A workspace outside this session's grant leaves repo: flows unavailable: the result is
     then an error carrying workspace_mismatch with both roots and the remedy, while
     builtin: and user: flows still answer.
     """
     mismatch = None
     try:
-        library, mismatch = await _flow_library(ctx, workspace)
-        return json.dumps(await asyncio.to_thread(library.get, flow, version), ensure_ascii=False)
+        flows, mismatch = await _flow_library(ctx, workspace)
+        return json.dumps(await asyncio.to_thread(flows.get, flow, version, library=library), ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
 
@@ -1103,6 +1124,7 @@ async def save_flow(
     override: bool = False,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+    library: ta.opt_str(LIBRARY_DESC) = None,
 ) -> str:
     """Create or update a personal flow when the user asks to save or change one.
 
@@ -1113,16 +1135,19 @@ async def save_flow(
     expected_revision: omit to create; to update, pass the revision from get_flow
     (a mismatch returns flow_conflict: reload and reapply instead of overwriting).
     Built-in flows are read-only: to change one for this user, save the same ID
-    with override=true. Previous text stays in history.
+    with override=true. Previous text stays in history. A flow stays in the library
+    that holds it; a new one goes to library (default personal). flow_overlap: the
+    ID is in another library; choose another ID or tell the user.
     A workspace outside this session's grant leaves repo: flows unavailable: the result is
     then an error carrying workspace_mismatch with both roots and the remedy, while
     builtin: and user: flows still answer.
     """
     mismatch = None
     try:
-        library, mismatch = await _flow_library(ctx, workspace)
-        result = await asyncio.to_thread(library.save, flow, content, scope=scope,
-                                         expected_revision=expected_revision, override=override)
+        flows, mismatch = await _flow_library(ctx, workspace)
+        result = await asyncio.to_thread(flows.save, flow, content, scope=scope,
+                                         expected_revision=expected_revision, override=override,
+                                         library=library)
         return json.dumps(result, ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
@@ -1130,7 +1155,8 @@ async def save_flow(
 
 @mcp.tool(**TOOL_HINTS["delete_flow"])
 async def delete_flow(flow: str, expected_revision: str, ctx: Context | None = None,
-                      workspace: ta.opt_str(ta.WORKSPACE_DESC) = None) -> str:
+                      workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+                      library: ta.opt_str(LIBRARY_DESC) = None) -> str:
     """Delete a personal flow (user:/repo:) on explicit request; its text stays in history.
 
     Deleting a local copy of a built-in makes the built-in effective again.
@@ -1140,8 +1166,9 @@ async def delete_flow(flow: str, expected_revision: str, ctx: Context | None = N
     """
     mismatch = None
     try:
-        library, mismatch = await _flow_library(ctx, workspace)
-        result = await asyncio.to_thread(library.delete, flow, expected_revision=expected_revision)
+        flows, mismatch = await _flow_library(ctx, workspace)
+        result = await asyncio.to_thread(flows.delete, flow, expected_revision=expected_revision,
+                                         library=library)
         return json.dumps(result, ensure_ascii=False)
     except (FlowError, OSError, RuntimeError) as error:
         return _flow_error(error, ctx, mismatch)
@@ -1472,7 +1499,7 @@ async def get_subagent_context(
     result_type: ta.unparsed_arg("string", "One of generic, review, implementation, research; fixed built-in result schema.") = "generic",
     max_skills: ta.unparsed_arg("integer", "Maximum selected skills, integer 0..5; default 3.") = 3,
     max_implants: ta.unparsed_arg("integer", "Maximum full-body implants, integer 0..2; default 0.") = 0,
-    max_context_chars: ta.unparsed_arg("integer", "Complete worker-context character budget, integer 2000..64000; default 16000.") = 16000,
+    max_context_chars: ta.unparsed_arg("integer", "Complete worker-context character budget, integer 2000..64000; default 24000.") = 24000,
     artifact_manifest: ta.unparsed_arg("object", "Optional exact active task manifest returned by artifact_manifest_create. Pins hashes in the contract and adds automatic artifact_read instructions; contents are not inlined. Requires a valid workspace and the matching task ID.") = None,
     complexity: ta.unparsed_arg("string", "Optional low, standard or high: your rating of the assignment. low = mechanical, fully specified and checkable; standard = bounded work in one module with clear criteria; high = ambiguous, cross-cutting, risky or hard to verify. Returns execution with the model to launch the worker on; omit to keep your model.") = None,
     client: ta.unparsed_arg("string", "Optional claude (Claude Code), codex or cursor: the host you run in, which launches the worker. Pass it with complexity: otherwise the server falls back to the X-Agents-Client header or, over stdio, MCP clientInfo, which often identify nothing.") = None,
@@ -2836,17 +2863,24 @@ async def claim_lookup(
 async def _workmap_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
                         work) -> str:
     """Run ``work(store)`` in the registered workspace's work-map store and answer as JSON."""
+    return await _store_call(tool, ctx, workspace, writing=writing, make_store=WorkmapStore, work=work)
+
+
+async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], *, writing: bool,
+                      make_store, work) -> str:
+    """Run ``work(make_store(root))`` in the registered workspace's store and answer as JSON: the
+    work-map and the decision tools resolve and refuse a workspace alike."""
     try:
         client = await resolve_client_context(ctx, workspace)
         root = client.require_root()
         if writing:
-            # A map of another repository must not land in this one's store (#576).
+            # A map or a decision of another repository must not land in this one's store (#576).
             client.require_workspace_match()
-        result = await asyncio.get_running_loop().run_in_executor(None, work, WorkmapStore(root))
+        result = await asyncio.get_running_loop().run_in_executor(None, work, make_store(root))
         result.update(_workspace_report(client, root))
         debug_log(tool, "res", {key: result[key] for key in ("status", "mode", "revision") if key in result})
         return to_json(result)
-    except WorkmapError as error:
+    except StoreError as error:  # WorkmapError and DecisionError are StoreError
         payload = {"status": "error", "code": error.code, "error": str(error)}
         debug_log(tool, "error", payload)
         return to_json(payload)
@@ -2974,6 +3008,354 @@ async def workmap_view(
                                       "since": since, "detail": detail})
     return await _workmap_call("workmap_view", ctx, workspace, writing=False,
                                work=lambda store: _workmap_read(store, task_id, node, since, detail, budget))
+
+
+@mcp.tool(**TOOL_HINTS["decision_update"])
+async def decision_update(
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+                         items={"type": "object"}),
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Queue a question for the user's decision, record their chat answer, or an outcome you saw.
+
+    When a question needs the user's decision and has options or context, put it in the queue
+    with options, a recommendation and links, and name it in your chat answer; the user
+    answers in the Decisions tab of the local web UI. Read answers with decision_view. Record a
+    user's chat answer only with answer_from_chat and their words verbatim.
+
+    ops: ask {key, title, question, context?, options? [{key, label, detail?}], recommended?,
+    recommendation?, recommended_by?, group?, priority? (now, soon, later), blocks?,
+    depends_on?, follows_from?, links? [{label, url: https:// or claude://}], source?} creates
+    or revises an open decision; withdraw {key, reason?}; answer_from_chat {key, option? or
+    text?, quote, recorded_by}; outcome {key, verdict (better, as_expected, worse, mixed,
+    unclear), note?, links?, agent} on an answered one. Each takes revision? and ext?
+    {<addendum>/<name>: value}. The user's own actions are ui_only.
+
+    Append-only in data/decisions/, a hash chain; a broken one is chain_broken. A workspace
+    outside the registered root is refused with workspace_mismatch, and nothing is written.
+
+    Returns JSON: {status (applied or unchanged), results [{key, id, revision, status,
+    change}], workspace}. Errors: {status: error, code, error}.
+    """
+    debug_log("decision_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
+    return await _store_call("decision_update", ctx, workspace, writing=True, make_store=_decision_store,
+                             work=lambda store: store.apply(ops, origin="agent", memory=_decision_memory(store)))
+
+
+def _decision_store(root) -> DecisionStore:
+    """A workspace's decision queue, read as the daemon reads it: with the passkey enrolled in this
+    installation (which signer is the owner's, ``signer_enrolled``, and what an opening shares) and
+    with the registry id this installation's registry holds for the workspace's root, and the ids it
+    keeps for the directory that stands there now, one of which every statement in the log must name,
+    with that directory's mark, read now, under which the daemon remembers the heads it saw of it: the store
+    opens that directory or nothing (``DecisionStore._bound``). A registered workspace whose mark could not be
+    read with its ids is refused (content_changed), never read or written unbound."""
+    from src.daemon.state import state_dir
+    from src.daemon.workspaces import WorkspaceRegistry
+    registry = WorkspaceRegistry(state_dir())
+    identity = registry.identity_of(root)
+    mark, earlier, _ = registry.lineage(identity) if identity else (None, (), None)
+    if identity and mark is None:
+        raise directory_changed()
+    return DecisionStore(root, trust=Trust.of(SignerBook(state_dir()).trusted(), identity, earlier, directory=mark))
+
+
+def _decision_lineage_note(store: DecisionStore) -> str | None:
+    """Why no earlier workspace id was taken, when the registry's lineage cannot be read: said, never silent."""
+    from src.daemon.state import state_dir
+    from src.daemon.workspaces import WorkspaceRegistry
+    if store.trust.workspace is None:
+        return None
+    problem = WorkspaceRegistry(state_dir()).earlier_ids(store.trust.workspace)[1]
+    return None if problem is None else f"{problem}, so no earlier workspace id of this one was taken"
+
+
+def _decision_head_warning(store: DecisionStore, state) -> tuple[dict | None, object]:
+    """The newest head this installation saw of the workspace's log, when the log no longer holds it, or why
+    its memory of heads cannot be used, with the fold it was checked against: a fold a write overtook is read
+    again before it warns, and the answer is given from that second read, so its head, its queue and its
+    warning agree. Read without noting, as decision_view is a read-only tool: the writes note the heads they
+    produce, and so do the tab's reads."""
+    from src.daemon.state import state_dir
+    folds = [state]
+
+    def reread():
+        folds.append(store.state())
+        return folds[-1]
+
+    warning = HeadBook(state_dir()).check(store.trust.workspace, state, note=False, reread=reread,
+                                          directory=store.trust.directory)
+    return warning, folds[-1]
+
+
+def _decision_memory(store: DecisionStore):
+    """The daemon's memory of heads held for a write of decision_update: from before its append, inside the log's
+    lock, where the head the write will produce is noted before the append; the write is refused with
+    memory_unavailable, nothing appended, when the memory cannot be held or that note cannot be written."""
+    from src.daemon.state import state_dir
+    return lambda: HeadBook(state_dir()).held(store.trust.workspace, directory=store.trust.directory)
+
+
+# What decision_view returns stays under Claude Code's inline limit with room for the workspace
+# report; what does not fit is dropped and counted, and a text field cut to fit is named.
+DECISION_RESULT_BUDGET = INLINE_LIMIT - 5_000
+DECISION_LIST_MAX = 100
+DECISION_LIST_DEFAULT = 30
+DECISION_FILTERS = (*decisions_validation.STATUSES, "review_due", "all")
+# A text cut to fit keeps at least this many characters; the longest one is halved first.
+DECISION_CUT_FLOOR = 40
+
+
+def _decision_size(payload: dict) -> int:
+    return shown_size(to_json(payload))
+
+
+def _decision_fits(payload: dict) -> bool:
+    return _decision_size(payload) <= DECISION_RESULT_BUDGET
+
+
+def _keep_fitting(payload: dict, items: list, *, newest: bool, counted=None) -> int:
+    """Shorten ``items`` in place to the most that keep ``payload`` within the budget: its head, or
+    with ``newest`` its tail. Returns how many were dropped; a binary search, so a long list is
+    serialized a few times rather than once per entry. ``counted``, when given, is told how many each
+    try drops before it is measured, so what the answer says of them is measured with it. When not even
+    dropping them all fits, which the texts cut after it may still mend, they are all dropped only where
+    that makes the payload smaller: a short entry can take less room than the count sent in its place."""
+    full = list(items)
+
+    def fits(count: int) -> bool:
+        items[:] = (full[len(full) - count:] if newest else full[:count]) if count else []
+        if counted is not None:
+            counted(len(full) - count)
+        return _decision_fits(payload)
+
+    if fits(len(full)):
+        return 0
+    whole = _decision_size(payload)
+    low, high = 0, len(full) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    if not fits(low) and _decision_size(payload) >= whole:  # nothing fits, and dropping them saves no room
+        fits(len(full))
+        return 0
+    return len(full) - low
+
+
+def _decision_texts(record: dict):
+    """Where a decision keeps free text the user wrote or an agent did, as (name, holder, key)."""
+    for name in ("title", "question", "context", "recommendation", "recommended_by", "group"):
+        yield name, record, name
+    for index, option in enumerate(record["options"]):
+        yield f"options[{index}].label", option, "label"
+        yield f"options[{index}].detail", option, "detail"
+    for index in range(len(record["blocks"])):
+        yield f"blocks[{index}]", record["blocks"], index
+    for index, link in enumerate(record["links"]):
+        yield f"links[{index}].label", link, "label"
+    for name in record["source"]:
+        yield f"source.{name}", record["source"], name
+    for name in ("text", "quote", "recorded_by", "expected"):
+        if record["answer"] and name in record["answer"]:
+            yield f"answer.{name}", record["answer"], name
+    for index, outcome in enumerate(record["outcomes"]):
+        yield f"outcomes[{index}].note", outcome, "note"
+
+
+def _keep_fitting_members(payload: dict, members: dict, names: list | None = None, counted=None) -> int:
+    """Shorten the mapping ``members`` in place to the most of its members that keep ``payload`` within the budget,
+    the first ``names`` kept (by default the members by name); returns how many were dropped. A binary search, as
+    ``_keep_fitting``, which ``counted`` and keeping members that take less room than their count are for too."""
+    names, full = (sorted(members) if names is None else list(names)), dict(members)
+
+    def fits(count: int) -> bool:
+        members.clear()
+        members.update((name, full[name]) for name in names[:count])
+        if counted is not None:
+            counted(len(names) - count)
+        return _decision_fits(payload)
+
+    if fits(len(names)):
+        return 0
+    whole = _decision_size(payload)
+    low, high = 0, len(names) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if fits(middle):
+            low = middle
+        else:
+            high = middle - 1
+    if not fits(low) and _decision_size(payload) >= whole:  # nothing fits, and dropping them saves no room
+        fits(len(names))
+        return 0
+    return len(names) - low
+
+
+def _fit_decision(payload: dict) -> dict:
+    """One whole decision within the budget: the oldest history entries go first, then the oldest
+    comments and outcomes, then the last members of ext by name and the last keys of led_to, which
+    neither holds a limit of its own (ext gathers what every ask set, led_to names every decision
+    that follows this one), then the longest texts are cut in half until it fits. What still does not
+    fit answers result_too_large rather than a result over the budget, each cut counted otherwise. What the
+    answer says of the fit stands in the payload while it is fitted, as it would be sent: each try of a list
+    is measured with the counts of what was left out (``omitted``) that it would send, and the names of the
+    texts cut (``cut``) grow with the cutting, so a list gives up one more entry, and the cutting goes on,
+    where those take the room, and keeps every entry that fits beside them."""
+    record = payload["decision"]
+    if _decision_fits(payload):
+        return payload
+    omitted: dict[str, int] = {}
+
+    def counter(name: str):
+        def counted(dropped: int) -> None:
+            if dropped:
+                omitted[name] = dropped
+            else:
+                omitted.pop(name, None)
+            if omitted:
+                payload["omitted"] = omitted
+            else:
+                payload.pop("omitted", None)
+        return counted
+
+    for name in ("history", "comments", "outcomes"):
+        _keep_fitting(payload, record[name], newest=True, counted=counter(name))
+    _keep_fitting_members(payload, record["ext"], counted=counter("ext"))  # extension data before the keys of led_to
+    _keep_fitting(payload, record["led_to"], newest=False, counted=counter("led_to"))
+    cut = set()
+    while not _decision_fits(payload):
+        places = [place for place in _decision_texts(record) if len(place[1][place[2]]) > DECISION_CUT_FLOOR]
+        if not places:
+            break
+        name, holder, key = max(places, key=lambda place: len(place[1][place[2]]))
+        holder[key] = holder[key][:len(holder[key]) // 2] + "…"
+        cut.add(name)
+        payload["cut"] = sorted(cut)
+    if not _decision_fits(payload):
+        return {"status": "error", "code": "result_too_large",
+                "error": f"the decision {record['key']} does not fit a tool result even with its history, comments, "
+                         "outcomes, led_to and ext left out and its texts cut; read it in the Decisions tab"}
+    return payload
+
+
+def _fit_stats(payload: dict) -> dict:
+    """The answer counts within the budget: a log holds one bucket per signer key, as many as its signer events, so
+    the buckets of the signers with the most answers (then by key) are kept and the others counted in ``omitted``,
+    which stands in the payload at its largest while they are fitted, so the count it then gives fits too. What
+    still does not fit answers result_too_large rather than a result over the budget."""
+    if _decision_fits(payload):
+        return payload
+    signers = payload["signers"]
+    order = sorted(signers, key=lambda name: (-signers[name]["answered"], name))
+    payload["omitted"] = {"signers": len(signers)}
+    payload["omitted"] = {"signers": _keep_fitting_members(payload, signers, order)}
+    payload["signers"] = {name: signers[name] for name in sorted(signers)}
+    if not _decision_fits(payload):
+        return {"status": "error", "code": "result_too_large",
+                "error": "the answer counts do not fit a tool result even with every signer's counts left out"}
+    return payload
+
+
+def _decision_read(store: DecisionStore, key, status, group, since, limit, mode=None) -> dict:
+    now = store.clock()
+    warning, state = _decision_head_warning(store, store.state())  # the fold the warning was checked against
+    decisions = state.decisions
+    log = {"chain_head": dict(state.head), "integrity": dict(state.integrity), "workspace_id": store.trust.workspace}
+    if store.trust.workspace is None:
+        log["workspace_id_note"] = ("the daemon's registry does not know this directory, so no statement in its log "
+                                    "was held to a workspace")
+    lineage = _decision_lineage_note(store)
+    if lineage is not None:
+        log["lineage_note"] = lineage
+    if warning is not None:
+        log["head_warning"] = warning
+    if mode not in (None, "list", "stats"):
+        raise StoreError("invalid_request", "mode is list or stats")
+    if key is not None:
+        if any(value is not None for value in (status, group, since, mode)):
+            raise StoreError("invalid_request", "key reads one decision; status, group, since and mode take a "
+                                                "listing")
+        found = state.get(decisions_validation.key("key", key))
+        if found is None:
+            raise StoreError("unknown_decision", "no decision has this key")
+        return _fit_decision({"status": "ok", "mode": "decision", "decision": decisions_fold.record(state, found, now),
+                              **log})
+    if mode == "stats":
+        if any(value is not None for value in (status, group, since)):
+            raise StoreError("invalid_request", "mode stats counts every answered decision; leave status, group "
+                                                "and since out")
+        return _fit_stats({"status": "ok", "mode": "stats", "signers": decisions_fold.stats(decisions.values()),
+                           "counts": decisions_fold.counts(state, decisions.values(), now), **log})
+    after = None if since is None else decisions_validation.since_time("since", since)
+    wanted = status or ("answered" if after is not None else "open")
+    if wanted not in DECISION_FILTERS:
+        raise StoreError("invalid_request", f"status is one of {', '.join(DECISION_FILTERS)}")
+    if after is not None and wanted not in ("answered", "all"):
+        raise StoreError("invalid_request", "since lists answered decisions; leave status out, or pass answered or all")
+    group = None if group is None else " ".join(group.split()).casefold()
+    matches = [decision for decision in decisions.values() if decisions_fold.listed(decision, wanted, now)
+               and (group is None or decision.fields["group"].casefold() == group)
+               and (after is None or (decision.answer is not None
+                                      and decisions_validation.seconds(decision.answer["at"]) >= after))]
+    shown = [decisions_fold.compact(state, decision, now) for decision in decisions_fold.ordered(matches)[:limit]]
+    payload = {"status": "ok", "mode": "list", **log, "total": len(matches), "items": shown,
+               "counts": decisions_fold.counts(state, decisions.values(), now)}
+    omitted = _keep_fitting(payload, payload["items"], newest=False)
+    if omitted:
+        payload["omitted"] = omitted
+    return payload
+
+
+@mcp.tool(**TOOL_HINTS["decision_view"])
+async def decision_view(
+    key: ta.opt_str("Optional key of one decision: the whole record with its history.") = None,
+    status: ta.opt_str("open (the default, with the deferred ones now due), answered, deferred, withdrawn, "
+                       "review_due or all.") = None,
+    group: ta.opt_str("Optional group to keep, such as Processes.") = None,
+    since: ta.opt_str("Optional ISO time: the decisions answered since then.") = None,
+    limit: Annotated[int, Field(description="Decisions to list, 1 to 100.")] = DECISION_LIST_DEFAULT,
+    mode: ta.opt_str("list (the default) or stats: answer counts per signer, no text.") = None,
+    ctx: Context | None = None,
+    workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
+) -> str:
+    """Read this workspace's decision queue: what waits for the user, their answers and outcomes.
+
+    - No key: compact items (key, id, title, group, priority, status, due, review_due,
+      visibility, recommended, answer {option, by, at, signer, signer_enrolled}, opening {at,
+      signer, signer_enrolled}, outcomes, updated_at, blocks),
+      priority now first, then those that block something, then the oldest. status: open (the
+      default, with the deferred ones now due), answered, deferred, withdrawn, review_due (a
+      review date passed with no outcome since) or all; group keeps one group; since (an ISO
+      time) lists the decisions answered since then; limit 1 to 100, default 30.
+    - key: the whole decision with its history, outcomes, comments, follows_from and led_to.
+      answer.by is chat for an answer recorded from the chat; outcome.by is agent for one an
+      agent saw; signer names a passkey's key, and signer_enrolled says whether it is the passkey
+      enrolled here: trust a signature only when it is true.
+    - mode stats: counts per signer key: followed the recommendation, outcomes, calibration.
+
+    Every answer carries chain_head {seq, hash} and integrity {ok, seq?}. It reads the
+    registered workspace; a workspace argument outside it is not followed, and workspace_note
+    says so.
+
+    Returns JSON: {status: ok, mode (list, decision or stats), …, workspace}. Errors:
+    {status: error, code, error}.
+    """
+    clean = {name: (" ".join(value.split()) or None) if isinstance(value, str) else value
+             for name, value in (("key", key), ("status", status), ("group", group), ("since", since),
+                                 ("mode", mode))}
+    for name in ("status", "mode"):
+        if clean[name] is not None:
+            clean[name] = clean[name].lower()
+    limit = max(1, min(limit, DECISION_LIST_MAX))
+    debug_log("decision_view", "req", {"key": clean["key"] is not None, "status": clean["status"],
+                                       "since": clean["since"] is not None, "limit": limit, "mode": clean["mode"]})
+    return await _store_call("decision_view", ctx, workspace, writing=False, make_store=_decision_store,
+                             work=lambda store: _decision_read(store, clean["key"], clean["status"], clean["group"],
+                                                               clean["since"], limit, clean["mode"]))
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

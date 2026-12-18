@@ -1034,6 +1034,15 @@ seconds while the browser tab is visible (see
   only the store of the workspace a session is registered for. If that matters for such a
   tool, turn automatic sign-in off.
 
+- **Decisions** shows the [decision queues](decisions.md#the-decisions-tab) of every
+  registered workspace in the place of the list and the item: the questions sessions asked
+  with `decision_update`, grouped and in priority order, each with its options, the
+  recommended one marked, its links and what it blocks. The user answers, defers, comments,
+  reopens or accepts a group's recommendations there; those actions are the page's alone
+  and need its `Origin` and `X-Agents-UI` header, while the reads (`GET /ui/api/decisions/list`,
+  `/one`, `decisions_ui.py`) are polls and not activity. A read-only strip at the bottom
+  counts the work-map nodes that need attention, per repository.
+
 The **Autodev** chip under the version, and `/ui#autodev`, open the autodev
 schedule's settings ([#348](https://github.com/IEZhu/Agents/issues/348)) in the place
 of the list and the item, as the Sync page opens: the slots, the catch-up window,
