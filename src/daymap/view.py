@@ -202,7 +202,7 @@ def command_fields(state: Path, *command: str) -> dict:
         line = shlex.join(argv)
     else:
         line = None if any(character in directory for character in CMD_EXPANSION) else windows_command(argv)
-    fields ={"command": line, "argv": argv, "directory": directory}
+    fields = {"command": line, "argv": argv, "directory": directory}
     return fields if line is not None else {**fields, "command_note": NO_WINDOWS_COMMAND}
 
 

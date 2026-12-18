@@ -348,8 +348,8 @@ digests saved before no longer match those of later days.
   to `command` (`--timezone`) appended; the same holds for the `command` of the errors below.
   `service` says whether a service is installed with that state directory (it holds
   `service.json`): a server started on its own resolves the default directory, which the service
-  may not use, and without a service nothing scans the directory by itself, so the message then says that `scan` saves the current day instead of
-  promising the service's scan. `timezone_required` is true when this machine has no time zone
+  may not use, and without a service nothing scans the directory by itself, so the message then
+  says that `scan` saves the current day instead of promising the service's scan. `timezone_required` is true when this machine has no time zone
   name, only a fixed offset (as on Windows): `enable` then refuses without `--timezone`, and the
   message asks for it and, on Windows, for the `tzdata` package first. `not_saved` (for one of the
   last 30 days, today included, and not before `enabled_on`, since the days before it were left

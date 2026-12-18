@@ -418,10 +418,15 @@ def test_a_disabled_day_map_answers_with_the_command_that_enables_it_and_creates
     monkeypatch.setattr(view_module, "machine_zone_name", lambda: "Europe/Madrid")
     payload = view_module.answer(now=NOON, state=state)
     argv = [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
-    assert payload == {"status": "disabled", "message": view_module.DISABLED, "service": True,
-                       "timezone_required": False, **view_module.command_fields(state, "enable")}
-    assert payload["argv"] == argv and payload["directory"] == str(runtime_root())
-    if payload["command"] is None:  # on a Windows host whose paths hold % or !, which cmd.exe expands
+    # Literal fields, so a field that command_fields adds by mistake fails here; a null command with its
+    # note is expected only on a Windows host whose paths hold % or !, which cmd.exe expands.
+    expected = {"status": "disabled", "message": view_module.DISABLED, "service": True,
+                "timezone_required": False, "command": payload["command"], "argv": argv,
+                "directory": str(runtime_root())}
+    if payload["command"] is None:
+        expected["command_note"] = view_module.NO_WINDOWS_COMMAND
+    assert payload == expected
+    if payload["command"] is None:
         assert os.name == "nt" and payload["command_note"] == view_module.NO_WINDOWS_COMMAND
     elif os.name == "nt":
         assert all(part in payload["command"] for part in argv)
