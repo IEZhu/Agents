@@ -254,17 +254,19 @@ def test_a_record_too_long_for_three_items_keeps_one_of_each_list_and_its_links(
     """Across record sizes, including those whose shortened fields fit only without the links' header,
     the smallest view keeps the links' header and their count, and is never cut."""
     shortened = set()
-    for size in range(20, 140, 4):
-        state = enabled(tmp_path / f"state-{size}")
+    for model, failed, size in [(model, failed, size) for model, failed in (("x" * 38, True), ("m", False))
+                                for size in range(1, 140)]:
+        state = enabled(tmp_path / f"state-{model[0]}-{size}")
         long_repo = "github.com/" + "o" * 39 + "/" + "n" * size
         heavy = record(1, "needs_user", first=at(DAY, 9), last=at(DAY, 10), app=app(91), started_by=2,
                        continues=3, messages_from={app(n): n for n in range(60, 67)})
         heavy = records.validate({**heavy, "workspace": {"class": "open", "repo": long_repo},
                                   "prs": [{"class": "open", "repo": long_repo, "number": n} for n in range(1, 9)],
-                                  "models": [f"claude-{'x' * 38}-{n}" for n in range(5)]})
+                                  "models": [f"claude-{model}-{n}" for n in range(5)]})
         save_day(state, DAY, [heavy, record(2, "paused", first=at(DAY, 6), last=at(DAY, 7)),
                               record(3, "paused", first=at(DAY, 7), last=at(DAY, 8))])
-        loop_module.record_status(state, NOON, 0.5, "PermissionError")  # a longer header
+        if failed:
+            loop_module.record_status(state, NOON, 0.5, "PermissionError")  # a longer header
         text = render_thread(build(DAY, NOON, state=state), short(1), view_module.MIN_BUDGET)
         lines = text.splitlines()
         assert len(text) <= view_module.MIN_BUDGET and "links:" in lines, size
