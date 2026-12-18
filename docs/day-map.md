@@ -273,8 +273,9 @@ A saved day that still names a repository which is no longer on the open list, a
 by its digest, as the next save writes it; the view reads the digest key as saved and never creates
 it, and when the key cannot be read it answers `unreadable_day` with its own message instead of
 showing the day. That message names `open-repo remove` again, which refuses while `daymap/key` is
-there but damaged or not a regular file, until that file is repaired; deleting it instead makes the
-command create a new key, so the digests saved before no longer match those of later days.
+there but damaged or not a regular file, until that file is repaired; an empty file counts as none,
+so the command then creates a new key, as it does when the file is deleted, and the digests saved
+before no longer match those of later days.
 
 - **Arguments.** `day` (`YYYY-MM-DD`, default today, by the day map's own day), `thread` (one
   thread's whole record with its links instead of the day) and `budget` (1,000 to 8,000 characters,
@@ -338,11 +339,14 @@ command create a new key, so the digests saved before no longer match those of l
   message, service, timezone_required, command, argv, directory}`: `command` is `enable` with the
   server's own interpreter and `--state` of its state directory, quoted for the platform's shell:
   `sh`, or on Windows `cmd.exe`, where an argument that holds one of its operators `& | < > ^ ( )` or
-  delimiters `, ; =` is quoted as one with a space is, although `cmd.exe` still expands `%NAME%`, and
-  `!NAME!` with delayed expansion on, between quotes (`argv` is
+  delimiters `, ; =` is quoted as one with a space is (`argv` is
   the same as a list, exact for any shell, for a client that quotes for its own), to run in
-  `directory`, the source tree the server runs from, once the user agrees. `service` says whether a service is installed
-  with that state directory (it holds `service.json`): a server started on its own resolves the
+  `directory`, the source tree the server runs from, once the user agrees. `cmd.exe` expands
+  `%NAME%`, and `!NAME!` with delayed expansion on, even between double quotes, so on Windows an
+  argument holding `%` or `!` makes `command` null and adds `command_note`, which says to run `argv`
+  as an argument list instead; the same holds for the `command` of the errors below. `service` says
+  whether a service is installed with that state directory (it holds `service.json`): a server
+  started on its own resolves the
   default directory, which the service may not use, and without a service nothing scans the
   directory by itself, so the message then says that `scan` saves the current day instead of
   promising the service's scan. `timezone_required` is true when this machine has no time zone
@@ -417,4 +421,5 @@ on one pull request kept as one group, with a thread's links trimmed to its budg
 that share pull requests with a continued thread folded into its continuer's line, a repository
 taken off the open list shown by its digest as workspace and as pull request (a day with no readable
 key not shown, and no key created), continued threads placed as a walk from each thread places
-them, in any order, and the Windows command with `cmd.exe`'s operators quoted.
+them, in any order, and the Windows command with `cmd.exe`'s operators quoted and with none given
+for an argument that `cmd.exe` would expand.

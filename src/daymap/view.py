@@ -63,6 +63,8 @@ CLIENTS = "only Claude Code on this machine"
 #: What ``cmd.exe`` reads outside double quotes as a command separator, a redirection, a group or, for the
 #: command's name, a delimiter.
 CMD_OPERATORS = "&|<>^(),;="
+#: What ``cmd.exe`` expands even between double quotes: ``%NAME%``, and ``!NAME!`` with delayed expansion on.
+CMD_EXPANSION = "%!"
 
 MESSAGES = {
     "invalid_day": "day takes a date as YYYY-MM-DD.",
@@ -96,9 +98,12 @@ NEEDS_ZONE = (" This machine has no time zone name: add --timezone and an IANA z
 UNLISTED_WITHOUT_KEY = ("This day still names a repository that is no longer on the open list, and the day map's "
                         "digest key could not be read to hide it. python -m src.daymap open-repo remove with that "
                         "repository rewrites the saved days; when daymap/key in the state directory is there but "
-                        "damaged or not a regular file, that command refuses until the file is repaired. Deleting "
-                        "the file instead makes the command create a new key, so the digests saved before no longer "
-                        "match those of later days.")
+                        "damaged or not a regular file, that command refuses until the file is repaired. An empty "
+                        "file counts as none: the command then creates a new key, as it does when the file is "
+                        "deleted, so the digests saved before no longer match those of later days.")
+#: ``command_note`` on Windows when an argument holds one of ``CMD_EXPANSION``, where ``command`` is null.
+NO_WINDOWS_COMMAND = ("An argument holds % or !, which cmd.exe expands even between double quotes, so no command "
+                      "line is given: run argv as an argument list in directory.")
 #: The ``not_saved`` message when no service is installed with the state directory.
 NOT_SAVED_NO_SERVICE = ("This day has no saved file, and no service is installed with this state directory to save "
                         "days by itself; python -m src.daymap scan saves the current day and backfill --days N the "
@@ -156,13 +161,16 @@ def daymap_argv(state: Path, *command: str) -> list:
     return [sys.executable, "-m", "src.daymap", "--state", str(state), *command]
 
 
-def windows_command(argv: list) -> str:
+def windows_command(argv: list) -> str | None:
     """``argv`` as one command line for ``cmd.exe``: each argument as ``subprocess.list2cmdline`` quotes it
     by the C runtime's rules, and between double quotes also when it holds one of ``CMD_OPERATORS``, which
     ``cmd.exe`` reads as a separator, a redirection or a delimiter outside them (``list2cmdline`` quotes only
-    for a space or a tab). ``cmd.exe`` still expands ``%NAME%``, and ``!NAME!`` with delayed expansion on,
-    between quotes, so ``argv`` stays the exact form; a
-    Windows path cannot hold ``"``, which would end ``cmd.exe``'s quoting early."""
+    for a space or a tab). None when an argument holds one of ``CMD_EXPANSION``: ``cmd.exe`` expands
+    ``%NAME%``, and ``!NAME!`` with delayed expansion on, even between quotes, and no quoting stops it, so
+    such a line could name another directory than ``argv``. A Windows path cannot hold ``"``, which would end
+    ``cmd.exe``'s quoting early."""
+    if any(character in arg for arg in argv for character in CMD_EXPANSION):
+        return None
     return " ".join(_quoted(arg) if any(character in arg for character in CMD_OPERATORS)
                     else subprocess.list2cmdline([arg]) for arg in argv)
 
@@ -183,11 +191,13 @@ def _quoted(arg: str) -> str:
 def command_fields(state: Path, *command: str) -> dict:
     """``command`` quoted for this platform's shell, ``cmd.exe`` on Windows (``windows_command``) and
     ``sh`` elsewhere, ``argv`` for a client that quotes for its own shell, and ``directory``, the source
-    tree the server runs from, where ``python -m src.daymap`` resolves."""
+    tree the server runs from, where ``python -m src.daymap`` resolves. On Windows an argument that
+    ``cmd.exe`` would expand makes ``command`` null and adds ``command_note``, which says to run ``argv``."""
     from src.runtime_paths import runtime_root
     argv = daymap_argv(state, *command)
-    return {"command": windows_command(argv) if os.name == "nt" else shlex.join(argv), "argv": argv,
-            "directory": str(runtime_root())}
+    line = windows_command(argv) if os.name == "nt" else shlex.join(argv)
+    fields = {"command": line, "argv": argv, "directory": str(runtime_root())}
+    return fields if line is not None else {**fields, "command_note": NO_WINDOWS_COMMAND}
 
 
 def disabled(state: Path) -> dict:

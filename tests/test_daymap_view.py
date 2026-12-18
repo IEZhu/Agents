@@ -753,6 +753,17 @@ def test_a_repository_taken_off_the_open_list_is_shown_by_its_digest_before_the_
         assert (os.readlink(path) if path.is_symlink() else path.read_bytes()) == kept, damage
         assert target.read_text() == key.hex() + "\n"
         path.unlink()
+    # An empty key file counts as none: the day is not shown, and the message's command then creates a
+    # new key instead of refusing, as the message says, so the digests saved before no longer match.
+    path = folder / settings_module.KEY_FILE
+    path.write_bytes(b"")
+    assert view_module.answer(now=NOON, state=state) == payload and path.read_bytes() == b""
+    assert "An empty file counts as none" in view_module.UNLISTED_WITHOUT_KEY
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert REPO not in (folder / "days" / f"{DAY.isoformat()}.json").read_text()
+    assert settings_module.digest_key(state) != key
+    path.unlink()
+    save_day(state, DAY, saved)
     # A key that cannot be read for another reason is read as none as well.
     reader = settings_module._read_bytes
 
@@ -838,4 +849,27 @@ def test_the_windows_command_quotes_cmd_operators_as_list2cmdline_quotes_a_space
     fields = view_module.command_fields(state, "enable")
     assert fields["argv"] == [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
     assert fields["command"] == view_module.windows_command(fields["argv"])
-    assert f'--state "{state}" enable' in fields["command"]
+    assert f'--state "{state}" enable' in fields["command"] and "command_note" not in fields
+
+
+def test_no_windows_command_is_given_for_an_argument_cmd_would_expand(tmp_path, monkeypatch):
+    """``cmd.exe`` expands ``%NAME%``, and ``!NAME!`` with delayed expansion on, even between double quotes,
+    so a line holding either could name another directory than ``argv``: on Windows ``command`` is then
+    null, ``command_note`` says to run ``argv``, and ``argv`` stays exact. ``sh`` keeps both characters."""
+    for arg in ("C:\\day%TEMP%&map", "C:\\%DAYMAP_TEST%\\state", "C:\\a!b!c", "C:\\50%", "C:\\wow!"):
+        assert view_module.windows_command(["C:\\py\\python.exe", "--state", arg, "enable"]) is None, arg
+    assert view_module.windows_command(["C:\\py%x%\\python.exe", "enable"]) is None  # the interpreter too
+    monkeypatch.setattr(view_module, "os", SimpleNamespace(name="nt"))
+    for name in ("day%TEMP%map", "day!x!map"):
+        state = tmp_path / name
+        fields = view_module.command_fields(state, "enable")
+        assert fields["command"] is None and fields["command_note"] == view_module.NO_WINDOWS_COMMAND
+        assert fields["argv"] == [sys.executable, "-m", "src.daymap", "--state", str(state), "enable"]
+        answer = view_module.disabled(state)
+        assert answer["command"] is None and answer["command_note"] == view_module.NO_WINDOWS_COMMAND
+        assert answer["argv"] == fields["argv"]
+    monkeypatch.setattr(view_module, "os", SimpleNamespace(name="posix"))
+    state = tmp_path / "day%TEMP%!x!map"
+    fields = view_module.command_fields(state, "enable")
+    assert fields["command"] == shlex.join(fields["argv"]) and "command_note" not in fields
+    assert shlex.split(fields["command"]) == fields["argv"]
