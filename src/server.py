@@ -75,6 +75,7 @@ from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
+from src.daymap import view as daymap_view
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
                                    WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
@@ -172,7 +173,7 @@ from src.daemon.mcp_proxy.exposure import ProxyToolsMixin
 # and one still holding the former schema would reject anything without "result".
 SINGLE_ENCODED_TOOLS = frozenset({
     "route_and_load", "get_agent_context", "refresh_persona_context", "log_interaction", "describe_repo",
-    "workmap_view", "workmap_update", "workmap_submit",
+    "workmap_view", "workmap_update", "workmap_submit", "day_view",
 })
 
 
@@ -668,6 +669,8 @@ TOOL_HINTS = {
                                      idempotent=False),
     "read_history": tool_hints("Read history", read_only=True),
     "read_shared_memory": tool_hints("Read the AI clients' shared memory", read_only=True),
+    # Reads the days the service saved in its state directory; it starts no scan and writes nothing.
+    "day_view": tool_hints("Show a day of the day map", read_only=True),
     # Appends a verdict to the workspace's claims store; nothing is overwritten or deleted.
     "claim_record": tool_hints("Record a claim verdict", read_only=False, destructive=False, idempotent=False),
     "claim_lookup": tool_hints("Look up validated claims", read_only=True),
@@ -2974,6 +2977,45 @@ async def workmap_view(
                                       "since": since, "detail": detail})
     return await _workmap_call("workmap_view", ctx, workspace, writing=False,
                                work=lambda store: _workmap_read(store, task_id, node, since, detail, budget))
+
+
+# Not traced (no @observe) and no workspace: a day spans every project, and its threads stay on this machine.
+@mcp.tool(**TOOL_HINTS["day_view"])
+async def day_view(
+    day: ta.opt_str("Optional day as YYYY-MM-DD; default: today, which starts at the day map's start hour.") = None,
+    thread: ta.opt_str("Optional thread to show alone, its whole record with its links: claude:<uuid>, "
+                       "local_<uuid> or at least 8 characters of its session id.") = None,
+    budget: ta.unparsed_arg("integer", "Characters for the view, 1000 to 8000; default 4000.") = None,
+) -> str:
+    """Show a saved day of the day map: this machine's Claude Code threads of one day.
+
+    It reads only saved days, says how old the last scan is and starts no scan. It is
+    the user's own activity across projects: show it to them, copy it into a commit, pull
+    request, issue or message only at their request, and log an answer showing it with
+    log_interaction journal=false unless they ask to keep it in the journal. Sections:
+    waiting for you (needs_user, review; 12 at most, the rest by age), blocked, working (a
+    saved status: never call a thread live), other threads of the day, carried over; then
+    ready to close, scheduled and headless sessions, gaps. Over budget the last sections
+    lose lines first, counted.
+
+    Returns JSON {status: ok, day, view}. Disabled: {status: disabled, message, service,
+    timezone_required, command, argv, directory}; enabling needs the user's consent. Errors:
+    {status: error, code, message}: invalid_day, invalid_budget, not_saved (+service),
+    unknown_thread, ambiguous_thread, unreadable_settings, unknown_zone, unreadable_day or
+    internal. unreadable_settings and a backfillable not_saved add command, argv, directory.
+    """
+    debug_log("day_view", "req", {"day": day is not None, "thread": thread is not None,
+                                  "budget": budget if isinstance(budget, int) else None})
+    try:
+        payload = await asyncio.get_running_loop().run_in_executor(
+            None, lambda: daymap_view.answer(day, thread, budget))
+    except Exception as error:
+        # Its text may hold a transcript's path, which names a folder: only the class is logged.
+        logger.warning("day_view failed: %s", type(error).__name__)
+        payload = daymap_view.ViewError("internal").payload()
+    debug_log("day_view", "error" if payload["status"] == "error" else "res",
+              {key: payload[key] for key in ("status", "code", "day") if key in payload})
+    return to_json(payload)
 
 
 # --- MCP Prompts (slash commands for Claude Desktop) ---

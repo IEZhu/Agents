@@ -61,6 +61,16 @@ owner-registered checkout grant. Stdio has its own root-selection rules. See
 | `claim_lookup` | Read one claim with its newest verdicts, or list claims by text and state (`supported`, `stale`, `contested`, `uncertain`, `refuted`) with the probability it holds now, its due date and the importance levels it can be reused for; read-only | [Validated claims](validated-claims.md) |
 | `log_interaction` | Record the exact composed answer (without the time line) and the verbatim request, both with secrets and capability values replaced by safe references and prohibited personal details omitted, together with the retained persona attribution, before delivery; the caller reads `history.state` for `durably_accepted`, because a failed write or a key conflict returns an error instead. An optional closed `record` keeps the turn's numbers; an invalid one is refused and nothing is written; `journal=false` keeps the turn out of the journal, also for a Stop hook that logs turns, on a server that knows the parameter: only a `history.status` of `withheld` says nothing was written, and an older server writes the turn | [Call and results](memory-acceptance.md#the-log_interaction-call), [routing protocol](routing_flow.md), [turn records](turn-records.md) |
 
+## The day map
+
+`day_view` reads the days that the shared service saved from this machine's Claude Code
+transcripts in its state directory. It takes no `workspace`, since a day spans every
+project, and it starts no scan and writes nothing.
+
+| Tool | Purpose and boundary | Reference |
+|---|---|---|
+| `day_view` | Show a saved day within a character budget, with the age of the last scan: the threads waiting for the user, blocked, working, the other threads of the day and those carried over, then a count of those ready to close, the scheduled and headless sessions and the gaps; or one thread's whole record with its links. Read-only; while the day map is disabled it answers `disabled` with the command that enables it, which needs the user's consent, and says whether a service is installed with its state directory. An answer that shows the view is logged with `journal=false` unless the user asks to keep it | [Day map](day-map.md#the-day-view) |
+
 ## Reusable flows and user rules
 
 Flow mutations concern personal/repository copies or overlays. Editing a built-in
