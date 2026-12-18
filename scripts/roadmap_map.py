@@ -1049,27 +1049,34 @@ def read_checkout(root: Path = ROOT) -> dict | None:
     without a ``.git`` there, an enclosing repository is never read, and git runs without the
     caller's ``GIT_*`` variables, so an inherited ``GIT_DIR`` cannot point it elsewhere, and with
     its search stopped at ``root``, so a ``.git`` there that is not a repository does not let it
-    read the one around it either. Without git, on a time-out or on any git error this returns
-    None and the page says nothing about it: the build never fails for want of this line. Only
-    ``rev-parse`` and ``symbolic-ref`` run, which read refs and start no hook.
+    read the one around it either. Without git, on a time-out or on any git error in either read
+    this returns None and the page says nothing about it: the build never fails for want of this
+    line. Only ``rev-parse`` and ``symbolic-ref`` run, which read refs and start no hook.
     """
     if not os.path.exists(root / ".git"):  # False, not an error, on any OSError
         return None
     env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.realpath(root))
 
-    def git(*args: str) -> str:
+    def git(*args: str) -> tuple[int, str] | None:
         try:
             done = subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True,
                                   errors="replace", env=env, timeout=GIT_TIMEOUT_SECONDS, check=False)
         except (OSError, subprocess.SubprocessError, ValueError):
-            return ""
-        return (done.stdout or "").strip() if done.returncode == 0 else ""
+            return None
+        return done.returncode, (done.stdout or "").strip()
 
-    commit = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    read = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}")
+    commit = read[1] if read and read[0] == 0 else ""
     if not COMMIT_ID.fullmatch(commit):
         return None
-    branch = git("symbolic-ref", "--quiet", "--short", "HEAD")
+    # With --quiet a detached HEAD exits 1 and says nothing; any other failure is a git error. The
+    # full ref is read, not --short, which answers heads/dev when a tag is also named dev.
+    read = git("symbolic-ref", "--quiet", "HEAD")
+    if read is None or read[0] not in (0, 1):
+        return None
+    ref = read[1] if read[0] == 0 else ""
+    branch = ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else ""
     return {"branch": branch if BRANCH_NAME.fullmatch(branch) else None, "commit": commit}
 
 

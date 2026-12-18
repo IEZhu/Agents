@@ -342,6 +342,9 @@ def test_the_build_names_the_branch_and_commit_of_its_checkout(tmp_path, monkeyp
     _git(repo, "commit", "-q", "--allow-empty", "-m", "first")
     commit = _git(repo, "rev-parse", "HEAD")
     assert rm.read_checkout(repo) == {"branch": "dev", "commit": commit}
+    # A tag of the same name leaves the branch's name as it is (git's --short would say heads/dev).
+    _git(repo, "tag", "dev")
+    assert rm.read_checkout(repo) == {"branch": "dev", "commit": commit}
     _git(repo, "checkout", "-q", "-b", "agent/a.b_c-1")
     assert rm.read_checkout(repo) == {"branch": "agent/a.b_c-1", "commit": commit}
     # An inherited GIT_DIR, as a build started from a Git hook has, does not point the read elsewhere.
@@ -407,11 +410,32 @@ def test_without_git_the_build_names_nothing_and_goes_on(tmp_path, monkeypatch, 
                                               ("AB" * 20, False)])
 def test_a_commit_of_either_object_format_is_recorded(tmp_path, monkeypatch, commit, recorded):
     def answer(argv, **kwargs):
-        out = commit if "rev-parse" in argv else "dev"
+        out = commit if "rev-parse" in argv else "refs/heads/dev"
         return subprocess.CompletedProcess(argv, 0, stdout=out + "\n", stderr="")
     monkeypatch.setattr(rm.subprocess, "run", answer)
     (tmp_path / ".git").mkdir()
     expected = {"branch": "dev", "commit": commit} if recorded else None
+    assert rm.read_checkout(tmp_path) == expected
+
+
+@pytest.mark.parametrize("answer, expected", [
+    ((0, "refs/heads/dev"), {"branch": "dev", "commit": "ab" * 20}),
+    ((1, ""), {"branch": None, "commit": "ab" * 20}),
+    ((0, "refs/remotes/origin/dev"), {"branch": None, "commit": "ab" * 20}),
+    ((128, ""), None),
+    (subprocess.TimeoutExpired("git", 10), None),
+])
+def test_only_a_detached_head_gives_a_commit_without_a_branch(tmp_path, monkeypatch, answer, expected):
+    # The commit reads; then the branch read answers a branch, a detached HEAD (exit 1 under
+    # --quiet), a ref that is no branch, a git error or a time-out. Only the errors drop the commit.
+    def run(argv, **kwargs):
+        if "rev-parse" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout="ab" * 20 + "\n", stderr="")
+        if isinstance(answer, Exception):
+            raise answer
+        return subprocess.CompletedProcess(argv, answer[0], stdout=answer[1] + "\n", stderr="")
+    monkeypatch.setattr(rm.subprocess, "run", run)
+    (tmp_path / ".git").mkdir()
     assert rm.read_checkout(tmp_path) == expected
 
 
