@@ -216,7 +216,7 @@ its chip says that the data is the fixture's.
 The workflow checks out the branch it runs from, which for the schedule and the events above is
 `main`, so a level that exists only on `dev` shows up after the next promotion. To publish the map
 from `dev` within one build of a merge there, the `with:` of the build job's `actions/checkout`
-step gains one line, and nothing else changes:
+step gains one line:
 
 ```yaml
         with:
@@ -233,6 +233,21 @@ would then build `dev`'s; `ref: ${{ github.ref == 'refs/heads/main' && 'dev' || 
 keeps such a run on its own branch. Cloud self-development never changes `.github/`, so this step
 is the owner's (#969). A second site under `/dev/` next to the one from `main` would instead need
 two builds, and twice the requests, in every run.
+
+What stays `main`'s is the workflow file itself: the build job's permissions, its command line and
+its Python version. A change on `dev` that needs a change to one of them runs without it until the
+next promotion, so it has to keep working with `main`'s copy until then. If it does not, every
+build fails and deploys nothing, the published map stays at the last good build, and its sync chip
+turns to the warning tone after 90 minutes.
+
+Nothing stands between a merge into `dev` and the public page: a Documentation run that failed on
+`dev`'s newest commit still starts a build of it, and so does the next schedule or issue event. A
+page that draws wrongly is taken back by a revert on `dev`, or by removing the line on `main`;
+Settings > Pages unpublishes the site at once.
+
+The words name the build of `data.json`, not the page code a reader's tab is running: an open tab
+fetches `data.json` again every five minutes but keeps the script it first loaded, so after a
+deployment it names the newer commit until it is reloaded.
 
 ## Design source
 
