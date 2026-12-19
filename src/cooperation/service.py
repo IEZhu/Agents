@@ -46,7 +46,7 @@ STALE_REVISION_RETRY = (
 #: How to read the roster that a refusal of an unknown participant points to
 #: (#633). Every such refusal uses one wording for an identifier nobody holds
 #: and for a participant of another repository, so it discloses nothing about
-#: participants elsewhere; it stores nothing, like any refused call.
+#: participants elsewhere, and it stores nothing.
 ROSTER_NOTE = (
     "The roster is whole only after following next_snapshot_offset until it is null, and a "
     "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
@@ -54,25 +54,35 @@ ROSTER_NOTE = (
     "another installation has its own repository_id. Neither this refusal nor "
     "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
 #: A relay's subject_id that is no participant of this repository, in
-#: cooperation_apply and in the mailbox tools alike.
+#: cooperation_apply and in the mailbox tools alike; some of those tools carry
+#: no operation_id. Several children can share a parent_id (a lost
+#: registration answer leaves an older attempt listed), and the coordinator
+#: accepts a relay for any of them, so the parent has to confirm which.
 UNKNOWN_SUBJECT = (
-    "subject_id is not a participant of this repository; nothing was stored and the operation_id may be "
-    "reused. A relay names a direct child of yours: take subject_id from the participant_id that the child's "
-    "registration returned, or from a participant that cooperation_read lists for this repository_id with your "
-    "participant_id as its parent_id (the mailbox tools relay only for one in parent_relay mode). " + ROSTER_NOTE)
+    "subject_id is not a participant of this repository; nothing was stored, so a call that carries an "
+    "operation_id may reuse it. A relay names a direct child of yours that is not cancelled: take subject_id "
+    "from the participant_id that the child's registration returned, or from a participant that cooperation_read "
+    "lists for this repository_id with your participant_id as its parent_id (the mailbox tools relay only for "
+    "one in parent_relay mode). Several children can share your parent_id, older attempts of one task included, "
+    "and task_id, status and registration order only locate candidates: relay for the child whose task_id and "
+    "attempt_id you act for, and confirm the one you mean as cooperation_send describes. " + ROSTER_NOTE)
 #: A proposal's required participant that is no participant of this
 #: repository; the refusal's participant_id names which one.
 UNKNOWN_REQUIRED_PARTICIPANT = (
     "A required participant is not a participant of this repository; nothing was stored and the operation_id "
     "may be reused. Take each entry of required_participants from the participant_id of a participant that "
-    "cooperation_read lists for this repository_id, and its task binding from that same roster entry. "
+    "cooperation_read lists for this repository_id, not cancelled, and its task binding from that same roster "
+    "entry. task_id, status and registration order only locate candidates, so confirm each one you mean as "
+    "cooperation_send describes; a counterproposal keeps the participants of the agreement it supersedes. "
     + ROSTER_NOTE)
-#: A handoff's new_owner that is no participant of this repository.
+#: A handoff's new_owner that is no participant of this repository. The
+#: agreement's required participants include the old owner, so the message
+#: names the one that takes over.
 UNKNOWN_NEW_OWNER = (
     "new_owner is not a participant of this repository; nothing was stored and the operation_id may be "
-    "reused. The new owner is the required participant of the handoff agreement that takes over the work "
-    "unit: take new_owner from that agreement's required_participants, which cooperation_read lists for this "
-    "repository_id. " + ROSTER_NOTE)
+    "reused. The new owner is the participant other than you that the handoff agreement's terms name as owner "
+    "of the handed resources and that accepted your checkpoint when it acknowledged; cooperation_read lists "
+    "that agreement for this repository_id with its terms and required_participants. " + ROSTER_NOTE)
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -313,6 +323,10 @@ class CooperationService:
         self.epoch = 0
         from .notifications import MailboxNotifier
         self.mailbox_notifier = MailboxNotifier()
+        # The mailbox imports this module's names, so load it with them: a
+        # service that outlives an update of the checkout keeps a matching pair
+        # instead of importing the new mailbox on its first mail call.
+        from . import mailbox  # noqa: F401
 
     def start(self):
         if self.started:

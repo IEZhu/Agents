@@ -2770,6 +2770,128 @@ def test_a_peer_acquire_whose_operation_id_a_later_call_reused_keeps_an_older_ac
     assert refused["error"] == "stale_revision", refused
 
 
+# A participant that the caller names in its own call: an unknown one is refused
+# with a message that points at the roster, the same for an identifier nobody
+# holds and for a participant of another repository, and nothing is stored (#633).
+
+NAMED = ["nobody", "other repository"]
+#: Words that would rank candidates by time; a refusal that points at the
+#: roster says how to confirm a candidate instead.
+RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
+#: How every refusal that sends a caller to pick from several candidates says
+#: to choose, as the recipient refusal does.
+CONFIRM = ("task_id, status and registration order only locate candidates",
+           "confirm the one you mean as cooperation_send describes")
+
+
+def _says_how_to_confirm(message, phrases=CONFIRM):
+    for phrase in phrases:
+        assert phrase in message, phrase
+    for recency in RECENCY:
+        assert recency not in message, recency
+
+
+def _stranger(h, named, task):
+    if named == "nobody":
+        return "participant_never_registered"
+    return h.register(task, identity=replace(h.identity, repository_id="different_repository"))["participant_id"]
+
+
+def _refused_without_a_trace(h, actor, action, **extra):
+    request = h.request(actor, action, **extra)
+    before = h.read()
+    refusal = h.service.apply(request, actor["identity"])
+    ApplyResponse.model_validate(refusal)
+    assert refusal["status"] == "error", refusal
+    assert h.read() == before
+    with h.service.store.transaction(write=False) as db:
+        assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
+    return refusal, request
+
+
+@pytest.mark.parametrize("named", NAMED)
+def test_an_unknown_relay_subject_is_refused_with_the_roster(h, named):
+    parent = h.register("parent")
+    child = _relayed_child(h, parent)
+    subject = _stranger(h, named, "child")
+    refusal, request = _refused_without_a_trace(h, parent, _unit(), subject_id=subject,
+                                                expected_generation=child["generation"])
+    assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_SUBJECT)
+    _says_how_to_confirm(refusal["message"])
+    for phrase in ("cooperation_read", "parent_id", "not cancelled", "older attempts of one task",
+                   "a call that carries an operation_id may reuse it", "next_snapshot_offset"):
+        assert phrase in refusal["message"], phrase
+    # The roster lists the child under the parent's participant_id, and the
+    # refused call's operation_id goes through with it.
+    listed = [p["participant_id"] for p in h.read()["participants"] if p["parent_id"] == parent["participant_id"]]
+    assert listed == [child["participant_id"]]
+    retry = h.service.apply(request.model_copy(update={"subject_id": listed[0]}), parent["identity"])
+    assert retry["status"] == "ok", retry
+
+
+@pytest.mark.parametrize("named", NAMED)
+def test_an_unknown_required_participant_is_refused_with_the_roster(h, named):
+    a, b = h.register("a"), h.register("b")
+    stranger = {**b, "participant_id": _stranger(h, named, "b")}
+    refusal, _ = _refused_without_a_trace(h, a, h.proposal([a, stranger]))
+    assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_REQUIRED_PARTICIPANT)
+    assert refusal["participant_id"] == stranger["participant_id"]
+    _says_how_to_confirm(refusal["message"], (CONFIRM[0], "confirm each one you mean as cooperation_send describes"))
+    for phrase in ("cooperation_read", "not cancelled", "task binding",
+                   "a counterproposal keeps the participants of the agreement it supersedes"):
+        assert phrase in refusal["message"], phrase
+    listed = {p["task_id"]: p["participant_id"] for p in h.read()["participants"]}
+    assert listed == {"a": a["participant_id"], "b": b["participant_id"]}
+    assert h.apply(a, h.proposal([a, b]))["status"] == "ok"
+
+
+@pytest.mark.parametrize("named", NAMED)
+def test_an_unknown_handoff_new_owner_is_refused_with_the_roster(h, named):
+    old, new = h.register("old"), h.register("new")
+    claims = h.acquire(old)["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
+    assert h.ack(old, proposal)["status"] == "ok"
+    assert h.checkpoint(old)["status"] == "ok"
+    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
+              "old_owner": old["participant_id"], "new_owner": _stranger(h, named, "new"),
+              "old_generation": old["generation"], "new_generation": new["generation"],
+              "checkpoint_id": "cp", "agreement_id": "agreement"}
+    refusal, _ = _refused_without_a_trace(h, old, action)
+    assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_NEW_OWNER)
+    for phrase in ("cooperation_read", "other than you", "owner of the handed resources", "accepted your checkpoint"):
+        assert phrase in refusal["message"], phrase
+    # The roster lists the agreement with the participant that takes over.
+    agreement = next(a for a in h.read()["agreements"] if a["agreement_id"] == "agreement")
+    assert set(agreement["required_participants"]) == {old["participant_id"], new["participant_id"]}
+    transferred = h.apply(old, {**action, "new_owner": new["participant_id"]})
+    assert transferred["status"] == "ok", transferred
+    assert [c["participant_id"] for c in h.read()["claims"]] == [new["participant_id"]]
+
+
+@pytest.mark.parametrize("stage", ["acknowledge", "commit", "execute"])
+def test_a_stored_agreement_keeps_the_bare_refusal_for_its_participants(h, stage):
+    """The roster wording is for an identifier the caller sent, not one read from a stored record."""
+    a, b = h.register("a"), h.register("b")
+    proposal = h.apply(a, h.proposal([a, b]))["agreement"]
+    with h.service.store.transaction() as db:
+        with pytest.raises(CooperationError) as refused:
+            h.service._check_bindings(db, h.service._participant(db, h.identity.repository_id, a["participant_id"]),
+                                      proposal, {"participant_never_registered": {}}, stage)
+    assert (refused.value.code, refused.value.message) == ("unauthorized_actor", "unauthorized_actor")
+
+
+def test_the_service_loads_its_mailbox_when_it_is_built(tmp_path, monkeypatch):
+    """The mailbox imports names of the service module: loading both together keeps a service that
+    outlives an update of the checkout from importing a newer mailbox on its first mail call."""
+    import sys
+    import src.cooperation
+    monkeypatch.delitem(sys.modules, "src.cooperation.mailbox")
+    monkeypatch.delattr(src.cooperation, "mailbox")
+    CooperationService(tmp_path / "state")
+    assert "src.cooperation.mailbox" in sys.modules
+
+
 # A relayed cooperation_apply counts as the relaying parent's own call (#782).
 
 def _relayed_child(h, parent):
@@ -2835,90 +2957,3 @@ def test_a_shorter_relayed_window_never_cuts_the_parents_own(h):
     assert h.apply(parent, short, **_relay(child))["status"] == "ok"
     h.now = own - 1  # past the relayed window and 120 s after the relayed call, inside the parent's own
     assert h.checkpoint(parent)["status"] == "ok"
-
-
-# A participant that the caller names in its own call: an unknown one is refused
-# with a message that points at the roster, the same for an identifier nobody
-# holds and for a participant of another repository, and nothing is stored (#633).
-
-NAMED = ["nobody", "other repository"]
-
-
-def _stranger(h, named, task):
-    if named == "nobody":
-        return "participant_never_registered"
-    return h.register(task, identity=replace(h.identity, repository_id="different_repository"))["participant_id"]
-
-
-def _refused_without_a_trace(h, actor, action, **extra):
-    request = h.request(actor, action, **extra)
-    before = h.read()
-    refusal = h.service.apply(request, actor["identity"])
-    ApplyResponse.model_validate(refusal)
-    assert refusal["status"] == "error", refusal
-    assert h.read() == before
-    with h.service.store.transaction(write=False) as db:
-        assert db.execute("SELECT 1 FROM receipts WHERE operation_id=?", (request.operation_id,)).fetchone() is None
-    return refusal, request
-
-
-@pytest.mark.parametrize("named", NAMED)
-def test_an_unknown_relay_subject_is_refused_with_the_roster(h, named):
-    parent = h.register("parent")
-    child = _relayed_child(h, parent)
-    subject = _stranger(h, named, "child")
-    refusal, request = _refused_without_a_trace(h, parent, _unit(), subject_id=subject,
-                                                expected_generation=child["generation"])
-    assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_SUBJECT)
-    # The roster lists the child under the parent's participant_id, and the
-    # refused call's operation_id goes through with it.
-    listed = [p["participant_id"] for p in h.read()["participants"] if p["parent_id"] == parent["participant_id"]]
-    assert listed == [child["participant_id"]]
-    retry = h.service.apply(request.model_copy(update={"subject_id": listed[0]}), parent["identity"])
-    assert retry["status"] == "ok", retry
-
-
-@pytest.mark.parametrize("named", NAMED)
-def test_an_unknown_required_participant_is_refused_with_the_roster(h, named):
-    a, b = h.register("a"), h.register("b")
-    stranger = {**b, "participant_id": _stranger(h, named, "b")}
-    refusal, _ = _refused_without_a_trace(h, a, h.proposal([a, stranger]))
-    assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_REQUIRED_PARTICIPANT)
-    assert refusal["participant_id"] == stranger["participant_id"]
-    listed = {p["task_id"]: p["participant_id"] for p in h.read()["participants"]}
-    assert listed == {"a": a["participant_id"], "b": b["participant_id"]}
-    assert h.apply(a, h.proposal([a, b]))["status"] == "ok"
-
-
-@pytest.mark.parametrize("named", NAMED)
-def test_an_unknown_handoff_new_owner_is_refused_with_the_roster(h, named):
-    old, new = h.register("old"), h.register("new")
-    claims = h.acquire(old)["claims"]
-    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
-    assert h.ack(old, proposal)["status"] == "ok"
-    assert h.checkpoint(old)["status"] == "ok"
-    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
-    action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
-              "old_owner": old["participant_id"], "new_owner": _stranger(h, named, "new"),
-              "old_generation": old["generation"], "new_generation": new["generation"],
-              "checkpoint_id": "cp", "agreement_id": "agreement"}
-    refusal, _ = _refused_without_a_trace(h, old, action)
-    assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_NEW_OWNER)
-    # The roster lists the agreement with the participant that takes over.
-    agreement = next(a for a in h.read()["agreements"] if a["agreement_id"] == "agreement")
-    assert set(agreement["required_participants"]) == {old["participant_id"], new["participant_id"]}
-    transferred = h.apply(old, {**action, "new_owner": new["participant_id"]})
-    assert transferred["status"] == "ok", transferred
-    assert [c["participant_id"] for c in h.read()["claims"]] == [new["participant_id"]]
-
-
-def test_a_stored_agreement_keeps_the_bare_refusal_for_its_participants(h):
-    """The roster wording is for an identifier the caller sent, not one read from a stored record."""
-    a, b = h.register("a"), h.register("b")
-    proposal = h.apply(a, h.proposal([a, b]))["agreement"]
-    with h.service.store.transaction() as db:
-        with pytest.raises(CooperationError) as refused:
-            h.service._check_bindings(db, h.service._participant(db, h.identity.repository_id, a["participant_id"]),
-                                      proposal, {"participant_never_registered": {}}, "acknowledge")
-    assert (refused.value.code, refused.value.message) == ("unauthorized_actor", "unauthorized_actor")
-

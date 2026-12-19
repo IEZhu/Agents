@@ -8,15 +8,13 @@ import uuid
 import pytest
 
 from src.cooperation import mailbox
-from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
-from src.cooperation.models import parse_send, parse_receive, parse_ack
+from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse, RequestStatusResponse
+from src.cooperation.models import (parse_send, parse_receive, parse_ack, parse_request_status,
+                                    parse_request_update, parse_wait)
 from src.cooperation.service import UNKNOWN_SUBJECT
-from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
+from tests.test_cooperation_service import RECENCY, UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
 
 # Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
-RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
-
-
 @pytest.fixture
 def h(tmp_path):
     harness = Harness(tmp_path)
@@ -236,8 +234,18 @@ def test_an_unknown_relay_subject_names_the_roster_in_every_mailbox_tool(h, name
     else:
         foreign = replace(h.identity, repository_id="different_repository")
         subject = h.register("child", identity=foreign)["participant_id"]
-    refusals = [send(h, parent, peer, subject_id=subject), receive(h, parent, subject_id=subject),
-                ack(h, parent, sent, subject_id=subject)]
+    relayed = {"subject_id": subject}
+    status = h.service.request_status(parse_request_status(auth(parent, message_id=sent["message_id"], **relayed)),
+                                      parent["identity"])
+    update = h.service.request_update(parse_request_update(auth(
+        parent, operation_id=str(uuid.uuid4()), message_id=sent["message_id"], expected_revision=1,
+        state="accepted", **relayed)), parent["identity"])
+    for answer in (status, update):
+        RequestStatusResponse.model_validate(answer)
+    waited, _ = mailbox.Mailbox(h.service).notifications(parse_wait(auth(parent, timeout_seconds=0, **relayed)),
+                                                          parent["identity"])
+    refusals = [send(h, parent, peer, **relayed), receive(h, parent, **relayed), ack(h, parent, sent, **relayed),
+                status, update, waited]
     for refusal in refusals:
         assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_SUBJECT)
     # Nothing was stored: no message for the peer, the child's delivery still pending.
