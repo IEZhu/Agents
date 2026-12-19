@@ -1,0 +1,137 @@
+"""``python -m src.daymap``: list a day's threads and manage the day map's settings.
+
+``threads`` works while the day map is disabled. Commands that write print the state directory and
+warn when it holds no ``service.json``: a state directory belongs to one installation, and the
+running service may use another.
+"""
+
+from __future__ import annotations
+
+import argparse
+from datetime import date, datetime, timezone
+import json
+from pathlib import Path
+import sys
+
+from . import records, settings as settings_module
+from .settings import SettingsError
+
+
+def _state(argument) -> Path:
+    if argument is not None:
+        return Path(argument).expanduser().resolve()
+    from src.daemon.state import state_dir
+    return Path(state_dir())
+
+
+def _note_write(state: Path) -> None:
+    print(f"state directory: {state}", file=sys.stderr)
+    if not (state / "service.json").is_file():
+        print("warning: this state directory holds no service.json; the running service may use another one",
+              file=sys.stderr)
+
+
+def _day(text: str | None, current: settings_module.Settings) -> date:
+    if text is None:
+        return current.day_of(datetime.now(timezone.utc))
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise SettingsError("--day takes YYYY-MM-DD") from None
+
+
+def _threads(state: Path, arguments) -> int:
+    from src.daemon.client_dirs import claude_config_dirs
+    from .transcripts import Reader
+    if not state.is_dir():
+        raise SettingsError("the state directory does not exist; pass --state with an installation's state directory")
+    current = settings_module.load(state)
+    day = _day(arguments.day, current)
+    key_exists = (settings_module.directory(state) / settings_module.KEY_FILE).exists()
+    key = settings_module.digest_key(state)
+    if not key_exists:
+        _note_write(state)
+    result = Reader(current, claude_config_dirs(state), key).read(day)
+    if arguments.json:
+        print(json.dumps(result.to_json(), ensure_ascii=False, indent=2))
+        return 0
+    print(f"day {result.day.isoformat()}: {len(result.threads)} threads")
+    for record in result.threads:
+        place = record["workspace"] or {}
+        where = place.get("repo") or ("private" if place else "-")
+        print(f"{record['thread']}  {record['first'][11:16]}-{record['last'][11:16]}  {record['entry']:<7}  "
+              f"{record['status'] or '-':<14}  prompts {record['prompts']}  responses {record['responses']}  "
+              f"tokens {record['out_tokens']}  {where}")
+    for kind, count in result.counted.items():
+        print(f"{kind}: {count['threads']} threads, {count['out_tokens']} output tokens")
+    if result.skipped_files:
+        print(f"skipped files: {result.skipped_files}")
+    return 0
+
+
+def _status(state: Path) -> int:
+    current = settings_module.load(state)
+    print(json.dumps({**current.to_json(), "today": current.day_of(datetime.now(timezone.utc)).isoformat()},
+                     indent=2))
+    return 0
+
+
+def _open_repo(state: Path, arguments) -> int:
+    if arguments.action == "list":
+        for repo in settings_module.load(state).open_repositories:
+            print(repo)
+        return 0
+    from src.user_flows import normalize_origin
+    repo = records.repository(normalize_origin(arguments.repo) or arguments.repo)
+    if repo is None:
+        raise SettingsError("give the repository as host/owner/name or as its clone URL")
+    _note_write(state)
+    settings_module.update(state, lambda s: settings_module.with_repository(s, repo, present=arguments.action == "add"))
+    print(("added " if arguments.action == "add" else "removed ") + repo)
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m src.daymap", description=__doc__.splitlines()[0])
+    parser.add_argument("--state", type=Path, help="the service state directory (default: this installation's)")
+    commands = parser.add_subparsers(dest="command", required=True)
+    threads = commands.add_parser("threads", help="list the day's threads")
+    threads.add_argument("--day", help="YYYY-MM-DD; default: the current day")
+    threads.add_argument("--json", action="store_true")
+    commands.add_parser("status", help="show the settings")
+    enable = commands.add_parser("enable", help="enable the day map and save the time zone name")
+    enable.add_argument("--timezone", help="an IANA zone name such as Europe/Madrid")
+    commands.add_parser("disable", help="disable the day map")
+    repo = commands.add_parser("open-repo", help="manage the repositories shown by name")
+    repo_actions = repo.add_subparsers(dest="action", required=True)
+    for action in ("add", "remove"):
+        repo_actions.add_parser(action).add_argument("repo")
+    repo_actions.add_parser("list")
+    arguments = parser.parse_args(argv)
+    state = _state(arguments.state)
+    try:
+        if arguments.command == "threads":
+            return _threads(state, arguments)
+        if arguments.command == "status":
+            return _status(state)
+        if arguments.command == "open-repo":
+            return _open_repo(state, arguments)
+        _note_write(state)
+        if arguments.command == "enable":
+            saved = settings_module.update(state, lambda s: settings_module.enable(s, arguments.timezone))
+            print(f"enabled, time zone {saved.timezone}")
+        else:
+            settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
+            print("disabled")
+        return 0
+    except SettingsError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    except OSError as error:
+        # The message of an OSError holds a path, which may name a project; only its kind is shown.
+        print(f"error: a file or directory could not be read or written ({type(error).__name__})", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
