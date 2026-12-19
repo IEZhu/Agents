@@ -97,10 +97,12 @@ omits it, because the run continues:
 
 **Goal:** ...  **Result:** ...
 
-<details open><summary>Steps</summary>
+<details open><summary>Work map</summary>
 
-1. ... (files: `path/a.py`, `path/b.md`)
-2. ...
+| Node | After | Risk | Work (files) | Done when |
+|---|---|---|---|---|
+| n1 | - | load_bearing | ... (`path/a.py`) | a command that passes, or what to inspect |
+| n2 | n1 | routine | ... (`path/b.md`) | ... |
 </details>
 
 <details open><summary>Diagram</summary>
@@ -121,6 +123,18 @@ To execute: `/agent run_plan v2`. To change it: `/agent replan <what to change>`
 
 Inside `/agent run`, end with a line saying that implementation continues
 instead of suggesting `/agent run_plan`.
+
+The **Work map** holds the plan's steps as nodes of the issue agent's
+[work map](issue-agent.md#6-work-map): one row per node, ids `n1`, `n2`, ...
+in order, **After** naming the nodes it needs (`-` for none), and a **Done
+when** check a reviewer can repeat on the pull request. Every node changes at
+least one file; a check that changes nothing belongs in a node's **Done when**
+or under **Tests and checks**. Keep it proportional: a one-line fix is one
+node. A replan never reuses an id that an earlier
+version of this issue used: it keeps the id of every node it leaves unchanged,
+gives a changed or new node the next number after the highest id used so far,
+and lists the ids it drops, f-nodes included, under **Changes since**. A
+diagram uses the node ids.
 
 Add a **Mermaid diagram** when it makes the plan easier to follow: the work has
 branches or conditions, touches several components, or has an order that is
@@ -154,8 +168,10 @@ tool to explore them in parallel; keep the final plan in one comment.
    Every plan is a new comment. A replan posts a new version; it never edits
    an older plan, so each version stays reviewable.
 2. Post the plan, then save it in the state: `plan.version`, `plan.comment_id`,
-   and `plan.issue_updated_at` set to that plan-base value; phase `planned` with
-   the `agent:planned` label.
+   and `plan.issue_updated_at` set to that plan-base value; `map.plan` set to
+   the version, keeping the entries of kept node ids and of f-nodes it does not
+   drop, and marking dropped ones `superseded`; phase `planned` with the
+   `agent:planned` label.
    - For `plan` and `replan`, the plan is the run's outcome. Follow the issue
      agent's [completion procedure](issue-agent.md#5-finish-every-run): post
      the plan with the completion lines, then save these fields and release the
@@ -169,7 +185,8 @@ tool to explore them in parallel; keep the final plan in one comment.
    with or without a `finished` line before it. Treat the newest such trusted
    plan as authoritative if it is newer than the trusted state entry (a session
    can end between posting and saving), take the baseline from its plan-base
-   line, and repair the state: the plan fields, phase `planned` and its label.
+   line, and repair the state as step 2 saves it: the plan fields, `map.plan`
+   with dropped nodes marked `superseded`, phase `planned` and its label.
    Ignore plan markers posted by other authors.
 4. For `/agent run`, continue directly with
    [issue-implementation](issue-implementation.md) using this version.
