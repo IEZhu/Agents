@@ -47,14 +47,19 @@ command authorizes this full cycle. It never merges.
 
 ## 3. Implement
 
-Follow the plan step by step and the target repository's rules. Keep each commit
-coherent. Add or update tests for changed behavior. Update documentation that
+Follow the plan's [work map](issue-agent.md#6-work-map) node by node, in
+dependency order, and the target repository's rules. For each node, change only
+what it describes, run its **Done when** check, commit with its
+`Work-map-node: <id>` trailer and record it as `done` in the state, with its
+commits and check, before the next node. Keep each commit coherent. Add or
+update tests for changed behavior. Update documentation that
 the change makes inaccurate; for broad documentation changes follow
 [documentation-refresh](documentation-refresh.md). Run the target's checks that
 apply, from its contributor guide or CI. Run heavy checks one at a time.
 
-If the plan turns out to be wrong or blocked, stop, push what is safe to share,
-and explain the problem in the outcome comment of the issue agent's
+If the plan turns out to be wrong or blocked, or a node's check still fails
+within its scope, mark that node `blocked` with the evidence, stop, push what
+is safe to share, and explain the problem in the outcome comment of the issue agent's
 [completion procedure](issue-agent.md#5-finish-every-run), ending with the
 `/agent replan <change>` that would fix the plan. Do not silently change the
 scope.
@@ -63,7 +68,9 @@ scope.
 
 1. **Self code-review.** Read the complete diff against the default branch as a
    reviewer: correctness, edge cases, error handling, security, tests, naming,
-   dead code, documentation. Fix what you find.
+   dead code, documentation. Then check it against the work map as its
+   [review rule](issue-agent.md#6-work-map) says; the nodes stay `done`. Fix
+   what you find.
 2. **Independent review.** Prepare a `code_reviewer` with `get_subagent_context` (`result_type="review"`), a read-only scope, the plan and diff, and concrete review criteria. Require `status: prepared` and start a fresh native worker with the receipt's `launch` text, without your reasoning or inherited history. Validate its unchanged result with `validate_subagent_result`, the receipt's `contract_revision` and `result_ref` (or `result` when no file holds it); require `valid: true` before using the review. Verify each finding against the code, fix real ones, and note rejected ones with a reason. Follow the [delegation contract](README.md#delegated-workers) for errors and revised results. If preparation, spawning or validation is unavailable, report the independent review as incomplete.
 3. **Pre-mortem.** Assume this pull request caused a problem after merge. List the
    three to five most likely causes and check each against the diff and tests.
@@ -77,8 +84,8 @@ scope.
    [pr-review](pr-review.md#keep-the-branch-current-and-git-healthy) and re-run
    the checks before opening the pull request.
 2. Push the branch. Open a pull request against the default branch with an
-   English title and description: problem, final behavior, validation run, known
-   risks from the pre-mortem, and `Closes #<issue>`.
+   English title and description: problem, final behavior, the work map table,
+   validation run, known risks from the pre-mortem, and `Closes #<issue>`.
 3. Record the PR in the state and set the phase to `pr_open` with its label.
    Keep the issue lock while review is active. Creating the PR is an
    intermediate milestone.
@@ -114,9 +121,9 @@ scope.
    retain the lock while work continues. Check `stop_requested` between waits
    and before another fix or push.
 5. After the cycle completes, record the final head and each bot's result in the
-   state summary. Report the PR link, implementation and review fixes, findings
-   moved to the PR's Follow-ups, validation, expected checks that were skipped,
-   open threads and any unavailable bots.
+   state summary. Report the PR link, the work map table, implementation and
+   review fixes, findings moved to the PR's Follow-ups, validation, expected
+   checks that were skipped, open threads and any unavailable bots.
    Leave the PR open and finish through the
    [issue agent's completion procedure](issue-agent.md#5-finish-every-run).
 
