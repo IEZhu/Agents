@@ -153,7 +153,7 @@ not trigger the bridge.
 | `/agent replan <changes>` | issue | [issue-plan](issue-plan.md), mode `replan` |
 | `/agent run_plan [vN]` | issue | [issue-implementation](issue-implementation.md) with the approved plan version, including the complete bot review cycle in `no-merge` mode |
 | `/agent run` | issue | [issue-plan](issue-plan.md) then [issue-implementation](issue-implementation.md), including the complete bot review cycle in `no-merge` mode, without waiting for plan approval; stop at the first open question |
-| `/agent fix <what>` | pull request | apply the requested change as a new [work-map](#6-work-map) node, then [pr-review](pr-review.md) with `no-merge` |
+| `/agent fix <what>` | pull request | apply the requested change, as a new [work-map](#6-work-map) node when the issue has a map, then [pr-review](pr-review.md) with `no-merge` |
 | `/agent review` | pull request | Resume interrupted review or start a later review with [pr-review](pr-review.md) in `no-merge` mode, first bringing a conflicting or outdated branch up to date, then verifying the [work map](#6-work-map) node by node; also retry bots whose quota pause has expired |
 | `/agent status` | both | reply with the state summary below |
 | `/agent stop` | both | set `stop_requested` in the state; a running session halts at its next checkpoint |
@@ -283,8 +283,8 @@ Rules:
   record the PR's current head, each bot's status with evidence, unresolved
   findings and the next action. Update it after each round before waiting.
   At completion, record the final head and each bot's outcome; on interruption,
-  record what remains and the actual blocker. Use the head and bot results in
-  the summary to determine whether review is complete.
+  record what remains and the actual blocker. Use the head, the bot results and
+  the map's node statuses to determine whether review is complete.
 
 ## 4. Comments the agent writes
 
@@ -374,11 +374,12 @@ outcomes.
    ordinary outcome reply without the `finished` line.
 3. Re-read the state. If this session still holds the lock, record in one
    update what a questions or plan outcome changed (`questions_comment_id`, or
-   the `plan.*` fields, with the new `phase` and its `agent:<phase>` label) and
-   release the lock. If another session holds the lock, change nothing. If this
-   session ends before this step, the [recovery](#3-state) rule repairs the
-   pointer and phase and releases the lock. The owner can send the next command
-   once the outcome appears; this step completes within seconds.
+   the `plan.*` and `map` fields, with the new `phase` and its `agent:<phase>`
+   label) and release the lock. If another session holds the lock, change
+   nothing. If this session ends before this step, the [recovery](#3-state) rule
+   repairs the pointer, the map and the phase and releases the lock. The owner
+   can send the next command once the outcome appears; this step completes
+   within seconds.
 
 If a step failed, say which step, what was observed and what would unblock it.
 Never report work that was not done or checks that were not run.
@@ -396,25 +397,38 @@ the next run and is not the record.
 
 - **Structure.** The plan's **Work map** table
   ([issue-plan](issue-plan.md#3-write-the-plan)) holds the nodes: an id (`n1`,
-  `n2`, ...), the nodes it comes after, a risk (`routine`, `load_bearing` or
-  `critical`), the work with its files, and a **Done when** check that another
-  session can run or inspect. The plan's own **Done when** is the goal. A plan
-  is never edited, so version N's nodes are fixed.
+  `n2`, ...) that no later version reuses for other work, the nodes it comes
+  after, a risk (`routine`, `load_bearing` or `critical`), the work with its
+  files, and a **Done when** check that another session can run or inspect.
+  The plan's own **Done when** is the goal. A plan is never edited, so version
+  N's nodes are fixed.
 - **Status.** The state's `map` holds, for plan version `map.plan`, each
   node's `status`, its `commits`, its last `check` (`passed`, `failed` or
-  `not_run`) and, for a verdict, the `head` it was given on. Statuses:
+  `not_run`) and, for a verdict, the `head` it was given on. An f-node also
+  holds its `title` and `done_when`, because no plan lists it. Statuses:
   `planned` (also a node without an entry); `done` (implemented, its check
   passed); `verified` (a review re-checked it on `head`); `disputed` and
   `blocked` (each with a `reason` and an evidence link); `superseded`
-  (dropped by a replan). Record a change in the same state update as the step
-  that makes it.
+  (dropped by a replan, or not in the version being run). A node counts as
+  `done` or `verified` only while commits with its trailer are on the remote
+  branch the run works on; otherwise it is `planned`, and the run corrects the
+  state before it starts work. Record a change in the same state update as the
+  step that makes it. Re-read the state immediately before each write and
+  change only the fields the step owns, so a `stop_requested` set meanwhile is
+  kept.
 - **Implementation.** Start a node only when every node it comes after is
   `done` or `verified`. Change only what the node describes, run its check,
   and give each commit the trailer `Work-map-node: <id>` of the one node it
-  serves. Work the plan needs but no node holds is a plan change: stop and ask
-  for `/agent replan`. Re-read the state before each node, as before each
-  numbered step. `/agent fix` adds a node `f1`, `f2`, ... to the state's `map`,
-  with the requested change as its `title` and its own `done_when` check.
+  serves. Push the branch before recording the node `done`, so a later run on
+  a fresh machine finds its commits; while a pull request is open, push the
+  nodes together once, because each push starts the bots' reviews, and record
+  them after that push. Work the plan needs but no node holds is a plan
+  change: stop and ask for `/agent replan`. Re-read the state before each
+  node, as before each numbered step. `/agent fix` adds a node `f1`, `f2`,
+  ... to the state's `map`, with the requested change as its `title` and its
+  own `done_when` check; an
+  issue without a map gets none (see **Report**). A replan keeps f-nodes unless
+  its **Changes since** list drops them.
 - **Failure.** A node whose check still fails within the node's scope becomes
   `blocked` with the failing check as evidence. Start no node after it, and
   finish as [issue-implementation](issue-implementation.md#3-implement) says,
@@ -423,16 +437,27 @@ the next run and is not the record.
   reads bot findings. For each node: the commits with its trailer make the
   change it describes, and its check passes when run again or inspected.
   Report every change that no node explains, and every node still `planned`,
-  as findings. Only a `/agent review` run gives verdicts, `verified` with that
-  head or `disputed` with the evidence; the implementing run's own check
-  leaves its nodes `done`. Handle a disputed node like a
-  [pr-review](pr-review.md) finding, within the node's scope; a fix that needs
-  more is a plan change. A node changed by a later push, including this run's
-  own fix, returns to `done`: a run never verifies its own change.
+  as findings. A commit that only merges the target branch or resolves its
+  conflicts carries no trailer and is not such a change. Only a `/agent review`
+  run gives verdicts, `verified` with that head or `disputed` with the
+  evidence; the implementing run's own check leaves its nodes `done`. Handle a
+  disputed node like a [pr-review](pr-review.md) finding. A review fix carries
+  the trailer of the node whose change it corrects. A fix that pr-review
+  requires in this pull request and that fits no node becomes an f-node, as
+  `/agent fix` adds one, with the finding as its `title`. Only work outside the
+  approved scope is a plan change. A branch update that only rebases the
+  branch or merges the target keeps the status of each node whose patch is
+  unchanged (after a rebase, compare with `git range-diff`): refresh its
+  `commits` from the trailers on the new head, and a `/agent review` run,
+  including the one that updated the branch, verifies it on that head. A node
+  whose change this run edited, in a fix or a conflict resolution, returns to
+  `done`: a run never verifies its own change.
 - **Report.** The pull request description and the completion comment show
   the map as a table: node, status, commits, check. An implementation run
   ends with its nodes `done` and names `/agent review` as the next step. A
   `/agent review` run is complete only when every node is `verified` or
   `superseded`; otherwise its outcome says that review is incomplete and names
-  the nodes. An issue without a map, from an earlier run, is reviewed as
-  before, and the outcome says that it had no map.
+  the nodes. An issue without a map, from an earlier run or a plan without a
+  **Work map** table, is implemented and reviewed as before: `/agent fix` adds
+  no node to it, so its whole pull request keeps that review, and the outcome
+  says that it had no map.
