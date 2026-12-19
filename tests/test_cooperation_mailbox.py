@@ -8,12 +8,11 @@ import uuid
 import pytest
 
 from src.cooperation import mailbox
-from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
-from src.cooperation.models import parse_send, parse_receive, parse_ack
-from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
-
-# Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
-RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
+from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse, RequestStatusResponse
+from src.cooperation.models import (parse_send, parse_receive, parse_ack, parse_request_status,
+                                    parse_request_update, parse_wait)
+from src.cooperation.service import UNKNOWN_SUBJECT
+from tests.test_cooperation_service import RECENCY, UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
 
 
 @pytest.fixture
@@ -222,6 +221,40 @@ def test_parent_relay_requires_direct_child_and_explicit_mode(h):
     assert h.apply(parent, {"kind": "cancel", "reason": "done"})["status"] == "ok"
     assert receive(h, parent, subject_id=child["participant_id"])["error"] == "unauthorized_actor"
 
+
+
+@pytest.mark.parametrize("named", ["nobody", "other repository"])
+def test_an_unknown_relay_subject_names_the_roster_in_every_mailbox_tool(h, named):
+    """#633: one wording for an identifier nobody holds and a participant elsewhere."""
+    parent, peer = h.register("parent"), h.register("peer")
+    child = h.register("child", parent=parent, communication_mode="parent_relay")
+    sent = send(h, peer, child)["message"]
+    if named == "nobody":
+        subject = "participant_never_registered"
+    else:
+        foreign = replace(h.identity, repository_id="different_repository")
+        subject = h.register("child", identity=foreign)["participant_id"]
+    relayed = {"subject_id": subject}
+    status = h.service.request_status(parse_request_status(auth(parent, message_id=sent["message_id"], **relayed)),
+                                      parent["identity"])
+    update = h.service.request_update(parse_request_update(auth(
+        parent, operation_id=str(uuid.uuid4()), message_id=sent["message_id"], expected_revision=1,
+        state="accepted", **relayed)), parent["identity"])
+    for answer in (status, update):
+        RequestStatusResponse.model_validate(answer)
+    waited, _ = mailbox.Mailbox(h.service).notifications(parse_wait(auth(parent, timeout_seconds=0, **relayed)),
+                                                          parent["identity"])
+    refusals = [send(h, parent, peer, **relayed), receive(h, parent, **relayed), ack(h, parent, sent, **relayed),
+                status, update, waited]
+    for refusal in refusals:
+        assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_SUBJECT)
+    # Nothing was stored: no message for the peer, the child's delivery still pending.
+    assert receive(h, peer)["messages"] == []
+    assert receive(h, child)["messages"] == [sent]
+    # The roster lists the child under the parent's participant_id.
+    listed = [p["participant_id"] for p in h.read()["participants"] if p["parent_id"] == parent["participant_id"]]
+    assert listed == [child["participant_id"]]
+    assert receive(h, parent, subject_id=listed[0])["messages"] == [sent]
 
 def test_pagination_retries_only_pending_messages_without_skipping(h):
     a, b, c = [h.register(name) for name in ("a", "b", "c")]

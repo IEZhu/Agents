@@ -43,6 +43,50 @@ STALE_REVISION_RETRY = (
     "the revision field of this refusal: it can count reconciliation that this refused call rolled back. "
     "A refused call refreshes no liveness, so a participant that holds claims keeps sending its own "
     "heartbeat while it retries.")
+#: How to read the roster that a refusal of an unknown participant points to
+#: (#633). Every such refusal uses one wording for an identifier nobody holds
+#: and for a participant of another repository, so it discloses nothing about
+#: participants elsewhere, and it stores nothing.
+ROSTER_NOTE = (
+    "The roster is whole only after following next_snapshot_offset until it is null, and a "
+    "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
+    "not registered here is not in it, and one registered from another clone or through "
+    "another installation has its own repository_id. Neither this refusal nor "
+    "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
+#: A relay's subject_id that is no participant of this repository, in
+#: cooperation_apply and in the mailbox tools alike; some of those tools carry
+#: no operation_id. Several children can share a parent_id (a lost
+#: registration answer leaves an older attempt listed), and the coordinator
+#: accepts a relay for any of them, so the parent has to confirm which.
+UNKNOWN_SUBJECT = (
+    "subject_id is not a participant of this repository; nothing was stored, so a call that carries an "
+    "operation_id may reuse it. A relay names a direct child of yours: take subject_id from the participant_id "
+    "that the child's registration returned, or from a participant that cooperation_read lists for this "
+    "repository_id with your participant_id as its parent_id (the mailbox tools relay only for one in "
+    "parent_relay mode, and cooperation_apply, cooperation_send and cooperation_request_update refuse a "
+    "cancelled one). Several children can share your parent_id, older attempts of one task included, "
+    "and task_id, status and registration order only locate candidates: relay for the child whose task_id and "
+    "attempt_id you act for, and confirm the one you mean as cooperation_send describes. " + ROSTER_NOTE)
+#: A proposal's required participant that is no participant of this
+#: repository; the refusal's participant_id names which one.
+UNKNOWN_REQUIRED_PARTICIPANT = (
+    "A required participant is not a participant of this repository; nothing was stored and the operation_id "
+    "may be reused. Take each entry of required_participants from the participant_id of a participant that "
+    "cooperation_read lists for this repository_id, not cancelled, and its task binding from that same roster "
+    "entry. task_id, status and registration order only locate candidates, so confirm each one you mean as "
+    "cooperation_send describes; a counterproposal keeps the participants of the agreement it supersedes. "
+    + ROSTER_NOTE)
+#: A handoff's new_owner that is no participant of this repository. The
+#: agreement's required participants include the old owner, so the message
+#: names the one that takes over. It names the old owner rather than the
+#: caller: a parent relaying the handoff for its child is the caller, while
+#: the old owner is the child that the handoff checks against old_owner.
+UNKNOWN_NEW_OWNER = (
+    "new_owner is not a participant of this repository; nothing was stored and the operation_id may be "
+    "reused. The new owner is the participant other than the old owner that the handoff agreement's terms name "
+    "as owner of the handed resources and that accepted the old owner's checkpoint when it acknowledged; "
+    "cooperation_read lists that agreement for this repository_id with its terms and required_participants. "
+    + ROSTER_NOTE)
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -283,6 +327,10 @@ class CooperationService:
         self.epoch = 0
         from .notifications import MailboxNotifier
         self.mailbox_notifier = MailboxNotifier()
+        # The mailbox imports this module's names, so load it with them: a
+        # service that outlives an update of the checkout keeps a matching pair
+        # instead of importing the new mailbox on its first mail call.
+        from . import mailbox  # noqa: F401
 
     def start(self):
         if self.started:
@@ -349,6 +397,15 @@ class CooperationService:
         if not row:
             raise CooperationError("unauthorized_actor")
         return json.loads(row[0])
+
+    def _named_participant(self, db, repository, identity, refusal, **details):
+        """A participant that the caller's own request names. An unknown one is
+        refused with the same code and ``refusal``, which points at the roster
+        (#633); an identifier from a stored record keeps the bare refusal."""
+        try:
+            return self._participant(db, repository, identity)
+        except CooperationError as error:
+            raise CooperationError(error.code, refusal, **details) from error
 
     def _save_participant(self, db, participant):
         db.execute("UPDATE participants SET body=? WHERE id=?", (canonical(participant), participant["participant_id"]))
@@ -840,7 +897,8 @@ class CooperationService:
             with self.store.transaction() as db:
                 self._epoch_check(db)
                 actor = self._authenticate(db, repo, data["participant_id"], data["capability"], allow_terminal=True)
-                subject = self._participant(db, repo, data["subject_id"]) if data.get("subject_id") else actor
+                subject = (self._named_participant(db, repo, data["subject_id"], UNKNOWN_SUBJECT)
+                           if data.get("subject_id") else actor)
                 if subject is not actor and subject.get("parent_id") != actor["participant_id"]:
                     raise CooperationError("unauthorized_actor", "Parent relay is limited to registered direct children")
                 receipt = db.execute("SELECT digest,body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?", (repo, actor["participant_id"], data["operation_id"])).fetchone()
@@ -1031,7 +1089,11 @@ class CooperationService:
         """
         repo = subject["repository_id"]
         for identifier, binding in bindings.items():
-            participant = self._participant(db, repo, identifier)
+            # Only a proposal names its participants in this call; later stages
+            # read them from the stored agreement.
+            participant = (self._named_participant(db, repo, identifier, UNKNOWN_REQUIRED_PARTICIPANT,
+                                                   participant_id=identifier)
+                           if stage == "propose" else self._participant(db, repo, identifier))
             if stage == "execute" or participant["status"] == "cancelled":
                 self._live(participant)
             for key in ("task_id", "attempt_id", "contract_revision", "parent_id"):
@@ -1390,7 +1452,7 @@ class CooperationService:
         repo = subject["repository_id"]
         if subject["participant_id"] != action["old_owner"] or subject["generation"] != action["old_generation"]:
             raise CooperationError("unauthorized_actor")
-        new = self._participant(db, repo, action["new_owner"])
+        new = self._named_participant(db, repo, action["new_owner"], UNKNOWN_NEW_OWNER)
         self._live(new)
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
             raise CooperationError("claim_conflict", "New owner already holds a work unit")
