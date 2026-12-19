@@ -2859,8 +2859,13 @@ def test_an_unknown_handoff_new_owner_is_refused_with_the_roster(h, named):
               "checkpoint_id": "cp", "agreement_id": "agreement"}
     refusal, _ = _refused_without_a_trace(h, old, action)
     assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_NEW_OWNER)
-    for phrase in ("cooperation_read", "other than you", "owner of the handed resources", "accepted your checkpoint"):
+    for phrase in ("cooperation_read", "other than the old owner", "owner of the handed resources",
+                   "accepted the old owner's checkpoint"):
         assert phrase in refusal["message"], phrase
+    # A parent relaying the handoff is the caller but not the old owner, so the
+    # message names the old owner instead of addressing the caller.
+    for phrase in ("other than you", "your checkpoint"):
+        assert phrase not in refusal["message"], phrase
     # The roster lists the agreement with the participant that takes over.
     agreement = next(a for a in h.read()["agreements"] if a["agreement_id"] == "agreement")
     assert set(agreement["required_participants"]) == {old["participant_id"], new["participant_id"]}

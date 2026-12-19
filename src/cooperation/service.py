@@ -78,12 +78,15 @@ UNKNOWN_REQUIRED_PARTICIPANT = (
     + ROSTER_NOTE)
 #: A handoff's new_owner that is no participant of this repository. The
 #: agreement's required participants include the old owner, so the message
-#: names the one that takes over.
+#: names the one that takes over. It names the old owner rather than the
+#: caller: a parent relaying the handoff for its child is the caller, while
+#: the old owner is the child that the handoff checks against old_owner.
 UNKNOWN_NEW_OWNER = (
     "new_owner is not a participant of this repository; nothing was stored and the operation_id may be "
-    "reused. The new owner is the participant other than you that the handoff agreement's terms name as owner "
-    "of the handed resources and that accepted your checkpoint when it acknowledged; cooperation_read lists "
-    "that agreement for this repository_id with its terms and required_participants. " + ROSTER_NOTE)
+    "reused. The new owner is the participant other than the old owner that the handoff agreement's terms name "
+    "as owner of the handed resources and that accepted the old owner's checkpoint when it acknowledged; "
+    "cooperation_read lists that agreement for this repository_id with its terms and required_participants. "
+    + ROSTER_NOTE)
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
