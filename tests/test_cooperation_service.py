@@ -2818,7 +2818,7 @@ def test_an_unknown_relay_subject_is_refused_with_the_roster(h, named):
                                                 expected_generation=child["generation"])
     assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_SUBJECT)
     _says_how_to_confirm(refusal["message"])
-    for phrase in ("cooperation_read", "parent_id", "not cancelled", "older attempts of one task",
+    for phrase in ("cooperation_read", "parent_id", "refuse a cancelled one", "older attempts of one task",
                    "a call that carries an operation_id may reuse it", "next_snapshot_offset"):
         assert phrase in refusal["message"], phrase
     # The roster lists the child under the parent's participant_id, and the
@@ -2886,8 +2886,8 @@ def test_the_service_loads_its_mailbox_when_it_is_built(tmp_path, monkeypatch):
     outlives an update of the checkout from importing a newer mailbox on its first mail call."""
     import sys
     import src.cooperation
-    monkeypatch.delitem(sys.modules, "src.cooperation.mailbox")
-    monkeypatch.delattr(src.cooperation, "mailbox")
+    monkeypatch.delitem(sys.modules, "src.cooperation.mailbox", raising=False)
+    monkeypatch.delattr(src.cooperation, "mailbox", raising=False)
     CooperationService(tmp_path / "state")
     assert "src.cooperation.mailbox" in sys.modules
 

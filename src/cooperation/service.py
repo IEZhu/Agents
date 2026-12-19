@@ -60,10 +60,11 @@ ROSTER_NOTE = (
 #: accepts a relay for any of them, so the parent has to confirm which.
 UNKNOWN_SUBJECT = (
     "subject_id is not a participant of this repository; nothing was stored, so a call that carries an "
-    "operation_id may reuse it. A relay names a direct child of yours that is not cancelled: take subject_id "
-    "from the participant_id that the child's registration returned, or from a participant that cooperation_read "
-    "lists for this repository_id with your participant_id as its parent_id (the mailbox tools relay only for "
-    "one in parent_relay mode). Several children can share your parent_id, older attempts of one task included, "
+    "operation_id may reuse it. A relay names a direct child of yours: take subject_id from the participant_id "
+    "that the child's registration returned, or from a participant that cooperation_read lists for this "
+    "repository_id with your participant_id as its parent_id (the mailbox tools relay only for one in "
+    "parent_relay mode, and cooperation_apply, cooperation_send and cooperation_request_update refuse a "
+    "cancelled one). Several children can share your parent_id, older attempts of one task included, "
     "and task_id, status and registration order only locate candidates: relay for the child whose task_id and "
     "attempt_id you act for, and confirm the one you mean as cooperation_send describes. " + ROSTER_NOTE)
 #: A proposal's required participant that is no participant of this

@@ -14,7 +14,7 @@ from src.cooperation.models import (parse_send, parse_receive, parse_ack, parse_
 from src.cooperation.service import UNKNOWN_SUBJECT
 from tests.test_cooperation_service import RECENCY, UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
 
-# Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
+
 @pytest.fixture
 def h(tmp_path):
     harness = Harness(tmp_path)

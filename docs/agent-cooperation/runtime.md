@@ -123,8 +123,9 @@ is refused with `unauthorized_actor` and a message that names `cooperation_read`
 as the roster to take it from, the same for both cases; nothing is stored, so
 a call that carries an `operation_id` may reuse it. A proposal's refusal also
 names the unknown identifier in `participant_id`. A relay's `subject_id` is a
-child that the roster lists, not cancelled, with the caller's `participant_id`
-as its `parent_id`; several can share it, older attempts of one task included,
+child that the roster lists with the caller's `participant_id` as its
+`parent_id` (`cooperation_apply`, `cooperation_send` and
+`cooperation_request_update` refuse a cancelled one); several can share it, older attempts of one task included,
 and the coordinator accepts a relay for any of them, so the parent confirms
 which one it acts for, as for a `recipient_id`. A handoff's `new_owner` is the
 participant other than the old owner that the handoff agreement's terms name as
