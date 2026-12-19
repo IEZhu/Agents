@@ -127,8 +127,10 @@ instead of suggesting `/agent run_plan`.
 The **Work map** holds the plan's steps as nodes of the issue agent's
 [work map](issue-agent.md#6-work-map): one row per node, ids `n1`, `n2`, ...
 in order, **After** naming the nodes it needs (`-` for none), and a **Done
-when** check a reviewer can repeat on the pull request. Keep it proportional:
-a one-line fix is one node. A replan never reuses an id that an earlier
+when** check a reviewer can repeat on the pull request. Every node changes at
+least one file; a check that changes nothing belongs in a node's **Done when**
+or under **Tests and checks**. Keep it proportional: a one-line fix is one
+node. A replan never reuses an id that an earlier
 version of this issue used: it keeps the id of every node it leaves unchanged,
 gives a changed or new node the next number after the highest id used so far,
 and lists the ids it drops, f-nodes included, under **Changes since**. A

@@ -417,7 +417,9 @@ the next run and is not the record.
   change only the fields the step owns, so a `stop_requested` set meanwhile is
   kept.
 - **Implementation.** Start a node only when every node it comes after is
-  `done` or `verified`. Change only what the node describes, run its check,
+  `done` or `verified`, or was committed by this run with its check passed
+  and waits for the push that records it `done`. Change only what the node
+  describes, run its check,
   and give each commit the trailer `Work-map-node: <id>` of the one node it
   serves. Push the branch before recording the node `done`, so a later run on
   a fresh machine finds its commits; while a pull request is open, push the
@@ -426,9 +428,8 @@ the next run and is not the record.
   change: stop and ask for `/agent replan`. Re-read the state before each
   node, as before each numbered step. `/agent fix` adds a node `f1`, `f2`,
   ... to the state's `map`, with the requested change as its `title` and its
-  own `done_when` check; an
-  issue without a map gets none (see **Report**). A replan keeps f-nodes unless
-  its **Changes since** list drops them.
+  own `done_when` check; an issue without a map gets none (see **Report**). A
+  replan keeps f-nodes unless its **Changes since** list drops them.
 - **Failure.** A node whose check still fails within the node's scope becomes
   `blocked` with the failing check as evidence. Start no node after it, and
   finish as [issue-implementation](issue-implementation.md#3-implement) says,
@@ -436,13 +437,14 @@ the next run and is not the record.
 - **Review.** Every review checks the map on the current head before it
   reads bot findings. For each node: the commits with its trailer make the
   change it describes, and its check passes when run again or inspected.
-  Report every change that no node explains, and every node still `planned`,
-  as findings. A commit that only merges the target branch or resolves its
+  Report every change that no node explains, every change still left from a
+  `superseded` node, and every node still `planned`, as findings. A commit that only merges the target branch or resolves its
   conflicts carries no trailer and is not such a change. Only a `/agent review`
   run gives verdicts, `verified` with that head or `disputed` with the
   evidence; the implementing run's own check leaves its nodes `done`. Handle a
   disputed node like a [pr-review](pr-review.md) finding. A review fix carries
-  the trailer of the node whose change it corrects. A fix that pr-review
+  the trailer of the node whose change it corrects. A fix that pr-review, or
+  the [review before the pull request](issue-implementation.md#4-review-before-opening-the-pull-request),
   requires in this pull request and that fits no node becomes an f-node, as
   `/agent fix` adds one, with the finding as its `title`. Only work outside the
   approved scope is a plan change. A branch update that only rebases the

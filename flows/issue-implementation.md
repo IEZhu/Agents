@@ -34,14 +34,16 @@ command authorizes this full cycle. It never merges.
 3. Set the phase to `implementing` with its `agent:implementing` label, and the
    lock. When the version being run is not `map.plan`, set `map.plan` to it in
    the same update: a node of that version marked `superseded` becomes
-   `planned`, and a node the version does not have becomes `superseded`. A plan
+   `planned`, and a node other than an f-node that the version does not have
+   becomes `superseded`. A plan
    without a **Work map** table removes `map` instead ([Implement](#3-implement)).
 
 ## 2. Create the branch
 
 1. Fetch the default branch. When the state records a branch that still exists
-   on the remote, has no merged or closed pull request and holds commits of
-   nodes the map keeps `done` or `verified`, fetch it and continue on it
+   on the remote, has no merged or closed pull request, and either has an open
+   pull request or holds commits of nodes the map keeps `done` or `verified`,
+   fetch it and continue on it
    (`git switch -c <branch> --no-track origin/<branch>`). Otherwise create
    `claude/issue-<number>-<short-slug>` from the default branch's latest commit
    without tracking another branch (`git switch -c <branch> --no-track origin/<default>`).
@@ -67,7 +69,9 @@ the branch has an open pull request, push the nodes together in
 starts the bots' reviews, and record them `done` after that push. A trusted
 plan written before work maps, with numbered **Steps** and no **Work map**
 table, is implemented step by step as before, without trailers and without a
-`map`; the outcome says that it had no map. Keep each commit coherent. Add or
+`map`; the outcome says that it had no map. On a continued branch, the node
+that replaces a `superseded` node reverts or reworks that node's commits. Keep
+each commit coherent. Add or
 update tests for changed behavior. Update documentation that
 the change makes inaccurate; for broad documentation changes follow
 [documentation-refresh](documentation-refresh.md). Run the target's checks that
