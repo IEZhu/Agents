@@ -43,6 +43,36 @@ STALE_REVISION_RETRY = (
     "the revision field of this refusal: it can count reconciliation that this refused call rolled back. "
     "A refused call refreshes no liveness, so a participant that holds claims keeps sending its own "
     "heartbeat while it retries.")
+#: How to read the roster that a refusal of an unknown participant points to
+#: (#633). Every such refusal uses one wording for an identifier nobody holds
+#: and for a participant of another repository, so it discloses nothing about
+#: participants elsewhere; it stores nothing, like any refused call.
+ROSTER_NOTE = (
+    "The roster is whole only after following next_snapshot_offset until it is null, and a "
+    "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
+    "not registered here is not in it, and one registered from another clone or through "
+    "another installation has its own repository_id. Neither this refusal nor "
+    "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
+#: A relay's subject_id that is no participant of this repository, in
+#: cooperation_apply and in the mailbox tools alike.
+UNKNOWN_SUBJECT = (
+    "subject_id is not a participant of this repository; nothing was stored and the operation_id may be "
+    "reused. A relay names a direct child of yours: take subject_id from the participant_id that the child's "
+    "registration returned, or from a participant that cooperation_read lists for this repository_id with your "
+    "participant_id as its parent_id (the mailbox tools relay only for one in parent_relay mode). " + ROSTER_NOTE)
+#: A proposal's required participant that is no participant of this
+#: repository; the refusal's participant_id names which one.
+UNKNOWN_REQUIRED_PARTICIPANT = (
+    "A required participant is not a participant of this repository; nothing was stored and the operation_id "
+    "may be reused. Take each entry of required_participants from the participant_id of a participant that "
+    "cooperation_read lists for this repository_id, and its task binding from that same roster entry. "
+    + ROSTER_NOTE)
+#: A handoff's new_owner that is no participant of this repository.
+UNKNOWN_NEW_OWNER = (
+    "new_owner is not a participant of this repository; nothing was stored and the operation_id may be "
+    "reused. The new owner is the required participant of the handoff agreement that takes over the work "
+    "unit: take new_owner from that agreement's required_participants, which cooperation_read lists for this "
+    "repository_id. " + ROSTER_NOTE)
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -349,6 +379,15 @@ class CooperationService:
         if not row:
             raise CooperationError("unauthorized_actor")
         return json.loads(row[0])
+
+    def _named_participant(self, db, repository, identity, refusal, **details):
+        """A participant that the caller's own request names. An unknown one is
+        refused with the same code and ``refusal``, which points at the roster
+        (#633); an identifier from a stored record keeps the bare refusal."""
+        try:
+            return self._participant(db, repository, identity)
+        except CooperationError as error:
+            raise CooperationError(error.code, refusal, **details) from error
 
     def _save_participant(self, db, participant):
         db.execute("UPDATE participants SET body=? WHERE id=?", (canonical(participant), participant["participant_id"]))
@@ -840,7 +879,8 @@ class CooperationService:
             with self.store.transaction() as db:
                 self._epoch_check(db)
                 actor = self._authenticate(db, repo, data["participant_id"], data["capability"], allow_terminal=True)
-                subject = self._participant(db, repo, data["subject_id"]) if data.get("subject_id") else actor
+                subject = (self._named_participant(db, repo, data["subject_id"], UNKNOWN_SUBJECT)
+                           if data.get("subject_id") else actor)
                 if subject is not actor and subject.get("parent_id") != actor["participant_id"]:
                     raise CooperationError("unauthorized_actor", "Parent relay is limited to registered direct children")
                 receipt = db.execute("SELECT digest,body FROM receipts WHERE repository_id=? AND participant_id=? AND operation_id=?", (repo, actor["participant_id"], data["operation_id"])).fetchone()
@@ -1031,7 +1071,11 @@ class CooperationService:
         """
         repo = subject["repository_id"]
         for identifier, binding in bindings.items():
-            participant = self._participant(db, repo, identifier)
+            # Only a proposal names its participants in this call; later stages
+            # read them from the stored agreement.
+            participant = (self._named_participant(db, repo, identifier, UNKNOWN_REQUIRED_PARTICIPANT,
+                                                   participant_id=identifier)
+                           if stage == "propose" else self._participant(db, repo, identifier))
             if stage == "execute" or participant["status"] == "cancelled":
                 self._live(participant)
             for key in ("task_id", "attempt_id", "contract_revision", "parent_id"):
@@ -1390,7 +1434,7 @@ class CooperationService:
         repo = subject["repository_id"]
         if subject["participant_id"] != action["old_owner"] or subject["generation"] != action["old_generation"]:
             raise CooperationError("unauthorized_actor")
-        new = self._participant(db, repo, action["new_owner"])
+        new = self._named_participant(db, repo, action["new_owner"], UNKNOWN_NEW_OWNER)
         self._live(new)
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
             raise CooperationError("claim_conflict", "New owner already holds a work unit")

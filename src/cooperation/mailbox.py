@@ -10,6 +10,7 @@ import uuid
 
 from .models import (PROTOCOL, SendResponse, ReceiveResponse, AckResponse,
                      RequestStatusResponse, WaitResponse)
+from .service import ROSTER_NOTE, UNKNOWN_SUBJECT
 from .store import CooperationError, canonical
 
 
@@ -20,12 +21,7 @@ UNKNOWN_RECIPIENT = ("Recipient is not a participant of this repository; nothing
                      "operation_id may be reused. Take recipient_id from the participant_id of a participant "
                      "that cooperation_read lists for this repository_id, active or suspect but not cancelled; "
                      "its task_id, status and registration order only locate candidates, so confirm the one "
-                     "you mean as cooperation_send describes. "
-                     "The roster is whole only after following next_snapshot_offset until it is null, and a "
-                     "recent registration can be on a later page; task_ids narrows it to the peer's task. A session that has "
-                     "not registered here is not in it, and one registered from another clone or through "
-                     "another installation has its own repository_id. Neither this refusal nor "
-                     "cooperation_read refreshes your liveness: a claim holder heartbeats first.")
+                     "you mean as cooperation_send describes. " + ROSTER_NOTE)
 # Cancelling ends one participant, not its task: any other attempt under that task_id, older
 # or newer and registered by any session of the repository, is a different participant, so
 # the refusal names no attempt.
@@ -53,7 +49,7 @@ class Mailbox:
         actor = service._authenticate(db, repo, data["participant_id"], data["capability"], allow_terminal=True)
         subject = actor
         if data.get("subject_id") and data["subject_id"] != actor["participant_id"]:
-            subject = service._participant(db, repo, data["subject_id"])
+            subject = service._named_participant(db, repo, data["subject_id"], UNKNOWN_SUBJECT)
             if (subject.get("parent_id") != actor["participant_id"]
                     or subject["communication_mode"] != "parent_relay"
                     or actor["status"] == "cancelled"):
@@ -190,10 +186,7 @@ class Mailbox:
                 now = self.service.clock()
                 if data.get("expires_at") is not None and data["expires_at"] <= now:
                     raise CooperationError("invalid_request", "Request deadline must be in the future")
-                try:
-                    recipient = self.service._participant(db, repo, data["recipient_id"])
-                except CooperationError as error:
-                    raise CooperationError(error.code, UNKNOWN_RECIPIENT) from error
+                recipient = self.service._named_participant(db, repo, data["recipient_id"], UNKNOWN_RECIPIENT)
                 if recipient["status"] == "cancelled":
                     raise CooperationError("scope_denied", CANCELLED_RECIPIENT)
                 if data["reply_to"] is not None:

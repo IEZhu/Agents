@@ -117,7 +117,15 @@ write, retry the exact original operation and payload to retrieve its receipt.
 requires correcting the workspace, task binding or authenticated actor, or a
 participant the call names: a send's `recipient_id`, an agreement's required
 participants, a handoff's `new_owner` or a relay's `subject_id` must each be a
-participant of this repository; discovering an ID does not grant access. `store_unavailable` can mean coordination
+participant of this repository; discovering an ID does not grant access. One
+that is no participant of it, including one registered in another repository,
+is refused with `unauthorized_actor` and a message that names `cooperation_read`
+as the roster to take it from, the same for both cases; nothing is stored, so
+the same `operation_id` may be reused. A proposal's refusal also names the
+unknown identifier in `participant_id`, and a relay's `subject_id` is the
+participant that the roster lists with the caller's `participant_id` as its
+`parent_id`. An identifier read from a stored agreement keeps the bare
+`unauthorized_actor`. `store_unavailable` can mean coordination
 is disabled or the connection is standalone stdio, rather than a transient retry.
 
 ## Mailbox workflow

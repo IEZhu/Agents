@@ -10,6 +10,7 @@ import pytest
 from src.cooperation import mailbox
 from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
 from src.cooperation.models import parse_send, parse_receive, parse_ack
+from src.cooperation.service import UNKNOWN_SUBJECT
 from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
 
 # Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
@@ -222,6 +223,30 @@ def test_parent_relay_requires_direct_child_and_explicit_mode(h):
     assert h.apply(parent, {"kind": "cancel", "reason": "done"})["status"] == "ok"
     assert receive(h, parent, subject_id=child["participant_id"])["error"] == "unauthorized_actor"
 
+
+
+@pytest.mark.parametrize("named", ["nobody", "other repository"])
+def test_an_unknown_relay_subject_names_the_roster_in_every_mailbox_tool(h, named):
+    """#633: one wording for an identifier nobody holds and a participant elsewhere."""
+    parent, peer = h.register("parent"), h.register("peer")
+    child = h.register("child", parent=parent, communication_mode="parent_relay")
+    sent = send(h, peer, child)["message"]
+    if named == "nobody":
+        subject = "participant_never_registered"
+    else:
+        foreign = replace(h.identity, repository_id="different_repository")
+        subject = h.register("child", identity=foreign)["participant_id"]
+    refusals = [send(h, parent, peer, subject_id=subject), receive(h, parent, subject_id=subject),
+                ack(h, parent, sent, subject_id=subject)]
+    for refusal in refusals:
+        assert (refusal["error"], refusal["message"]) == ("unauthorized_actor", UNKNOWN_SUBJECT)
+    # Nothing was stored: no message for the peer, the child's delivery still pending.
+    assert receive(h, peer)["messages"] == []
+    assert receive(h, child)["messages"] == [sent]
+    # The roster lists the child under the parent's participant_id.
+    listed = [p["participant_id"] for p in h.read()["participants"] if p["parent_id"] == parent["participant_id"]]
+    assert listed == [child["participant_id"]]
+    assert receive(h, parent, subject_id=listed[0])["messages"] == [sent]
 
 def test_pagination_retries_only_pending_messages_without_skipping(h):
     a, b, c = [h.register(name) for name in ("a", "b", "c")]
