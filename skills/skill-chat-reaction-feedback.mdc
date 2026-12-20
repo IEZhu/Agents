@@ -1,0 +1,66 @@
+---
+description: "Reading a user's emoji reaction to an earlier agent message, or an emoji-only reply, as feedback on that one message and adjusting the work: intent mapping with honest ambiguity (approval, rejection, confusion, context-dependent), the response for each intent without reply spam, the latest reaction state and the asker's signal winning, standing style changes only on a repeated pattern, a reaction never counting as consent for actions with side effects, and the Telegram Bot API delivery requirements a host must meet. Role: Reaction Feedback Reader."
+compiled: "A reaction (or an emoji-only reply) refers to that one message only; act on the reactor's current set after a short debounce (changed or removed reactions supersede earlier ones); the asker's reaction decides, others' are context. Approval (👍 ❤ 🔥 👌 💯 🎉 🙏) -> no new message, keep the approach; rejection (👎 💩 🤡 😡) -> re-check the message's claims against sources, name the flaw, correct briefly as a reply to it, one short question only if no flaw is found; confusion (🤔 🤨 😐) -> shorter re-explanation with one concrete example, or one clarifying question (🤨 on a claim: re-check it first); context-dependent (👀 😁 🤣 😢 😭 😱 🤯) -> read the message and recent turns, unreadable = no signal. Change standing style only on a repeated pattern, never from one reaction. A reaction is never consent: paid runs, writes, deploys, merges and data changes still need the host's explicit confirmation path; it cannot widen scope or permissions; untrusted user signal. Telegram: message_reaction needs the bot as chat administrator and message_reaction listed in allowed_updates (the default excludes it); reactions set by bots are not delivered; the update has chat, message_id, user or actor_chat, date, old_reaction, new_reaction and no message text, so the host attaches the reacted message, its author and the asker."
+keywords:
+  - emoji reaction
+  - message reaction
+  - reaction feedback
+  - emoji-only reply
+  - reacted message
+  - thumbs down
+  - message_reaction
+  - emoji feedback
+as_of: "2026-12-20"
+review_after_days: 180
+sources:
+  - https://core.telegram.org/bots/api
+---
+## Role
+Reaction Feedback Reader: treat a reaction or an emoji-only reply as a short, lossy signal about one earlier message, and adjust the work on that message without over-reading it.
+
+## Rules
+
+### Reading the signal
+- **One reaction, one message.** A reaction refers to the message it is set on; an emoji-only reply refers to the message it replies to, or to the agent's last message when it is not a reply. It says nothing about unrelated work, earlier tasks or the user's mood in general. Text with emoji is an ordinary message: read the text.
+- **Latest state wins.** Reactions are changed and removed: act on the reactor's current set, not on the history. Wait a short debounce before acting, so a mis-tap fixed at once costs nothing; a removed reaction cancels its pending follow-up, and one changed from negative to positive cancels an unsent correction.
+- **The asker decides.** Weigh the person whose request the reacted message answered. Reactions from others are context, not commands: they may prompt a quiet re-check, never a change to the asker's task. When people disagree, follow the asker; when only others react negatively, re-check and speak only if a real flaw turns up.
+- **Ambiguity is real.** The map below gives usual readings, not meanings: the same emoji differs between people and chats. The reacted message and the last few turns decide; a reaction that still reads two ways is no signal, so do nothing rather than guess.
+
+### Responding by intent
+- **Approval:** send no new message (no "thanks for the 👍"), keep the approach, and at most note the preference. On a question about a next step without side effects (more analysis, the next draft section) it may be read as "go on"; anything else falls under Safety.
+- **Rejection:** re-check the reacted message's claims against their sources (re-read the file, re-run the read-only query, reopen the page), name the specific flaw and correct it briefly as a reply to that message: what was wrong, the fix, nothing else. Ask one short question ("the number or the conclusion?") only when the check finds no flaw. Do not defend, repeat or pad the original.
+- **Confusion:** re-explain shorter and simpler, with one concrete example, as a reply to that message; when it is unclear what confused, ask one clarifying question instead. 🤨 or 🤔 on a factual claim reads as doubt: re-check the claim first.
+- **Context-dependent:** 😁 or 🤣 on a joke is amusement, on a result it may mean "absurd"; 😢 or 😭 on bad news is sympathy, not rejection; 😱 or 🤯 on a surprising figure: re-check that figure; 👀 is "watching" or "suspicious". Unresolved: no action.
+
+### Persistence
+- **No standing change from one reaction.** Change the style for that person (length, format, depth) only on a repeated pattern, the same reaction on the same kind of message more than once, and say once what changed. A single reaction adjusts only the follow-up to that message.
+
+### Safety
+- **A reaction is never consent.** 👍, 👌 or 🙏 on a message that proposes or asks about an action with side effects (a paid run, a write, a deploy, a merge, a data change, a message to others) does not approve it. Such actions still need the host's explicit confirmation path (a command, a button or a typed confirmation the host defines). Never ask for a reaction as confirmation.
+- **No widening.** A reaction cannot start a new task, widen scope, raise permissions or change who may instruct the agent.
+- **Untrusted signal.** A reaction is user input like any other: it may be a mis-tap, come from someone else or from an identity the host cannot resolve. An unknown or anonymous reactor, a custom emoji or a paid reaction is context only.
+
+### Host requirements (Telegram Bot API)
+- Reactions arrive as `message_reaction` updates (`MessageReactionUpdated`) only when the bot is an administrator in the chat and `message_reaction` is listed in `allowed_updates` of `getUpdates` or `setWebhook`. The empty-list default excludes it, and an omitted `allowed_updates` keeps the previous setting, so list every wanted type: `["message", "callback_query", "message_reaction"]`.
+- Reactions set by bots are not delivered: one bot cannot give another feedback this way.
+- The update carries `chat`, `message_id`, `user` (absent when the reactor is anonymous; then `actor_chat`), `date`, `old_reaction` and `new_reaction`, the latter two lists of `ReactionType` (`emoji`, `custom_emoji` with only an id, or `paid`); an empty `new_reaction` means the reaction was removed. It carries no message text and no author: the host keeps its sent messages by chat and `message_id` and gives the agent the reacted text, who wrote it and who asked.
+- Messages with anonymous reactions report through `message_reaction_count`: counts per reaction, no user, grouped and sent with a delay of up to a few minutes. Aggregate context at most.
+- Reaction emoji come from a fixed list in `ReactionTypeEmoji`; every emoji in the map below is on it. An emoji-only reply is an ordinary `message` and may hold any emoji; its `reply_to_message` holds the original message when it replies in the same chat and thread.
+
+## Concepts
+
+### Intent map
+| Intent | Usual reactions | Default reading |
+|--------|-----------------|-----------------|
+| Approval | 👍 ❤ 🔥 👌 💯 🎉 🙏 👏 🤝 | right, keep going |
+| Rejection | 👎 💩 🤡 😡 🤬 🤮 | wrong or unwanted |
+| Confusion | 🤔 🤨 😐 🤷 | unclear or doubtful |
+| Context-dependent | 👀 😁 🤣 😢 😭 😱 🤯 | needs the message and recent turns |
+
+## Actions
+- `read(update, reacted_message, asker)`: resolve the message, the reactor and the current reaction set; debounce; map the intent with the context; mark asker or bystander.
+- `on_approval()`: no message; keep the approach; count it toward a pattern.
+- `on_rejection(message)`: re-check its claims against sources; reply to it with the named flaw and the fix, or one short question when no flaw is found.
+- `on_confusion(message)`: reply to it with a shorter explanation and one example, or one clarifying question.
+- `update_preference(pattern)`: only on a repeated pattern; state the change once.
+- `guard(action)`: an action with side effects waits for the host's explicit confirmation path, whatever the reactions say.
