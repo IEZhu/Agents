@@ -44,7 +44,12 @@ can, so the model sets `needs_user` just before the call, in an earlier message 
 ahead of it in the same one, and sets `working` again as soon as the call
 returns, approved or refused. A call that only might ask, such as one an
 automatic permission mode may approve, keeps `working`: a `needs_user` title over
-a prompt that never appeared would call the user for nothing.
+a prompt that never appeared would call the user for nothing. If the user stops
+the turn while the call waits, the call never returns and the title keeps
+`needs_user`; the prompt hook preserves it, so the next turn replaces it with
+`stopped` unless its request resumes work. In the desktop Code tab the interrupt
+watcher below, which also matches an interruption during tool use, wakes the
+model to set `stopped`.
 
 Set the attention status last in the turn: after the final `log_interaction` and
 any closing call that the answer still follows, right before the answer itself,

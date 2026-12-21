@@ -163,7 +163,9 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
     for phrase in ("One exception: just before a call that stops the turn to wait for the user",
                    "a permission prompt that a hook, permission rule or tool always raises for it",
                    "set needs_user, and set working again as soon as it returns, approved or refused",
-                   "never for a call that only might ask"):
+                   "never for a call that only might ask",
+                   "If the user stops the turn while that call waits, the next turn replaces that "
+                   "needs_user with stopped unless its request resumes work"):
         assert phrase in context
 
 

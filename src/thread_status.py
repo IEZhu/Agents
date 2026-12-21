@@ -48,6 +48,8 @@ STATUS_GUIDANCE = (
     "wait for the user (a permission prompt that a hook, permission rule or tool always "
     "raises for it, or a host question tool), set needs_user, and set working again as "
     "soon as it returns, approved or refused; never for a call that only might ask. "
+    "If the user stops the turn while that call waits, the next turn replaces that "
+    "needs_user with stopped unless its request resumes work. "
     "At a closure-audit handoff, use finishing when required obligations remain, "
     "unless essential input or required human approval calls for needs_user/review. "
     "Never describe those obligations as complete; finish or explicitly resolve each before ready_to_close. "
