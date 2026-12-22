@@ -594,19 +594,28 @@ def test_threads_notes_the_state_directory_whenever_it_writes_the_key(tmp_path, 
     assert len(settings_module.digest_key(state)) == 32
 
 
-def test_a_state_directory_in_a_symlink_loop_is_an_error_without_its_path(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("command", [["threads", "--day", "2026-12-08"], ["status"], ["enable", "--timezone", "UTC"]],
+                         ids=["threads", "status", "enable"])
+@pytest.mark.parametrize("as_on_3_13", [False, True], ids=["this-python", "as-on-3.13"])
+def test_a_state_directory_in_a_symlink_loop_is_an_error_without_its_path(tmp_path, monkeypatch, capsys,
+                                                                          as_on_3_13, command):
     """Resolving a state directory through a symlink loop raises RuntimeError naming the path on Python
-    3.11 and 3.12; the command reports it among its own errors, without the path (#1008)."""
+    3.11 and 3.12, and returns the path unresolved on 3.13 and later, which the second case makes this
+    Python do too. Either way every command reports the same error, without the path (#1008)."""
     loop = tmp_path / f"loop-{PLANT}"
     try:
         loop.symlink_to(loop)
     except OSError:
         pytest.skip("symlinks are not available")
-    assert cli.main(["--state", str(loop / "state"), "threads", "--day", "2026-12-08"]) == 2
+    if as_on_3_13:  # resolve as realpath alone, which leaves a loop unresolved instead of raising
+        monkeypatch.setattr(Path, "resolve",
+                            lambda self, strict=False: type(self)(os.path.realpath(self, strict=strict)))
+    assert cli.main(["--state", str(loop / "state"), *command]) == 2
     monkeypatch.setenv("AGENTS_SERVICE_DIR", str(loop / "state"))
-    assert cli.main(["threads", "--day", "2026-12-08"]) == 2
-    errors = capsys.readouterr().err
-    assert errors.count("error: ") == 2 and PLANT not in errors
+    assert cli.main(command) == 2
+    shown = capsys.readouterr()
+    assert shown.err.count("error: the state directory cannot be resolved") == 2
+    assert PLANT not in shown.out + shown.err
 
 
 def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():

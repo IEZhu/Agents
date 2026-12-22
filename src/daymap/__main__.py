@@ -9,22 +9,40 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, datetime, timezone
+import errno
 import json
+import os
 from pathlib import Path
 import sys
 
 from . import records, settings as settings_module
 from .settings import SettingsError
 
+UNRESOLVED = "the state directory cannot be resolved: a link loop or no home directory"
+#: Windows' ERROR_CANT_RESOLVE_FILENAME, its error for a symbolic link loop, which pathlib checked before 3.13.
+CANT_RESOLVE_FILENAME = 1921
+
 
 def _state(argument) -> Path:
+    """The resolved state directory; a link loop or "~" without a home is a ``SettingsError`` without the path.
+
+    Python 3.11 and 3.12 raise RuntimeError for a loop while resolving; 3.13 and later return the path
+    unresolved, so the result is examined as 3.11 and 3.12 do, and a loop fails the same way on every
+    version. Any other error examining it is left to the command, as a missing directory is."""
     try:
         if argument is not None:
-            return Path(argument).expanduser().resolve()
-        from src.daemon.state import state_dir
-        return Path(state_dir())
+            state = Path(argument).expanduser().resolve()
+        else:
+            from src.daemon.state import state_dir
+            state = Path(state_dir())
     except RuntimeError:  # pathlib's symlink loop (Python 3.11, 3.12) or "~" without a home; it names the path
-        raise SettingsError("the state directory cannot be resolved: a link loop or no home directory") from None
+        raise SettingsError(UNRESOLVED) from None
+    try:
+        os.stat(state)
+    except OSError as error:
+        if error.errno == errno.ELOOP or getattr(error, "winerror", None) == CANT_RESOLVE_FILENAME:
+            raise SettingsError(UNRESOLVED) from None
+    return state
 
 
 def _note_write(state: Path) -> None:
