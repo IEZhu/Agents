@@ -780,6 +780,23 @@ async def complete_anthropic(
     return text, usage, latency_ms
 
 
+# The Anthropic SDK sends a request that does not stream only while it expects the reply within its
+# 10-minute default timeout, reckoning 128,000 tokens an hour (about 21,333 tokens, fewer for a few
+# models it lists); above that it raises ValueError before sending anything, unless the call names
+# its own timeout (anthropic/_base_client.py, _calculate_nonstreaming_timeout). The judge's raised
+# retry can pass the bound (twice 16,000), so a judge request names its timeout: the SDK's own 10
+# minutes with a 5-second connect, or as long as the SDK reckons a larger budget takes.
+ANTHROPIC_READ_SECONDS = 600.0
+ANTHROPIC_TOKENS_PER_HOUR = 128_000
+
+
+def anthropic_timeout(max_tokens: int):
+    """The timeout an Anthropic judge request of `max_tokens` names, so the SDK sends it unstreamed."""
+    seconds = max(ANTHROPIC_READ_SECONDS, 3600.0 * max_tokens / ANTHROPIC_TOKENS_PER_HOUR)
+    timeout = getattr(_anthropic_sdk(), "Timeout", None)
+    return seconds if timeout is None else timeout(seconds, connect=5.0)
+
+
 def call_judge_anthropic(
     client,
     query: str,
@@ -803,7 +820,7 @@ def call_judge_anthropic(
     }
     if (temperature := anthropic_temperature(model)) is not None:
         kwargs["temperature"] = temperature
-    response = client.messages.create(**kwargs)
+    response = client.messages.create(**kwargs, timeout=anthropic_timeout(max_tokens))
     usage = _record(call, "anthropic", model, response, response.stop_reason, normalise_usage_anthropic)
     # The forced tool call is the whole reply, so a reply the budget cut (stop_reason max_tokens) holds no
     # tool_use or one cut short: JudgeTruncated, which the runner retries with a larger budget instead of

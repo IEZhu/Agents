@@ -415,6 +415,40 @@ def test_every_judge_provider_retries_a_verdict_its_budget_cut_with_twice_the_bu
     assert verdict.pos1.winner == verdict.pos2.winner == "right"
 
 
+def test_the_anthropic_judge_s_raised_retry_reaches_the_api(monkeypatch):
+    """The real Anthropic SDK refuses, before sending, a request that does not stream and whose
+    max_tokens it expects to outlast its 10-minute default (about 21,333 tokens). The judge's raised
+    retry after a cut 16,000-token verdict asks for 32,000, so it names its own timeout and is sent;
+    the first attempt keeps the SDK's default timeout."""
+    anthropic = pytest.importorskip("anthropic")
+    from evals.runners import run_mcp_vs_vanilla as rmv
+    import anthropic._base_client as base
+
+    http = getattr(base, "httpx2", None) or getattr(base, "httpx")
+    budgets: list[int] = []
+
+    def handler(request):
+        body = json.loads(request.content)
+        budgets.append(body["max_tokens"])
+        whole = body["max_tokens"] >= 20_000
+        content = [{"type": "tool_use", "id": "toolu_1", "name": "submit_verdict", "input": VERDICT}] if whole else []
+        return http.Response(200, json={"id": "msg_1", "type": "message", "role": "assistant", "model": body["model"],
+                                        "content": content, "stop_reason": "tool_use" if whole else "max_tokens",
+                                        "stop_sequence": None, "usage": {"input_tokens": 10, "output_tokens": 20}})
+
+    client = anthropic.Anthropic(api_key="test-key", max_retries=0,
+                                 http_client=http.Client(transport=http.MockTransport(handler)))
+    monkeypatch.setattr(rmv.asyncio, "sleep", _no_sleep)
+    verdict = asyncio.run(rmv.judge_with_swap(judge_provider=prov.get_provider("anthropic"), judge_sync_client=client,
+                                              query="q", vanilla_text="v", mcp_text="m",
+                                              judge_model="claude-sonnet-4-6", judge_max_tokens=16_000,
+                                              call=prov.Call(prov.PAIRWISE)))
+    assert budgets == [16_000, 32_000] * 2 and verdict.pos1.winner == verdict.pos2.winner == "right"
+    # Up to the SDK's bound a request keeps the SDK's own default; above it, the time the SDK reckons.
+    assert prov.anthropic_timeout(16_000) == anthropic.Timeout(600.0, connect=5.0)
+    assert prov.anthropic_timeout(32_000) == anthropic.Timeout(900.0, connect=5.0)
+
+
 @pytest.mark.parametrize("provider, budget_key", [("openai", "max_completion_tokens"), ("local", "max_tokens"),
                                                   ("openrouter", "max_tokens")])
 def test_a_verdict_object_its_budget_cut_is_retried_with_twice_the_budget(provider, budget_key, monkeypatch):

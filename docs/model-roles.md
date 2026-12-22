@@ -168,7 +168,9 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
   over two long answers before a strict verdict. A verdict its budget cut (`finish_reason`
   `length`) is retried once with twice the budget instead of the same one, also when the cut
   reply still parses as an object that lacks fields; a whole verdict that ends at the budget is
-  kept. A run records both
+  kept. An Anthropic judge request names its own timeout, the SDK's 10 minutes or longer for a
+  larger budget, since the SDK refuses before sending a request that does not stream above about
+  21,333 tokens, which a raised retry of 16,000 passes. A run records both
   budgets, and `bench_significance` pairs two reports only when they match. More than a tenth of
   invalid queries (`MAX_INVALID_SHARE` in `evals/scripts/bench_significance.py`) gives
   "Insufficient data" in the bench headline, its decision gate and its paired results, since the
