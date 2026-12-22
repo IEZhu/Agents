@@ -180,8 +180,10 @@ def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
                    "explicit request",
                    "Updating the branch from a target that carries the file does not by itself bring a "
                    "review of the new head",
-                   # A round CodeRabbit cannot review now does not wait for it.
-                   "CodeRabbit is asked at most once per round.",
+                   # A round CodeRabbit cannot review now does not wait for it. The rate-limit row,
+                   # the pause rules and autodev item 5 ask once more after a pause, and so does this.
+                   "CodeRabbit is asked at most once per round, and once more after a pause that answered the "
+                   "request has passed while the head still has no review.",
                    "the local independent review covers that round",
                    "it does not stand in for CodeRabbit's review of the final head, which a merge still needs",
                    # Step 4 asks after the round's one push.

@@ -315,18 +315,19 @@ cut before it reached the target and not updated since, still gets a pass on
 every push; read the file in the commit about to be pushed
 (`git show <head>:.coderabbit.yaml`) to know which applies.
 
-CodeRabbit is asked at most once per round. A round whose request cannot go
-out, because another session holds CodeRabbit's key or a pause is ahead, or
-whose request was answered with a pause, does not wait for CodeRabbit: the local
-independent review covers that round. It is a fresh contract-validated review
-of the round's changes, prepared and validated as the
-[merge conditions](#5-merge-when-ready) describe, and its findings are handled
-like a bot's. It keeps the cycle moving; it does not stand in for CodeRabbit's
-review of the final head, which a merge still needs. One rule holds here and
-in step 5: a round whose changes only fix findings of a contract-validated
-review, a local one or the second review, gets the session's own review
-instead of another contract-validated one. A round the local review covers
-counts toward the third-round triage of
+CodeRabbit is asked at most once per round, and once more after a pause that
+answered the request has passed while the head still has no review. A round
+whose request cannot go out, because another session holds CodeRabbit's key or
+a pause is ahead, or whose request was answered with a pause, does not wait
+for CodeRabbit: the local independent review covers that round. It is a fresh
+contract-validated review of the round's changes, prepared and validated as
+the [merge conditions](#5-merge-when-ready) describe, and its findings are
+handled like a bot's. It keeps the cycle moving; it does not stand in for
+CodeRabbit's review of the final head, which a merge still needs. One rule
+holds here and in step 5: a round whose changes only fix findings of a
+contract-validated review, a local one or the second review, gets the
+session's own review instead of another contract-validated one. A round the
+local review covers counts toward the third-round triage of
 [Keep the cycle converging](#keep-the-cycle-converging) like one a bot
 reviewed.
 
