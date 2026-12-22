@@ -50,6 +50,14 @@ class NotRegular(SettingsError):
         super().__init__(f"the saved day {day} is a link or not a regular file; it is not used")
 
 
+class Unreadable(SettingsError):
+    """A saved day's regular file that cannot be opened or read (another program holds it, for example);
+    the message names the day and the kind of error, never the path the error's own message holds."""
+
+    def __init__(self, day: str, error: OSError):
+        super().__init__(f"the saved day {day} could not be opened or read ({type(error).__name__})")
+
+
 def _counter(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
@@ -110,7 +118,8 @@ def _irregular(path: Path) -> bool:
 
 def _read(path: Path) -> dict | None:
     """The validated day file, None when it does not exist; ``NotRegular`` when a link, a directory or
-    another entry that is not a regular file holds its name."""
+    another entry that is not a regular file holds its name, and ``Unreadable`` when a regular file
+    cannot be opened or read."""
     from src.memory.native import Refused, open_regular
     _refuse_link(path.parent)
     try:
@@ -120,10 +129,10 @@ def _read(path: Path) -> dict | None:
         return None
     except Refused:
         raise NotRegular(path.stem) from None
-    except OSError:
+    except OSError as error:
         if _irregular(path):  # Windows cannot open a directory: the open fails before the check refuses it
             raise NotRegular(path.stem) from None
-        raise
+        raise Unreadable(path.stem, error) from None
     if len(data) > MAX_DAY_BYTES:
         raise InvalidDay(f"the saved day {path.stem} is too large")
     try:

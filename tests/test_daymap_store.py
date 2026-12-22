@@ -1031,3 +1031,30 @@ def test_the_guide_and_the_help_say_a_scan_fills_in_the_days_the_map_was_disable
     assert shown.count("days the day map was disabled included") == 2
     guide = " ".join((Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8").split())
     assert "and so also the days the day map was disabled: nothing records when it was off" in guide
+
+
+def test_a_saved_day_that_cannot_be_opened_is_named_without_its_path(tmp_path, monkeypatch, capsys):
+    """A day the scan was asked for whose regular file cannot be opened stops the scan with an error that
+    names the day and the kind of error, as one that does not validate does, never the file's path."""
+    from src.daymap import scan as scan_module
+    from src.memory import native
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    run(state, config)
+    real_open, real_scan = native.open_regular, scan_module.scan
+
+    def open_regular(path, *args, **kwargs):
+        if Path(path).name == f"{DAY}.json":
+            raise PermissionError(13, "held open", os.fspath(path))
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(native, "open_regular", open_regular)
+    with pytest.raises(SettingsError) as refused:
+        run(state, config, hour=13)
+    assert str(DAY) in str(refused.value) and "PermissionError" in str(refused.value)
+    assert str(tmp_path) not in str(refused.value)
+    monkeypatch.setattr(scan_module, "scan", lambda state_dir, days: real_scan(state_dir, days, noon(DAY, 13),
+                                                                                config_dirs=[config]))
+    assert cli.main(["--state", str(state), "scan"]) == 2
+    line = [text for text in capsys.readouterr().err.splitlines() if text.startswith("error:")][-1]
+    assert str(DAY) in line and str(tmp_path) not in line and "daymap" not in line
