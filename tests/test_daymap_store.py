@@ -973,3 +973,40 @@ def test_a_directory_under_a_skipped_days_name_still_lets_the_earlier_day_be_rea
     assert sorted(p.name for p in days.iterdir()) == [f"{earlier}.json", f"{skipped}.json", f"{DAY}.json"]
     assert [(r["thread"], r["first"]) for r in files[1]["records"]] == [("claude:" + sid(1), None),
                                                                          ("claude:" + sid(2), None)]
+
+
+def test_a_filled_day_ends_where_the_first_days_file_starts(tmp_path):
+    """#950: after the start hour moved from 4 to 6, the days a scan fills in take the new bounds only
+    between the saved days around them: the first starts where the earlier day's file ends and the last
+    ends where the first day's file starts, so a row of the first day counts in no filled day."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    earlier, before, yesterday = (DAY - timedelta(days=n) for n in (3, 2, 1))
+    run(state, config, earlier, hour=23)
+    run(state, config, hour=5)  # every day keeps its start at 04:00
+    for day in (before, yesterday):
+        (state / "daymap" / "days" / f"{day}.json").unlink()
+    settings_module.update(state, lambda s: replace(s, day_start_hour=6))
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{DAY}T05"))
+    stamp = noon(DAY, 5).timestamp() + 1200
+    os.utime(path, (stamp, stamp))
+    files = run(state, config, hour=13)
+    assert [(f["day"], f["start"], f["end"]) for f in files] == [
+        (str(before), f"{before}T04:00:00Z", f"{yesterday}T06:00:00Z"),
+        (str(yesterday), f"{yesterday}T06:00:00Z", f"{DAY}T04:00:00Z"),
+        (str(DAY), f"{DAY}T04:00:00Z", f"{DAY + timedelta(days=1)}T04:00:00Z")]
+    assert [[r["thread"] for r in f["records"] if r["first"]] for f in files] == [[], [], ["claude:" + sid(1)]]
+
+
+def test_a_skipped_day_with_no_time_between_its_saved_neighbours_is_not_filled_in(tmp_path):
+    """#950: after a move from UTC-11 to UTC+14 the earlier day's file ends an hour after the first day
+    starts, so the day between them would have no time of its own: it is not filled in."""
+    state, config = enabled(tmp_path / "state", zone="Pacific/Pago_Pago"), tmp_path / "config"
+    config.mkdir()
+    earlier, skipped = DAY - timedelta(days=2), DAY - timedelta(days=1)
+    assert [f["day"] for f in run(state, config, earlier, hour=17)] == [str(earlier)]  # 06:00 in Pago Pago
+    settings_module.update(state, lambda s: settings_module.enable(s, "Pacific/Kiritimati"))
+    files = run(state, config)  # 02:00 the next morning in Kiritimati, still that day
+    assert [f["day"] for f in files] == [str(earlier), str(DAY)]
+    assert (files[0]["end"], files[1]["start"]) == (f"{skipped}T15:00:00Z", f"{skipped}T14:00:00Z")
+    assert not (state / "daymap" / "days" / f"{skipped}.json").exists()

@@ -141,7 +141,12 @@ says so for that day, and the next scan reads it with the stored bounds.
   ended before the day did, or could not read a file of it (`unreadable` above 0), `scan` reads
   that day again first, so its records and the status carried from it include what happened
   between that scan and the day's end. An older day is neither rewritten nor filled in, since its
-  transcripts may be gone. What stays unreadable without a modification time, such as a project
+  transcripts may be gone. A day filled in takes the bounds the settings give it, held between the
+  end stored in the earlier day's file and the start of the scan's first day, the stored one when
+  that day has a file: the first day filled in starts where the earlier day ends and the last one
+  ends where the scan's first day starts, so after a change of the start hour or the time zone no row
+  counts in a filled day and a saved one beside it, and a day left with no time between the two is
+  not filled in. What stays unreadable without a modification time, such as a project
   folder that cannot be listed, counts in every day, so every scan reads the previous day again, and
   that day takes its counts and found records from each such scan, until it is readable or the day
   leaves that window; a transcript that cannot be opened counts only in the days up to its last

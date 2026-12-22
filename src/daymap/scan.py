@@ -41,6 +41,20 @@ def _spans(current, days, saved: dict) -> list:
     return [(day, *(store.bounds(saved[day]) if day in saved else current.bounds(day))) for day in days]
 
 
+def _filled(current, skipped, saved: dict, low: datetime, high: datetime) -> list:
+    """``(day, start, end)`` of the skipped days a scan fills in, oldest first.
+
+    ``low`` is the end stored in the earlier day's file and ``high`` the start of the scan's first day,
+    the one stored in its file when it has one. The days take the settings' bounds held between the
+    two, the first one starting at ``low`` and the last one ending at ``high``, so after a change of the
+    start hour or the time zone a filled day neither overlaps a saved one beside it nor leaves time
+    between them in no day; a day with no time left between the two is not filled in. A day another
+    scan saved meanwhile keeps the bounds stored in its file."""
+    edges = [low, *(min(max(current.bounds(day)[1], low), high) for day in skipped[:-1]), high]
+    return [(day, *(store.bounds(saved[day]) if day in saved else (start, end)))
+            for day, start, end in zip(skipped, edges, edges[1:]) if start < end]
+
+
 def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None, git=None,
          link_check=is_link) -> list:
     """Scan the last ``days`` days, today included, and save them, with the days between them and the
@@ -73,8 +87,8 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
         # again when due, the days it was asked for carry from that day, and ``blocked`` names the
         # entry's day.
         added, blocked = store.load_skipped(state, skipped)
-        filled = [] if blocked else skipped
-        spans = _spans(current, ([earlier] if again else []) + filled, {earlier: previous, **added}) + spans
+        filled = [] if blocked else _filled(current, skipped, added, store.bounds(previous)[1], spans[0][1])
+        spans = ([(earlier, *store.bounds(previous))] if again else []) + filled + spans
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
                      link_check=link_check).read_days(spans)
