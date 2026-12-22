@@ -1,0 +1,20 @@
+# Exceptions to the Vulnerability scan (.github/workflows/vulnerability-scan.yml),
+# which loads this file with --ignorefile and no other ignore source. This is the
+# only place an exception may live. Each entry names one advisory, the reason it
+# is accepted (statement) and an expiry (expired_at, an unquoted yyyy-mm-dd date):
+# from 00:00 UTC on that date Trivy no longer ignores the advisory and the scan
+# fails again. When a fixed version ships, bump the dependency and delete its
+# entry in the same change; with no entry left, keep the file as
+# `vulnerabilities: []`, because Trivy fails when the named ignore file is missing.
+# tests/test_vulnerability_gate.py rejects an entry without a reason or an
+# expiry, and any field Trivy does not read.
+vulnerabilities:
+  - id: CVE-2026-137940
+    statement: >-
+      Pillow 13.0.0, the newest release on 2026-12-22, has no fixed version for
+      this MEDIUM denial of service: an integer overflow in the ImageMath integer
+      divide and modulo operators crashes an application that runs such an
+      operation on a crafted image. Pillow is a direct dependency and a
+      dependency of pdf2image, and this repository does not call ImageMath.
+      When Pillow ships a fix, bump Pillow and delete this entry.
+    expired_at: 2027-01-21
