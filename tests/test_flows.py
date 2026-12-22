@@ -185,11 +185,13 @@ def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
                    "the local independent review covers that round",
                    "it does not stand in for CodeRabbit's review of the final head, which a merge still needs",
                    # Step 4 asks after the round's one push.
-                   # A rate-limited or paused run of the head is finished, yet it is no review.
+                   # A rate-limited or paused run of the head is finished, yet it is no review. Each phrase
+                   # runs past its last word, so a condition appended to it ("or skipped") fails the pin.
                    "post one `@coderabbitai review` comment when CodeRabbit is not paused and no run of this "
-                   "head is going or has completed a review",
+                   "head is going or has completed a review, and re-request Copilot when the integration is "
+                   "available",
                    "request one as for any other round when no run of that head is going or has completed a "
-                   "review",
+                   "review. |",
                    "for CodeRabbit the local independent review of [step 3](#3-obtain-reviews-for-the-current-head) "
                    "covers the round instead"):
         assert phrase in review, phrase
@@ -329,7 +331,9 @@ def test_pr_review_states_the_owners_merge_rule():
     merge = review[start:review.index("## 6. Report the outcome", start)]
     for phrase in ("**The owner's merge rule: no merge without a CodeRabbit review of the final head and one "
                    "second independent review.**",
-                   "CodeRabbit's review is its `CodeRabbit` check run on that head concluded `success`",
+                   # Past `success`, so a second accepted conclusion fails the pin.
+                   "CodeRabbit's review is its `CodeRabbit` check run on that head concluded `success`, read "
+                   "under [Verify completion evidence](#verify-completion-evidence), with its findings handled.",
                    # A skipped or paused run is a run of a kind, never a review.
                    "Only that is a review: a check run that concluded otherwise, such as a skipped or paused "
                    "one on the head, is not.",
@@ -399,9 +403,11 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                    "After each push to the open pull request, ask CodeRabbit for that head once, with the exact "
                    "comment `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
                    "`@coderabbitai full review`",
-                   # A run of the head that is going, or a finished review, makes the request redundant.
+                   # A run of the head that is going, or a finished review, makes the request redundant;
+                   # past `success`, so a skipped run added to the list fails the pin.
                    "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`) already show a "
-                   "CodeRabbit run of it queued, in progress or concluded `success`",
+                   "CodeRabbit run of it queued, in progress or concluded `success`. Copilot reviews the first "
+                   "head",
                    "the resumed run asks again once the pause has passed if the head still has no CodeRabbit review",
                    "A push alone gives CodeRabbit nothing to run, so a head waits for it only after item 5's "
                    "request.",
