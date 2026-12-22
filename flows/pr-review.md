@@ -702,6 +702,8 @@ the head as reviewed.
 threads whose last comment is not yours, and review bodies on that head. Its output truncates text and omits intermediate comments;
 fetch full comments, discussions, and review bodies through the platform before
 deciding a finding is handled. Also read PR conversation comments and bot status.
+With `--check-complete` it makes the thread check of
+[step 5](#5-merge-when-ready) instead, and exits 0 only when that check passes.
 
 ## 4. Resolve findings and repeat
 
@@ -811,31 +813,31 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required project checks pass, and relevant local validation has passed.
 - Every actionable finding is fixed or moved to the PR's Follow-ups; each
   declined finding has an explanation.
-- Threads have been answered and resolved. On GitHub, run `pr_threads.py N`
-  here (with `--mode autodev` for a self-development pull request, where only
-  the agent's marked reply answers a thread), after the last bot reply, and go
-  on only when it lists no unresolved thread and no resolved thread whose last
-  comment is not yours. The helper reads only GitHub: on GitLab, list the merge
-  request's discussions through the platform's supported actions after the
-  last bot reply, and go on only when none is unresolved and no resolved one
-  ends with a note that is not yours. Where a runner session answered a
-  finding in its marked pull request comment, since it cannot reply in a
-  thread, the finding stays the thread's last comment. You, the owner or an
-  interactive run taking over, never the runner session (it follows its item
-  10), check that the comment links the finding, that its answer stands and
-  that nothing in the thread is newer than it, then reply in the thread naming
-  that comment (in autodev mode with the marker first), so the helper sees the
-  answer. Then read the thread once more: a comment that arrived between your
-  check and your reply now sits above your reply, where the helper does not
-  look, and sends the thread back to step 4. Resolve a thread that was
-  answered but left open (a cloud autodev run cannot resolve one) once you have
-  checked that its answer stands, in autodev mode only the threads its item 6
-  allows; a thread that still needs work goes back to step 4. In autodev mode a
-  thread item 6 does not let you resolve, such as one a person started, is the
-  owner's decision: name it in the report, and the pull request is ready only
-  once the owner has resolved it or said that it does not block. A `no-merge`
-  run makes the same check before it reports the pull request as ready to
-  merge.
+- Threads have been answered and resolved. On GitHub, run
+  `pr_threads.py N --check-complete` here (with `--mode autodev` for a
+  self-development pull request), after the last bot reply, and go on only
+  when it exits 0. The command decides the check: it prints each thread that
+  blocks, with the reason, and a listing it cannot read does not pass. Handle
+  what it prints and run it again: answer as in step 4, resolve a thread once
+  you have checked that its answer stands, such as one a cloud autodev run
+  answered but cannot resolve (in autodev mode only the threads its item 6
+  allows), and send a thread that still needs work back to step 4. Where a
+  runner session answered a finding in its marked pull request comment, since
+  it cannot reply in a thread, you, the owner or an interactive run taking
+  over, never the runner session (it follows its item 10), check that the
+  comment links the finding, that its answer stands and that nothing in the
+  thread is newer than it, then reply in the thread naming that comment (in
+  autodev mode with the marker first). Then read the thread once more: a
+  comment that arrived between your check and your reply now sits above your
+  reply, which the command counts as its answer, and sends the thread back to
+  step 4. A thread the owner has said does not block, in autodev mode such as
+  one item 6 does not let you resolve, is passed with `--exempt c<ID>` as the
+  command prints it; name it in the report. The helper reads only GitHub: on
+  GitLab, list the merge request's discussions through the platform's
+  supported actions after the last bot reply, and go on only when none is
+  unresolved and no resolved one ends with a note that is not yours. A
+  `no-merge` run makes the same check before it reports the pull request as
+  ready to merge.
 - Required approvals are satisfied and no conflicts or other merge blockers
   remain.
 - The title and description reflect the final diff, and merge is authorized.
@@ -907,7 +909,8 @@ credentials; it reaches GitHub only with `{gh_cmd}`
 | Comment on the run's issue or pull request | `{gh_cmd} comment '{"number": <N>, "body": "<!-- autodev -->\n..."}'` |
 | Add the `autodev` label | `{gh_cmd} label '{"number": <PR>, "label": "autodev", "action": "add"}'` |
 | List and resolve review threads | `{gh_cmd} threads`, `{gh_cmd} resolve_thread '{"thread_id": "<id>"}'` |
-| Read | `{gh_cmd} read '{"endpoint": "<name>", "number": <N>}'` for `issue`, `issue_comments`, `issue_events`, `pull`, `pull_reviews`, `pull_comments`, `pull_files` and `pull_commits`; `commit_status` and `check_runs` take `"sha"` |
+| Make the thread check before a completion status (item 10) | `{gh_cmd} check_complete '{"findings": "comment:<id>,review:<id>"}'` |
+| Read | `{gh_cmd} read '{"endpoint": "<name>", "number": <N>}'` for `issue`, `issue_comments`, `issue_events`, `pull`, `pull_reviews`, `pull_comments`, `pull_files` and `pull_commits`; `commit_status` and `check_runs` take `"sha"`. A list comes one page per read: name `"page": 1`, then 2, 3 and so on until `next_page` is false (a read without `"page"` gets GitHub's smaller default page, which page 2 would not continue) |
 
 The broker pushes only the run's branch and only a head that a validated
 independent review covered (item 1). Every comment starts with the line
@@ -1009,11 +1012,11 @@ covered (item 1). Merging, closing and deleting stay with the owner
    their links; no follow-up issue is opened.
 8. **The bot-round limit** is `max_bot_rounds` per pull request over its whole
    history, counted as in [Keep the cycle converging](#keep-the-cycle-converging).
-   At the limit, the remaining findings go to Follow-ups and the result is
-   `review_status: complete_with_followups`; the runner notifies the owner. A
-   remaining finding that needs a fix (security, or `critical`/`high` from a
-   trusted bot) is not a follow-up: the result is `review_status: blocked`
-   with a neutral reason, for the owner.
+   At the limit, the remaining findings go to Follow-ups and, once item 10's
+   thread check passes, the result is `review_status: complete_with_followups`;
+   the runner notifies the owner. A remaining finding that needs a fix
+   (security, or `critical`/`high` from a trusted bot) is not a follow-up: the
+   result is `review_status: blocked` with a neutral reason, for the owner.
 9. **No waiting inside the session.** When the current head waits for a bot
    review (queued, running or paused), end the session with
    `review_status: waiting_bots` and `next_attempt`, the earliest time to look
@@ -1031,44 +1034,35 @@ covered (item 1). Merging, closing and deleting stay with the owner
    `mergeable_state` alone does not say which approvals and checks gate the
    base branch.
 10. **Never merge, close or delete.** [Step 5](#5-merge-when-ready) does not
-    apply, except its thread check. Before the result is `review_status:
-    complete`, list the threads (`{gh_cmd} threads`, or `pr_threads.py N --mode
-    autodev` in an interactive run) and resolve each thread that item 6 may
-    resolve whose finding is answered and whose answer stands. Only those
-    threads gate, and every other thread is listed in the report without gating.
-    One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat),
-    and so does every review comment of a trusted bot (item 3) newer than the
-    round's answer, even when a later comment in its thread is not a trusted
-    bot's: a thread's last comment is not the check. A run that cannot resolve
-    threads, as a cloud run cannot, does not send a thread whose answer stands
-    back to step 4 for staying open, since answering it again changes nothing:
-    it names each such thread in its report as left for the owner, and reports
-    neither the review as complete nor the pull request as ready; the owner, or
-    an interactive run, resolves those threads under step 5's thread check. A
-    runner session's
-    `{gh_cmd} threads` gives each thread's resolution and whether item 6 may
-    resolve it, but not its comments, so it lists them with `{gh_cmd} read
-    '{"endpoint": "pull_comments", "number": <PR>, "page": 1}'`, repeated with
-    `"page"` 2, 3 and so on until `next_page` is false (a read without `"page"`
-    gets GitHub's smaller default page, which page 2 would not continue), and a
-    page it cannot read leaves the check unpassed; an interactive run lists them
-    with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. A
-    thread listing the broker refuses (more thread pages than it reads) leaves
-    the check unpassed too: the run reports neither the review as complete nor
-    the pull request as ready and ends `review_status: blocked` with that
-    reason, and the owner or an interactive run makes the check with
-    `pr_threads.py N --mode autodev`. When
-    the cycle is complete under step 4 and this check passes, the result is
-    `review_status: complete`. A job that no runner picked up is re-run by an
-    interactive run as [step 1](#1-establish-the-current-state) says; a runner
-    session cannot re-run it, so it names the run, the job and `run-now --mode
-    resume --pr N` and ends `review_status: blocked` with that reason, for the
-    owner. A blocked result sets no `next_attempt`, so the gate does not take
-    the pull request up again by itself: the owner re-runs the job, checks that
-    the new attempt passed on the head the state records, and then runs that
-    command ([gate rule 1](autodev-gate.md#rules)) while the bot rounds are
-    below their limit. A conflict that cannot be resolved, a refused push or an
-    open security risk gives `review_status: blocked` with a neutral reason.
+    apply, except its thread check, which both completion statuses need: the
+    result is `review_status: complete`, or item 8's `complete_with_followups`,
+    only once the check passes. First resolve each thread that item 6 may
+    resolve whose finding is answered and whose answer stands. Then make the
+    check: a runner session with `{gh_cmd} check_complete '{"findings":
+    "comment:<id>,review:<id>"}'`, naming every finding of its result
+    (`findings` below), which answers `passed`, each thread that blocks with
+    the reason, and the open threads it leaves `for_owner`, which the report
+    names; an interactive run with
+    `pr_threads.py N --check-complete --mode autodev`, where the owner decides
+    a thread it leaves to them as in step 5. A thread the check lists goes back
+    to [step 4](#4-resolve-findings-and-repeat) while the run can still answer
+    or resolve it. When it cannot, as a cloud run cannot resolve a thread, or
+    when the check cannot run or the broker refuses it (more thread pages than
+    it reads), the run reports neither the review as complete nor the pull
+    request as ready: it ends `review_status: blocked` with the check's reason,
+    and the owner or an interactive run makes the check under step 5. When the
+    cycle is complete under step 4 and the check passes, the
+    result is `review_status: complete`. A job that no runner picked up is
+    re-run by an interactive run as [step 1](#1-establish-the-current-state)
+    says; a runner session cannot re-run it, so it names the run, the job and
+    `run-now --mode resume --pr N` and ends `review_status: blocked` with that
+    reason, for the owner. A blocked result sets no `next_attempt`, so the gate
+    does not take the pull request up again by itself: the owner re-runs the
+    job, checks that the new attempt passed on the head the state records, and
+    then runs that command ([gate rule 1](autodev-gate.md#rules)) while the bot
+    rounds are below their limit. A conflict that cannot be resolved, a refused
+    push or an open security risk gives `review_status: blocked` with a neutral
+    reason.
 
 **The result** replaces the report of [step 6](#6-report-the-outcome) in a
 runner session, whose final message is exactly one JSON object that conforms

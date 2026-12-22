@@ -305,66 +305,12 @@ def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
         assert phrase in heartbeat, phrase
 
 
-def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
-    """2026-12-16: heads stayed red on macOS jobs no runner picked up, and pull requests were reported
-    ready, and merged, with threads still open."""
+def test_pr_review_reruns_runnerless_jobs_before_ready():
+    """2026-12-16: heads stayed red on macOS jobs no runner picked up."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
     for phrase in ("A job cancelled because no runner picked it up",
                    "`gh run rerun <run-id> --failed`) in every round until the head's checks pass",
                    "report a job still not acquired instead of calling the head ready",
-                   "On GitHub, run `pr_threads.py N` here (with `--mode autodev` for a self-development pull request",
-                   # The helper reads GitHub only, so a GitLab merge request gets the same condition another way.
-                   "The helper reads only GitHub: on GitLab, list the merge request's discussions through the "
-                   "platform's supported actions after the last bot reply, and go on only when none is unresolved "
-                   "and no resolved one ends with a note that is not yours.",
-                   # A runner's answer lives in a pull request comment, so the owner's check would see only the
-                   # finding as the thread's last word; the owner verifies it and carries it into the thread.
-                   "Where a runner session answered a finding in its marked pull request comment, since it cannot "
-                   "reply in a thread, the finding stays the thread's last comment.",
-                   # The reply in the thread is the owner's or an interactive run's: the broker has no thread reply.
-                   "You, the owner or an interactive run taking over, never the runner session (it follows its item "
-                   "10), check that the comment links the finding, that its answer stands and that nothing in the "
-                   "thread is newer than it, then reply in the thread naming that comment (in autodev mode with the "
-                   "marker first), so the helper sees the answer.",
-                   # The broker reads at most a bounded number of thread pages and refuses the rest.
-                   "A thread listing the broker refuses (more thread pages than it reads) leaves the check unpassed "
-                   "too: the run reports neither the review as complete nor the pull request as ready and ends "
-                   "`review_status: blocked` with that reason, and the owner or an interactive run makes the check "
-                   "with `pr_threads.py N --mode autodev`.",
-                   "after the last bot reply, and go on only when it lists no unresolved thread and no "
-                   "resolved thread whose last comment is not yours",
-                   "a thread that still needs work goes back to step 4",
-                   "A `no-merge` run makes the same check before it reports the pull request as ready to merge.",
-                   # The owner's reply in the thread could hide a comment that arrived just before it.
-                   "Then read the thread once more: a comment that arrived between your check and your reply now sits "
-                   "above your reply, where the helper does not look, and sends the thread back to step 4.",
-                   # A thread the agent may not resolve needs the owner's decision rather than wider authority.
-                   "In autodev mode a thread item 6 does not let you resolve, such as one a person started, is the "
-                   "owner's decision: name it in the report, and the pull request is ready only once the owner has "
-                   "resolved it or said that it does not block.",
-                   # Autodev mode: its completion passes the thread check, and a runner session hands a job no
-                   # runner picked up to the owner, since its broker cannot re-run one.
-                   "does not apply, except its thread check. Before the result is `review_status: complete`",
-                   "Only those threads gate, and every other thread is listed in the report without gating.",
-                   # Every trusted bot comment newer than the answer gates in both kinds of run, since a later
-                   # untrusted reply in the same thread would hide it from a check of the last comment.
-                   "One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat), and so does every "
-                   "review comment of a trusted bot (item 3) newer than the round's answer, even when a later comment "
-                   "in its thread is not a trusted bot's: a thread's last comment is not the check.",
-                   # The broker returns one page per read, so a trusted reply on a later page would be missed.
-                   # The first read names page 1 too: without it GitHub's 30-item default page and the broker's
-                   # 100-item later pages would leave comments 31 to 100 unread.
-                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>, "
-                   "\"page\": 1}'`, repeated with `\"page\"` 2, 3 and so on until `next_page` is false (a read "
-                   "without `\"page\"` gets GitHub's smaller default page, which page 2 would not continue), and a "
-                   "page it cannot read leaves the check unpassed; an interactive run lists them with `gh api "
-                   "--paginate repos/<owner>/<repo>/pulls/<PR>/comments`.",
-                   # A run that cannot resolve a thread would loop on an answered one; it hands it to the owner.
-                   "A run that cannot resolve threads, as a cloud run cannot, does not send a thread whose answer "
-                   "stands back to step 4 for staying open, since answering it again changes nothing: it names each "
-                   "such thread in its "
-                   "report as left for the owner, and reports neither the review as complete nor the pull request as "
-                   "ready; the owner, or an interactive run, resolves those threads under step 5's thread check.",
                    # A blocked result has no next attempt, so the handoff names how the owner continues it.
                    "a runner session cannot re-run it, so it names the run, the job and `run-now --mode resume --pr N` "
                    "and ends `review_status: blocked` with that reason, for the owner.",
@@ -374,6 +320,31 @@ def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
                    "are below their limit.",
                    "re-run a workflow job, merge, close or delete"):
         assert phrase in review, phrase
+
+
+def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completions():
+    """2026-12-16: pull requests were reported ready, and merged, with threads still open. #987 moved
+    the check's conditions into `pr_threads.py --check-complete` and the broker's `check_complete`
+    (tests/test_pr_threads.py, tests/test_schedules_broker.py): the flow names the command and
+    where it runs, and no longer states what the command decides."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    merge = review[review.index("## 5. Merge when ready"):review.index("## 6. Report the outcome")]
+    for term in ("`pr_threads.py N --check-complete`", "`--mode autodev`", "go on only when it exits 0",
+                 "`--exempt c<ID>`", "on GitLab", "A `no-merge` run makes the same check"):
+        assert term in merge, term
+    autodev = review[review.index("## Autodev mode"):]
+    limit = autodev[autodev.index("8. **The bot-round limit**"):autodev.index("9. **No waiting")]
+    assert "once item 10's thread check passes, the result is `review_status: complete_with_followups`" in limit
+    completion = autodev[autodev.index("10. **Never merge"):autodev.index("**The result**")]
+    for term in ("`review_status: complete`", "`complete_with_followups`", "only once the check passes",
+                 "`{gh_cmd} check_complete", "`pr_threads.py N --check-complete --mode autodev`", "`for_owner`",
+                 "ends `review_status: blocked` with the check's reason"):
+        assert term in completion, term
+    assert "`{gh_cmd} check_complete" in autodev[:autodev.index("1. **Every push")]  # the operations table
+    # The conditions live in the code now, not in sentences of the flow.
+    for condition in ("lists no unresolved thread and no resolved thread whose last comment is not yours",
+                      "a thread's last comment is not the check", "newer than the round's answer"):
+        assert condition not in review, condition
 
 
 def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
