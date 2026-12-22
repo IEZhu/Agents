@@ -1395,10 +1395,12 @@ EVAL_ROLES = {
 }
 # OpenAI's regional data residency hosts, first-party endpoints for projects whose data stays in
 # a region (developers.openai.com/api/docs/guides/data-residency, read 2026-12-22). They serve the
-# direct API's model IDs, but bill "a 10% uplift for models released on or after March 5, 2026".
+# direct API's model IDs, but bill "a 10% uplift for models released on or after March 5, 2026",
+# so a run there has a scope of its own (`eval_scope`) and the code's table holds the standard rates.
 OPENAI_REGIONAL_HOSTS = frozenset(f"{region}.api.openai.com"
                                   for region in ("us", "eu", "au", "in", "jp", "ae", "ca", "sg", "kr", "gb"))
-REGIONAL_UPLIFT = "not included: the data residency endpoint's 10% uplift for models released from 2026-03-05"
+REGIONAL_UPLIFT = ("the code's table leaves out the data residency endpoint's 10% uplift for models released "
+                   "from 2026-03-05")
 _DIRECT_HOSTS = {"openai": frozenset({"api.openai.com", *OPENAI_REGIONAL_HOSTS}),
                  "anthropic": frozenset({"api.anthropic.com"})}
 _BASE_URL_ENV = {"openai": "OPENAI_BASE_URL", "anthropic": "ANTHROPIC_BASE_URL"}
@@ -1432,14 +1434,19 @@ def provider_channel(provider: str, environ: Mapping[str, str] | None = None) ->
 def eval_scope(provider: str, environ: Mapping[str, str] | None = None) -> str | None:
     """The non-secret access scope whose verified records a run may apply, or None.
 
-    OpenAI: OPENAI_PROJECT_ID, the project the SDK sends its requests under, when it is set. An
-    Anthropic client has no such identifier, so its runs keep the built-in models and a record of
-    any scope stays a candidate there (`model_roles.choose`).
+    OpenAI: OPENAI_PROJECT_ID, the project the SDK sends its requests under, when it is set. On a
+    regional data residency host it is the project, a colon and the region (`proj_abc:eu`): the
+    region bills an uplift (`REGIONAL_UPLIFT`), so a record verified at the project's standard
+    prices never applies there, nor a regional one at the standard host. An Anthropic client has no
+    such identifier, so its runs keep the built-in models and a record of any scope stays a
+    candidate there (`model_roles.choose`).
     """
     if provider != "openai":
         return None
     environ = os.environ if environ is None else environ
     value = (environ.get("OPENAI_PROJECT_ID") or "").strip()
+    if value and (host := _base_host(provider, environ)) in OPENAI_REGIONAL_HOSTS:
+        value = f"{value}:{host.split('.', 1)[0]}"  # too long a project then has no scope at all
     return value if _SCOPE.fullmatch(value) and not value.lower().startswith(("sk-", "sk_")) else None
 
 
@@ -1553,9 +1560,12 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
         effort = None
         if provider.name == "openai":
             effort = openai_effort(picked.model, OPENAI_PROFILE_EFFORTS[picked.profile] if managed else None)
-        pricing = (confirmed_pricing(record, picked.model) if spec.paid else None) or get_pricing(
-            picked.model, provider.name)
-        if pricing is not None and _base_host(provider.name, environ) in OPENAI_REGIONAL_HOSTS:
+        confirmed = confirmed_pricing(record, picked.model) if spec.paid else None
+        pricing = confirmed or get_pricing(picked.model, provider.name)
+        # A record of a regional scope states the rates its region bills; a rate from the table does not.
+        stated = record["price"] if confirmed else {}
+        if pricing is not None and _base_host(provider.name, environ) in OPENAI_REGIONAL_HOSTS and any(
+                pricing.get(key) is not None and stated.get(key) is None for key in RATE_KEYS):
             pricing = {**pricing, "basis": f"{pricing['basis']}; {REGIONAL_UPLIFT}"}
         choice = ModelChoice(provider.name, kind, picked.model, channel, picked.source, role=role,
                              profile=picked.profile if managed else None, effort=effort,

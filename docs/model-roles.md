@@ -135,9 +135,11 @@ roles once per run, and the OCR server applies `anthropic.direct.ocr` once per i
 so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document_ocr/README.md#model)).
 
 - **Scope.** An OpenAI run's scope is `OPENAI_PROJECT_ID`, the project its SDK sends requests
-  under, when it is set. An Anthropic client has no such identifier, so Anthropic evals, the
-  labeler and OCR choose with no scope: they run their built-in models, a record of any scope
-  stays a candidate there, and only a recorded retirement binds them. For these consumers
+  under, when it is set; on a regional data residency host it is that project, a colon and the
+  region, such as `proj_abc:eu`, since the region bills its own prices (next item). An
+  Anthropic client has no such identifier, so Anthropic evals, the labeler and OCR choose with
+  no scope: they run their built-in models, a record of any scope stays a candidate there, and
+  only a recorded retirement binds them. For these consumers
   `needs_check` asks about retirements alone, and `update` without a valid scope answers
   `not_written`: an Anthropic record cannot take effect until a non-secret scope exists, which
   the lead agent's report states.
@@ -145,8 +147,11 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
   naming another host, the requests reach a gateway: neither a record, a price nor a
   retirement of the direct API applies there, and the judge never gets the strict schema.
   OpenAI's regional data residency hosts (`us`, `eu`, `au`, `in`, `jp`, `ae`, `ca`, `sg`, `kr`
-  and `gb` before `.api.openai.com`) are first-party and count as the direct API; their price
-  basis says that the 10% uplift they bill for models released from 2026-03-05 is not included.
+  and `gb` before `.api.openai.com`) are first-party and count as the direct API. They bill a
+  10% uplift for models released from 2026-03-05, so a record verified at the project's standard
+  prices stays a candidate there: the lead agent verifies the regional scope on its own, at the
+  prices that region bills, and a price basis says that a rate from the code's table leaves the
+  uplift out.
   Without `--model` or `--judge-model` a gateway run sends the roles' built-in models with the
   lowest effort they take: `gpt-6-luna` at none for answers and picks and `gpt-6.2-sol` at
   low for verdicts and grades, where it sent `gpt-4o` without an effort before these roles,

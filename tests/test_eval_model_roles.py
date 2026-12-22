@@ -51,10 +51,10 @@ def state(service_state_dir, monkeypatch):
     return Path(service_state_dir)
 
 
-def _update_judge(root: Path, model: str = NEW_SOL, scope: str = PROJECT) -> roles.Outcome:
+def _update_judge(root: Path, model: str = NEW_SOL, scope: str = PROJECT,
+                  price: roles.Price = roles.Price(2.0, 10.0)) -> roles.Outcome:
     check = roles.Check(role=JUDGE, scope=scope, model=model, source=DOCS + model, available=True,
-                        modes=frozenset({"pairwise", "grader"}),
-                        prices={"gpt-6.2-sol": roles.Price(2.0, 10.0), model: roles.Price(2.0, 10.0)})
+                        modes=frozenset({"pairwise", "grader"}), prices={"gpt-6.2-sol": price, model: price})
     return roles.update(root, check, base=roles.load(root))
 
 
@@ -657,21 +657,38 @@ def test_a_damaged_file_stops_the_automatic_choice_but_not_an_explicit_one(state
     assert explicit.model == "gpt-6.2-sol" and "retirements unchecked" in explicit.note
 
 
-def test_openai_regional_hosts_are_the_direct_api(state):
-    """OpenAI's regional data residency hosts are first-party: a run there applies the project's verified
-    record, the strict judge schema and the direct API's retirements, and its price basis says that
-    the regional uplift is not included. A look-alike or plain-http host stays a gateway."""
+def test_openai_regional_hosts_are_the_direct_api_under_a_scope_of_their_own(state):
+    """OpenAI's regional data residency hosts are first-party: a run there gets the strict judge schema
+    and the direct API's retirements. Its scope is the project's and the region's, since the region
+    bills a 10% uplift for newer models: a record verified at the project's standard prices stays a
+    candidate there, while one verified for the regional scope applies at the rates it states, and the
+    price basis says that a rate from the code's table lacks the uplift. A look-alike or plain-http
+    host stays a gateway."""
     for host in ("eu", "us", "jp", "gb"):
         assert prov.provider_channel("openai", {"OPENAI_BASE_URL": f"https://{host}.api.openai.com/v1"}) == "direct"
     for gateway in ("https://eu.api.openai.com.example.net/v1", "http://eu.api.openai.com/v1",
                     "https://xx.api.openai.com/v1", "https://eu.api.anthropic.com"):
         assert prov.provider_channel("openai", {"OPENAI_BASE_URL": gateway}) == "gateway", gateway
-    assert _update_judge(state).status == "written"
-    regional = {"OPENAI_BASE_URL": "https://eu.api.openai.com/v1", "OPENAI_PROJECT_ID": PROJECT}
+    standard, eu = {"OPENAI_PROJECT_ID": PROJECT}, PROJECT + ":eu"
+    regional = {"OPENAI_BASE_URL": "https://eu.api.openai.com/v1", **standard}
+    assert (prov.eval_scope("openai", standard), prov.eval_scope("openai", regional)) == (PROJECT, eu)
+    assert _update_judge(state).status == "written"  # verified at the project's standard prices
+    assert _choice("judge", environ=standard).model == NEW_SOL
     judge = _choice("judge", environ=regional)
-    assert (judge.model, judge.source, judge.channel, judge.strict) == (NEW_SOL, "models.json", "direct", True)
-    assert judge.pricing["basis"].startswith("confirmed: models.json") and "10% uplift" in judge.pricing["basis"]
-    assert "uplift" not in _choice("judge", environ={"OPENAI_PROJECT_ID": PROJECT}).pricing["basis"]
+    assert (judge.model, judge.source, judge.channel, judge.strict, judge.scope) == (
+        "gpt-6.2-sol", "built-in", "direct", True, eu)
+    assert "stays a candidate" in judge.note and "10% uplift" in judge.pricing["basis"]
+    (state / roles.FILE_NAME).unlink()
+    region_rates = roles.Price(2.2, 11.0, cache_read=0.22, cache_creation=2.75)
+    assert _update_judge(state, scope=eu, price=region_rates).status == "written"
+    judge = _choice("judge", environ=regional)
+    assert (judge.model, judge.source, judge.pricing["input"]) == (NEW_SOL, "models.json", 2.2)
+    assert judge.pricing["basis"].startswith("confirmed: models.json") and "uplift" not in judge.pricing["basis"]
+    assert _choice("judge", environ=standard).model == "gpt-6.2-sol"  # the standard host keeps its own scope
+    (state / roles.FILE_NAME).unlink()
+    assert _update_judge(state, model="gpt-6.2-sol", scope=eu).status == "written"  # no cache rate stated
+    basis = _choice("judge", environ=regional).pricing["basis"]
+    assert "estimated: the code's price table" in basis and "10% uplift" in basis, basis
     roles.retire(state, "openai", "direct", "gpt-4o", retires_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
                  source=DOCS + "gpt-4o", base=roles.load(state))
     with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
@@ -689,6 +706,10 @@ def test_channels_and_scopes_name_no_secret_or_address():
     assert prov.eval_scope("openai", {"OPENAI_PROJECT_ID": "sk-proj-secret"}) is None
     assert prov.eval_scope("openai", {"OPENAI_PROJECT_ID": "a b"}) is None
     assert prov.eval_scope("anthropic", {"OPENAI_PROJECT_ID": "proj_abc123"}) is None
+    eu = {"OPENAI_BASE_URL": "https://eu.api.openai.com/v1"}
+    assert prov.eval_scope("openai", eu) is None  # a region without a project has no scope either
+    assert prov.eval_scope("openai", {**eu, "OPENAI_PROJECT_ID": "p" * 61}) == "p" * 61 + ":eu"
+    assert prov.eval_scope("openai", {**eu, "OPENAI_PROJECT_ID": "p" * 62}) is None  # too long with its region
     facts = prov.resolve_model(prov.get_provider("openai"), "judge", None, snapshot=roles.load(None),
                                environ={"OPENAI_BASE_URL": "https://user:token@gateway.example/v1?key=x"}).facts()
     assert "token" not in json.dumps(facts) and "gateway.example" not in json.dumps(facts)
