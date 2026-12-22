@@ -22,7 +22,8 @@ requirements at scan time; it does not turn independent pip installs into locked
 No Trivy configuration file or ignore policy is loaded. Exceptions live only in
 [`.trivyignore.yaml`](../.trivyignore.yaml), the one ignore file the scan reads: each
 entry names one advisory, the reason it is accepted (`statement`) and an expiry
-(`expired_at`), and `tests/test_vulnerability_gate.py` rejects an entry without either.
+(`expired_at`), and `tests/test_vulnerability_gate.py` rejects an entry without either, or
+with an expiry that is not a plain date at most 90 days ahead, so each is renewed by a reviewed change.
 From 00:00 UTC on that date Trivy no longer ignores the advisory, so the scan fails
 again. Release publication scans the exact merged
 release commit again and depends on both inventories passing.
