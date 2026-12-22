@@ -31,7 +31,10 @@ or an expiry, with an expiry that is not a plain date at most 90 days ahead, or 
 key Trivy does not read or one repeated, so each exception is renewed by a reviewed
 change; `tests/test_vulnerability_gate.py` loads the same check for pull-request tests.
 Release publication scans the exact merged
-release commit again and depends on both inventories passing.
+release commit again and depends on both inventories passing, and every publication
+attempt runs the same check with `--unexpired`, refusing to write anything while an
+entry at that commit expires on or before the current UTC date
+([release pipeline](releases.md#release-pipeline)).
 
 A failing scan blocks a merge into `dev` or `main` only when the repository rules
 require the `Vulnerability scan` check; add that required check to enforce the

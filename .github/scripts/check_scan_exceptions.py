@@ -9,7 +9,12 @@ key repeated.
 tests/test_vulnerability_gate.py loads this module, so the pull-request tests and
 the scan read the policy the same way.
 
-Usage: check_scan_exceptions.py .trivyignore.yaml
+A scan that passed does not cover a publication made after an exception expired,
+so .github/workflows/release-version.yml runs this check with --unexpired before
+every publication attempt: it also refuses an entry whose expiry is on or before
+the current UTC date, from which Trivy no longer ignores the advisory.
+
+Usage: check_scan_exceptions.py [--unexpired] .trivyignore.yaml
 """
 import argparse
 import datetime
@@ -105,18 +110,39 @@ def entries(text, today=None):
     return listed
 
 
+def expired(listed, today=None):
+    """The checked entries Trivy no longer ignores on ``today``.
+
+    Trivy drops an entry from 00:00 UTC on its expired_at date, so an entry that
+    expires today has expired already.
+    """
+    today = utc_today() if today is None else today
+    return [entry for entry in listed if entry["expired_at"] <= today]
+
+
 def main(argv=None):
     """Check the file named on the command line; exit 1 with the broken rule."""
     parser = argparse.ArgumentParser(
         description="Check the Vulnerability scan's exception file against its policy.")
     parser.add_argument("path", type=Path, help="the exception file, .trivyignore.yaml")
+    parser.add_argument("--unexpired", action="store_true",
+                        help="also refuse an entry whose expiry is on or before today (UTC), as publication does")
     args = parser.parse_args(argv)
     today = utc_today()
     try:
         listed = entries(args.path.read_text(encoding="utf-8"), today)
     except (OSError, ValueError) as error:  # PolicyError and UnicodeDecodeError are ValueErrors
         raise SystemExit(f"{args.path}: {error}") from None
-    print(f"{args.path}: {len(listed)} exception(s), each with a reason and an expiry by {today + HORIZON}")
+    summary = f"{len(listed)} exception(s), each with a reason and an expiry by {today + HORIZON}"
+    if args.unexpired:
+        stale = expired(listed, today)
+        if stale:
+            names = "; ".join(f"{entry['id'].strip()}, which expired on {entry['expired_at']}" for entry in stale)
+            noun = "entry" if len(stale) == 1 else "entries"
+            raise SystemExit(f"{args.path}: publication refused on {today} (UTC): Trivy no longer ignores {names}."
+                             f" Rescan, then renew or delete the {noun} through dev and promote again.")
+        summary += f", none expired on {today} (UTC)"
+    print(f"{args.path}: {summary}")
     return 0
 
 
