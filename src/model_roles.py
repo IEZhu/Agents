@@ -612,14 +612,19 @@ def retired(snapshot: Snapshot, provider: str, channel: str, now: datetime | Non
     """The exact IDs of ``provider``.``channel`` retired by ``now``, each with its date: the file's
     retirements and those this process confirmed but may not have written."""
     now = _now(now)
-    found = {model: value["retires_at"] for (p, c, model), value in snapshot.retirements.items()
-             if (p, c) == (provider, channel) and parse_time(value["retires_at"]) <= now}
+    found = _recorded(snapshot, provider, channel, now)
     if snapshot.root is not None:
         with _local_lock:
             local = [(key[3], value["retires_at"]) for key, value in _local_retirements.items()
                      if key[:3] == (_root_key(snapshot.root), provider, channel)]
         found.update((model, date) for model, date in local if parse_time(date) <= now)
     return found
+
+
+def _recorded(snapshot: Snapshot, provider: str, channel: str, now: datetime) -> dict[str, str]:
+    """The exact IDs of ``provider``.``channel`` that the file itself retires by ``now``, with their dates."""
+    return {model: value["retires_at"] for (p, c, model), value in snapshot.retirements.items()
+            if (p, c) == (provider, channel) and parse_time(value["retires_at"]) <= now}
 
 
 def retirements_problem(snapshot: Snapshot, provider: str, channel: str) -> str | None:
@@ -893,7 +898,8 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
     its candidate: no later check applies it again without the owner's decision
     (``Check.approved``), however many checks follow and whatever candidate they record. A record
     keeps at most ``MAX_ROLLED_BACK`` such holds, and a rollback that would need one more is refused
-    rather than releasing one.
+    rather than releasing one; a hold on a model the file records as retired takes no place and is
+    dropped.
     """
     spec = _role(role)
     if now is not None:
@@ -910,11 +916,16 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
         previous = record.get("previous") or {"model": spec.builtin, "profile": spec.profile,
                                               "checked_at": UNCHECKED, "source": record["source"]}
         # Read under the lock: a target retired while the rollback waited for it is refused.
-        gone = retired(current, *provider_channel(role), _now(now))
+        moment = _now(now)
+        gone = retired(current, *provider_channel(role), moment)
         if previous["model"] in gone:
             return Outcome("not_written", f"{previous['model']} was retired on {gone[previous['model']]}: "
                                           f"{role} cannot roll back to it")
-        held = [model for model in record.get("rolled_back") or [] if model != record["model"]]
+        # No check applies a retired model, so a hold on one the file retires binds nothing: it takes no
+        # place and the new record drops it. A retirement this process alone knows, whose write failed,
+        # ends no hold, since the processes that read the file would not know the model is retired.
+        ended = _recorded(current, *provider_channel(role), moment)
+        held = [model for model in record.get("rolled_back") or [] if model != record["model"] and model not in ended]
         if len(held) >= MAX_ROLLED_BACK:
             # Only the owner's decision ends a hold: a full list is never shortened to make room.
             return Outcome("not_written", f"{role} already holds {MAX_ROLLED_BACK} rolled-back models "

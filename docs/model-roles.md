@@ -328,7 +328,9 @@ they record, until the owner decides (`approved=True` with the owner's words), w
 hold. A record keeps at most 8 such holds and never drops one to make room: a rollback that
 would need a ninth answers `not_written`, and the owner frees a place by applying a held model
 again or by removing it from `rolled_back` by hand, while an explicit model replaces the one in
-use.
+use. A hold on a model whose retirement the file records binds nothing, since no check applies a
+retired model: it takes no place, and the next rollback drops it. A retirement that only the
+process recording it knows, because its write failed, ends no hold.
 
 ## Known limits
 

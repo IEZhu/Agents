@@ -776,6 +776,38 @@ def test_a_rollback_never_releases_a_hold_to_make_room(root):
     assert "rolled back earlier" in oldest.message and judge(root).model == last
 
 
+def test_a_hold_on_a_retired_model_takes_no_place(root, monkeypatch):
+    """No check applies a retired model, so a hold on one the file records as retired binds nothing:
+    it takes none of the MAX_ROLLED_BACK places and the next rollback drops it. A retirement this
+    process alone knows, whose write failed, ends no hold, since other processes would not know it."""
+    models = [f"gpt-6.{3 + number}-sol" for number in range(roles.MAX_ROLLED_BACK + 1)]
+    for model in models[:-1]:
+        roles.update(root, judge_check(model=model, prices={"gpt-6.2-sol": PRICE, model: PRICE}), base=roles.load(root),
+                     now=NOW)
+        assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    for model in models[1:-1]:
+        written = roles.retire(root, "openai", "direct", model, retires_at=NOW - timedelta(days=1),
+                               source=OPENAI_DOCS + model, base=roles.load(root), now=NOW)
+        assert written.status == "written", written.message
+    with monkeypatch.context() as patch:
+        patch.setattr(roles, "file_lock", _no_lock)
+        local = roles.retire(root, "openai", "direct", models[0], retires_at=NOW - timedelta(days=1),
+                             source=OPENAI_DOCS + models[0], base=roles.load(root), now=NOW)
+    assert local.status == "not_written" and "this process only" in local.message
+    last = models[-1]
+    roles.update(root, judge_check(model=last, prices={"gpt-6.2-sol": PRICE, last: PRICE}), base=roles.load(root),
+                 now=NOW)
+    assert judge(root).model == last
+    back = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+    assert back.status == "written" and judge(root).model == "gpt-6.2-sol", back.message
+    assert roles.load(root).entries[JUDGE]["rolled_back"] == [models[0], last]
+    with roles._local_lock:
+        roles._local_retirements.clear()  # another process, which reads only the file
+    oldest = roles.update(root, judge_check(model=models[0], prices={"gpt-6.2-sol": PRICE, models[0]: PRICE}),
+                          base=roles.load(root), now=NOW)
+    assert "rolled back earlier" in oldest.message and judge(root).model == "gpt-6.2-sol"
+
+
 def test_a_scheduled_retirement_binds_from_its_date(root):
     retires = NOW + timedelta(days=30)
     roles.retire(root, "openai", "direct", "gpt-4o", retires_at=retires, source=OPENAI_DOCS + "gpt-4o",
