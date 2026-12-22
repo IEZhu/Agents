@@ -900,9 +900,10 @@ def test_a_rollback_off_a_retired_model_adds_no_hold(root):
 
 def test_a_passed_retirement_is_never_moved_later(root):
     """A rollback drops a hold on a model whose retirement the file records as passed, and a later date
-    would not bring that hold back: retire keeps such a retirement and answers not_written with the hand
-    repair, so the rolled-back model never returns without the owner's decision. An earlier date of a
-    passed retirement, and a later one of a retirement still ahead, are recorded as before."""
+    would not bring that hold back: retire keeps such a retirement, in the file and in this process, and
+    answers not_written with the hand repair, so the rolled-back model never returns without the owner's
+    decision. An earlier date of a passed retirement, and a later one of a retirement still ahead, are
+    recorded as before."""
     held, other = "gpt-6.3-sol", "gpt-6.4-sol"
     every = {"gpt-6.2-sol": PRICE, held: PRICE, other: PRICE}
     yesterday = NOW - timedelta(days=1)
@@ -921,6 +922,16 @@ def test_a_passed_retirement_is_never_moved_later(root):
     assert f"{held} on openai.direct retired on {roles.stamp(yesterday)}" in later.message, later.message
     assert "by hand" in later.message and "this process only" not in later.message
     assert (root / roles.FILE_NAME).read_bytes() == data
+    # This process keeps the recorded date as well: with the later one it would list no retirement of
+    # the model once the file's entry became unusable.
+    with roles._local_lock:
+        local = roles._local_retirements[(roles._root_key(root), "openai", "direct", held)]
+    assert local["retires_at"] == roles.stamp(yesterday), local
+    damaged = json.loads(data)
+    damaged["retirements"]["openai"]["direct"][held]["retires_at"] = "not a date"
+    write(root, damaged)
+    assert roles.retired(roles.load(root), "openai", "direct", NOW) == {held: roles.stamp(yesterday)}
+    (root / roles.FILE_NAME).write_bytes(data)
     with roles._local_lock:
         roles._local_retirements.clear()  # another process, which reads only the file
     again = roles.update(root, judge_check(model=held, prices=every), base=roles.load(root), now=NOW)

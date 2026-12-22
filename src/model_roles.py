@@ -867,15 +867,18 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
     It holds in this process at once, whatever the write does; when the write fails the outcome
     warns that other processes do not know of it yet. Replacing a model never lifts its retirement,
     and a retirement whose date the file records as passed is never moved later: a rollback may
-    have dropped a hold on its model since, which a later date would not bring back.
+    have dropped a hold on its model since, which a later date would not bring back. This process
+    then keeps the recorded date as well, so the model stays retired here even when the file's
+    entry becomes unusable.
     """
     model_id(model, provider, channel)
     _source(source, provider)
     value = {"retires_at": stamp(retires_at), "source": source, "checked_at": stamp(_now(now))}
     if root is None:
         return Outcome("not_written", "no trusted installation here: the retirement was not recorded anywhere")
+    key = (_root_key(root), provider, channel, model)
     with _local_lock:
-        _local_retirements[(_root_key(root), provider, channel, model)] = value
+        _local_retirements[key] = value
     kept: list[dict] = []  # the passed retirement the file keeps, which binds every process already
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
@@ -888,6 +891,9 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
         if (recorded is not None and parse_time(recorded["retires_at"]) <= _now(now)
                 and parse_time(value["retires_at"]) > parse_time(recorded["retires_at"])):
             kept.append(recorded)
+            # The later date went into this process before the file decided: the recorded one replaces it.
+            with _local_lock:
+                _local_retirements[key] = dict(recorded)
             return Outcome("not_written", f"{model} on {provider}.{channel} retired on {recorded['retires_at']}, as "
                                           f"{FILE_NAME} records, so retire keeps that date: since it passed, a "
                                           f"rollback may have dropped a hold on {model}, which the later date "
