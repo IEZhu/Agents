@@ -1,4 +1,5 @@
-"""The PR thread helper in its default mode and in the autodev mode of flows/pr-review.md (#346).
+"""The PR thread helper in its default mode and in the autodev mode of flows/pr-review.md (#346),
+and its thread check (`--check-complete`, #987) with its rule, `src.schedules.thread_check`.
 
 Offline: `gh` is replaced by a fake that answers from recorded shapes and records every call.
 The fake's GraphQL answer holds only the comment fields the query asks for, as GitHub's does.
@@ -7,9 +8,12 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 import pytest
+
+from src.schedules import thread_check
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("pr_threads", ROOT / "scripts" / "dev" / "pr_threads.py")
@@ -316,6 +320,209 @@ def test_a_resolved_threads_last_word_is_yours_by_the_modes_rule(monkeypatch, au
     resolved = {"id": "T_r", "isResolved": True, "first": {"nodes": [comment(11, BOT, "Finding")]},
                 "last": {"nodes": [comment(12, author, body, "User", 7)]}}
     assert pr_threads.last_word_not_yours(resolved, ME, mode, AGENT) is listed
+
+
+# --- the thread check (#987) ---------------------------------------------------------------------------
+
+def note(database_id, author, body="Finding"):
+    """A comment as the rule reads it."""
+    return {"databaseId": database_id, "author": {"login": author}, "body": body}
+
+
+def checked(*comments, resolved=False):
+    return {"id": f"T{comments[0]['databaseId']}" if comments else "T0", "isResolved": resolved,
+            "path": "src/x.py", "line": 1, "comments": list(comments)}
+
+
+def yours(comment):
+    """The default mode's rule: any comment of the account."""
+    return pr_threads.answered(comment, ME, pr_threads.DEFAULT)
+
+
+def reasons(decision):
+    return [(verdict.comment, verdict.reason) for verdict in decision.blocking]
+
+
+def test_the_check_is_the_shared_rule():
+    assert pr_threads.thread_check() is thread_check
+
+
+def test_an_unresolved_thread_blocks_answered_or_not():
+    decision = thread_check.decide([checked(note(1, BOT), note(2, ME, "Fixed.")), checked(note(3, BOT))], yours)
+    assert not decision.passed
+    assert reasons(decision) == [(1, "unresolved, answered"),
+                                 (3, "unresolved, and c3 by coderabbitai waits for an answer")]
+
+
+def test_a_resolved_thread_whose_last_word_is_not_ours_blocks():
+    decision = thread_check.decide([checked(note(1, ME, "Why x?"), note(2, BOT, "Reply"), resolved=True),
+                                    checked(note(3, BOT), note(4, ME, "Fixed."), resolved=True)], yours)
+    assert reasons(decision) == [(1, "resolved, but c2 by coderabbitai waits for an answer")]
+
+
+def test_an_answer_in_the_thread_answers_every_comment_before_it_and_none_after():
+    answered = checked(note(1, BOT), note(2, "someone"), note(3, ME, "Both fixed."), resolved=True)
+    late = checked(note(4, BOT), note(5, ME, "Fixed."), note(6, BOT, "Not yet"), note(7, "someone"), resolved=True)
+    assert reasons(thread_check.decide([answered, late], yours)) == [
+        (4, "resolved, but c7 by someone waits for an answer")]
+    assert [comment["databaseId"] for comment in thread_check.waiting(late["comments"], yours)] == [6, 7]
+
+
+def test_a_comment_answered_elsewhere_counts_for_itself_only():
+    """A runner session answers in a pull request comment: a handled comment is answered, but it does
+    not answer an earlier comment, as a reply in the thread would."""
+    one = checked(note(1, BOT), resolved=True)
+    two = checked(note(2, BOT), note(3, BOT, "Another finding"), resolved=True)
+    assert thread_check.decide([one], yours, handled={1}).passed
+    assert reasons(thread_check.decide([two], yours, handled={3})) == [
+        (2, "resolved, but c2 by coderabbitai waits for an answer")]
+    assert reasons(thread_check.decide([two], yours, handled={2})) == [
+        (2, "resolved, but c3 by coderabbitai waits for an answer")]
+
+
+def test_a_thread_the_owner_said_does_not_block_is_exempt():
+    open_thread, other = checked(note(1, "someone", "Please rename")), checked(note(5, BOT))
+    decision = thread_check.decide([open_thread, other], yours, exempt={1})
+    assert reasons(decision) == [(5, "unresolved, and c5 by coderabbitai waits for an answer")]
+    assert [(verdict.comment, verdict.reason) for verdict in decision.exempt] == [
+        (1, "unresolved, and c1 by someone waits for an answer")]
+    assert thread_check.decide([open_thread, other], yours, exempt={1, 5}).passed
+
+
+def test_a_thread_whose_comments_cannot_be_read_blocks():
+    assert reasons(thread_check.decide([checked(resolved=True)], yours)) == [
+        (None, "its comments could not be read")]
+
+
+@pytest.mark.parametrize("author, body, mode, passes", [
+    (ME, "Fixed.", "default", True),
+    (ME, "<!-- autodev -->\nFixed.", "default", True),
+    (AGENT, "<!-- autodev -->\nFixed.", "default", False),
+    (ME, "<!-- autodev -->\nFixed.", "autodev", True),
+    (AGENT, "<!-- autodev -->\nFixed.", "autodev", True),
+    (ME, "Fixed.", "autodev", False),
+    (AGENT, "Fixed.", "autodev", False),
+    ("someone", "<!-- autodev -->\nFixed.", "autodev", False),
+])
+def test_in_autodev_mode_only_the_agents_marked_reply_answers_for_both_identities(author, body, mode, passes):
+    """The account and the pull request's author (``AGENT`` here) answer only with the marker in autodev
+    mode, where the owner shares the account; the default mode counts the account's every comment."""
+    thread_ = checked(note(1, BOT), note(2, author, body), resolved=True)
+    decision = thread_check.decide([thread_], lambda c: pr_threads.answered(c, ME, mode, AGENT))
+    assert decision.passed is passes
+
+
+def check(monkeypatch, *argv):
+    """``pr_threads.py 7 --check-complete`` with ``argv``: its exit code."""
+    with pytest.raises(SystemExit) as raised:
+        run(monkeypatch, "7", "--check-complete", *argv)
+    return raised.value.code
+
+
+def test_check_complete_passes_with_exit_zero(monkeypatch, capsys, fake_gh):
+    monkeypatch.setitem(globals(), "THREADS", [THREADS[3]])
+    assert check(monkeypatch) == 0
+    assert capsys.readouterr().out == "#7 head aaaaaaa: the thread check passes on 1 thread\n"
+    assert mutations(fake_gh) == []
+
+
+def test_check_complete_prints_each_blocking_thread_and_exits_one(monkeypatch, capsys, fake_gh):
+    assert check(monkeypatch) == pr_threads.BLOCKED
+    out = capsys.readouterr().out
+    assert out.startswith("#7 head aaaaaaa: the thread check fails: 4 of 5 threads block\n")
+    assert "  BLOCKS src/x.py:1 c11: unresolved, answered\n" in out
+    assert "  BLOCKS src/x.py:3 c31: unresolved, and c31 by coderabbitai waits for an answer\n" in out
+    assert "  BLOCKS src/x.py:5 c51: unresolved, and c51 by coderabbitai waits for an answer\n" in out
+    assert "src/x.py:4" not in out  # resolved, and the account spoke last
+    assert "REVIEW" not in out and mutations(fake_gh) == []
+    # The check reads what the listing reads.
+    assert [args[3] for args in fake_gh if args[:2] == ("api", "graphql")] == [f"query={pr_threads.QUERY}"]
+
+
+def test_check_complete_in_autodev_mode_needs_the_marker_and_names_the_owners_threads(monkeypatch, capsys, fake_gh):
+    assert check(monkeypatch, "--mode", "autodev") == pr_threads.BLOCKED
+    out = capsys.readouterr().out
+    assert f"  BLOCKS src/x.py:1 c11: unresolved, and c12 by {ME} waits for an answer\n" in out
+    assert "  BLOCKS src/x.py:2 c21: unresolved, answered\n" in out
+    assert f"  BLOCKS src/x.py:4 c41: resolved, but c42 by {ME} waits for an answer\n" in out
+    # Item 6 lets the agent resolve only an allowlisted bot's thread or its own: a User with a bot's
+    # login started this one, so the owner decides it.
+    assert ("  BLOCKS src/x.py:5 c51: unresolved, and c51 by coderabbitai waits for an answer; item 6 leaves "
+            "it to the owner, who resolves it or says it does not block (--exempt c51)\n") in out
+    assert out.count("item 6") == 1
+    assert [args[3] for args in fake_gh if args[:2] == ("api", "graphql")] == [f"query={pr_threads.AUTODEV_QUERY}"]
+
+
+def test_check_complete_exempts_the_threads_the_owner_said_do_not_block(monkeypatch, capsys, fake_gh):
+    code = check(monkeypatch, "--exempt", "c11", "--exempt", "21", "--exempt", "discussion_r31",
+                 "--exempt", "https://github.com/IEZhu/Agents/pull/7#discussion_r51", "--exempt", "c999")
+    assert code == 0
+    out = capsys.readouterr().out
+    assert out.startswith("#7 head aaaaaaa: the thread check passes on 5 threads, 4 exempt\n")
+    assert "  EXEMPT src/x.py:3 c31: unresolved, and c31 by coderabbitai waits for an answer\n" in out
+    assert "  EXEMPT c999: no thread of #7 starts with this comment\n" in out
+    assert "BLOCKS" not in out
+
+
+def test_check_complete_exempts_only_the_named_thread(monkeypatch, capsys, fake_gh):
+    assert check(monkeypatch, "--exempt", "c31") == pr_threads.BLOCKED
+    out = capsys.readouterr().out
+    assert "  EXEMPT src/x.py:3 c31:" in out and "  BLOCKS src/x.py:5 c51:" in out
+
+
+def refusing(monkeypatch, failure):
+    """``gh`` that answers ``failure`` for the thread listing."""
+    answer_recorded = pr_threads.gh
+
+    def gh(*args):
+        if args[:2] == ("api", "graphql"):
+            return failure(args)
+        return answer_recorded(*args)
+
+    monkeypatch.setattr(pr_threads, "gh", gh)
+
+
+def broker_refusal(args):
+    # In a runner session `gh` is the broker's client, which has no raw API operation.
+    raise subprocess.CalledProcessError(1, ["gh", *args], stderr="gh: unknown request type: 'gh.api'")
+
+
+@pytest.mark.parametrize("failure", [
+    broker_refusal,
+    lambda args: json.dumps({"data": None, "errors": [{"message": "GraphQL is not available"}]}),
+    lambda args: json.dumps({"data": {"repository": {"pullRequest": None}}}),
+    lambda args: "not json",
+], ids=["broker-refusal", "graphql-errors", "no-pull-request", "not-json"])
+def test_check_complete_fails_closed_when_the_listing_is_refused(monkeypatch, capsys, fake_gh, failure):
+    refusing(monkeypatch, failure)
+    assert check(monkeypatch) == pr_threads.UNCHECKED
+    captured = capsys.readouterr()
+    assert "#7: the thread check cannot run, so it does not pass: " in captured.err
+    assert "passes" not in captured.out
+
+
+def test_check_complete_fails_closed_without_gh(monkeypatch, capsys):
+    def missing(*args):
+        raise FileNotFoundError(2, "No such file or directory", "gh")
+
+    monkeypatch.setattr(pr_threads, "gh", missing)
+    assert check(monkeypatch) == pr_threads.UNCHECKED
+    assert "FileNotFoundError" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv, error", [
+    (["7", "--exempt", "c1"], "--exempt is used only with --check-complete"),
+    (["--check-complete"], "--check-complete takes one PR number"),
+    (["7", "--check-complete", "--closed"], "--check-complete takes one PR number"),
+    (["7", "--check-complete", "--resolve-mine"], "--check-complete takes one PR number"),
+    (["7", "--check-complete", "--exempt", "PRRT_x"], "names no thread"),
+])
+def test_check_complete_refuses_wrong_arguments_before_any_gh_call(monkeypatch, capsys, fake_gh, argv, error):
+    with pytest.raises(SystemExit) as raised:
+        run(monkeypatch, *argv)
+    assert raised.value.code == 2
+    assert error in capsys.readouterr().err
+    assert fake_gh == []
 
 
 def test_autodev_mode_counts_a_marked_reply_of_the_pull_requests_author(monkeypatch, capsys, fake_gh):

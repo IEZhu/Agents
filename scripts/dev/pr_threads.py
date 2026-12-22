@@ -1,9 +1,10 @@
-"""Review threads of a pull request: what is unanswered, and resolving the answered ones.
+"""Review threads of a pull request: what is unanswered, resolving the answered ones, and the thread check.
 
     python scripts/dev/pr_threads.py 95                  # unresolved threads + reviews on the head
     python scripts/dev/pr_threads.py 95 --resolve-mine   # resolve threads whose last comment is yours
     python scripts/dev/pr_threads.py --closed            # every merged/closed PR with an unresolved thread or a late reply
     python scripts/dev/pr_threads.py 95 --mode autodev   # a self-development PR (flows/pr-review.md#autodev-mode)
+    python scripts/dev/pr_threads.py 95 --check-complete [--mode autodev] [--exempt c123]  # the thread check
 
 "Yours" is the account `gh` is logged in as. A thread is answered once its last
 comment is yours; resolve it only after the reply says what was done (the fix commit,
@@ -25,16 +26,28 @@ reply on a resolved thread is listed too (#987). The owner's reviews on the head
 even when `gh` is logged in as the owner, and `--resolve-mine` is refused. Each thread
 and review is also marked TRUSTED or untrusted: only an allowlisted bot, by login and
 numeric account ID (`gate.trusted_bot`), is a trusted source of findings (design 5.2).
+
+`--check-complete` makes the thread check of flows/pr-review.md (step 5, and autodev items 8
+and 10) and exits 0 when the threads allow completion, 1 when a thread blocks, each printed with
+its reason, and 2 when the check cannot run: a listing `gh` or the broker refuses does not pass.
+The rule is `src.schedules.thread_check`: a thread blocks while it is unresolved, or while a
+comment in it has no answer of yours after it, with "yours" as above for the mode. `--exempt`
+names a thread the owner said does not block, by its first comment as the check prints it
+(`c123`), or as the number of its `#discussion_r123` link.
 """
 import argparse
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 
 DEFAULT, AUTODEV = "default", "autodev"
 MARKER = "<!-- autodev -->"  # the first line of every self-development comment (design 5.5)
 REPO_ROOT = Path(__file__).resolve().parents[2]
+BLOCKED, UNCHECKED = 1, 2  # exit codes of --check-complete besides 0, the pass
+# A thread named by its first comment: as the check prints it, its number, or its review link.
+EXEMPT_ID = re.compile(r"(?:c|(?:https://github\.com/\S+)?#?discussion_r)?([0-9]{1,20})")
 
 # Threads are paged with a cursor; each thread's first comment (the finding) and last
 # comment (who spoke last) are fetched directly, so long threads need no paging.
@@ -65,7 +78,10 @@ def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str
         args = ["api", "graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"n={number}"]
         if after:
             args += ["-f", f"after={after}"]
-        data = json.loads(gh(*args))["data"]["repository"]["pullRequest"]
+        answer = json.loads(gh(*args))
+        if answer.get("errors"):
+            raise ValueError(f"GitHub answered with errors: {answer['errors']}")
+        data = answer["data"]["repository"]["pullRequest"]
         page = data["reviewThreads"]
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
@@ -84,11 +100,16 @@ def marked(body: str | None) -> bool:
     return body == MARKER or body.startswith((MARKER + "\n", MARKER + "\r\n"))
 
 
+def _on_path() -> None:
+    """Make this checkout's `src` importable whichever repository the helper is run from."""
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+
+
 def trusted(user: dict | None) -> bool:
     """An allowlisted bot by login and integer account ID (REST shape): `gate.trusted_bot`,
     imported only in autodev mode, so the default mode needs nothing but `gh`."""
-    if str(REPO_ROOT) not in sys.path:
-        sys.path.insert(0, str(REPO_ROOT))
+    _on_path()
     from src.schedules.gate import trusted_bot
 
     return trusted_bot(user)
@@ -167,6 +188,78 @@ def show(repo: str, number: int, me: str, resolve_mine: bool, mode: str = DEFAUL
     return len(open_threads)
 
 
+def thread_check():
+    """`src.schedules.thread_check`, the check's rule; it imports only the standard library, so the
+    default mode still needs nothing but `gh`."""
+    _on_path()
+    from src.schedules import thread_check as rule
+
+    return rule
+
+
+def as_thread(node: dict) -> dict:
+    """A thread of `threads` as the rule reads it: its first and its last comment, each once."""
+    first, last = node["first"]["nodes"][0], node["last"]["nodes"][0]
+    comments = [first] if last["databaseId"] == first["databaseId"] else [first, last]
+    return {"id": node["id"], "isResolved": node["isResolved"], "path": node.get("path"), "line": node.get("line"),
+            "comments": comments}
+
+
+def owners_decision(thread: dict, me: str, agent: str | None) -> bool:
+    """Autodev item 6 lets the agent resolve only a thread an allowlisted bot or the agent itself
+    started; any other thread is the owner's to resolve, or to say that it does not block."""
+    first = thread["comments"][0]
+    return not (trusted(graphql_user(first)) or answered(first, me, AUTODEV, agent))
+
+
+def check(repo: str, number: int, me: str, mode: str = DEFAULT, exempt=frozenset()) -> int:
+    """The thread check (`thread_check.decide`): 0 when the threads allow completion, `BLOCKED` when one
+    blocks. Each blocking thread is printed with its reason, an exempt one with what it would block on."""
+    owner, name = repo.split("/")
+    head, nodes, author = threads(owner, name, number, AUTODEV_QUERY if mode == AUTODEV else QUERY)
+    listed = [as_thread(node) for node in nodes]
+    decision = thread_check().decide(listed, lambda comment: answered(comment, me, mode, author), exempt=exempt)
+    counted = f"{len(listed)} thread" + ("" if len(listed) == 1 else "s")
+    if decision.passed:
+        print(f"#{number} head {head[:7]}: the thread check passes on {counted}"
+              + (f", {len(decision.exempt)} exempt" if decision.exempt else ""))
+    else:
+        print(f"#{number} head {head[:7]}: the thread check fails: {len(decision.blocking)} of {counted} "
+              + ("blocks" if len(decision.blocking) == 1 else "block"))
+    by_id = {thread["id"]: thread for thread in listed}
+    for verdict in decision.blocking:
+        hint = ""
+        if mode == AUTODEV and owners_decision(by_id[verdict.thread], me, author):
+            hint = (f"; item 6 leaves it to the owner, who resolves it or says it does not block "
+                    f"(--exempt c{verdict.comment})")
+        print(f"  BLOCKS {verdict.path}:{verdict.line} c{verdict.comment}: {verdict.reason}{hint}")
+    for verdict in decision.exempt:
+        print(f"  EXEMPT {verdict.path}:{verdict.line} c{verdict.comment}: {verdict.reason}")
+    for unknown in sorted(set(exempt) - {verdict.comment for verdict in decision.exempt}):
+        print(f"  EXEMPT c{unknown}: no thread of #{number} starts with this comment")
+    return 0 if decision.passed else BLOCKED
+
+
+def check_command(number: int, mode: str, exempt) -> int:
+    """`check` for the repository and account `gh` names. A check that cannot run does not pass."""
+    try:
+        repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
+        me = gh("api", "user", "--jq", ".login").strip()
+        return check(repo, number, me, mode, exempt)
+    except (OSError, subprocess.CalledProcessError, ValueError, LookupError, TypeError, AttributeError) as error:
+        print(f"#{number}: the thread check cannot run, so it does not pass: {type(error).__name__}: {error}",
+              file=sys.stderr)
+        return UNCHECKED
+
+
+def exempt_id(text: str) -> int:
+    match = EXEMPT_ID.fullmatch(text.strip())
+    if not match:
+        raise argparse.ArgumentTypeError(f"{text!r} names no thread: give its first comment as c<ID> or <ID>, "
+                                         "or its #discussion_r<ID> link")
+    return int(match[1])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("pr", nargs="?", type=int)
@@ -174,10 +267,22 @@ def main() -> None:
     parser.add_argument("--closed", action="store_true", help="scan every merged or closed PR")
     parser.add_argument("--mode", choices=(DEFAULT, AUTODEV), default=DEFAULT,
                         help="autodev: a self-development PR under the owner's account; no --resolve-mine")
+    parser.add_argument("--check-complete", action="store_true",
+                        help="the thread check of flows/pr-review.md: exit 0 when the threads allow completion, "
+                             "1 when one blocks, 2 when the check cannot run")
+    parser.add_argument("--exempt", action="append", default=[], type=exempt_id, metavar="ID",
+                        help="with --check-complete, a thread the owner said does not block, by its first "
+                             "comment (c<ID>, <ID> or its #discussion_r<ID> link); repeatable")
     args = parser.parse_args()
     if args.mode == AUTODEV and args.resolve_mine:
         parser.error("--resolve-mine is not used in autodev mode: resolve only the threads of allowlisted bots "
                      "and the agent's own, each after its answer (flows/pr-review.md#autodev-mode)")
+    if args.exempt and not args.check_complete:
+        parser.error("--exempt is used only with --check-complete")
+    if args.check_complete:
+        if args.pr is None or args.closed or args.resolve_mine:
+            parser.error("--check-complete takes one PR number, without --closed or --resolve-mine")
+        sys.exit(check_command(args.pr, args.mode, frozenset(args.exempt)))
     repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     me = gh("api", "user", "--jq", ".login").strip()
     if args.closed:
