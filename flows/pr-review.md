@@ -575,8 +575,18 @@ Register those keys in the scope passed to `cooperation_register`, then:
    continue with the other reviewers, and treat that reviewer as unavailable
    for this round if the recorded time has not passed. A refused `acquire`
    takes no claim at all, so continuing means one new `acquire` of the other
-   reviewers' keys without that one. Do not wait on another session's claim in
-   a loop.
+   reviewers' keys without that one. Leaving the key out does not keep that
+   reviewer out of an action that starts its pass by itself, which spends the
+   allowance whether its key is claimed or not: opening the pull request,
+   marking a draft ready, or a push to a head without the setting of
+   [step 3](#3-obtain-reviews-for-the-current-head). Hold such an action for a
+   few minutes at most, reading the key with a `cooperation_read` whose
+   `quota_keys` name it until no live claim holds it, then make the round's
+   `acquire` again with every key. When the key is still held by then, or the
+   action cannot wait, take it under the other reviewers' keys only, and
+   record in the working record and the final report that the pass ran
+   without the claim. Beyond that bounded hold, do not wait on another
+   session's claim in a loop.
 4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
    excluding other sessions once its `checkpoint_due` has passed and 120
    seconds have passed since the holder's last call that refreshed its
