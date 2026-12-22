@@ -1804,3 +1804,14 @@ def test_a_windows_file_edited_by_a_tool_is_not_listed_again_by_its_history_reco
          "backup": {"realParentDir": "C:\\work\\repo\\doc"}},
     ])
     assert [f["path"] for f in inv["files_written"]] == ["C:/work/repo/doc/a.md"]
+
+
+def test_a_history_record_of_a_file_in_the_root_directory_joins_its_edit_call():
+    """A parent that already ends with a separator adds no second one: //a.md is another path."""
+    inv = thread_inventory.inventory([
+        *assistant([tool("Edit", {"file_path": "/a.md", "old_string": "x", "new_string": "y"}, "e1")],
+                   "2026-10-02T09:01:00Z", "m_e"),
+        {"type": "file-history-delta", "trackingPath": "a.md", "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "/"}},
+    ])
+    assert len(inv["files_written"]) == 1

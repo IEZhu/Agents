@@ -1894,7 +1894,8 @@ def _entry(entry: dict, sink: dict, actor: str) -> None:
         parent = (entry.get("backup") or {}).get("realParentDir")
         path = entry["trackingPath"]
         if parent and not path.startswith("/") and not WINDOWS_PATH.match(path):
-            path = f"{parent}/{(ntpath if WINDOWS_PATH.match(parent) else posixpath).basename(path)}"
+            flavour = ntpath if WINDOWS_PATH.match(parent) else posixpath
+            path = flavour.join(parent, flavour.basename(path))
         _file(sink, _resolve(path, cwd) or path, ts, actor)  # the spelling the edit call has
 
     top = entry.get("content")
