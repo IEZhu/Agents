@@ -491,6 +491,18 @@ def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch
     assert result.skipped_files == 1
 
 
+def test_each_read_counts_only_the_files_it_skipped(tmp_path):
+    """One reader read again reports that read's skipped files, not a total since it was made (#1008)."""
+    write(tmp_path, "p", SID, ROWS)
+    unreadable = tmp_path / "projects" / "p" / (sid(31) + ".jsonl")
+    unreadable.mkdir()
+    dated(unreadable)
+    reader = Reader(UTC, [tmp_path], KEY, git=lambda folder: None)
+    assert [reader.read(DAY).skipped_files for _ in range(2)] == [1, 1]
+    unreadable.rmdir()
+    assert reader.read(DAY).skipped_files == 0
+
+
 def test_git_runs_in_the_folder_without_naming_it(tmp_path, monkeypatch):
     import subprocess
     from src.daymap import transcripts

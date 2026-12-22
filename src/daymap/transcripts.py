@@ -253,6 +253,7 @@ class Reader:
 
     def read(self, day: date) -> Result:
         start, end = self.settings.bounds(day)
+        self.skipped = 0  # the result counts this read's skipped files only
         records_out, counted = [], {"headless": {"threads": 0, "out_tokens": 0},
                                     "scheduled": {"threads": 0, "out_tokens": 0}}
         for session_id, (main, sub) in sorted(self._transcripts(start.timestamp()).items()):

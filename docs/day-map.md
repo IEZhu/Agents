@@ -27,8 +27,8 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
   format is internal to Claude Code, so a missing or changed row leaves a field empty and never drops
   the thread. Every own row, whatever its type, can be the day's `first` or `last`, and its
   `entrypoint` and `cwd` count as any own row's do. A file or directory that cannot be opened,
-  examined or listed only adds one to `skipped_files`; a directory already gone when it is examined
-  or listed adds nothing.
+  examined or listed only adds one to that read's `skipped_files`, which a later read by the same
+  `Reader` starts again from zero; a directory already gone when it is examined or listed adds nothing.
 - Only a session's own rows count: rows whose `sessionId` equals the file's name, without
   `isSidechain` or `isCompactSummary`. A fork or a resumed session copies its parent's rows under the
   old `sessionId`, and a compaction summary carries `turnOrigin: "human"`. The same session in two
