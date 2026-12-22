@@ -46,7 +46,8 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     """Scan the last ``days`` days, today included, and save them, with the days between them and the
     newest earlier saved day that no scan saved while that day can feed the carry; returns the saved
     day files (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other
-    bounds)."""
+    bounds, and ``blocked`` the days between whose name holds an entry that is not a regular file,
+    which kept this scan from filling in any of them)."""
     now = now or datetime.now(timezone.utc)
     current = settings_module.load(state)
     if not current.enabled:
@@ -56,6 +57,7 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     # it has one, keeps the start its span uses, whatever the settings give that day now.
     spans = _spans(current, wanted, store.load_days(state, wanted))
     previous = store.newest_before(state, wanted[0])
+    blocked = []
     if previous is not None and store.bounds(previous)[1] >= spans[0][1] - timedelta(days=store.CARRY_DAYS):
         # It can still feed the carry. Save the days after it that no scan saved, so each day carries
         # from the day before it and a title set on a skipped day reaches the carry; and when its last
@@ -65,14 +67,19 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
         earlier = date.fromisoformat(previous["day"])
         skipped = [earlier + timedelta(days=offset) for offset in range(1, (wanted[0] - earlier).days)]
         again = store.moment(previous["scanned"]) < store.bounds(previous)[1] or previous["unreadable"]
-        # The skipped days are read before the transcripts too, as each day a scan saves: one whose
-        # name holds an entry that is not a regular file stops the scan before anything is saved.
-        added = {earlier: previous, **store.load_days(state, skipped)}
-        spans = _spans(current, ([earlier] if again else []) + skipped, added) + spans
+        # The skipped days are read before the transcripts too, as each day a scan saves. While one's
+        # name holds an entry that is not a regular file, which no scan can save, this scan fills in
+        # none of them, as scans did before the days were filled in: it still reads the earlier day
+        # again when due, the days it was asked for carry from that day, and ``blocked`` names the
+        # entry's day.
+        added, blocked = store.load_skipped(state, skipped)
+        filled = [] if blocked else skipped
+        spans = _spans(current, ([earlier] if again else []) + filled, {earlier: previous, **added}) + spans
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
                      link_check=link_check).read_days(spans)
-    return store.save(state, results, spans, now, key)
+    saved = store.save(state, results, spans, now, key)
+    return store.Saved(saved, saved.left, blocked)
 
 
 def _human(row) -> bool:

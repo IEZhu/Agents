@@ -116,7 +116,12 @@ last scan could not read. `store.validate_day` refuses any other key or value, e
 overwritten. An earlier day's file that only feeds the carry and cannot be read or opened (another
 program holds it, for example) is left as it is and carries nothing, so it never stops a later day
 from being saved; a day the scan saves itself, a backfill's earlier days, a skipped day it fills in
-or the previous day read again, must be readable, or the scan stops with an error. A day
+or the previous day read again, must be readable, or the scan stops with an error that names the
+day; so does a link, a directory or another entry that is not a regular file under the name of a
+day it was asked for. Under the name of a skipped day it would fill in (below), which no scan can
+save, such an entry makes it fill in no day, as scans did before the days were filled in: it still
+reads the earlier day again when that day's last scan ended before it, the days it was asked for
+carry from the earlier day, and it prints a line naming that day. A day
 that has a file keeps the bounds stored in it when the time zone or the day's start hour changes
 later; when another scan saves the day with other bounds while this one reads the transcripts, as
 when the time zone changed between the two, this scan leaves the day as it is, prints a line that

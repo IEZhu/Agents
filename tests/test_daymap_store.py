@@ -911,3 +911,38 @@ def test_an_older_scans_activity_replaces_a_carry_the_newer_scan_saved(tmp_path)
     interleaved = _day_after_two_saves(tmp_path / "interleaved", older_first=False)
     assert [(r["first"], r["prompts"]) for r in serial["records"]] == [(f"{DAY}T09:00:00Z", 1)]
     assert [(r["first"], r["prompts"]) for r in interleaved["records"]] == [(f"{DAY}T09:00:00Z", 1)]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_an_entry_under_a_skipped_days_name_stops_only_the_fill(tmp_path, monkeypatch, capsys, windows):
+    """#950: an entry that is not a regular file under the name of a day a scan would fill in no longer
+    refuses every scan while the earlier day can feed the carry: the scan fills in no day, still reads
+    the earlier day again when its last scan ended before it, and names that one. Under the name of a day
+    the scan was asked for it still refuses, naming the day, also where the open fails before the check,
+    as on Windows, which cannot open a directory."""
+    from src.memory import native
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    earlier, entry = DAY - timedelta(days=3), DAY - timedelta(days=2)
+    run(state, config, earlier)
+    (state / "daymap" / "days" / f"{entry}.json").mkdir()
+    if windows:
+        real_open = native.open_regular
+
+        def open_regular(path, *args, **kwargs):
+            if Path(path).is_dir():
+                raise PermissionError(13, "denied", os.fspath(path))
+            return real_open(path, *args, **kwargs)
+
+        monkeypatch.setattr(native, "open_regular", open_regular)
+    with pytest.raises(SettingsError) as refused:
+        run(state, config, days=3)  # asked for the entry's day
+    assert str(entry) in str(refused.value)
+    files = run(state, config)  # the earlier day was saved at noon, before its end
+    assert [f["day"] for f in files] == [str(earlier), str(DAY)] and files.blocked == [entry]
+    later = run(state, config, DAY + timedelta(days=1))  # the saved day is newer than the entry's
+    assert [f["day"] for f in later] == [str(DAY), str(DAY + timedelta(days=1))] and later.blocked == []
+    monkeypatch.setattr("src.daymap.scan.scan", lambda state_dir, days: files)
+    assert cli.main(["--state", str(state), "scan"]) == 0
+    assert (f"day {entry}: not filled in, its name in the days directory holds an entry that is not a regular file; "
+            "no day before the first one scanned was filled in") in capsys.readouterr().out

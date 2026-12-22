@@ -15,6 +15,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 
 from src.environments import is_link
 
@@ -39,6 +40,14 @@ WAITING = ("needs_user", "review")
 
 class InvalidDay(SettingsError):
     """A day file without the closed form; the message names the day or the field, never a value."""
+
+
+class NotRegular(SettingsError):
+    """A link, a directory or another entry that is not a regular file under a saved day's name; the
+    message names the day."""
+
+    def __init__(self, day: str):
+        super().__init__(f"the saved day {day} is a link or not a regular file; it is not used")
 
 
 def _counter(value) -> bool:
@@ -91,8 +100,17 @@ def _folder(state: Path) -> Path:
     return directory(state) / DAYS
 
 
+def _irregular(path: Path) -> bool:
+    """Whether an entry that is not a regular file holds ``path``'s name; a link is examined, never followed."""
+    try:
+        return not stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def _read(path: Path) -> dict | None:
-    """The validated day file, None when it does not exist."""
+    """The validated day file, None when it does not exist; ``NotRegular`` when a link, a directory or
+    another entry that is not a regular file holds its name."""
     from src.memory.native import Refused, open_regular
     _refuse_link(path.parent)
     try:
@@ -101,7 +119,11 @@ def _read(path: Path) -> dict | None:
     except FileNotFoundError:
         return None
     except Refused:
-        raise SettingsError("a saved day is a link or not a regular file; it is not used") from None
+        raise NotRegular(path.stem) from None
+    except OSError:
+        if _irregular(path):  # Windows cannot open a directory: the open fails before the check refuses it
+            raise NotRegular(path.stem) from None
+        raise
     if len(data) > MAX_DAY_BYTES:
         raise InvalidDay(f"the saved day {path.stem} is too large")
     try:
@@ -162,6 +184,26 @@ def load_days(state: Path, days) -> dict:
         folder = _folder(state)
         loaded = {day: _read(folder / f"{day.isoformat()}.json") for day in days}
     return {day: value for day, value in loaded.items() if value is not None}
+
+
+def load_skipped(state: Path, days) -> tuple:
+    """``({day: file}, blocked)`` for the days a scan would fill in, read as ``load_days`` reads them,
+    except that a day whose name holds a link, a directory or another entry that is not a regular
+    file, which no scan can save, is listed in ``blocked`` instead of stopping the read."""
+    loaded, blocked = {}, []
+    with _reading(state) as present:
+        if not present:
+            return loaded, blocked
+        folder = _folder(state)
+        for day in days:
+            try:
+                value = _read(folder / f"{day.isoformat()}.json")
+            except NotRegular:
+                blocked.append(day)
+                continue
+            if value is not None:
+                loaded[day] = value
+    return loaded, blocked
 
 
 def newest(state: Path) -> dict | None:
@@ -296,11 +338,14 @@ def _write(days: Path, value: dict) -> None:
 
 
 class Saved(list):
-    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were."""
+    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were, and
+    ``blocked`` the days a scan would have filled in whose name holds an entry that is not a regular
+    file, which kept it from filling in any (``scan``)."""
 
-    def __init__(self, written=(), left=()):
+    def __init__(self, written=(), left=(), blocked=()):
         super().__init__(written)
         self.left = list(left)
+        self.blocked = list(blocked)
 
 
 def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:

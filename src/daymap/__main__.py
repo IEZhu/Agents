@@ -81,6 +81,9 @@ def _scan(state: Path, days: int) -> int:
     for day in saved.left:
         print(f"day {day.isoformat()}: not changed, another scan saved it meanwhile with other bounds; "
               "the next scan reads it with those")
+    for day in saved.blocked:
+        print(f"day {day.isoformat()}: not filled in, its name in the days directory holds an entry that is not "
+              "a regular file; no day before the first one scanned was filled in")
     return 0
 
 
