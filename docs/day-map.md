@@ -105,7 +105,10 @@ on Windows; a linked `daymap` directory is refused before anything is created in
 ## Saved days
 
 Claude Code deletes old transcripts, so the day map saves each day in
-`<state dir>/daymap/days/<YYYY-MM-DD>.json` (`src/daymap/store.py`). A day file has exactly
+`<state dir>/daymap/days/<YYYY-MM-DD>.json` (`src/daymap/store.py`). On a case-insensitive volume
+that name also opens a file whose name differs from it only in case, such as `2026-12-08.JSON`, so
+such a file is the day's for every reader, retention and `open-repo remove`; on a case-sensitive
+volume the day map neither reads nor lists it. A day file has exactly
 `schema` (1), `day`, the day's UTC bounds `start` and `end`, `scanned` (the last scan), `records`,
 the `scheduled` and `headless` counts (`sessions`, `out_tokens`) and `unreadable`, the files the
 last scan could not read. `store.validate_day` refuses any other key or value, every record passes

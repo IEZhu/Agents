@@ -119,18 +119,33 @@ def _read(path: Path) -> dict | None:
     return validated
 
 
+def _same_entry(path: Path, other: Path) -> bool:
+    """Whether ``path`` opens what ``other`` names, as a name that differs only in case does on a
+    case-insensitive volume; a link is compared, never followed."""
+    try:
+        return os.path.samestat(os.lstat(path), os.lstat(other))
+    except OSError:
+        return False
+
+
 def _named(folder: Path) -> list:
     """``(day, regular)`` for each entry named as a saved day, oldest first, ``regular`` false for a
-    link, a directory or another non-regular entry; none in a linked or missing folder."""
+    link, a directory or another non-regular entry; none in a linked or missing folder.
+
+    An entry whose name differs from the day's own only in case (``2026-12-08.JSON``) counts when the
+    day's own name opens it, as on a case-insensitive volume, so the listing agrees with the reads by
+    that name; on a volume that tells the two apart nothing reads it, and it is not listed."""
     if is_link(folder) or not folder.is_dir():
         return []
     found = []
     with os.scandir(folder) as entries:
         for entry in entries:
-            match = DAY_NAME.fullmatch(entry.name)
+            match = DAY_NAME.fullmatch(entry.name.casefold())
             day = _parse_day(match.group(1)) if match else None
-            if day is not None:
-                found.append((day, not is_link(Path(entry.path)) and entry.is_file(follow_symlinks=False)))
+            if day is None or (entry.name != f"{day.isoformat()}.json"
+                               and not _same_entry(folder / f"{day.isoformat()}.json", Path(entry.path))):
+                continue
+            found.append((day, not is_link(Path(entry.path)) and entry.is_file(follow_symlinks=False)))
     return sorted(found)
 
 

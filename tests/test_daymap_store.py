@@ -375,6 +375,29 @@ def test_open_repo_remove_names_a_linked_or_other_entry_with_a_days_name(tmp_pat
     assert store.newest(state)["day"] == str(DAY)  # the other readers still skip such an entry
 
 
+@pytest.mark.parametrize("suffix", [".JSON", ".jſon"])
+def test_a_day_named_with_other_case_is_listed_where_the_days_own_name_opens_it(tmp_path, capsys, suffix):
+    """#950: a case-insensitive volume opens ``2026-12-08.JSON`` by the day's own name, and ``.jſon``
+    too, whose long s folds to s: the listing agrees with that read, so ``open-repo remove`` rewrites
+    such a file and refuses a directory under such a name. A volume that tells them apart reads neither."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    earlier = DAY - timedelta(days=1)
+    path = write(config, "-work-a", sid(1), rows(sid(1)))
+    modified = noon(DAY).timestamp()
+    os.utime(path, (modified, modified))
+    run(state, config, git=lambda folder: REPO)
+    days = state / "daymap" / "days"
+    variant = days / f"{DAY}{suffix}"
+    (days / f"{DAY}.json").rename(variant)
+    (days / f"{earlier}{suffix}").mkdir()
+    opened = store.load_days(state, [DAY]).get(DAY)  # the read by the day's own name
+    assert store.newest(state) == opened
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == (1 if opened else 0)
+    output = capsys.readouterr()
+    assert f"rewritten: {1 if opened else 0}" in output.out and (str(earlier) in output.err) == bool(opened)
+    assert ("owner/name" in variant.read_text(encoding="utf-8")) == (opened is None)
+
+
 def test_a_scan_still_reading_when_the_day_map_is_disabled_saves_nothing(tmp_path, monkeypatch):
     """``disable`` returns just before the save takes the lock: the setting is read under it."""
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
