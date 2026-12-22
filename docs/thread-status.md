@@ -34,6 +34,23 @@ input prevents further progress, finish independent work before handing off as
 An optional question during ongoing work does not establish a handoff. Never
 set an attention status and then continue autonomous work.
 
+One case is exempt from the final-handoff rule and from setting the status last:
+a call that stops the turn to wait for the user. That is a permission prompt the
+call is known to raise, because a hook or permission rule always asks for it or
+the tool always asks, or a question through a host tool whose answer returns
+within the turn, such as Claude Code's `AskUserQuestion`. The model cannot rename
+the chat while it waits inside the call, and in the Claude desktop app no hook
+can, so the model sets `needs_user` just before the call, in an earlier message or
+ahead of it in the same one, and sets `working` again as soon as the call
+returns, approved or refused. A call that only might ask, such as one an
+automatic permission mode may approve, keeps `working`: a `needs_user` title over
+a prompt that never appeared would call the user for nothing. If the user stops
+the turn while the call waits, the call never returns and the title keeps
+`needs_user`; the prompt hook preserves it, so the next turn replaces it with
+`stopped` unless its request resumes work. In the desktop Code tab the interrupt
+watcher below, which also matches an interruption during tool use, wakes the
+model to set `stopped`.
+
 Set the attention status last in the turn: after the final `log_interaction` and
 any closing call that the answer still follows, right before the answer itself,
 or immediately before a closing call that shows no text after it. Until then keep
@@ -72,9 +89,11 @@ or `working` titles. It preserves `needs_user`, `waiting`, `blocked`, `review`,
 decides whether the new request actually resumes work. Session startup, resume
 and compaction only deliver context, without claiming work has started.
 Response-end hooks that set a status are deliberately absent: the end of a
-response does not establish task completion. The interrupt watcher's `Stop`
-handler only records where a turn stopped and changes no title. Subagent and
-background events cannot rename the parent chat.
+response does not establish task completion. No hook reacts to a permission
+prompt either: in the desktop Code tab a hook cannot write the sidebar title, so
+the model sets `needs_user` before a call it knows will ask. The interrupt
+watcher's `Stop` handler only records where a turn stopped and changes no title.
+Subagent and background events cannot rename the parent chat.
 
 When the chat identity is known, Claude's prompt hook also reminds the model, once
 per user turn, to mark a chapter when the request moves the work to a meaningfully

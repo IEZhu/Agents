@@ -123,6 +123,22 @@ def test_thread_status_distinguishes_finishing_from_completion_and_human_attenti
         assert phrase in text
 
 
+def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
+    # The model cannot rename the chat while a permission prompt holds its call.
+    rule = next(rule for rule in rules_module.get_rules() if rule.name == "thread-status")
+    text = " ".join(rule.body.split())
+    for phrase in ("One case is exempt from the final-handoff and set-it-last rules: "
+                   "a call that stops the turn to wait for the user",
+                   "a permission prompt the call is known to raise",
+                   "a question through a host tool whose answer returns within the turn",
+                   "set 🙋 just before the call",
+                   "set 🔄 again as soon as it returns, approved or refused",
+                   "If the user stops the turn while the call waits, the next turn replaces that 🙋 "
+                   "with 🛑 unless its request resumes work",
+                   "Never set 🙋 for a call that only might ask"):
+        assert phrase in text
+
+
 def test_get_rules_disabled_returns_empty(monkeypatch):
     monkeypatch.setattr(rules_module, "RULES_ENABLED", False)
     rules_module.invalidate_cache()
