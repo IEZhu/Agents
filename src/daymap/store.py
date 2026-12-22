@@ -344,8 +344,10 @@ def _spare(value: dict) -> int:
     """The bytes ``forget_repository`` could add to the day's file by replacing each open repository it
     names by its digest: a name shorter than the digest's place grows its place, a longer one does not.
 
-    Both forms of a place have the same keys, so only their values differ in length, in the file as in
-    a compact dump; the digest has the same length whatever the key."""
+    Both forms of a place have the same number of keys at the same depth (``class`` with ``repo`` or
+    with ``digest``, and ``number`` in a pull request's place), so separators and indentation match and
+    only the lengths of keys and values differ, in the file as in a compact dump. The digest is 16
+    characters whatever the installation's key, so the stand-in key measures it."""
     grown = 0
     for record in value["records"]:
         for place in (record["workspace"], *record["prs"]):
