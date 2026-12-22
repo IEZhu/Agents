@@ -1,6 +1,6 @@
 # Development reference
 
-Source of truth for behavior: `.github/workflows/vulnerability-scan.yml`, `.trivyignore.yaml`, `src/utils/debug_logger.py`, `src/engine/config.py`.
+Source of truth for behavior: `.github/workflows/vulnerability-scan.yml`, `.trivyignore.yaml`, `.github/scripts/check_scan_exceptions.py`, `src/utils/debug_logger.py`, `src/engine/config.py`.
 
 ## Vulnerability gate
 
@@ -22,10 +22,15 @@ requirements at scan time; it does not turn independent pip installs into locked
 No Trivy configuration file or ignore policy is loaded. Exceptions live only in
 [`.trivyignore.yaml`](../.trivyignore.yaml), the one ignore file the scan reads: each
 entry names one advisory, the reason it is accepted (`statement`) and an expiry
-(`expired_at`), and `tests/test_vulnerability_gate.py` rejects an entry without either, or
-with an expiry that is not a plain date at most 90 days ahead, so each is renewed by a reviewed change.
-From 00:00 UTC on that date Trivy no longer ignores the advisory, so the scan fails
-again. Release publication scans the exact merged
+(`expired_at`), from 00:00 UTC on which Trivy no longer ignores the advisory, so the
+scan fails again. The scan reads that file from the commit it scans, so every run, on
+each of the events above and for a release, first checks it with
+[`.github/scripts/check_scan_exceptions.py`](../.github/scripts/check_scan_exceptions.py)
+in the step right before Trivy. The check fails the run on an entry without a reason
+or an expiry, with an expiry that is not a plain date at most 90 days ahead, or with a
+key Trivy does not read or one repeated, so each exception is renewed by a reviewed
+change; `tests/test_vulnerability_gate.py` loads the same check for pull-request tests.
+Release publication scans the exact merged
 release commit again and depends on both inventories passing.
 
 A failing scan blocks a merge into `dev` or `main` only when the repository rules
