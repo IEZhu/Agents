@@ -76,3 +76,29 @@ def test_confusion_and_a_surprising_figure_recheck_on_the_same_conditions_everyw
         line = _line(body, action)
         assert line.count("`recheck(message)`") == 1, line
         assert condition + ": `recheck(message)`" in line
+
+
+def test_only_the_asker_gets_the_confirming_line_and_the_question():
+    # A bystander's reaction may start the single re-check, but only a flaw earns them a
+    # reply: the confirming or skipped line and the question answer the asker.
+    compiled, body = _skill()
+    to_asker = "when the reactor is the asker, one line to them that"
+    rejection = _line(body, "- **Rejection:**")
+    assert "When the reactor is the asker, follow a confirming line with one short question" in rejection
+    assert "a bystander gets neither" in rejection
+    recheck = _line(body, "- **Re-check:**")
+    assert "No flaw found: " + to_asker + " the re-check confirmed the claim" in recheck
+    assert "A skipped check confirms nothing: " + to_asker + " the claim was not re-checked" in recheck
+    assert "A bystander gets nothing unless a flaw turns up" in recheck
+    assert ("re-check, and when the reactor is the asker, after a confirming line one short "
+            "question to them" in compiled)
+    assert "no flaw: " + to_asker + " the re-check confirmed it" in compiled
+    assert "skipped: " + to_asker + " it was not re-checked" in compiled
+    assert ("when the reactor is the asker, after a confirming line one short question to them"
+            in _line(body, "- `on_rejection(message)`:"))
+    action = _line(body, "- `recheck(message)`:")
+    assert "with no flaw found, " + to_asker + " the re-check confirmed it" in action
+    assert "with the check skipped, " + to_asker + " it was not re-checked" in action
+    # No unconditioned line to the asker is left anywhere.
+    assert "one line to the asker" not in compiled + body
+    assert "the asker gets one line" not in body
