@@ -894,7 +894,8 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
     """Return one role to its previous allowed model and profile, keeping every retirement.
 
     The previous model is the record's ``previous``, or the built-in model when the record replaced
-    it; a retired one is refused. The rolled-back model joins the record's ``rolled_back`` and stays
+    it; a retired one is refused, and so is the model the record runs, since nothing would be rolled
+    back. The rolled-back model joins the record's ``rolled_back`` and stays
     its candidate: no later check applies it again without the owner's decision
     (``Check.approved``), however many checks follow and whatever candidate they record. A record
     keeps at most ``MAX_ROLLED_BACK`` such holds, and a rollback that would need one more is refused
@@ -915,6 +916,10 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
         # ask for one instead of passing the replaced record's date and page off as its own.
         previous = record.get("previous") or {"model": spec.builtin, "profile": spec.profile,
                                               "checked_at": UNCHECKED, "source": record["source"]}
+        if previous["model"] == record["model"]:
+            # Such a rollback would hold back the model it keeps and discard the record's evidence.
+            return Outcome("not_written", f"{role} has nothing to roll back to: {record['model']}, which it "
+                                          "runs, is also its previous model; nothing was written")
         # Read under the lock: a target retired while the rollback waited for it is refused.
         moment = _now(now)
         gone = retired(current, *provider_channel(role), moment)

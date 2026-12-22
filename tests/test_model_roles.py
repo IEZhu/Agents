@@ -693,6 +693,25 @@ def test_a_rollback_to_the_built_in_asks_for_a_new_check(root):
     assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
 
 
+def test_a_record_whose_previous_model_is_its_own_has_nothing_to_roll_back_to(root):
+    """The built-in model a held candidate's check recorded, or a record whose previous model is the one
+    it runs, has nothing to roll back to: the rollback answers not_written, spends no hold and keeps the
+    record, its candidate and its evidence as they were."""
+    dear = judge_check(model="gpt-6.3-sol", prices={"gpt-6.2-sol": PRICE, "gpt-6.3-sol": roles.Price(3.0, 12.0)})
+    assert roles.update(root, dear, base=roles.load(root), now=NOW).status == "written"
+    previous = {"model": "gpt-6.3-sol", "profile": "openai_judge_low", "source": OPENAI_DOCS + "gpt-6.3-sol",
+                "checked_at": roles.stamp(NOW - timedelta(days=5))}
+    for setup in (None, entry(model="gpt-6.3-sol", previous=previous)):
+        if setup is not None:
+            write(root, document({JUDGE: setup}))
+        data = (root / roles.FILE_NAME).read_bytes()
+        refused = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+        assert refused.status == "not_written" and "nothing to roll back to" in refused.message, refused.message
+        assert (root / roles.FILE_NAME).read_bytes() == data
+        assert "rolled_back" not in roles.load(root).entries[JUDGE]
+    assert judge(root).model == "gpt-6.3-sol"
+
+
 def test_scopes_never_share_confirmation_price_or_replacement(root):
     """One installation, projects A and B on the direct API, and a CLI channel with the same ID."""
     assert roles.update(root, judge_check(), base=roles.load(root), now=NOW).status == "written"

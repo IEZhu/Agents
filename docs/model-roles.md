@@ -329,7 +329,9 @@ print(outcome.message)
 
 A role goes back to its previous allowed model with
 `roles.rollback(root, role, scope=scope, base=roles.load(root))`; retirements stay and a retired
-target is refused. The rolled-back model joins the record's `rolled_back` and waits as its
+target is refused. A record whose previous model is the one it runs, such as the built-in model
+beside a candidate that waits, has nothing to roll back to and answers `not_written`. The
+rolled-back model joins the record's `rolled_back` and waits as its
 candidate: no later check applies it again, however many follow and whatever other candidate
 they record, until the owner decides (`approved=True` with the owner's words), which ends that
 hold. A record keeps at most 8 such holds and never drops one to make room: a rollback that
