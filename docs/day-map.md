@@ -123,3 +123,5 @@ use another.
 `tests/test_daymap_transcripts.py` builds every field of the record from the committed rows in
 `tests/fixtures/daymap/rows.jsonl`, covers the cases above, plants one string in every text the reader
 must drop and checks that it appears nowhere, and checks the day's length across daylight saving.
+Every transcript it writes is dated inside the day under test, so which files the reader lists does
+not depend on the clock of the machine that runs it.

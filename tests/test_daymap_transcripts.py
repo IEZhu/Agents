@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import hmac
 import json
@@ -23,6 +23,9 @@ SID = "11111111-1111-4111-8111-111111111111"
 DAY = date(2026, 12, 8)
 KEY = b"k" * 32
 UTC = Settings(timezone="UTC")
+#: The modification time of every fixture file the reader lists: noon of the day under test, inside its
+#: bounds, so whether a file is listed never depends on the clock of the machine that runs the tests.
+WRITTEN = datetime.combine(DAY, time(12), tzinfo=timezone.utc).timestamp()
 
 
 def sid(n: int) -> str:
@@ -41,13 +44,19 @@ def rows(session_id: str, *, at: str = "2026-12-08T09", uuid_prefix: str | None 
     return moved
 
 
+def dated(path: Path) -> Path:
+    """``path`` with ``WRITTEN`` as its modification time; a test of an older file sets its own after."""
+    os.utime(path, (WRITTEN, WRITTEN))
+    return path
+
+
 def write(config: Path, project: str, session_id: str, lines, *, name: str | None = None) -> Path:
     path = config / "projects" / project / (name or session_id + ".jsonl")
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("ab") as stream:
         for line in lines:
             stream.write(line if isinstance(line, bytes) else (json.dumps(line) + "\n").encode())
-    return path
+    return dated(path)
 
 
 def read(config: Path, settings: Settings = UTC, day: date = DAY, git=lambda folder: None):
@@ -136,6 +145,7 @@ def test_fixture_cases(tmp_path):
     sub.parent.mkdir(parents=True)
     sub.write_text("".join(json.dumps({**_assistant(repeated, sid(115 + i), t, "m-sub", n), "isSidechain": True}) + "\n"
                            for i, n in enumerate((10, 30))))
+    dated(sub)
     result = read(tmp_path)
     threads = by_thread(result)
     assert threads["claude:" + queued]["prompts"] == 1
@@ -195,7 +205,9 @@ def test_privacy_no_planted_text_leaves_the_reader(tmp_path, monkeypatch, capsys
                       "url": PLANT, "path": PLANT})
     config = tmp_path / "config"
     write(config, f"-work-{PLANT}", s, lines)
-    (config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")).mkdir()  # unreadable
+    unreadable = config / "projects" / f"-work-{PLANT}" / (sid(31) + ".jsonl")
+    unreadable.mkdir()
+    dated(unreadable)
     write(config, f"-work-{PLANT}", sid(32), [PLANT.encode() + b"\xff\xfe{[\n", b"[" * 100000 + b"\n"])
     state = tmp_path / "state"
     monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [config])
@@ -246,6 +258,13 @@ def test_a_file_older_than_the_day_is_not_opened(tmp_path):
     old = datetime(2026, 12, 7, tzinfo=timezone.utc).timestamp()
     os.utime(path, (old, old))
     assert read(tmp_path).threads == []
+
+
+def test_fixture_files_are_dated_inside_the_day_under_test(tmp_path):
+    """The reader lists a file by its modification time, so a fixture's comes from the day under test,
+    never from the clock of the machine that runs the tests (#1008)."""
+    start, end = UTC.bounds(DAY)
+    assert start.timestamp() <= os.lstat(write(tmp_path, "p", SID, ROWS)).st_mtime < end.timestamp()
 
 
 def test_odd_rows_leave_fields_empty_and_keep_the_thread(tmp_path):
@@ -386,6 +405,7 @@ def test_a_subagent_file_in_two_project_directories_counts_once(tmp_path):
         sub.parent.mkdir(parents=True)
         sub.write_text(json.dumps({**_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100),
                                    "isSidechain": True}) + "\n")
+        dated(sub)
     assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
 
 
@@ -482,6 +502,7 @@ def test_a_subagent_beside_an_old_transcript_counts_when_another_is_from_the_day
     sub = tmp_path / "projects" / "one" / SID / "subagents" / "agent-a1.jsonl"
     sub.parent.mkdir(parents=True)
     sub.write_text(json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    dated(sub)
     assert read(tmp_path).threads[0]["out_tokens"] == 120 + 100
     os.utime(tmp_path / "projects" / "two" / (SID + ".jsonl"), (stamp, stamp))
     assert read(tmp_path).threads == []
@@ -494,6 +515,7 @@ def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, 
     nested.mkdir(parents=True)
     (nested / "agent-a1.jsonl").write_text(
         json.dumps(_assistant(SID, sid(801), "2026-12-08T09:30:00Z", "m-sub", 100)) + "\n")
+    dated(nested / "agent-a1.jsonl")
     real_scandir = os.scandir
 
     def scandir(path):
@@ -535,6 +557,7 @@ def test_a_message_id_in_the_session_and_a_subagent_counts_once_with_its_largest
     sub.write_text("".join(json.dumps(row) + "\n" for row in (
         _assistant(SID, sid(801), "2026-12-08T09:30:00Z", "msg_1", in_subagent),
         _assistant(SID, sid(802), "2026-12-08T09:31:00Z", "m-sub", 7))))
+    dated(sub)
     record = read(tmp_path).threads[0]
     assert (record["responses"], record["out_tokens"]) == (1, largest + 7)
 
@@ -667,6 +690,8 @@ def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refus
     outside.mkdir()
     (outside / listed.name).write_text(
         json.dumps(_assistant(SID, sid(802), "2026-12-08T09:30:00Z", "m-out", 999)) + "\n")
+    dated(listed)
+    dated(outside / listed.name)
     check = _swap_when_asked(is_link, nested, outside, about=listed)
     result = Reader(UTC, [tmp_path], KEY, link_check=check).read(DAY)
     # 120 are the session's own; neither the listed file's 100 nor the outside file's 999 count.
