@@ -395,7 +395,7 @@ def _fmt_report(stats: dict[str, Any], path: Path) -> str:
     gate = stats["coverage"] or ("PASS \u2014 MCP wins" if ships else "not met")
     sig = stats["binom_p"] < 0.05
     return "\n".join([
-        f"Report: {path.name}",
+        f"Report: {path}",
         f"  model={cfg.get('model')}  judge={cfg.get('judge_model')}  "
         f"dataset={cfg.get('dataset')}  seed={cfg.get('seed')}  rules={stats['rules']}",
         "",
@@ -478,24 +478,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if len(reports) >= 2:
         print("\n" + "=" * 60 + "\nPAIRED COMPARISONS (vs first report as baseline)\n" + "=" * 60)
+        # A report is labelled by the path given, never its file name alone: old/report.json and
+        # new/report.json would read alike.
+        base_name = str(paths[0])
         for rep, path in zip(reports[1:], paths[1:]):
+            name = str(path)
             print()
-            reasons = comparability(reports[0], rep, paths[0].name, path.name)
+            reasons = comparability(reports[0], rep, base_name, name)
             if reasons:
-                print(f"NOT COMPARABLE  {path.name}  vs  {paths[0].name}  (baseline)")
+                print(f"NOT COMPARABLE  {name}  vs  {base_name}  (baseline)")
                 print("\n".join(f"  {reason}" for reason in reasons))
                 print("  Each report is read on its own above; no paired gains or p-value are given.")
                 continue
-            thin = [f"{name}: {problem}" for name, report in ((paths[0].name, reports[0]), (path.name, rep))
+            thin = [f"{label}: {problem}" for label, report in ((base_name, reports[0]), (name, rep))
                     if (problem := analyze(report)["coverage"])]
             if thin:
-                print(f"INSUFFICIENT DATA  {path.name}  vs  {paths[0].name}  (baseline)")
+                print(f"INSUFFICIENT DATA  {name}  vs  {base_name}  (baseline)")
                 print("\n".join(f"  {reason}" for reason in thin))
                 print("  Each report is read on its own above; no paired gains or p-value are given.")
                 continue
-            print(_fmt_paired(paired_compare(reports[0], rep), paths[0].name, path.name))
+            print(_fmt_paired(paired_compare(reports[0], rep), base_name, name))
             print()
-            print(_fmt_paired_margins(paired_margins(reports[0], rep, args.epsilon), paths[0].name, path.name))
+            print(_fmt_paired_margins(paired_margins(reports[0], rep, args.epsilon), base_name, name))
     return 0
 
 

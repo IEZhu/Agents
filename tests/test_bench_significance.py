@@ -335,7 +335,7 @@ class TestComparability:
         other.write_text(_json.dumps(_report(judge={"model": "gpt-6.3-sol"})))
         assert main([str(base), str(other)]) == 0
         out = capsys.readouterr().out
-        assert "NOT COMPARABLE  other.json  vs  base.json" in out and "judge model" in out
+        assert f"NOT COMPARABLE  {other}  vs  {base}" in out and "judge model" in out
         assert "McNemar" not in out and "PAIRED MARGIN" not in out
         other.write_text(_json.dumps(_report()))
         assert main([str(base), str(other)]) == 0
@@ -344,7 +344,8 @@ class TestComparability:
 
     def test_reports_with_the_same_file_name_are_compared_by_position(self, tmp_path, capsys):
         """old/report.json against new/report.json: the names only label the text, so the variant's
-        judge never stands in for the baseline's, and neither does a missing one."""
+        judge never stands in for the baseline's, and neither does a missing one. The labels are the
+        paths given, so the two reports stay apart in the text as well."""
         import json as _json
 
         from evals.scripts.bench_significance import comparability, main
@@ -359,9 +360,11 @@ class TestComparability:
         for folder, report in (("old", _report()), ("new", _report(judge={"model": "gpt-6.3-sol"}))):
             (tmp_path / folder).mkdir()
             (tmp_path / folder / "report.json").write_text(_json.dumps(report))
-        assert main([str(tmp_path / "old" / "report.json"), str(tmp_path / "new" / "report.json")]) == 0
+        older, newer = tmp_path / "old" / "report.json", tmp_path / "new" / "report.json"
+        assert main([str(older), str(newer)]) == 0
         out = capsys.readouterr().out
-        assert "NOT COMPARABLE  report.json  vs  report.json" in out and "McNemar" not in out
+        assert f"NOT COMPARABLE  {newer}  vs  {older}" in out and "McNemar" not in out
+        assert f"Report: {older}" in out and f"Report: {newer}" in out
 
 
 class TestCoverage:
@@ -403,8 +406,8 @@ class TestCoverage:
         other.write_text(_json.dumps(_report(runs=self._runs(8, 2))))
         assert main([str(base), str(other)]) == 0
         out = capsys.readouterr().out
-        assert "INSUFFICIENT DATA  other.json  vs  base.json" in out
-        assert "other.json: 2 of 10 queries invalid" in out and "McNemar" not in out and "PAIRED MARGIN" not in out
+        assert f"INSUFFICIENT DATA  {other}  vs  {base}" in out
+        assert f"{other}: 2 of 10 queries invalid" in out and "McNemar" not in out and "PAIRED MARGIN" not in out
         other.write_text(_json.dumps(_report(runs=self._runs(9, 1))))
         assert main([str(base), str(other)]) == 0
         assert "McNemar exact p" in capsys.readouterr().out
