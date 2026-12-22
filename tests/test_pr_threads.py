@@ -28,6 +28,7 @@ COPILOT, COPILOT_ID = "copilot-pull-request-reviewer[bot]", 175728472
 # GraphQL authors: the agent is told by node type and account ID, never by login (#987 review).
 OWNER_ACCOUNT = {"__typename": "User", "login": ME, "databaseId": OWNER_ID}
 CLOUD_ACCOUNT = {"__typename": "User", "login": AGENT, "databaseId": AGENT_ID}
+CLOUD_APP = {"__typename": "Bot", "login": "cloud-app", "databaseId": 9}  # a cloud run writing as an app
 PR_AUTHOR = OWNER_ACCOUNT  # the pull request's author; a cloud run opens its own from CLOUD_ACCOUNT
 # The agent's impostors: a User that took the cloud account's login, and a Bot with the owner's login and ID.
 TAKEN_LOGIN = {"__typename": "User", "login": AGENT, "databaseId": AGENT_ID + 1}
@@ -576,6 +577,16 @@ def test_check_complete_in_autodev_mode_leaves_a_lapsed_exemption_to_the_owner(m
     assert "names no exemption" in capsys.readouterr().err
 
 
+def test_check_complete_in_autodev_mode_passes_the_agents_resolved_one_comment_thread(monkeypatch, capsys, fake_gh):
+    """#987 review: the check reads a one-comment thread by its first comment, so the query reads a User's
+    account ID there too. The owner account's marked comment, alone in a resolved thread, is the agent's
+    answer, and the thread is the agent's own: the check passes, with no hint that leaves it to the owner."""
+    own = owner(91, "<!-- autodev -->\nKept x for the old callers.")
+    monkeypatch.setitem(globals(), "THREADS", [thread("T_own", 9, own, own, resolved=True)])
+    assert check(monkeypatch, "--mode", "autodev") == 0
+    assert capsys.readouterr().out == "#7 head aaaaaaa: the thread check passes on 1 thread\n"
+
+
 def refusing(monkeypatch, failure):
     """``gh`` that answers ``failure`` for the thread listing."""
     answer_recorded = pr_threads.gh
@@ -659,3 +670,14 @@ def test_autodev_mode_counts_a_marked_reply_of_the_pull_requests_author(monkeypa
     out = capsys.readouterr().out
     assert "  UNANSWERED src/x.py:1 coderabbitai c11\n" in out
     assert "LAST WORD NOT YOURS src/x.py:3" in out
+
+
+def test_autodev_mode_counts_a_marked_reply_of_an_app_that_opened_the_pull_request(monkeypatch, capsys, fake_gh):
+    """#987 review: a cloud run that opens its pull request and replies as an app has a Bot node as the
+    pull request's author, so the query reads a Bot's account ID for that author as well, and the app's
+    marked reply answers the thread."""
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", CLOUD_APP)
+    monkeypatch.setattr(sys.modules[__name__], "THREADS", [
+        thread("T_app", 1, comment(11, BOT, "Finding one"), by(12, CLOUD_APP, "<!-- autodev -->\nFixed in abc1234."))])
+    run(monkeypatch, "7", "--mode", "autodev")
+    assert "  answered src/x.py:1 coderabbitai c11 TRUSTED\n" in capsys.readouterr().out
