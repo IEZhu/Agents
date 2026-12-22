@@ -113,7 +113,9 @@ volume the day map neither reads nor lists it. A day file has exactly
 the `scheduled` and `headless` counts (`sessions`, `out_tokens`) and `unreadable`, the files the
 last scan could not read. `store.validate_day` refuses any other key or value, every record passes
 `records.validate` before a file is written, and a file that does not validate is refused, never
-overwritten. An earlier day's file that only feeds the carry and cannot be read or opened (another
+overwritten. A day whose file would be too large to read back is not written: its file stays as it
+was, the scan still saves the days after it, prints an error that names that day and exits with 1.
+An earlier day's file that only feeds the carry and cannot be read or opened (another
 program holds it, for example) is left as it is and carries nothing, so it never stops a later day
 from being saved; a day the scan saves itself, a backfill's earlier days, a skipped day it fills in
 or the previous day read again, must be readable, or the scan stops with an error that names the

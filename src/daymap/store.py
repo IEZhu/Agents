@@ -335,6 +335,10 @@ def _days_folder(folder: Path) -> Path:
     return days
 
 
+class TooLarge(InvalidDay):
+    """A day whose file would be too large to read back; it is not written. The message names the day."""
+
+
 def _write(days: Path, value: dict) -> None:
     from src.daemon.state import atomic_private
     path = days / f"{value['day']}.json"
@@ -342,19 +346,21 @@ def _write(days: Path, value: dict) -> None:
     # The bytes measured are the bytes written: as text, Windows would turn every newline into two.
     data = (json.dumps(validate_day(value), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     if len(data) > MAX_DAY_BYTES:
-        raise InvalidDay(f"the saved day {value['day']} would be too large to read back; it is not written")
+        raise TooLarge(f"the saved day {value['day']} would be too large to read back; it is not written")
     atomic_private(path, data)
 
 
 class Saved(list):
-    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were, and
+    """The day files a save wrote, oldest first; ``left`` holds the days it left as they were, ``refused``
+    the days whose file would have been too large to read back, which it left as they were too, and
     ``blocked`` the days a scan would have filled in whose name holds an entry that is not a regular
     file, which kept it from filling in any (``scan``)."""
 
-    def __init__(self, written=(), left=(), blocked=()):
+    def __init__(self, written=(), left=(), blocked=(), refused=()):
         super().__init__(written)
         self.left = list(left)
         self.blocked = list(blocked)
+        self.refused = list(refused)
 
 
 def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
@@ -366,7 +372,9 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
     only as a digest. A day whose file
     another scan saved meanwhile with other bounds (the time zone changed between the two) is left
     as it is and listed in ``left`` instead: its result was read for another window, and the next
-    scan reads the day with the bounds stored in its file."""
+    scan reads the day with the bounds stored in its file. A day whose merged file would be too
+    large to read back is not written and is listed in ``refused``; its file stays as it was, and
+    the later days are still saved, each carrying from the file it finds before it."""
     written = Saved()
     with _locked(state) as folder:
         current = _load_unlocked(state)
@@ -384,7 +392,12 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
             # stops later days from being saved; the day's own file is still never overwritten.
             previous = _readable(days / f"{earlier[-1].isoformat()}.json") if earlier else None
             value = merge(day, start, end, old, previous, result, scanned, open_repositories, key)
-            _write(days, value)
+            try:
+                _write(days, value)
+            except TooLarge:
+                # The same result would be refused again, so it must not stop the days after it.
+                written.refused.append(day)
+                continue
             written.append(value)
         if written:
             _prune(days, date.fromisoformat(written[-1]["day"]))

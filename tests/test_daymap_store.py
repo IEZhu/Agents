@@ -334,9 +334,8 @@ def test_linked_or_oversized_saved_days_are_refused(tmp_path, monkeypatch):
     assert str(DAY) in str(refused.value) and "too large" in str(refused.value)
     fresh = enabled(tmp_path / "fresh")
     write(config, "-work-a", sid(1), rows(sid(1)))
-    with pytest.raises(SettingsError) as refused:
-        run(fresh, config)
-    assert "not written" in str(refused.value) and not list((fresh / "daymap" / "days").iterdir())
+    left = run(fresh, config)  # one too large to read back is not written, and later days are still saved
+    assert left == [] and left.refused == [DAY] and not list((fresh / "daymap" / "days").iterdir())
 
 
 def test_open_repo_remove_rewrites_every_readable_day_and_names_the_others(tmp_path, capsys):
@@ -1087,3 +1086,27 @@ def test_a_filled_day_starts_where_a_skipped_day_saved_meanwhile_ends(tmp_path, 
         (str(yesterday), f"{yesterday}T06:00:00Z", f"{DAY}T04:00:00Z"),
         (str(DAY), f"{DAY}T04:00:00Z", f"{DAY + timedelta(days=1)}T04:00:00Z")]
     assert [[r["thread"] for r in f["records"] if r["first"]] for f in files[1:]] == [["claude:" + sid(1)], [], []]
+
+
+def test_a_day_too_large_to_write_never_stops_the_later_days_from_being_saved(tmp_path, monkeypatch, capsys):
+    """The previous day, read again, would outgrow the size the day map reads back: its file stays as it
+    was, the scan still saves the day asked for, and the command line names the day not saved and exits
+    with 1."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    yesterday = DAY - timedelta(days=1)
+    for n, hour in ((1, "T09"), (2, "T15")):
+        lines = rows(sid(n), at=f"{yesterday}{hour}")
+        lines[5]["customTitle"] = "✅ text"  # closed, so nothing is carried into the day asked for
+        write(config, f"-work-{n}", sid(n), lines)
+        if n == 1:
+            run(state, config, yesterday, hour=10)  # before the second thread's rows and the day's end
+    path = state / "daymap" / "days" / f"{yesterday}.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(store, "MAX_DAY_BYTES", len(before))  # it reads back, but not with a second thread
+    files = run(state, config)
+    assert [f["day"] for f in files] == [str(DAY)] and files.refused == [yesterday]
+    assert path.read_bytes() == before and store.load_days(state, [DAY])[DAY] == files[0]
+    monkeypatch.setattr("src.daymap.scan.scan", lambda state_dir, days: files)
+    assert cli.main(["--state", str(state), "scan"]) == 1
+    output = capsys.readouterr()
+    assert f"day {DAY}: " in output.out and f"error: day {yesterday}: not saved" in output.err
