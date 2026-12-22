@@ -171,7 +171,9 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
   over two long answers before a strict verdict. A verdict its budget cut (`finish_reason`
   `length`) is retried once with twice the budget instead of the same one, also when the cut
   reply still parses as an object that lacks fields; a whole verdict that ends at the budget is
-  kept. An Anthropic judge request names its own timeout, the SDK's 10 minutes or longer for a
+  kept. The ordinary retries of a malformed verdict keep the run's budget, a cut on the last of
+  them still gets its raised attempt, and that one attempt is final: cut or malformed again, the
+  query is invalid. An Anthropic judge request names its own timeout, the SDK's 10 minutes or longer for a
   larger budget, since the SDK refuses before sending a request that does not stream above about
   21,333 tokens, which a raised retry of 16,000 passes. A run records both
   budgets, and `bench_significance` pairs two reports only when they match. More than a tenth of

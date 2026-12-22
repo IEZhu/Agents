@@ -613,37 +613,47 @@ async def judge_with_swap(
     Each position is wrapped in `_with_retries` so a transient rate-limit or
     timeout from the judge provider does not fail the whole query: arms
     already retry, the judge must match that contract. Every answer, a
-    malformed one included, is in `call.ledger` before it is parsed. A verdict
-    its budget cut (`JudgeTruncated`) is retried once with `retry_budget`; a
-    verdict that budget cuts too is final, never sent again with the budget
-    that cut it.
+    malformed one included, is in `call.ledger` before it is parsed. The
+    ordinary attempts send `judge_max_tokens`; a verdict its budget cut
+    (`JudgeTruncated`), on the last ordinary attempt too, ends them and gets
+    exactly one attempt at `retry_budget`, run apart from them. That attempt is
+    final: a verdict it cuts or a malformed one leaves the query invalid and is
+    never sent again with the raised budget; only a transient API error, which
+    brings no reply, is retried there.
     """
 
     async def _position(left_text: str, right_text: str):
-        budget = judge_max_tokens
+        def judged(budget: int):
+            return asyncio.to_thread(
+                run_judge,
+                provider=judge_provider,
+                sync_client=judge_sync_client,
+                query=query,
+                left=left_text,
+                right=right_text,
+                model=judge_model,
+                max_tokens=budget,
+                call=call,
+            )
 
-        async def attempt():
-            nonlocal budget
+        async def ordinary():
             try:
-                return await asyncio.to_thread(
-                    run_judge,
-                    provider=judge_provider,
-                    sync_client=judge_sync_client,
-                    query=query,
-                    left=left_text,
-                    right=right_text,
-                    model=judge_model,
-                    max_tokens=budget,
-                    call=call,
-                )
-            except JudgeTruncated as cut:
-                if budget != judge_max_tokens:  # the one raised retry was cut too
-                    raise _NoRetry(cut) from cut
-                budget = retry_budget(judge_max_tokens)
-                raise
+                return await judged(judge_max_tokens)
+            except JudgeTruncated as cut:  # the budget cut it: no ordinary attempt follows
+                raise _NoRetry(cut) from cut
+
+        async def raised():
+            try:
+                return await judged(retry_budget(judge_max_tokens))
+            except JudgeValidationError as final:  # cut again or malformed: the query is invalid
+                raise _NoRetry(final) from final
 
         try:
-            return await _with_retries(attempt)
+            return await _with_retries(ordinary)
+        except _NoRetry:
+            pass
+        try:
+            return await _with_retries(raised)
         except _NoRetry as final:
             raise final.error from None
 

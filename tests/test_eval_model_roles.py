@@ -416,6 +416,55 @@ def test_every_judge_provider_retries_a_verdict_its_budget_cut_with_twice_the_bu
     assert verdict.pos1.winner == verdict.pos2.winner == "right"
 
 
+def _scripted_judge(*replies: tuple[str, str]):
+    """A local judge client that answers each request with the next (content, finish_reason) of
+    ``replies``: "malformed" stands for a verdict object with a normal stop that fails validation, "cut"
+    for an empty reply its budget ended, "whole" for a complete verdict. It records each budget."""
+    texts = {"malformed": '{"winner": "maybe"}', "cut": "", "whole": json.dumps(VERDICT)}
+    script, budgets = list(replies), []
+
+    def create(**request):
+        budgets.append(request["max_tokens"])
+        kind = script.pop(0)
+        choice = SimpleNamespace(message=SimpleNamespace(content=texts[kind]),
+                                 finish_reason="length" if kind == "cut" else "stop")
+        return SimpleNamespace(choices=[choice], usage=None, model=request["model"])
+
+    return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))), budgets
+
+
+def _swap(client, monkeypatch):
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    monkeypatch.setattr(rmv.asyncio, "sleep", _no_sleep)
+    return asyncio.run(rmv.judge_with_swap(judge_provider=prov.get_provider("local"), judge_sync_client=client,
+                                           query="q", vanilla_text="v", mcp_text="m", judge_model="m",
+                                           judge_max_tokens=4096, call=prov.Call(prov.PAIRWISE)))
+
+
+def test_a_cut_on_the_last_ordinary_attempt_still_gets_the_raised_one(monkeypatch):
+    """Two malformed verdicts and then a cut: the ordinary attempts used the run's budget, and the cut
+    ends them with its one attempt at twice the budget, a fourth request, instead of an invalid query."""
+    client, budgets = _scripted_judge("malformed", "malformed", "cut", "whole", "whole")
+    verdict = _swap(client, monkeypatch)
+    assert budgets == [4096, 4096, 4096, 8192, 4096] and verdict.pos1.winner == "right"
+
+
+def test_a_malformed_verdict_at_the_raised_budget_is_final(monkeypatch):
+    """After a cut, the one attempt at twice the budget is final: a malformed reply there leaves the query
+    invalid and never sends a second request at the raised budget; a cut there is final too."""
+    from evals.judges.pairwise_judge import JudgeTruncated, JudgeValidationError
+
+    client, budgets = _scripted_judge("cut", "malformed", "whole", "whole")
+    with pytest.raises(JudgeValidationError, match="invalid winner"):
+        _swap(client, monkeypatch)
+    assert budgets == [4096, 8192]
+    client, budgets = _scripted_judge("cut", "cut", "whole")
+    with pytest.raises(JudgeTruncated):
+        _swap(client, monkeypatch)
+    assert budgets == [4096, 8192]
+
+
 def test_the_anthropic_judge_s_raised_retry_reaches_the_api(monkeypatch):
     """The real Anthropic SDK refuses, before sending, a request that does not stream and whose
     max_tokens it expects to outlast its 10-minute default (about 21,333 tokens). The judge's raised
