@@ -62,7 +62,7 @@ def test_w0_takes_its_named_issues_and_other_waves_their_themes_minus_w0():
     assert len(waves["W8"]["themes"]) == 2 and len(waves["W9"]["themes"]) == 3
     assert waves["W6"]["issues"] == [] and waves["W6"]["themes"] == [] and waves["W6"]["planned"] == 99
     every = [number for wave in roadmap["waves"] for number in wave["issues"]]
-    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 378
+    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 380
     assert all(len(theme["issues"]) == theme["planned"] for theme in roadmap["themes"])
 
 
@@ -233,7 +233,7 @@ def test_the_fixture_build_gives_each_case_its_stage_and_rule():
     assert [risk["number"] for risk in issues["633"]["risks"]] == [825] and issues["640"]["risks"] == []
     assert data["promotion"]["number"] == 830
     assert [issue["number"] for issue in data["unplaced"]] == [819, 825, 9818]
-    assert sum(data["counts"]["mapped"].values()) == 378
+    assert sum(data["counts"]["mapped"].values()) == 380
     assert {wave["id"]: sum(wave["counts"].values()) for wave in data["waves"]}["W6"] == 0
     autodev = data["autodev"]
     assert [report["number"] for report in autodev["close_reports"]] == [9826]

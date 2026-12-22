@@ -1,6 +1,6 @@
 # Development roadmap, December 2026 to February 2030
 
-**Status:** plan, 2026-12-04, re-planned on 2026-12-22 from the throughput measured that day. The first date is the snapshot the [roadmap map](roadmap-map.md) reads closed issues from: the 263 issues open on it keep their themes, and the 115 issues filed since then are added. W0 has ended and W1 is under way; every later wave is a plan, not a commitment. The counts go stale as issues are filed and closed, so re-run the roadmap workflow at the end of each wave rather than editing the numbers in place. Current behaviour of everything named here is documented in the [documentation map](README.md).
+**Status:** plan, 2026-12-04, re-planned on 2026-12-22 from the throughput measured that day. The first date is the snapshot the [roadmap map](roadmap-map.md) reads closed issues from: the 263 issues open on it keep their themes, and the 117 issues filed since then are added. W0 has ended and W1 is under way; every later wave is a plan, not a commitment. The counts go stale as issues are filed and closed, so re-run the roadmap workflow at the end of each wave rather than editing the numbers in place. Current behaviour of everything named here is documented in the [documentation map](README.md).
 
 Issues are filed about seven times as fast as they are closed: 32 to 35 work items a week against 4.6 to 5.0 closed, so the open backlog grows by about 28 to 30 a week, and in the 18 days since the snapshot it grew by 93 work items, about 36 a week. No date below means that the backlog will be finished, which makes the order of the themes, not their completeness, the decision worth making.
 
@@ -10,7 +10,7 @@ Every open issue of this repository that is not a close report has a theme, a wa
 
 | Measurement | Value | How it was taken |
 |---|---|---|
-| Open issues | 263 on 2026-12-04; 370 on 2026-12-22 | `gh issue list --state open --limit 1000`, not counting the 28 open close reports, which the map never places; 14 of the 370 are risk issues |
+| Open issues | 263 on 2026-12-04; 372 on 2026-12-22 | `gh issue list --state open --limit 1000`, not counting the 28 open close reports, which the map never places; 14 of the 372 are risk issues |
 | Closed per week | 4.6 to 5.0 | 37 closed in the 8 weeks from 2026-10-27 to 2026-12-22, 20 of them in the last 4; closures come in bursts, because GitHub closes an issue by keyword only when its change reaches `main` |
 | Delivered into `dev` per week | 4.6 to 6.0 | issues that a pull request merged into `dev` closes by keyword or branch, by the map's own link rules: 37 in the 8 weeks, 24 in the last 4 |
 | Filed per week | 32 to 35 work items | 257 in the 8 weeks and 140 in the last 4, not counting the 28 close reports and 14 risk issues filed in the same weeks |
@@ -27,15 +27,15 @@ The first map planned at 3.6 a week and kept a quarter of each wave in reserve. 
 |---|---|---|---|---|
 | W0 | High | 2026-12-04 to 2026-12-12 | hygiene across themes | 8 |
 | W1 | High | 2026-12-07 to 2027-03-07 | Cooperation between sessions, Day map, Self-development console, Results that hold up | 28 |
-| W2 | High | 2027-03-08 to 2027-05-02 | Watches and the review round cap | 18 |
+| W2 | High | 2027-03-08 to 2027-05-02 | Watches and the review round cap | 19 |
 | W3 | High | 2027-05-03 to 2027-06-13 | Search and actuality dates | 12 |
 | W4 | High | 2027-06-14 to 2027-07-25 | Instructions that fire | 13 |
 | W5 | High | 2027-07-26 to 2027-09-05 | Session lifecycle tooling | 13 |
 | W6 | Medium | 2027-09-06 to 2028-07-09 | remainders of W1 to W5 | 99 |
 | W7 | Medium | 2028-07-10 to 2029-01-28 | MCP proxy, Peer delegation (/2), Review lenses | 65 |
 | W8 | Low | 2029-01-29 to 2029-06-10 | Runtime and memory follow-ups, Evals and measurement | 42 |
-| W9 | Low | 2029-06-11 to 2030-02-10 | Autodev and flow execution, Instruction guard and hardening, Platform and distribution | 80 |
-| | | | **Total** | **378** |
+| W9 | Low | 2029-06-11 to 2030-02-10 | Autodev and flow execution, Instruction guard and hardening, Platform and distribution | 81 |
+| | | | **Total** | **380** |
 
 ### W0 — Hygiene (level high)
 
@@ -80,7 +80,7 @@ Lead issues:
 
 ### W2 — Watches and the review round cap (level high)
 
-2027-03-08 to 2027-05-02, 18 issues planned, 1 carried into W6.
+2027-03-08 to 2027-05-02, 19 issues planned, 1 carried into W6.
 
 First after W0 in the owner's order of 2026-12-08: the watch service and the round cap, then search, then the cloud coordinator. Both remove a cost that every pull request pays today: a session polls for checks, reviews and the owner's merge, and the interactive review cycle has no round limit while the bot reviewers' allowance is shared; #908 records 5 to 14 bot rounds per pull request. They reach every pull request and every session that waits for one, effort L. #887 needs the hosted coordinator, which has no issue yet, so it carries into W6.
 
@@ -191,7 +191,7 @@ Lead issues:
 
 ### W9 — Autodev, instruction guard and platform (level low)
 
-2029-06-11 to 2030-02-10, 80 issues planned.
+2029-06-11 to 2030-02-10, 81 issues planned.
 
 The first map's W8 and W9. The pipeline's later phases (execution profiles, flow contracts, pipelines) come after the cooperation and delegation fixes, or they run on the very bugs those themes repair. Native packages, the daemon on Windows and Linux, scheduled flows and instruction signing form the largest and oldest theme: 49 of its 51 issues in this wave were filed before November and have simply not been reached yet.
 
@@ -238,7 +238,7 @@ On 2026-12-22 the first list holds the 8 issues closed since the snapshot and th
 | Day map | 20 | High | W1 |
 | Self-development console | 13 | High | W1 |
 | Results that hold up | 26 | High | W1 |
-| Watches and the review round cap | 19 | High | W2 |
+| Watches and the review round cap | 20 | High | W2 |
 | Search and actuality dates | 12 | High | W3 |
 | Instructions that fire | 31 | High | W4 |
 | Session lifecycle tooling | 41 | High | W5 |
@@ -248,7 +248,7 @@ On 2026-12-22 the first list holds the 8 issues closed since the snapshot and th
 | Runtime and memory follow-ups | 31 | Low | W8 |
 | Evals and measurement | 13 | Low | W8 |
 | Autodev and flow execution | 17 | Low | W9 |
-| Instruction guard and hardening | 12 | Low | W9 |
+| Instruction guard and hardening | 13 | Low | W9 |
 | Platform and distribution | 52 | Low | W9 |
 
 ### Cooperation between sessions
@@ -277,9 +277,9 @@ A deliverable re-derives its values and answers every question asked, and a pare
 
 ### Watches and the review round cap
 
-A session learns that a check, a review or the owner's action has landed without polling for it, and a pull request's bot review stops at its last useful round. Level high, wave W2, 19 issues, effort L (judgement, not measurement): the epic #888 with the protocol triggers #833 and #933, and phase 1 of #908 (#889 to #892) with #818 and #987.
+A session learns that a check, a review or the owner's action has landed without polling for it, and a pull request's bot review stops at its last useful round. Level high, wave W2, 20 issues, effort L (judgement, not measurement): the epic #888 with the protocol triggers #833 and #933, and phase 1 of #908 (#889 to #892) with #818 and #987, and #1029, which takes the one-review-per-round setting to the other repositories that spend the same CodeRabbit allowance.
 
-#818, #833, #878, #879, #880, #881, #882, #883, #884, #885, #886, #887, #888, #889, #890, #891, #892, #933, #987.
+#818, #833, #878, #879, #880, #881, #882, #883, #884, #885, #886, #887, #888, #889, #890, #891, #892, #933, #987, #1029.
 
 ### Search and actuality dates
 
@@ -337,9 +337,9 @@ The pipeline picks a task, implements it, reviews it and opens a pull request on
 
 ### Instruction guard and hardening
 
-Repository instructions are checked before ingestion, and the owner gets a review queue of snapshots. Level low, wave W9, 12 issues, effort L (judgement, not measurement).
+Repository instructions are checked before ingestion, and the owner gets a review queue of snapshots. Level low, wave W9, 13 issues, effort L (judgement, not measurement); #1031 adds the owner's review of the vulnerability scan's exceptions.
 
-#463, #464, #465, #466, #467, #468, #506, #511, #553, #555, #657, #659.
+#463, #464, #465, #466, #467, #468, #506, #511, #553, #555, #657, #659, #1031.
 
 ### Platform and distribution
 
@@ -375,7 +375,7 @@ It is a decision about order, not about closing a backlog.
 
 ## Provenance
 
-- The backlog was not re-triaged. The 263 placements of 2026-12-04 are kept as they were, from the work map `roadmap-2026-12`, which took them from the `triage` node of `release-2026-12-promo-5dd7`. The 115 issues filed since the snapshot (111 that the map's 17:11Z build of 2026-12-22 showed as unplaced, and #1019 and #1022 to #1024 filed after it) were classified here, by epic first (#877, #888, #908, #914, #968) and then by title and labels.
+- The backlog was not re-triaged. The 263 placements of 2026-12-04 are kept as they were, from the work map `roadmap-2026-12`, which took them from the `triage` node of `release-2026-12-promo-5dd7`. The 117 issues filed since the snapshot (111 that the map's 17:11Z build of 2026-12-22 showed as unplaced, and #1019, #1022 to #1024, #1029 and #1031 filed after it) were classified here, by epic first (#877, #888, #908, #914, #968) and then by title and labels.
 - The order of W1 to W3 follows the owner's decisions recorded in the project's journal: W1 began on 2026-12-07; after W0 come the watch service and the round cap, then search with its eval set first, then the cloud coordinator; and the dates come from measured experience rather than a planned rate (all three decided on 2026-12-08); processes enter W3 ahead of search once their issues are filed (decided on 2026-12-22). The first map's themes keep their relative order behind them.
 - Throughput was measured on 2026-12-22 with `gh` and the map's own link rules, as "What the numbers say" describes.
 - This plan moves no label: the autodev labels follow the owner's yes to a wave.
