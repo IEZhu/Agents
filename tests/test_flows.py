@@ -488,26 +488,33 @@ def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergea
 
 
 def test_pr_review_autodev_requests_coderabbit_after_each_push():
-    """A runner's push no longer starts a CodeRabbit pass, so a run that only pushed would wait for nothing."""
+    """A runner's push no longer starts a CodeRabbit pass, so a run that only pushed would wait for nothing.
+    It asked only after its own push, so a head an earlier run or a person pushed got no request."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
     autodev = review[review.index("## Autodev mode"):]
     for phrase in ("A push starts no CodeRabbit pass ([step 3](#3-obtain-reviews-for-the-current-head)); only "
                    "opening the pull request does.",
-                   "After each push to the open pull request, ask CodeRabbit for that head once, with the exact "
-                   "comment `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
-                   "`@coderabbitai full review`",
-                   # A run of the head that is going, or a finished review, makes the request redundant;
-                   # past `success`, so a skipped run added to the list fails the pin.
-                   "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`) already show a "
-                   "CodeRabbit run of it queued, in progress or concluded `success`. Copilot reviews the first "
-                   "head",
-                   "the resumed run asks again once the pause has passed if the head still has no CodeRabbit review",
-                   "A push alone gives CodeRabbit nothing to run, so a head waits for it only after item 5's "
-                   "request.",
+                   # The trigger is the head, not this run's push; past `success`, so a skipped run added to
+                   # the list fails the pin.
+                   "Ask on the head, not only after your own push: whenever the current head has no CodeRabbit "
+                   "run queued, in progress or concluded `success` in its check runs "
+                   "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`), and no earlier "
+                   "`@coderabbitai review` comment for it, one newer than the head commit, among the pull "
+                   "request's comments",
+                   "ask CodeRabbit for that head once, with the exact comment `@coderabbitai review` "
+                   "(`{gh_cmd} comment`, without the marker), never `@coderabbitai full review`.",
+                   "That covers a head this run pushed, one an earlier run pushed without asking, and one "
+                   "someone else pushed.",
+                   "the resumed run asks again once the pause has passed if the head still has no CodeRabbit "
+                   "review, although that request is an earlier comment for it.",
+                   "A push alone gives CodeRabbit nothing to run, so a head waits for it only after a request "
+                   "for that head, item 5's or an earlier one.",
                    # The broker still accepts both commands; the flow sends one.
                    "this flow sends only the first (item 5)"):
         assert phrase in autodev, phrase
-    assert "Request CodeRabbit with the exact comment" not in autodev
+    for gone in ("Request CodeRabbit with the exact comment",
+                 "After each push to the open pull request, ask CodeRabbit for that head once"):
+        assert gone not in autodev, gone
 
 
 def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
