@@ -35,9 +35,9 @@ def _days(current, now: datetime, count: int) -> list:
     return [today - timedelta(days=offset) for offset in range(count - 1, -1, -1)]
 
 
-def _spans(state: Path, current, days) -> list:
-    """``(day, start, end)`` per day: a day that has a file keeps the bounds stored in it."""
-    saved = store.load_days(state, days)
+def _spans(current, days, saved: dict) -> list:
+    """``(day, start, end)`` per day: a day that has a file in ``saved`` (``store.load_days``) keeps the
+    bounds stored in it."""
     return [(day, *(store.bounds(saved[day]) if day in saved else current.bounds(day))) for day in days]
 
 
@@ -59,7 +59,7 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
         # feed the carry: read it again first, so its records and the status carried from it include
         # the rest of that day. An older day is never rewritten, since its transcripts may already be gone.
         wanted.insert(0, date.fromisoformat(previous["day"]))
-    spans = _spans(state, current, wanted)
+    spans = _spans(current, wanted, store.load_days(state, wanted))
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
                      link_check=link_check).read_days(spans)
@@ -113,12 +113,14 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
     A thread ends waiting when its latest ``custom-title`` row, by time across all its transcripts as
     the reader orders them, carries ``needs_user`` or ``review``; the threads with a transcript
     modified within the newest saved day's carry window are compared, by thread, with the records of
-    that day that show the same."""
+    that day that show the same. Each day's bounds and records come from one read of the saved days,
+    so a day another scan saves meanwhile with other bounds counts as not saved until the next run."""
     from src.memory.native import Refused
     now = now or datetime.now(timezone.utc)
     current = settings_module.load(state)
-    spans = _spans(state, current, _days(current, now, days))
-    saved = store.load_days(state, [day for day, _, _ in spans])
+    wanted = _days(current, now, days)
+    saved = store.load_days(state, wanted)
+    spans = _spans(current, wanted, saved)
     newest = store.newest(state)
     since = min(start for _, start, _ in spans)
     waiting_since = store.bounds(newest)[0] - timedelta(days=store.CARRY_DAYS) if newest else since

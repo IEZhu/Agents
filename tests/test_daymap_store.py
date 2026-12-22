@@ -173,6 +173,36 @@ def test_coverage_reports_a_thread_the_store_lacks(tmp_path):
     assert report["waiting"]["transcripts"] == 2 and report["waiting"]["missing"] == ["claude:" + sid(2)]
 
 
+def test_coverage_takes_a_days_bounds_and_records_from_one_read(tmp_path, monkeypatch):
+    """#950: a scan with Madrid's bounds that saves the day just after coverage read the saved days is not
+    compared with a prompt counted by the UTC bounds of that read: the day counts as not saved."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    morning = DAY + timedelta(days=1)
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{morning}T03"))  # in the UTC day, after Madrid's
+    modified = noon(morning, 3).timestamp() + 600
+    os.utime(path, (modified, modified))
+    now = noon(morning, 3) + timedelta(minutes=30)  # still DAY, which starts at 04:00 in UTC
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    real_load = store.load_days
+    pending = [True]
+
+    def load_days(state_dir, days):
+        loaded = real_load(state_dir, days)
+        if pending:
+            pending.clear()
+            madrid = settings_module.Settings(timezone="Europe/Madrid").bounds(DAY)
+            store.save(state_dir, [Result(DAY, [], counted)], [(DAY, *madrid)], now, b"k" * 32)
+        return loaded
+
+    monkeypatch.setattr(store, "load_days", load_days)
+    report = coverage(state, 1, now, config_dirs=[config])
+    assert report["days"] == [{"day": str(DAY), "saved": False, "prompted": 1, "stored": 0,
+                               "missing": ["claude:" + sid(1)]}]
+    monkeypatch.setattr(store, "load_days", real_load)
+    report = coverage(state, 1, now, config_dirs=[config])  # the saved bounds end before the prompt
+    assert report["days"] == [{"day": str(DAY), "saved": True, "prompted": 0, "stored": 0, "missing": []}]
+
+
 def test_privacy_no_planted_text_is_saved_under_the_state_directory(tmp_path, monkeypatch, capsys):
     today = settings_module.Settings(timezone="UTC").day_of(datetime.now(timezone.utc))
     s = sid(30)
