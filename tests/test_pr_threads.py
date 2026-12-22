@@ -391,11 +391,28 @@ def test_a_comment_answered_elsewhere_counts_for_itself_only():
 
 def test_a_thread_the_owner_said_does_not_block_is_exempt():
     open_thread, other = checked(note(1, "someone", "Please rename")), checked(note(5, BOT))
-    decision = thread_check.decide([open_thread, other], yours, exempt={1})
+    decision = thread_check.decide([open_thread, other], yours, exempt={1: 1})
     assert reasons(decision) == [(5, "unresolved, and c5 by coderabbitai waits for an answer")]
     assert [(verdict.comment, verdict.reason) for verdict in decision.exempt] == [
         (1, "unresolved, and c1 by someone waits for an answer")]
-    assert thread_check.decide([open_thread, other], yours, exempt={1, 5}).passed
+    assert thread_check.decide([open_thread, other], yours, exempt={1: 1, 5: 5}).passed
+
+
+def test_an_exemption_covers_the_comments_the_owner_saw_and_no_later_one():
+    """#987 review: an exemption names the thread by its first comment and the newest comment the owner
+    saw in it, so a finding that arrives after the owner's decision blocks the thread again."""
+    later = checked(note(9, "someone", "Nit"), note(10, BOT, "A new finding after the exemption"))
+    assert reasons(thread_check.decide([later], yours, exempt={9: 9})) == [
+        (9, "unresolved, and c10 by coderabbitai waits for an answer; the exemption covers only the comments "
+            "up to c9")]
+    assert [verdict.comment for verdict in thread_check.decide([later], yours, exempt={9: 10}).exempt] == [9]
+    # An answer of ours after the newest comment the owner saw answers what came after it too.
+    answered = checked(note(9, "someone", "Nit"), note(10, BOT, "A finding"), note(11, ME, "Fixed."))
+    assert thread_check.decide([answered], yours, exempt={9: 9}).passed
+    # A newest comment the check does not read in the thread covers nothing that waits.
+    assert not thread_check.decide([later], yours, exempt={9: 99999}).passed
+    assert thread_check.waiting_after(later, 9, yours) == [later["comments"][1]]
+    assert thread_check.waiting_after(later, 99999, yours) == later["comments"]
 
 
 def test_a_thread_whose_comments_cannot_be_read_blocks():
@@ -457,26 +474,39 @@ def test_check_complete_in_autodev_mode_needs_the_marker_and_names_the_owners_th
     # Item 6 lets the agent resolve only an allowlisted bot's thread or its own: a User with a bot's
     # login started this one, so the owner decides it.
     assert ("  BLOCKS src/x.py:5 c51: unresolved, and c51 by coderabbitai waits for an answer; item 6 leaves "
-            "it to the owner, who resolves it or says it does not block (--exempt c51)\n") in out
+            "it to the owner, who resolves it or says it does not block (--exempt c51@c51)\n") in out
     assert out.count("item 6") == 1
     assert [args[3] for args in fake_gh if args[:2] == ("api", "graphql")] == [f"query={pr_threads.AUTODEV_QUERY}"]
 
 
 def test_check_complete_exempts_the_threads_the_owner_said_do_not_block(monkeypatch, capsys, fake_gh):
-    code = check(monkeypatch, "--exempt", "c11", "--exempt", "21", "--exempt", "discussion_r31",
-                 "--exempt", "https://github.com/IEZhu/Agents/pull/7#discussion_r51", "--exempt", "c999")
+    code = check(monkeypatch, "--exempt", "c11@c12", "--exempt", "21@22", "--exempt", "discussion_r31@c31",
+                 "--exempt", "https://github.com/IEZhu/Agents/pull/7#discussion_r51@c51", "--exempt", "c999@c999")
     assert code == 0
     out = capsys.readouterr().out
     assert out.startswith("#7 head aaaaaaa: the thread check passes on 5 threads, 4 exempt\n")
-    assert "  EXEMPT src/x.py:3 c31: unresolved, and c31 by coderabbitai waits for an answer\n" in out
-    assert "  EXEMPT c999: no thread of #7 starts with this comment\n" in out
+    assert "  EXEMPT src/x.py:3 c31@c31: unresolved, and c31 by coderabbitai waits for an answer\n" in out
+    assert "  EXEMPT c999@c999: no thread of #7 starts with this comment\n" in out
     assert "BLOCKS" not in out
 
 
 def test_check_complete_exempts_only_the_named_thread(monkeypatch, capsys, fake_gh):
-    assert check(monkeypatch, "--exempt", "c31") == pr_threads.BLOCKED
+    assert check(monkeypatch, "--exempt", "c31@c31") == pr_threads.BLOCKED
     out = capsys.readouterr().out
-    assert "  EXEMPT src/x.py:3 c31:" in out and "  BLOCKS src/x.py:5 c51:" in out
+    assert "  EXEMPT src/x.py:3 c31@c31:" in out and "  BLOCKS src/x.py:5 c51:" in out
+
+
+def test_check_complete_blocks_an_exempt_thread_again_on_a_later_comment(monkeypatch, capsys, fake_gh):
+    """The owner exempted the thread when its newest comment was c71; c72 came later and waits."""
+    monkeypatch.setitem(globals(), "THREADS", [LATE])
+    assert check(monkeypatch, "--exempt", "c71@c71") == pr_threads.BLOCKED
+    out = capsys.readouterr().out
+    assert ("  BLOCKS src/x.py:7 c71: resolved, but c72 by coderabbitai waits for an answer; the exemption covers "
+            "only the comments up to c71\n") in out
+    assert "EXEMPT" not in out  # the thread is known, so the exemption is not reported as naming none
+    assert check(monkeypatch, "--exempt", "c71@c72") == 0
+    assert "  EXEMPT src/x.py:7 c71@c72: resolved, but c72 by coderabbitai waits for an answer\n" in (
+        capsys.readouterr().out)
 
 
 def refusing(monkeypatch, failure):
@@ -520,11 +550,14 @@ def test_check_complete_fails_closed_without_gh(monkeypatch, capsys):
 
 
 @pytest.mark.parametrize("argv, error", [
-    (["7", "--exempt", "c1"], "--exempt is used only with --check-complete"),
+    (["7", "--exempt", "c1@c1"], "--exempt is used only with --check-complete"),
     (["--check-complete"], "--check-complete takes one PR number"),
     (["7", "--check-complete", "--closed"], "--check-complete takes one PR number"),
     (["7", "--check-complete", "--resolve-mine"], "--check-complete takes one PR number"),
-    (["7", "--check-complete", "--exempt", "PRRT_x"], "names no thread"),
+    (["7", "--check-complete", "--exempt", "PRRT_x"], "names no exemption"),
+    # The first comment alone would let a later finding pass (#987 review): the newest one is required.
+    (["7", "--check-complete", "--exempt", "c1"], "names no exemption"),
+    (["7", "--check-complete", "--exempt", "c1@"], "names no exemption"),
 ])
 def test_check_complete_refuses_wrong_arguments_before_any_gh_call(monkeypatch, capsys, fake_gh, argv, error):
     with pytest.raises(SystemExit) as raised:

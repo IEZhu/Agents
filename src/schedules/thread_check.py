@@ -8,8 +8,10 @@ flows/pr-review.md runs it in step 5 and before both completion statuses of its 
 A thread blocks while it is unresolved, and while a comment in it waits for an answer: a comment
 that is not ours, with no comment of ours after it in the thread, and that the caller does not
 count as answered elsewhere (``handled``: a runner session answers in a pull request comment,
-since it cannot reply in a thread). A thread the owner said does not block is exempt; it is named
-by its first comment, whose database ID is the one in the thread's ``#discussion_r<ID>`` link.
+since it cannot reply in a thread). A thread the owner said does not block is exempt while no
+comment newer than the newest one the owner saw in it waits for an answer: the exemption names the
+thread by its first comment, whose database ID is the one in the thread's ``#discussion_r<ID>``
+link, and that newest comment, so a finding that arrives after the owner's decision blocks again.
 
 Who "we" are, and which threads and comments count, is the caller's to say: the helper passes
 every thread with its first and last comment, the broker only the threads a runner session may
@@ -85,18 +87,31 @@ def reason(thread: Mapping, ours: Ours, handled: Collection[int] = ()) -> str | 
     return None
 
 
+def waiting_after(thread: Mapping, seen: int, ours: Ours, handled: Collection[int] = ()) -> list[Mapping]:
+    """The comments that wait for an answer and came after the comment ``seen``, oldest first. When
+    ``seen`` is none of the comments the caller passed, every comment that waits, since the check
+    cannot tell which of them the owner saw."""
+    comments = list(thread.get("comments") or [])
+    ids = [comment.get("databaseId") for comment in comments]
+    return waiting(comments[ids.index(seen) + 1:] if seen in ids else comments, ours, handled)
+
+
 def decide(threads: Iterable[Mapping], ours: Ours, *, handled: Collection[int] = (),
-           exempt: Collection[int] = ()) -> Decision:
+           exempt: Mapping[int, int] | None = None) -> Decision:
     """The check over ``threads``, each ``{"id", "isResolved", "path", "line", "comments"}`` with its
     comments oldest first, each comment ``{"databaseId", "author": {"login"}, "body"}``. ``ours``
-    tells our comments; ``exempt`` holds the first comments of threads the owner said do not block."""
+    tells our comments; ``exempt`` maps the first comment of a thread the owner said does not block to
+    the newest comment the owner saw in it, and the thread is exempt while none after that one waits."""
+    exempt = exempt or {}
     blocking, exempted = [], []
     for thread in threads:
         why, first = reason(thread, ours, handled), first_comment(thread)
-        if first is not None and first in exempt:
+        seen = exempt.get(first) if first is not None else None
+        if seen is not None and not waiting_after(thread, seen, ours, handled):
             exempted.append(_verdict(thread, first, why or "it would not block"))
         elif why:
-            blocking.append(_verdict(thread, first, why))
+            lapsed = f"; the exemption covers only the comments up to c{seen}" if seen is not None else ""
+            blocking.append(_verdict(thread, first, why + lapsed))
     return Decision(tuple(blocking), tuple(exempted))
 
 

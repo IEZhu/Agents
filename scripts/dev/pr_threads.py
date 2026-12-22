@@ -4,7 +4,7 @@
     python scripts/dev/pr_threads.py 95 --resolve-mine   # resolve threads whose last comment is yours
     python scripts/dev/pr_threads.py --closed            # every merged/closed PR with an unresolved thread or a late reply
     python scripts/dev/pr_threads.py 95 --mode autodev   # a self-development PR (flows/pr-review.md#autodev-mode)
-    python scripts/dev/pr_threads.py 95 --check-complete [--mode autodev] [--exempt c123]  # the thread check
+    python scripts/dev/pr_threads.py 95 --check-complete [--mode autodev] [--exempt c123@c130]  # the thread check
 
 "Yours" is the account `gh` is logged in as. A thread is answered once its last
 comment is yours; resolve it only after the reply says what was done (the fix commit,
@@ -33,8 +33,10 @@ and 10) and exits 0 when the threads allow completion, 1 when a thread blocks, e
 its reason, and 2 when the check cannot run: a listing `gh` or the broker refuses does not pass.
 The rule is `src.schedules.thread_check`, which the broker's `gh.check_complete` shares: a thread
 blocks while it is unresolved, or while a comment in it has no answer of yours after it, with
-"yours" as above for the mode. `--exempt` names a thread the owner said does not block, by its
-first comment as the check prints it (`c123`), or as the number of its `#discussion_r123` link.
+"yours" as above for the mode. `--exempt c123@c130` names a thread the owner said does not block
+by its first comment as the check prints it (`c123`, or the number of its `#discussion_r123`
+link), and the newest comment the owner saw in it (`c130`): the thread stays exempt only while no
+comment after that one waits for an answer, so a later finding blocks it again.
 """
 import argparse
 import json
@@ -46,8 +48,9 @@ import sys
 DEFAULT, AUTODEV = "default", "autodev"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BLOCKED, UNCHECKED = 1, 2  # exit codes of --check-complete besides 0, the pass
-# A thread named by its first comment: as the check prints it, its number, or its review link.
-EXEMPT_ID = re.compile(r"(?:c|(?:https://github\.com/\S+)?#?discussion_r)?([0-9]{1,20})")
+# An exemption: the thread's first comment as the check prints it, its number or its review link,
+# then `@` and the newest comment the owner saw in the thread.
+EXEMPT_ID = re.compile(r"(?:c|(?:https://github\.com/\S+)?#?discussion_r)?([0-9]{1,20})@c?([0-9]{1,20})")
 
 # Threads are paged with a cursor; each thread's first comment (the finding) and last
 # comment (who spoke last) are fetched directly, so long threads need no paging.
@@ -206,9 +209,16 @@ def owners_decision(thread: dict, me: str, agent: str | None) -> bool:
     return not (trusted(graphql_user(first)) or answered(first, me, AUTODEV, agent))
 
 
-def check(repo: str, number: int, me: str, mode: str = DEFAULT, exempt=frozenset()) -> int:
+def exemption(thread: dict) -> str:
+    """The `--exempt` form for the thread as the check reads it now: its first and its newest comment."""
+    return f"c{thread['comments'][0]['databaseId']}@c{thread['comments'][-1]['databaseId']}"
+
+
+def check(repo: str, number: int, me: str, mode: str = DEFAULT, exempt: dict[int, int] | None = None) -> int:
     """The thread check (`thread_check.decide`): 0 when the threads allow completion, `BLOCKED` when one
-    blocks. Each blocking thread is printed with its reason, an exempt one with what it would block on."""
+    blocks. Each blocking thread is printed with its reason, an exempt one with what it would block on.
+    ``exempt`` maps a thread's first comment to the newest comment the owner saw in it."""
+    exempt = exempt or {}
     owner, name = repo.split("/")
     head, nodes, author = threads(owner, name, number, AUTODEV_QUERY if mode == AUTODEV else QUERY)
     listed = [as_thread(node) for node in nodes]
@@ -225,12 +235,13 @@ def check(repo: str, number: int, me: str, mode: str = DEFAULT, exempt=frozenset
         hint = ""
         if mode == AUTODEV and owners_decision(by_id[verdict.thread], me, author):
             hint = (f"; item 6 leaves it to the owner, who resolves it or says it does not block "
-                    f"(--exempt c{verdict.comment})")
+                    f"(--exempt {exemption(by_id[verdict.thread])})")
         print(f"  BLOCKS {verdict.path}:{verdict.line} c{verdict.comment}: {verdict.reason}{hint}")
     for verdict in decision.exempt:
-        print(f"  EXEMPT {verdict.path}:{verdict.line} c{verdict.comment}: {verdict.reason}")
-    for unknown in sorted(set(exempt) - {verdict.comment for verdict in decision.exempt}):
-        print(f"  EXEMPT c{unknown}: no thread of #{number} starts with this comment")
+        print(f"  EXEMPT {verdict.path}:{verdict.line} c{verdict.comment}@c{exempt[verdict.comment]}: "
+              f"{verdict.reason}")
+    for unknown in sorted(set(exempt) - {thread["comments"][0]["databaseId"] for thread in listed}):
+        print(f"  EXEMPT c{unknown}@c{exempt[unknown]}: no thread of #{number} starts with this comment")
     return 0 if decision.passed else BLOCKED
 
 
@@ -246,12 +257,14 @@ def check_command(number: int, mode: str, exempt) -> int:
         return UNCHECKED
 
 
-def exempt_id(text: str) -> int:
+def exempt_id(text: str) -> tuple[int, int]:
+    """An exemption: the thread's first comment and the newest comment the owner saw in it."""
     match = EXEMPT_ID.fullmatch(text.strip())
     if not match:
-        raise argparse.ArgumentTypeError(f"{text!r} names no thread: give its first comment as c<ID> or <ID>, "
-                                         "or its #discussion_r<ID> link")
-    return int(match[1])
+        raise argparse.ArgumentTypeError(
+            f"{text!r} names no exemption: give the thread's first comment and the newest comment the owner "
+            "saw in it as c<first>@c<newest>; the first may also be <ID> or its #discussion_r<ID> link")
+    return int(match[1]), int(match[2])
 
 
 def main() -> None:
@@ -264,9 +277,10 @@ def main() -> None:
     parser.add_argument("--check-complete", action="store_true",
                         help="the thread check of flows/pr-review.md: exit 0 when the threads allow completion, "
                              "1 when one blocks, 2 when the check cannot run")
-    parser.add_argument("--exempt", action="append", default=[], type=exempt_id, metavar="ID",
-                        help="with --check-complete, a thread the owner said does not block, by its first "
-                             "comment (c<ID>, <ID> or its #discussion_r<ID> link); repeatable")
+    parser.add_argument("--exempt", action="append", default=[], type=exempt_id, metavar="c<first>@c<newest>",
+                        help="with --check-complete, a thread the owner said does not block: its first comment "
+                             "(c<ID>, <ID> or its #discussion_r<ID> link), then @ and the newest comment the "
+                             "owner saw in it; exempt only while no later comment waits; repeatable")
     args = parser.parse_args()
     if args.mode == AUTODEV and args.resolve_mine:
         parser.error("--resolve-mine is not used in autodev mode: resolve only the threads of allowlisted bots "
@@ -276,7 +290,7 @@ def main() -> None:
     if args.check_complete:
         if args.pr is None or args.closed or args.resolve_mine:
             parser.error("--check-complete takes one PR number, without --closed or --resolve-mine")
-        sys.exit(check_command(args.pr, args.mode, frozenset(args.exempt)))
+        sys.exit(check_command(args.pr, args.mode, dict(args.exempt)))
     repo = gh("repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner").strip()
     me = gh("api", "user", "--jq", ".login").strip()
     if args.closed:

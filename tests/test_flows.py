@@ -330,7 +330,11 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
     review = " ".join(FlowCatalog().load("pr-review").content.split())
     merge = review[review.index("## 5. Merge when ready"):review.index("## 6. Report the outcome")]
     for term in ("`pr_threads.py N --check-complete`", "`--mode autodev`", "go on only when it exits 0",
-                 "`--exempt c<ID>`", "on GitLab", "A `no-merge` run makes the same check"):
+                 # An exemption keyed by the first comment alone let a later finding pass (#987 review).
+                 "`--exempt c<first>@c<newest>`: its first comment as the command prints it, and the newest "
+                 "comment the owner saw in it. It stays exempt only while no comment newer than that one waits "
+                 "for an answer, so a later finding blocks it again",
+                 "on GitLab", "A `no-merge` run makes the same check"):
         assert term in merge, term
     autodev = review[review.index("## Autodev mode"):]
     limit = autodev[autodev.index("8. **The bot-round limit**"):autodev.index("9. **No waiting")]

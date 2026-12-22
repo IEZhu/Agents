@@ -831,8 +831,11 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   comment that arrived between your check and your reply now sits above your
   reply, which the command counts as its answer, and sends the thread back to
   step 4. A thread the owner has said does not block, in autodev mode such as
-  one item 6 does not let you resolve, is passed with `--exempt c<ID>` as the
-  command prints it; name it in the report. The helper reads only GitHub: on
+  one item 6 does not let you resolve, is passed with
+  `--exempt c<first>@c<newest>`: its first comment as the command prints it,
+  and the newest comment the owner saw in it. It stays exempt only while no
+  comment newer than that one waits for an answer, so a later finding blocks
+  it again; name it in the report. The helper reads only GitHub: on
   GitLab, list the merge request's discussions through the platform's
   supported actions after the last bot reply, and go on only when none is
   unresolved and no resolved one ends with a note that is not yours. A
