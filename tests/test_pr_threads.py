@@ -22,10 +22,16 @@ pr_threads = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pr_threads)
 
 REPO, ME, HEAD, OLD = "IEZhu/Agents", "WonderMr", "a" * 40, "b" * 40
-PR_AUTHOR = ME  # the pull request's author; a cloud run opens its own from another account
-AGENT = "agent-account"
+AGENT, AGENT_ID = "agent-account", 7  # the account a cloud run opens its pull requests and replies from
 OWNER_ID, BOT, BOT_ID = 5370211, "coderabbitai", 136622811  # GraphQL names the bot without `[bot]`
 COPILOT, COPILOT_ID = "copilot-pull-request-reviewer[bot]", 175728472
+# GraphQL authors: the agent is told by node type and account ID, never by login (#987 review).
+OWNER_ACCOUNT = {"__typename": "User", "login": ME, "databaseId": OWNER_ID}
+CLOUD_ACCOUNT = {"__typename": "User", "login": AGENT, "databaseId": AGENT_ID}
+PR_AUTHOR = OWNER_ACCOUNT  # the pull request's author; a cloud run opens its own from CLOUD_ACCOUNT
+# The agent's impostors: a User that took the cloud account's login, and a Bot with the owner's login and ID.
+TAKEN_LOGIN = {"__typename": "User", "login": AGENT, "databaseId": AGENT_ID + 1}
+OWNERS_LOGIN = {"__typename": "Bot", "login": ME, "databaseId": OWNER_ID}
 
 
 def comment(database_id, author, body, kind="Bot", account_id=BOT_ID):
@@ -35,6 +41,15 @@ def comment(database_id, author, body, kind="Bot", account_id=BOT_ID):
 
 def owner(database_id, body):
     return comment(database_id, ME, body, "User", OWNER_ID)
+
+
+def cloud(database_id, body):
+    return comment(database_id, AGENT, body, "User", AGENT_ID)
+
+
+def by(database_id, account, body):
+    """A comment of ``account``, a GraphQL author."""
+    return {"databaseId": database_id, "author": account, "body": body}
 
 
 def thread(thread_id, line, first, last, resolved=False):
@@ -66,9 +81,8 @@ REVIEWS = [[
 ]]
 
 
-def selection(query, alias):
-    """The fields a GraphQL query selects for each comment of ``alias`` (``first`` or ``last``)."""
-    start = query.index("nodes{", query.index(f"{alias}:comments(")) + len("nodes{")
+def inside(query, start):
+    """What a GraphQL query selects from ``start``, just after an opening brace, to the brace closing it."""
     depth, end = 1, start
     while depth:
         depth += {"{": 1, "}": -1}.get(query[end], 0)
@@ -76,14 +90,31 @@ def selection(query, alias):
     return query[start:end - 1]
 
 
+def selection(query, alias):
+    """The fields a GraphQL query selects for each comment of ``alias`` (``first`` or ``last``)."""
+    return inside(query, query.index("nodes{", query.index(f"{alias}:comments(")) + len("nodes{"))
+
+
+def pull_author(query):
+    """The fields a GraphQL query selects for the pull request's author, or None when it reads none."""
+    opening = "headRefOid author{"
+    return inside(query, query.index(opening) + len(opening)) if opening in query else None
+
+
+def actor(author, fields):
+    """A recorded author as GitHub answers ``fields``: its login, its node type when they name it, and its
+    account ID only for a node type a fragment of theirs reads it on."""
+    shaped = {"login": author["login"]}
+    if "__typename" in fields:
+        shaped["__typename"] = author["__typename"]
+    if f"... on {author['__typename']}{{databaseId}}" in fields:
+        shaped["databaseId"] = author["databaseId"]
+    return shaped
+
+
 def answer(node, fields):
     """A recorded comment as GitHub answers ``fields``: only what they name."""
-    author = node["author"]
-    shaped = {"databaseId": node["databaseId"], "author": {"login": author["login"]}}
-    if "__typename" in fields:
-        shaped["author"]["__typename"] = author["__typename"]
-    if "... on Bot{databaseId}" in fields and author["__typename"] == "Bot":
-        shaped["author"]["databaseId"] = author["databaseId"]
+    shaped = {"databaseId": node["databaseId"], "author": actor(node["author"], fields)}
     if re.search(r"\bbody\b", fields):
         shaped["body"] = node["body"]
     return shaped
@@ -107,8 +138,8 @@ def fake_gh(monkeypatch):
             nodes = [{**item, "first": {"nodes": [answer(item["first"], first)]},
                       "last": {"nodes": [answer(item["last"], last)]}} for item in THREADS]
             pull = {"headRefOid": HEAD}
-            if "author{login} reviewThreads" in query:
-                pull["author"] = {"login": PR_AUTHOR}
+            if pull_author(query) is not None:
+                pull["author"] = actor(PR_AUTHOR, pull_author(query))
             return json.dumps({"data": {"repository": {"pullRequest": {
                 **pull,
                 "reviewThreads": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}}})
@@ -222,7 +253,7 @@ def test_marker_is_the_first_line(body, expected):
     """#987: one rule reads the marker, `thread_check.marked`, which the broker shares
     (tests/test_schedules_broker.py); the helper's autodev answer is the account's marked comment."""
     assert thread_check.marked(body) is expected
-    assert pr_threads.answered({"author": {"login": ME}, "body": body}, ME, pr_threads.AUTODEV) is expected
+    assert pr_threads.answered({"author": OWNER_ACCOUNT, "body": body}, ME, pr_threads.AUTODEV) is expected
     assert not hasattr(pr_threads, "marked")
 
 
@@ -291,10 +322,10 @@ def test_closed_scan_keeps_a_pr_whose_only_outstanding_thread_is_resolved(monkey
 def test_closed_scan_in_autodev_mode_picks_prs_by_the_autodev_rule(monkeypatch, capsys, fake_gh):
     """The scan picks pull requests by the rule `show` lists threads with: in autodev mode a resolved
     thread whose last word is the cloud run's marked reply is answered and keeps no pull request in."""
-    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", AGENT)
-    cloud = thread("T_cloud", 3, comment(31, BOT, "Finding three"),
-                   comment(32, AGENT, "<!-- autodev -->\nMoved to Follow-ups.", "User", 7), resolved=True)
-    serve_closed(monkeypatch, {7: [cloud, LATE], 8: [cloud]})
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", CLOUD_ACCOUNT)
+    answered_by_cloud = thread("T_cloud", 3, comment(31, BOT, "Finding three"),
+                               cloud(32, "<!-- autodev -->\nMoved to Follow-ups."), resolved=True)
+    serve_closed(monkeypatch, {7: [answered_by_cloud, LATE], 8: [answered_by_cloud]})
     run(monkeypatch, "--closed", "--mode", "autodev")
     out = capsys.readouterr().out
     assert "#7 head" in out and "LAST WORD NOT YOURS src/x.py:7" in out
@@ -314,19 +345,22 @@ def test_autodev_mode_marks_the_trust_of_the_last_word(monkeypatch, capsys, fake
 
 
 @pytest.mark.parametrize("author, body, mode, listed", [
-    (ME, "Fixed.", "default", False),
-    (AGENT, "<!-- autodev -->\nFixed.", "default", True),
-    (ME, "<!-- autodev -->\nFixed.", "autodev", False),
-    (AGENT, "<!-- autodev -->\nFixed.", "autodev", False),
-    (ME, "Fixed.", "autodev", True),
-    (AGENT, "Fixed.", "autodev", True),
+    (OWNER_ACCOUNT, "Fixed.", "default", False),
+    (CLOUD_ACCOUNT, "<!-- autodev -->\nFixed.", "default", True),
+    (OWNER_ACCOUNT, "<!-- autodev -->\nFixed.", "autodev", False),
+    (CLOUD_ACCOUNT, "<!-- autodev -->\nFixed.", "autodev", False),
+    (OWNER_ACCOUNT, "Fixed.", "autodev", True),
+    (CLOUD_ACCOUNT, "Fixed.", "autodev", True),
+    (TAKEN_LOGIN, "<!-- autodev -->\nFixed.", "autodev", True),
+    (OWNERS_LOGIN, "<!-- autodev -->\nFixed.", "autodev", True),
 ])
 def test_a_resolved_threads_last_word_is_yours_by_the_modes_rule(monkeypatch, author, body, mode, listed):
     """#987: in autodev mode the marker decides for both accepted identities, the account and the pull
-    request's author; the default mode counts any comment of the account."""
+    request's author, each told by node type and account ID; the default mode counts any comment of the
+    account."""
     resolved = {"id": "T_r", "isResolved": True, "first": {"nodes": [comment(11, BOT, "Finding")]},
-                "last": {"nodes": [comment(12, author, body, "User", 7)]}}
-    assert pr_threads.last_word_not_yours(resolved, ME, mode, AGENT) is listed
+                "last": {"nodes": [by(12, author, body)]}}
+    assert pr_threads.last_word_not_yours(resolved, ME, mode, CLOUD_ACCOUNT) is listed
 
 
 # --- the thread check (#987) ---------------------------------------------------------------------------
@@ -421,21 +455,35 @@ def test_a_thread_whose_comments_cannot_be_read_blocks():
 
 
 @pytest.mark.parametrize("author, body, mode, passes", [
-    (ME, "Fixed.", "default", True),
-    (ME, "<!-- autodev -->\nFixed.", "default", True),
-    (AGENT, "<!-- autodev -->\nFixed.", "default", False),
-    (ME, "<!-- autodev -->\nFixed.", "autodev", True),
-    (AGENT, "<!-- autodev -->\nFixed.", "autodev", True),
-    (ME, "Fixed.", "autodev", False),
-    (AGENT, "Fixed.", "autodev", False),
-    ("someone", "<!-- autodev -->\nFixed.", "autodev", False),
+    (OWNER_ACCOUNT, "Fixed.", "default", True),
+    (OWNER_ACCOUNT, "<!-- autodev -->\nFixed.", "default", True),
+    (CLOUD_ACCOUNT, "<!-- autodev -->\nFixed.", "default", False),
+    (OWNER_ACCOUNT, "<!-- autodev -->\nFixed.", "autodev", True),
+    (CLOUD_ACCOUNT, "<!-- autodev -->\nFixed.", "autodev", True),
+    (OWNER_ACCOUNT, "Fixed.", "autodev", False),
+    (CLOUD_ACCOUNT, "Fixed.", "autodev", False),
+    ({"__typename": "User", "login": "someone", "databaseId": 4}, "<!-- autodev -->\nFixed.", "autodev", False),
+    # A login tells no account (#987 review): neither impostor is the agent, marked or not.
+    (TAKEN_LOGIN, "<!-- autodev -->\nFixed.", "autodev", False),
+    (OWNERS_LOGIN, "<!-- autodev -->\nFixed.", "autodev", False),
 ])
 def test_in_autodev_mode_only_the_agents_marked_reply_answers_for_both_identities(author, body, mode, passes):
-    """The account and the pull request's author (``AGENT`` here) answer only with the marker in autodev
-    mode, where the owner shares the account; the default mode counts the account's every comment."""
-    thread_ = checked(note(1, BOT), note(2, author, body), resolved=True)
-    decision = thread_check.decide([thread_], lambda c: pr_threads.answered(c, ME, mode, AGENT))
+    """The owner account (a User with OWNER_ID) and the pull request's author (``CLOUD_ACCOUNT`` here), each
+    told by node type and account ID as the broker tells them, answer only with the marker in autodev mode,
+    where the owner shares the account; the default mode counts the account's every comment."""
+    thread_ = checked(note(1, BOT), by(2, author, body), resolved=True)
+    decision = thread_check.decide([thread_], lambda c: pr_threads.answered(c, ME, mode, CLOUD_ACCOUNT))
     assert decision.passed is passes
+
+
+def test_in_autodev_mode_an_author_without_type_and_id_is_never_the_agent():
+    """GitHub answers a deleted account as a null author, and reads no ID for a node type the query names
+    no fragment for: neither has an account to tell, so neither is the agent, even when the pull request's
+    author has none either."""
+    for author in (None, {"__typename": "Mannequin", "login": AGENT}):
+        reply = by(2, author, "<!-- autodev -->\nFixed.")
+        for agent in (None, {"__typename": "Mannequin", "login": AGENT}, CLOUD_ACCOUNT):
+            assert not pr_threads.answered(reply, ME, pr_threads.AUTODEV, agent), (author, agent)
 
 
 def check(monkeypatch, *argv):
@@ -588,20 +636,25 @@ def test_check_complete_refuses_wrong_arguments_before_any_gh_call(monkeypatch, 
 
 def test_autodev_mode_counts_a_marked_reply_of_the_pull_requests_author(monkeypatch, capsys, fake_gh):
     """A cloud run opens its pull request and replies from an account of its own: its marked reply
-    answers a thread, its unmarked comment does not, and in the default mode neither counts."""
-    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", AGENT)
+    answers a thread, its unmarked comment does not, and in the default mode neither counts. The helper
+    tells that account by the node type and account ID GitHub answers for the pull request's author, so
+    a marked reply of an account that only shares a login answers nothing (#987 review)."""
+    monkeypatch.setattr(sys.modules[__name__], "PR_AUTHOR", CLOUD_ACCOUNT)
     monkeypatch.setattr(sys.modules[__name__], "THREADS", [
-        thread("T_cloud", 1, comment(11, BOT, "Finding one"),
-               comment(12, AGENT, "<!-- autodev -->\nFixed in abc1234.", "User", 7)),
-        thread("T_plain", 2, comment(21, BOT, "Finding two"), comment(22, AGENT, "Fixed.", "User", 7)),
-        thread("T_late", 3, comment(31, BOT, "Finding three"),
-               comment(32, AGENT, "<!-- autodev -->\nMoved to Follow-ups.", "User", 7), resolved=True),
+        thread("T_cloud", 1, comment(11, BOT, "Finding one"), cloud(12, "<!-- autodev -->\nFixed in abc1234.")),
+        thread("T_plain", 2, comment(21, BOT, "Finding two"), cloud(22, "Fixed.")),
+        thread("T_late", 3, comment(31, BOT, "Finding three"), cloud(32, "<!-- autodev -->\nMoved to Follow-ups."),
+               resolved=True),
+        thread("T_taken", 4, comment(41, BOT, "Finding four"), by(42, TAKEN_LOGIN, "<!-- autodev -->\nFixed.")),
+        thread("T_named", 5, comment(51, BOT, "Finding five"), by(52, OWNERS_LOGIN, "<!-- autodev -->\nFixed.")),
     ])
     run(monkeypatch, "7", "--mode", "autodev")
     out = capsys.readouterr().out
     assert "  answered src/x.py:1 coderabbitai c11 TRUSTED\n" in out
     assert "  UNANSWERED src/x.py:2 coderabbitai c21 TRUSTED\n" in out
     assert "LAST WORD NOT YOURS src/x.py:3" not in out
+    assert "  UNANSWERED src/x.py:4 coderabbitai c41 TRUSTED\n" in out
+    assert "  UNANSWERED src/x.py:5 coderabbitai c51 TRUSTED\n" in out
     run(monkeypatch, "7")
     out = capsys.readouterr().out
     assert "  UNANSWERED src/x.py:1 coderabbitai c11\n" in out

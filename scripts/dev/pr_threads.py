@@ -21,7 +21,8 @@ In `autodev` mode the owner and self-development share one account (docs/autodev
 5.1), so the login cannot tell them apart: a thread counts as answered only when its last
 comment starts with the agent marker line (`thread_check.marked`, the rule the broker reads it
 by) and comes from that account or from the pull request's author, the account a cloud run
-opens its pull requests and writes its replies from.
+opens its pull requests and writes its replies from. Both are told by node type and account
+ID, never by login, as the broker tells the account: a `User` with `gate.OWNER_ID`.
 The same rule picks the resolved threads listed as LAST WORD NOT YOURS, so the owner's unmarked
 reply on a resolved thread is listed too (#987). The owner's reviews on the head are printed
 even when `gh` is logged in as the owner, and `--resolve-mine` is refused. Each thread
@@ -60,22 +61,24 @@ QUERY = """query($owner:String!,$name:String!,$n:Int!,$after:String){repository(
     nodes{id isResolved path line
       first:comments(first:1){nodes{databaseId author{login} body}}
       last:comments(last:1){nodes{databaseId author{login}}}}}}}}"""
-# Autodev mode also reads the last comment's body (the marker) and each author's node type
-# and bot account ID (the allowlist), as the broker's thread query does.
+# Autodev mode also reads the last comment's body (the marker) and each author's node type and account
+# ID, the pull request's author's too: the allowlisted bots and the agent are told by them, never by a
+# login, as the broker's thread query reads them.
 AUTODEV_QUERY = """query($owner:String!,$name:String!,$n:Int!,$after:String){repository(owner:$owner,name:$name){
-  pullRequest(number:$n){headRefOid author{login} reviewThreads(first:100,after:$after){
+  pullRequest(number:$n){headRefOid author{__typename login ... on Bot{databaseId} ... on User{databaseId}}
+    reviewThreads(first:100,after:$after){
     pageInfo{hasNextPage endCursor}
     nodes{id isResolved path line
-      first:comments(first:1){nodes{databaseId author{__typename login ... on Bot{databaseId}} body}}
-      last:comments(last:1){nodes{databaseId author{__typename login ... on Bot{databaseId}} body}}}}}}}"""
+      first:comments(first:1){nodes{databaseId author{__typename login ... on Bot{databaseId} ... on User{databaseId}} body}}
+      last:comments(last:1){nodes{databaseId author{__typename login ... on Bot{databaseId} ... on User{databaseId}} body}}}}}}}"""
 
 
 def gh(*args: str) -> str:
     return subprocess.check_output(["gh", *args], text=True)
 
 
-def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str, list[dict], str | None]:
-    """The head, every review thread, and the pull request's author when the query asks for it."""
+def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str, list[dict], dict | None]:
+    """The head, every review thread, and the pull request's author node when the query asks for it."""
     nodes, after = [], None
     while True:
         args = ["api", "graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"n={number}"]
@@ -88,7 +91,7 @@ def threads(owner: str, name: str, number: int, query: str = QUERY) -> tuple[str
         page = data["reviewThreads"]
         nodes += page["nodes"]
         if not page["pageInfo"]["hasNextPage"]:
-            return data["headRefOid"], nodes, ((data.get("author") or {}).get("login"))
+            return data["headRefOid"], nodes, data.get("author")
         after = page["pageInfo"]["endCursor"]
 
 
@@ -125,7 +128,7 @@ def trust(user: dict | None) -> str:
     return "TRUSTED" if trusted(user) else "untrusted"
 
 
-def last_word_not_yours(thread: dict, me: str, mode: str = DEFAULT, agent: str | None = None) -> bool:
+def last_word_not_yours(thread: dict, me: str, mode: str = DEFAULT, agent: dict | None = None) -> bool:
     """Resolved, but the last comment is not yours (`answered`): a reply that came after the
     resolution, or a reviewer that resolved its own thread and then answered in it. In autodev
     mode only the agent's marked reply is yours, from the account or the pull request's author,
@@ -133,12 +136,35 @@ def last_word_not_yours(thread: dict, me: str, mode: str = DEFAULT, agent: str |
     return thread["isResolved"] and not answered(thread["last"]["nodes"][0], me, mode, agent)
 
 
-def answered(last: dict, me: str, mode: str, agent: str | None = None) -> bool:
-    """The comment is yours; in autodev mode also marked, since the owner shares the account, and a
-    marked comment of ``agent``, the pull request's author, counts too: a cloud run writes from its own account."""
+def account(author: dict | None) -> tuple[str, int] | None:
+    """A GraphQL author's node type and integer account ID, which tell accounts apart where a login does
+    not: another account can take a login, and a bot's GraphQL login has no `[bot]`. None for a deleted
+    account, or a node type the query reads no ID for."""
+    if not isinstance(author, dict):
+        return None
+    kind, number = author.get("__typename"), author.get("databaseId")
+    return (kind, number) if isinstance(kind, str) and type(number) is int else None
+
+
+def owner_account() -> tuple[str, int]:
+    """The owner account, which the agent shares (design 5.1): a `User` with `gate.OWNER_ID`, as the broker
+    tells it, imported only in autodev mode."""
+    _on_path()
+    from src.schedules.gate import OWNER_ID
+
+    return "User", OWNER_ID
+
+
+def answered(last: dict, me: str, mode: str, agent: dict | None = None) -> bool:
+    """The comment is yours. In autodev mode the owner shares the account, so it is also marked, and its
+    author is told by node type and account ID as the broker tells it, never by login: the owner account,
+    or ``agent``, the pull request's author, since a cloud run opens its pull request and writes from an
+    account of its own."""
     if mode != AUTODEV:
         return login(last) == me
-    return thread_check().marked(last.get("body")) and login(last) in {me, agent}
+    author = account(last.get("author"))
+    return (thread_check().marked(last.get("body")) and author is not None
+            and author in {owner_account(), account(agent)})
 
 
 def review_bodies(repo: str, number: int, head: str, me: str, mode: str = DEFAULT) -> list[dict]:
