@@ -571,12 +571,27 @@ def price(value) -> Price:
     if value["unit"] != PRICE_UNIT:
         raise ValueError(f"a price is in {PRICE_UNIT}")
     parse_time(value["checked_at"])
-    rates = {rate: value.get(rate) for rate in CACHE_RATES}  # absent or null: not stated
-    numbers = [value["input"], value["output"], *(number for number in rates.values() if number is not None)]
-    if not all(type(number) in (int, float) and math.isfinite(number) and number >= 0 for number in numbers):
+    rates = {name: value.get(name) for name in CACHE_RATES}  # absent or null: not stated
+    return Price(_rate(value["input"]), _rate(value["output"]),
+                 **{name: None if number is None else _rate(number) for name, number in rates.items()})
+
+
+def _rate(number) -> float:
+    """One rate of a price as a float: a finite number at least 0, else ``ValueError``.
+
+    The reader and the writer share it. An integer too large for a float, which JSON may hold
+    (10**309), is no such number: converting it raises ``OverflowError``, never a ``ValueError``,
+    so it is turned into the same refusal here instead of escaping the read or the write.
+    """
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
         raise ValueError("a price is a finite number at least 0")
-    return Price(float(value["input"]), float(value["output"]),
-                 **{rate: None if number is None else float(number) for rate, number in rates.items()})
+    try:
+        value = float(number)
+    except OverflowError:
+        raise ValueError("a price is a finite number at least 0") from None
+    if not math.isfinite(value) or value < 0:
+        raise ValueError("a price is a finite number at least 0")
+    return value
 
 
 def retired(snapshot: Snapshot, provider: str, channel: str, now: datetime | None = None) -> dict[str, str]:
@@ -922,9 +937,9 @@ def _check(check: Check) -> Role:
         raise ValueError(f"{check.role} has no call modes {', '.join(sorted(unknown))}")
     for model, value in check.prices.items():
         model_id(model, provider, channel)
-        numbers = (value.input, value.output, *(getattr(value, rate) for rate in CACHE_RATES))
-        if not all(math.isfinite(number) and number >= 0 for number in numbers if number is not None):
-            raise ValueError("a price is a finite number at least 0")
+        for number in (value.input, value.output, *(getattr(value, name) for name in CACHE_RATES)):
+            if number is not None:
+                _rate(number)
     if check.approved:
         if check.approved_by is None or check.decision is None:
             raise ValueError("approved=True needs the owner's decision as text: approved_by, who decided, and "

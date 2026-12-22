@@ -220,6 +220,29 @@ def test_a_bad_record_stops_only_its_own_role(root, change, reason):
     assert roles.choose(OCR, scope="project-a", root=root, now=NOW).model == "claude-sonnet-5-5"
 
 
+def test_an_oversized_integer_price_is_an_invalid_price_not_an_abort(root):
+    """A JSON integer too large for a float (10**309) is an invalid price, like a negative one: the
+    reader marks that record unusable and serves every other lookup, an explicit one included, and the
+    writer answers not_written instead of raising. Ordinary integer and float rates stay valid."""
+    huge = {"input": 10 ** 309, "output": 1, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
+    responder = entry(model="gpt-6-luna", profile="openai_responder_none",
+                      price={"input": 1, "output": 2.5, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)})
+    write(root, document({JUDGE: entry(price=huge), RESPONDER: responder}))
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and "a price is a finite number at least 0" in snapshot.problems[JUDGE]
+    assert roles.price(snapshot.entries[RESPONDER]["price"]) == roles.Price(1.0, 2.5)
+    assert roles.choose(RESPONDER, scope="project-a", root=root, now=NOW).source == "models.json"
+    assert judge(root, explicit="gpt-6.2-sol").model == "gpt-6.2-sol"
+    (root / roles.FILE_NAME).unlink()
+    for bad in (roles.Price(10 ** 309, 1.0), roles.Price(1.0, 1.0, cache_read=-(10 ** 400))):
+        refused = roles.update(root, judge_check(prices={"gpt-6.2-sol": PRICE, NEW_SOL: bad}), base=roles.load(root),
+                               now=NOW)
+        assert refused.status == "not_written" and "a price is a finite number at least 0" in refused.message
+    assert not (root / roles.FILE_NAME).exists()
+    whole = judge_check(prices={"gpt-6.2-sol": roles.Price(2, 10), NEW_SOL: roles.Price(2, 10)})
+    assert roles.update(root, whole, base=roles.load(root), now=NOW).status == "written"
+
+
 def test_unknown_roles_and_unreadable_retirements_are_reported_where_they_bind(root):
     write(root, document({"openai.direct.chat": entry(), RESPONDER: entry(model="gpt-6-luna",
                                                                            profile="openai_responder_none")},
