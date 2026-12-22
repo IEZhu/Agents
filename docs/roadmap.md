@@ -2,7 +2,7 @@
 
 **Status:** plan, 2026-12-04, re-planned on 2026-12-22 from the throughput measured that day. The first date is the snapshot the [roadmap map](roadmap-map.md) reads closed issues from: the 263 issues open on it keep their themes, and the 115 issues filed since then are added. W0 has ended and W1 is under way; every later wave is a plan, not a commitment. The counts go stale as issues are filed and closed, so re-run the roadmap workflow at the end of each wave rather than editing the numbers in place. Current behaviour of everything named here is documented in the [documentation map](README.md).
 
-Issues are filed about seven times as fast as they are closed: 32 to 35 work items a week against 4.6 to 5.0 closed, so the open backlog grows by about 28 to 30 a week, and it grew by 93 work items in the 18 days since the snapshot. No date below means that the backlog will be finished, which makes the order of the themes, not their completeness, the decision worth making.
+Issues are filed about seven times as fast as they are closed: 32 to 35 work items a week against 4.6 to 5.0 closed, so the open backlog grows by about 28 to 30 a week, and in the 18 days since the snapshot it grew by 93 work items, about 36 a week. No date below means that the backlog will be finished, which makes the order of the themes, not their completeness, the decision worth making.
 
 Every open issue of this repository that is not a close report has a theme, a wave and a priority level. Nothing is deferred out of the plan: a low level is a place in the queue and a date, not a refusal. The dates follow the measured throughput, so they say when work would start at the current rate, not how much each theme matters.
 
@@ -19,7 +19,7 @@ Every open issue of this repository that is not a close report has a theme, a wa
 | Delivered work the map had planned | 6 of 14 | of the 14 issues delivered into `dev` since the snapshot, 6 were in the map and 8 were filed after it |
 | Planned rate of this map | 2.3 per week | half of the 4.6 lower bound, keeping the other half for bugs and new work, because 8 of the 14 deliveries since the snapshot were new work; the map's own issues moved at that rate too, 6 in the 18 days since the snapshot |
 
-The first map planned at 3.6 a week and kept a quarter of each wave in reserve. In its W1 the cooperation work it planned delivered 1 of 12 issues in the first 15 days, while new work took most of the capacity, so this map keeps half instead. At that rate the waves below end in February 2030; at the first map's quarter reserve, 3.5 a week, the same waves would end in December 2028, which holds only if new work waits for the next re-plan.
+The first map planned at 3.6 a week and kept a quarter of each wave in reserve. In its W1 the cooperation work it planned delivered 1 of 12 issues in the first 15 days, while new work took most of the capacity, so this map keeps half instead. At that rate the waves below end in February 2030; at the first map's quarter reserve, 3.5 a week, the same waves would end in January 2029, counted in whole weeks per wave as the table below counts them, which holds only if new work waits for the next re-plan.
 
 ## Waves
 
@@ -98,7 +98,7 @@ Lead issues:
 
 2027-05-03 to 2027-06-13, 12 issues planned.
 
-Second in the owner's order, with the eval set first (#866): a search that nobody measures cannot be tuned. It reaches every session that reads the history, shared memory or claims, effort L. The cloud coordinator, third in that order, has no issue yet; it starts with a design document and enters the map at the re-plan after it is filed.
+Processes enter this wave ahead of search at the re-plan after their issues are filed, as the owner decided on 2026-12-22. Search is second in the owner's order of 2026-12-08, with the eval set first (#866): a search that nobody measures cannot be tuned. It reaches every session that reads the history, shared memory or claims, effort L. The cloud coordinator, third in that order, has no issue yet; it starts with a design document and enters the map at the re-plan after it is filed.
 
 Lead issues:
 
@@ -363,7 +363,7 @@ Every open issue that is not a close report is placed above. What the map leaves
 | Delivered work waits for review and promotion | No promotion since 2026-12-08, so 10 delivered issues stay open as in_dev, closures fell to 0 in the week of 2026-12-14, and the self-development stack holds five pull requests (#950, #988, #991, #996, #1009). | A week without a promotion while the in_dev count rises. | The round cap of W2, and a promotion at least every two to three weeks. |
 | A theme grows inside its own wave | The day map was filed as 9 issues on 2026-12-08 and holds 20 two weeks later: nine risk issues from the pre-mortems of its slices and two follow-ups. | A W1 theme's open count rises while W1 runs. | A theme's new risk issues and follow-ups carry into W6 unless they block the slice in flight, as this re-plan carries them. |
 
-## The decision this map asks for
+## The decision on order
 
 It is a decision about order, not about closing a backlog.
 
@@ -371,7 +371,7 @@ It is a decision about order, not about closing a backlog.
 
 **Recommended: W2 stays with the watch service and the round cap, and processes enter at W3, ahead of search, once their issues are filed.** Processes were named the first priority on 2026-12-09, but none of their issues exists yet, so no wave can hold them, while the watch service and the round cap are filed and were ordered first on 2026-12-08. They also come first by dependency: a process multiplies pull requests, and the review cycle these two fix is the cost every pull request already pays.
 
-**Alternative:** processes take W2 as soon as they are filed, the watch service and the round cap move to W3 and search to W4. Every later wave then starts as many weeks later as the processes' issues take at 2.3 a week, and the processes' pull requests meet today's review cycle unchanged.
+**Alternative, declined:** processes take W2 as soon as they are filed, the watch service and the round cap move to W3 and search to W4. Every later wave then starts as many weeks later as the processes' issues take at 2.3 a week, and the processes' pull requests meet today's review cycle unchanged.
 
 ## Provenance
 
