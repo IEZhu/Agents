@@ -9,7 +9,7 @@ the procedure and the artifact rules. If either is unavailable, work in the pare
 never with an unprepared, full-persona or unvalidated worker.
 
 <!-- variant: compact-request -->
-Every AI delegation, including reviewers, verifiers and parallel workers: call get_subagent_context before spawning with a canonical agent_name, task, acceptance_criteria, relevant context, scope, non_goals and result_type. Default compact budgets are max_skills=3, max_implants=0, max_context_chars=16000. Require status: prepared.
+Every AI delegation, including reviewers, verifiers and parallel workers: call get_subagent_context before spawning with a canonical agent_name, task, acceptance_criteria, relevant context, scope, non_goals and result_type. Default compact budgets are max_skills=3, max_implants=0, max_context_chars=24000. Require status: prepared.
 
 <!-- variant: compact -->
 Call validate_subagent_result for every returned or revised output and require valid: true before accepting it. A work-map worker's one-line submitted hand-back holds no result: read its node with workmap_view instead. Read both tools' descriptions before delegating: they hold the procedure and the artifact rules. If either endpoint or native spawning is unavailable, report it and work in the parent when practical; no unprepared/full-persona worker or unvalidated result is an automatic fallback.

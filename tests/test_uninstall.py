@@ -209,16 +209,18 @@ def test_darwin_uninstall_removes_every_trace_and_keeps_the_rest(home, capsys):
     assert not state.exists()
 
 
-def test_the_claims_and_work_map_stores_of_a_project_are_reported_and_kept(home, capsys):
+def test_the_claims_work_map_and_decision_stores_of_a_project_are_reported_and_kept(home, capsys):
     darwin_home(home)
     write(home / "project/data/claims/claims.jsonl", "{}\n")
     write(home / "project/data/workmap/0123456789abcdef.jsonl", "{}\n")
+    write(home / "project/data/decisions/decisions.jsonl", "{}\n")
     assert main(["--yes"], ctx=context(home, "darwin", keychain_runner()), interactive=False) == 0
     reported = next(line for line in capsys.readouterr().out.splitlines() if str(home / "project") in line
                     and "history.md" in line)
-    assert "data/claims" in reported and "data/workmap" in reported
+    assert "data/claims" in reported and "data/workmap" in reported and "data/decisions" in reported
     assert (home / "project/data/claims/claims.jsonl").exists()
     assert (home / "project/data/workmap/0123456789abcdef.jsonl").exists()
+    assert (home / "project/data/decisions/decisions.jsonl").exists()
 
 
 def test_credentials_need_include_credentials_with_yes(home):
@@ -1422,3 +1424,42 @@ def test_uninstall_keeps_readiness_runtime_referenced_by_another_desktop_server(
     updated = json.loads(target.read_bytes())
     assert "Agents-Readiness" not in updated["mcpServers"]
     assert updated["mcpServers"]["user-runtime"] == document["mcpServers"]["user-runtime"]
+
+
+@pytest.mark.parametrize("keep_data", [False, True])
+def test_a_workspace_registered_inside_the_installation_keeps_its_decisions(home, capsys, keep_data):
+    """The first bot review of PR 935 (R23): a registered workspace's project files are reported as kept, but when the
+    workspace was the installation itself, the installation's removal deleted them after the report, with --keep-data
+    too. The removal keeps a registered workspace's project files inside it now, as the report says."""
+    state = darwin_home(home)
+    installation = home / ".agents-core"
+    write(state / "workspaces.json", json.dumps({"w": str(home / "project"), "i": str(installation)}))
+    write(installation / "data/decisions/decisions.jsonl", "{}\n")
+    write(installation / "data/claims/claims.jsonl", "{}\n")
+    write(installation / "data/other/index.bin", "derived")
+    assert main(["--yes", *(["--keep-data"] if keep_data else [])], ctx=context(home, "darwin", keychain_runner()),
+                interactive=False) == 0
+    out = capsys.readouterr().out
+    reported = next(line for line in out.splitlines() if str(installation) in line and "data/decisions" in line)
+    assert "delete them yourself" in reported
+    assert (installation / "data/decisions/decisions.jsonl").read_text(encoding="utf-8") == "{}\n"
+    assert (installation / "data/claims/claims.jsonl").exists()
+    assert not (installation / "data/other").exists() and not (installation / "src").exists()
+
+
+def test_a_project_registered_inside_the_installation_keeps_its_claude_md(home, capsys):
+    """T2 of the second bot review of PR 935: a project registered inside the installation kept its stores through the
+    installation's removal, but not its CLAUDE.md, whose Repository Memory section the guide said is kept too. The
+    removal keeps that file now; the installation's own CLAUDE.md, into which no repository summary is written, goes
+    with it."""
+    state = darwin_home(home)
+    installation = home / ".agents-core"
+    project = installation / "projects/example"
+    write(state / "workspaces.json", json.dumps({"p": str(project)}))
+    write(project / "CLAUDE.md", "# Example\n\nRepository Memory\n")
+    write(project / "data/decisions/decisions.jsonl", "{}\n")
+    write(installation / "CLAUDE.md", "the installation's own\n")
+    assert main(["--yes"], ctx=context(home, "darwin", keychain_runner()), interactive=False) == 0
+    assert (project / "CLAUDE.md").read_text(encoding="utf-8") == "# Example\n\nRepository Memory\n"
+    assert (project / "data/decisions/decisions.jsonl").exists()
+    assert not (installation / "CLAUDE.md").exists() and not (installation / "src").exists()

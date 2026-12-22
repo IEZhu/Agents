@@ -2833,3 +2833,39 @@ def test_a_shorter_relayed_window_never_cuts_the_parents_own(h):
     assert h.apply(parent, short, **_relay(child))["status"] == "ok"
     h.now = own - 1  # past the relayed window and 120 s after the relayed call, inside the parent's own
     assert h.checkpoint(parent)["status"] == "ok"
+
+
+@pytest.mark.parametrize("child_after", ["nothing", "release", "recover"])
+def test_a_relaying_parents_allowance_excludes_until_the_relayed_window_closes(h, child_after):
+    """#912's follow-up: a unit a parent relays counts as its own for the allowance it holds."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    parent = h.register("parent", scope=[allowance, resource()])
+    other = h.register("other", scope=[allowance])
+    start = h.now
+    assert h.acquire(parent, allowance)["status"] == "ok"
+    for at in (100.0, 200.0):
+        h.now = start + at
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    # Inside its own unit's window the parent registers a child and relays its unit.
+    child = _relayed_child(h, parent)
+    due = h.apply(parent, _unit(), **_relay(child))["claims"][0]["checkpoint_due"]
+    assert due == start + 200 + WINDOW
+    if child_after == "release":
+        checkpoint = {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True}
+        assert h.apply(parent, checkpoint, **_relay(child))["status"] == "ok"
+        claims = [{"claim_id": c["claim_id"], "expected_revision": c["revision"]}
+                  for c in h.read()["claims"] if c["participant_id"] == child["participant_id"]]
+        released = h.apply(parent, {"kind": "release", "reason": "unit done", "claims": claims}, **_relay(child))
+        assert released["status"] == "ok", released
+    elif child_after == "recover":
+        assert h.recover(parent, subject=child)["status"] == "ok"
+    # The parent calls no more. Past its own unit's window and 120 s after its last
+    # call, the relayed unit's window keeps the allowance excluding, its last second
+    # included, and frees it after.
+    for at in (300.0, 400.0, 500.0):
+        h.now = start + at
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+    h.now = due + 1
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.acquire(other, allowance)["status"] == "ok"

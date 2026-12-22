@@ -154,6 +154,7 @@ limits-of-verification record.
 | `skill-tech-writing` | Technical documentation best practices |
 | `skill-git-conventions` | Conventional Commits, atomic commits |
 | `skill-clickup-markdown` | ClickUp-compatible markdown formatting |
+| `skill-telegram-messaging` | Telegram Bot API messages: HTML parse mode, 4096-character splitting, plain-text fallback, collapsible details, verdict-first layout for phones |
 | `skill-mermaid-best-practices` | Diagram creation with Mermaid |
 | `skill-literary-devices` | Literary devices, tropes, sound symbolism |
 | `skill-narrative-craft` | Story building, voice, pacing, emotional arcs |

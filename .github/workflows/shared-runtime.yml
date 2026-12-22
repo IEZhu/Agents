@@ -64,6 +64,12 @@ on:
       - src/file_lock.py
       - src/workmap/**
       - tests/test_workmap_*.py
+      - src/decisions/**
+      - src/daemon/decisions_ui.py
+      - docs/decisions-spec/**
+      - tests/test_decisions_*.py
+      - tests/decisions_webauthn.py
+      - tests/fixtures/decisions-spec/**
       - src/estimation/**
       - src/engine/warmup_estimate.py
       - src/engine/subagent_ledger.py
@@ -163,6 +169,12 @@ on:
       - src/file_lock.py
       - src/workmap/**
       - tests/test_workmap_*.py
+      - src/decisions/**
+      - src/daemon/decisions_ui.py
+      - docs/decisions-spec/**
+      - tests/test_decisions_*.py
+      - tests/decisions_webauthn.py
+      - tests/fixtures/decisions-spec/**
       - src/estimation/**
       - src/engine/warmup_estimate.py
       - src/engine/subagent_ledger.py
@@ -257,6 +269,11 @@ jobs:
         run: python -B -m pytest tests/test_cooperation_mailbox.py tests/test_cooperation_requests.py tests/test_cooperation_notifications.py tests/test_cooperation_service.py tests/test_cooperation_models.py tests/test_cooperation_mcp.py tests/test_cooperation_runtime_integration.py tests/test_cooperation_instructions.py tests/test_subagent_combined_budget.py -q -p no:cacheprovider
       - name: Validated claims, the Kalman estimators, the work map and the tool hints
         run: python -B -m pytest tests/test_estimation_kalman.py tests/test_estimation_rate.py tests/test_claims.py tests/test_workmap_store.py tests/test_workmap_view.py tests/test_workmap_binding.py tests/test_workmap_tools.py tests/test_subagent_exchange.py tests/test_subagent_mcp.py tests/test_warmup_estimate.py tests/test_subagent_ledger.py tests/test_tool_annotations.py -q -p no:cacheprovider
+      - name: The decision queue, its hash chain, signed answers, outcomes, export and integrity
+        run: >-
+          python -B -m pytest tests/test_decisions_store.py tests/test_decisions_chain.py tests/test_decisions_quality.py
+          tests/test_decisions_signing.py tests/test_decisions_tools.py tests/test_decisions_ui.py
+          tests/test_decisions_integrity.py -q -p no:cacheprovider
       - name: Lazy log worker startup and async writes
         run: python -B -m pytest tests/test_log_interaction_async.py tests/test_log_worker_startup.py -q -p no:cacheprovider
       - name: POSIX fake native and Redis boundaries, runtime identity, update admission and the stdio updater

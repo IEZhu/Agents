@@ -88,7 +88,7 @@ def _listing(folder: Path, link_check) -> list:
 
 
 def _transcripts(config_dirs, since: float, link_check):
-    """``(thread, path, mtime)`` of every main transcript modified since ``since``; links are not followed."""
+    """``(thread, path, mtime, config dir)`` of every main transcript modified since ``since``; links are not followed."""
     for config in config_dirs:
         projects = Path(config) / "projects"
         for project in _listing(projects, link_check):
@@ -103,7 +103,7 @@ def _transcripts(config_dirs, since: float, link_check):
                 except OSError:
                     continue
                 if modified >= since:
-                    yield thread, path, modified
+                    yield thread, path, modified, Path(config)
 
 
 def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None,
@@ -124,12 +124,12 @@ def coverage(state: Path, days: int = 1, now: datetime | None = None, *, config_
     waiting_since = store.bounds(newest)[0] - timedelta(days=store.CARRY_DAYS) if newest else since
     prompted = {day: set() for day, _, _ in spans}
     titles, newest_change, unreadable = {}, {}, 0  # thread -> (order, status); thread -> newest mtime
-    for thread, path, modified in _transcripts(_config_dirs(state, config_dirs), min(since, waiting_since).timestamp(),
-                                     link_check):
+    for thread, path, modified, config in _transcripts(_config_dirs(state, config_dirs),
+                                                       min(since, waiting_since).timestamp(), link_check):
         session_id = path.stem
         newest_change[thread] = max(newest_change.get(thread, modified), modified)
         try:
-            for row, moment in _rows(path, link_check):
+            for row, moment in _rows(path, config, link_check):
                 if row.get("sessionId") != session_id:
                     continue
                 if row.get("type") == "custom-title" and isinstance(row.get("customTitle"), str):

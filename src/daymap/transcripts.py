@@ -1,9 +1,10 @@
 """Read the day's Claude Code threads from local transcripts into closed records (#915).
 
 Input: ``<config dir>/projects/<project>/<session id>.jsonl`` of every Claude Code configuration
-directory, and ``<project>/<session id>/**/*.jsonl`` (subagents) for output tokens only. Files are
-opened with ``open_regular``; no linked directory is listed and nothing else in a configuration
-directory is opened. The transcript format is internal to Claude Code: a row that is missing,
+directory, and ``<project>/<session id>/**/*.jsonl`` (subagents) for output tokens only. A directory
+found to be a link is not listed, and files are opened with ``open_in_store`` from their
+configuration directory, so a file is never read through a directory that became a link after it
+was checked. Nothing else in a configuration directory is opened. The transcript format is internal to Claude Code: a row that is missing,
 changed or odd leaves a field empty and never drops the thread or aborts the read.
 
 Only identifiers, counters, times, model ids, open repositories and keyed digests leave this
@@ -19,6 +20,7 @@ import functools
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 from urllib.parse import urlsplit
@@ -34,6 +36,8 @@ STARTED_VIA = ("launch", "fork", "subprocess")
 ENTRYPOINTS = {"claude-desktop": "desktop", "cli": "cli"}
 MAX_LINE_BYTES = 8 << 20
 EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
+# The explicit port of a URL-form remote, which ``normalize_origin`` drops.
+REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:([0-9]+)/", re.I)
 ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OverflowError,
        UnicodeError)
 
@@ -94,14 +98,20 @@ def parse_time(value) -> datetime | None:
     return moment if 1000 <= moment.year <= 9999 else None
 
 
-def _rows(path: Path, link_check=is_link):
+def _rows(path: Path, root: Path, link_check=is_link):
     """Each JSON object row of a transcript with its time, or the nearest earlier row's time.
 
-    Lines that do not parse (a torn last line, a line nested deeper than the parser allows, bytes
-    that are not UTF-8) are skipped. ``OSError`` and ``Refused`` from opening reach the caller."""
-    from src.memory.native import open_regular
+    The file is opened by ``open_in_store`` from ``root``, the configuration directory it was listed
+    under: on POSIX one component at a time without following a link, on Windows only if the opened
+    handle is the listed file, so a directory between them that was swapped for a link after the
+    listing checked it is refused, not followed. Lines that do not parse (a torn last line, a line
+    nested deeper than the parser allows, bytes that are not UTF-8) are skipped. ``OSError`` and
+    ``Refused`` from opening reach the caller."""
+    from src.memory.native import Refused, Store, open_in_store
+    if link_check(path):
+        raise Refused("symlink_refused", f"{path.name} is a symlink")
     last_time = None
-    with open_regular(path, link_check) as stream:
+    with open_in_store(Store(root, "claude", "the configuration directory"), path) as stream:
         while True:
             line = stream.readline(MAX_LINE_BYTES + 1)
             if not line:
@@ -335,10 +345,15 @@ class Reader:
             counted[bucket]["threads"] += 1
             counted[bucket]["out_tokens"] += self._tokens(state)
 
+    def _root(self, path: Path) -> Path:
+        """The configuration directory ``path`` was listed under, the deepest one that holds it."""
+        return max((config for config in self.config_dirs if path.is_relative_to(config)),
+                   key=lambda config: len(config.parts))
+
     def _open(self, path: Path):
         from src.memory.native import Refused
         try:
-            yield from _rows(path, self.link_check)
+            yield from _rows(path, self._root(path), self.link_check)
         except (OSError, Refused):
             self._skip(path)
 
@@ -479,8 +494,13 @@ class Reader:
             return
         if not (isinstance(name, str) and isinstance(url, str)):
             return
-        host = urlsplit(url).hostname
-        repo = records.repository(f"{host}/{name}") if host else None
+        parts = urlsplit(url)
+        try:
+            port = parts.port
+        except ValueError:  # a port that is not a number in range
+            return
+        host = parts.hostname if port is None else f"{parts.hostname}:{port}"
+        repo = records.repository(f"{host}/{name}") if parts.hostname else None
         if repo is not None:
             state.prs[(repo, number)] = self._place(repo)
 
@@ -576,11 +596,25 @@ def _git_origin(folder: str) -> str | None:
     The folder is git's working directory, never an argument, so a process listing does not show it,
     and the variables that select another repository are left out of git's environment."""
     from src import executables
-    from src.user_flows import normalize_origin
     try:
         result = subprocess.run([executables.path("git"), "config", "--local", "--get", "remote.origin.url"],
                                 cwd=folder, env=_git_environment(), capture_output=True, text=True, timeout=5,
                                 stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
-    return normalize_origin(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
+    return origin_identity(result.stdout) if result.returncode == 0 and result.stdout.strip() else None
+
+
+def origin_identity(url: str) -> str | None:
+    """``host[:port]/owner/name`` of a remote URL: ``normalize_origin`` with an explicit port kept.
+
+    Two repositories that differ only by port must not share an identity, or one would be shown under
+    the other's open name. ``normalize_origin`` itself drops the port, because repository flow
+    directories are named after what it returns."""
+    from src.user_flows import normalize_origin
+    origin = normalize_origin(url)
+    port = REMOTE_PORT.match(url.strip())
+    if origin is None or port is None:
+        return origin
+    host, _, path = origin.partition("/")
+    return f"{host}:{int(port.group(1))}/{path}"

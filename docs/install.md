@@ -169,7 +169,10 @@ environment. Untracked-file detection overrides Git settings that hide these fil
 selected checkout is inspected again immediately before removal, after confirmation. This is not a
 transaction with other writers: serialize install, uninstall and direct checkout edits.
 Also kept are the files Agents-Core wrote into your projects (`history.md`, `history/`, the Repository
-Memory section of `CLAUDE.md`), which the report lists. The logic is `src/uninstall.py`.
+Memory section of `CLAUDE.md`, and the stores under `data/`: memory, claims, work maps and decisions),
+which the report lists, even for a project registered inside the installation itself, whose removal
+then keeps them, the project's whole `CLAUDE.md` included; the installation's own `CLAUDE.md`, into
+which no repository summary is written, goes with it. The logic is `src/uninstall.py`.
 
 ## Claude Code cloud sessions
 

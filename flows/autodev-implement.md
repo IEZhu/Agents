@@ -226,14 +226,21 @@ A cycle is one review and the fixes for it
    never declined. On a clean review, record each as `fixed` (with the reason
    "edit after the pre-mortem") or `declined` now, and make the `fixed` edits
    only after the pre-mortem, where the verification review covers them
-   (step 5.3).
+   (step 5.3). An edit among them that skips, narrows or relaxes a check
+   follows the rule of step 6: its commit names the property the check
+   protects and adds the test of the newly accepted case against it.
 5. **Clean** means the push gate is open for this head: the review was
    accepted without `stage_blocked`, and after your decisions `open_findings`
    is empty. `decide` prints the remaining count, and
    `{worker_cmd} wait '{"handle": "<handle>", "seconds": 0}'` shows the list
    again. An undecided finding stays open whatever later reviews say.
 6. **Not clean:** fix, run the narrow checks and the regular suite, commit,
-   hand over (step 3) and request the next review. Any review can turn out to
+   hand over (step 3) and request the next review. A fix that skips, narrows
+   or relaxes a check names, in its commit message, the property the check
+   protects, and the same commit adds a test of the newly accepted case
+   against that property, not only against the finding that asked for the
+   change, so the checks before the commit run it and the reviewed head
+   holds it. Any review can turn out to
    be the last one before the pre-mortem, so every reviewed head has passed the
    regular suite. A later review covers the commits since the last
    reviewed head, with the decision log and the open findings

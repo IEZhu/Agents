@@ -541,13 +541,18 @@ def test_long_parentheses_stay_linear():
     start = time.monotonic()
     for command in ("(" * 300_000, "((" + "x" * 300_000, "$((" * 100_000):
         thread_inventory.inventory(bash(command, "paren"))
-    assert time.monotonic() - start < 3
+    # The bound covers splitting commands made of long runs of parentheses, which must stay linear. The test
+    # takes 2.2 seconds on a recent Mac, close to its former bound of 3, which a slower hosted runner would cross.
+    assert time.monotonic() - start < 10
 
 
 def test_scratchpad_scan_is_linear_on_long_tokens():
     start = time.monotonic()
     thread_inventory.inventory(bash("echo " + "/a" * 80_000 + " " + "A" * 200_000, "big"))
-    assert time.monotonic() - start < 2
+    # The bound covers parsing the command and extracting its scratchpad tokens, which must stay linear on long
+    # tokens. Nearly all of the time today is the standard library's shlex splitting the command: 1.6 seconds on a
+    # recent Mac, and 2.08 to 2.23 on a hosted macOS runner in December 2026, over the former bound of 2.
+    assert time.monotonic() - start < 10
 
 
 def test_cli_reads_transcripts_subagents_and_git_roots(entries, tmp_path, capsys):
@@ -1342,6 +1347,22 @@ def test_queued_command_attachments_count_only_when_origin_says_human():
     assert inv["prompts"] == [{"ts": "t1"}, {"ts": "t2", "queued": True}]
     assert ("pull", 7) in [(r["kind"], r["number"]) for r in inv["github_refs"]]
     assert 8 not in [r["number"] for r in inv["github_refs"]]  # an app event is not the user's text
+
+
+def test_a_queued_prompt_behind_system_reminder_blocks_is_counted():
+    """The desktop app puts its reminder blocks before the text the user typed."""
+    human_prompt = {"commandMode": "prompt", "origin": {"kind": "human"}}
+    reminder = "<system-reminder>linked https://github.com/Owner/Repo/pull/8</system-reminder>\n"
+    inv = thread_inventory.inventory([
+        human("start", "t1"),
+        queued([{"type": "text", "text": reminder},
+                {"type": "text", "text": "see https://github.com/Owner/Repo/pull/9"}], "t2", **human_prompt),
+        queued("why this? <system-reminder>https://github.com/Owner/Repo/pull/10</system-reminder>", "t3",
+               **human_prompt),  # quoted by the user, so it is the user's text
+        queued(reminder, "t4", **human_prompt),  # nothing typed
+    ])
+    assert inv["prompts"] == [{"ts": "t1"}, {"ts": "t2", "queued": True}, {"ts": "t3", "queued": True}]
+    assert sorted(r["number"] for r in inv["github_refs"]) == [9, 10]
 
 
 WIN_CWD = "C:\\work\\repo"

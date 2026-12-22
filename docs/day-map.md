@@ -11,9 +11,12 @@ only `scan` and `backfill` write them, into the saved days below.
 - `<config dir>/projects/<project>/<session id>.jsonl` of every directory that
   `claude_config_dirs(<state dir>)` (`src/daemon/client_dirs.py`) returns, and
   `<project>/<session id>/**/*.jsonl`, the subagents' transcripts, for output tokens only.
-- Files are opened with `open_regular` (`src/memory/native.py`): a link, a junction and anything that
-  is not a regular file is refused, no linked directory is listed, and nothing else in a
-  configuration directory is opened. A file last modified before the day starts is not opened, but
+- Files are opened with `open_in_store` (`src/memory/native.py`) from their configuration directory:
+  a link, a junction and anything that is not a regular file is refused, and so is a file below a
+  directory that was swapped for a link after the listing checked it (on POSIX every component is
+  opened without following a link; on Windows the opened handle must be the listed file). A
+  directory found to be a link is not listed, and nothing else in a configuration directory is
+  opened. A file last modified before the day starts is not opened, but
   once a session has a transcript modified in the day, the subagents' directory beside each of its
   transcripts is listed, an old one's included.
 - A transcript is read line by line. A line that does not parse (a torn last line, bytes that are not
@@ -62,6 +65,10 @@ thread that another one started may wait for the user without a prompt of theirs
 session is only counted with its output tokens: `headless` when every entrypoint starts with `sdk`,
 otherwise `scheduled`. `records.validate` refuses any other key or value, and its errors name the
 field, never the value.
+
+A repository is named `host/owner/name` after its `origin` remote or a linked pull request's URL, with
+an explicit port kept (`host:8443/owner/name`), so a repository on another port of a listed host
+is never shown under the listed name.
 
 A private digest is an HMAC-SHA256, cut to 16 hexadecimal characters, of the repository's origin or,
 without one, of the folder, keyed with a random key in `<state dir>/daymap/key`. The same repository

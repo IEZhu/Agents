@@ -54,3 +54,7 @@ installations from either branch can migrate:
   first log call now takes a fresh `idempotency_key` that is kept for a corrected answer, logged
   under it with `revises=true`, where the reminder said only to reuse a key for retries, so each
   delivery of the same answer left its own entry.
+- `memory-routing-v31.md` retains the reminder before the default worker-context budget
+  rose to 24000: the delegation trigger now names `max_context_chars=24000` among the
+  default compact budgets, where it named 16000, which the mandatory context of some
+  worker packages had outgrown.
