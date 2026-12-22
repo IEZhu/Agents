@@ -15,7 +15,7 @@ from src.cooperation.identity import CooperationIdentity
 from src.cooperation import quota
 from src.cooperation.models import (PROTOCOL, ApplyResponse, Participant, ReadResponse, RegisterSuccess, parse_apply,
                                     parse_read, parse_register)
-from src.cooperation.service import REGISTER_GUIDANCE, CooperationService, _published_next_free
+from src.cooperation.service import REGISTER_GUIDANCE, STALE_REVISION_RETRY, CooperationService, _published_next_free
 from src.cooperation.store import CooperationError, Store, canonical
 
 #: The default and largest checkpoint interval: a holder that makes no further
@@ -1097,6 +1097,237 @@ def test_a_published_pause_outlives_the_work_unit_that_published_it(h):
     assert refused["next_free_at"] == pause.next_free_at
     assert [(o["kind"], o["next_free_at"]) for o in _participant(h, holder)["external_quota"]] == [
         ("paused", pause.next_free_at)]
+
+
+def test_a_read_by_quota_keys_holds_only_what_concerns_that_allowance(h):
+    """#697: the check before spending an allowance is one small read, not the roster."""
+    rabbit, other = _allowance("coderabbitai[bot]"), _allowance(UNKNOWN_REVIEWER)
+    holder = h.register("holder", scope=[rabbit])
+    observer = h.register("observer", scope=[rabbit, other])
+    elsewhere = h.register("elsewhere", scope=[other])
+    producer, consumer = h.register("producer"), h.register("consumer")
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    assert h.acquire(elsewhere, other)["status"] == "ok"
+    assert h.acquire(producer, resource())["status"] == "ok"
+    assert h.checkpoint(producer, artifacts=[_artifact(h, producer)])["status"] == "ok"
+    assert h.apply(consumer, _intent([resource("consumer.py")], [_dependency(producer, consumer)]))["status"] == "ok"
+    assert h.checkpoint(observer, external_quota=[_pause(h, "coderabbitai[bot]"),
+                                                  _pause(h, UNKNOWN_REVIEWER)])["status"] == "ok"
+    full = h.read()
+    assert (len(full["participants"]), len(full["claims"])) == (5, 3)
+    assert full["events"] and full["artifacts"] and full["dependencies"]
+    # The spelling another platform surface uses names the same allowance.
+    narrow = h.read(quota_keys=["GitHub.com/IEZhu:CodeRabbitAI"])
+    # Newest evidence first: the holder published nothing, so the publisher leads.
+    assert [p["participant_id"] for p in narrow["participants"]] == [observer["participant_id"], holder["participant_id"]]
+    assert [(c["participant_id"], c["live"]) for c in narrow["claims"]] == [(holder["participant_id"], True)]
+    observed = narrow["participants"][0]
+    assert [(o["resource_key"], o["kind"]) for o in observed["external_quota"]] == [(rabbit["resource_key"], "paused")]
+    # The pause of the other reviewer travelled in the same checkpoint.
+    assert [o["resource_key"] for o in observed["checkpoint"]["external_quota"]] == [rabbit["resource_key"]]
+    assert (narrow["artifacts"], narrow["dependencies"], narrow["events"]) == ([], [], [])
+    assert narrow["snapshot_counts"]["participants"] == 2 and narrow["snapshot_counts"]["claims"] == 1
+    # The stored participant keeps every observation; only the read narrows it.
+    assert len(_participant(h, observer)["external_quota"]) == 2
+
+
+def test_a_read_by_quota_keys_keeps_live_pauses_and_the_reviewers_last_word(h):
+    """Finished publishers never retire, so only those whose observations still matter come back."""
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+
+    def publish(name, observation):
+        actor = h.register(name, scope=[rabbit])
+        assert h.checkpoint(actor, external_quota=[observation])["status"] == "ok"
+        return actor["participant_id"]
+
+    publish("passed", _pause(h, "coderabbitai[bot]", wait=600))
+    h.now = start + 900
+    waiting = publish("waiting", _pause(h, "coderabbitai[bot]", wait=7200))
+    h.now = start + 1000
+    publish("spent-earlier", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
+    h.now = start + 1800
+    newest = publish("newest", _pause(h, "coderabbitai[bot]", wait=60))
+    h.now = start + 1900
+    spender = publish("spender", quota.consumed_observation(rabbit["resource_key"], "reviewed on push", observed_at=h.now))
+    h.now = start + 2000
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    # Newest evidence first, so a first page holds the newest publishers.
+    assert [p["participant_id"] for p in narrow["participants"]] == [spender, newest, waiting]
+
+
+def test_a_read_by_quota_keys_orders_by_evidence_not_by_the_last_call(h):
+    """A mail call moves last_seen without a revision, so paging must not depend on it."""
+    rabbit = _allowance("coderabbitai[bot]")
+    early = h.register("early", scope=[rabbit])
+    assert h.checkpoint(early, name="early", external_quota=[_pause(h, "coderabbitai[bot]", wait=3600)])["status"] == "ok"
+    h.now += 10
+    late = h.register("late", scope=[rabbit])
+    assert h.checkpoint(late, name="late", external_quota=[_pause(h, "coderabbitai[bot]", wait=3600)])["status"] == "ok"
+    h.now += 10
+    assert h.apply(early, {"kind": "heartbeat"})["status"] == "ok"
+    assert _participant(h, early)["last_seen"] > _participant(h, late)["last_seen"]
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [p["participant_id"] for p in narrow["participants"]] == [late["participant_id"], early["participant_id"]]
+
+
+def test_a_read_by_quota_keys_at_a_pause_end_and_on_equal_evidence_times(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+    first, second = h.register("first", scope=[rabbit]), h.register("second", scope=[rabbit])
+    assert h.checkpoint(first, external_quota=[_pause(h, "coderabbitai[bot]", wait=600)])["status"] == "ok"
+    assert h.checkpoint(second, external_quota=[_pause(h, "coderabbitai[bot]", wait=60)])["status"] == "ok"
+    # The second pause ends now, so it is not ahead; of two equal evidence times the
+    # pause stored first stays the newest.
+    h.now = start + 60
+    assert [p["participant_id"] for p in h.read(quota_keys=[rabbit["resource_key"]])["participants"]] == [
+        first["participant_id"]]
+    # The first pause has ended as well, and it is still the reviewer's last word.
+    h.now = start + 600
+    assert [p["participant_id"] for p in h.read(quota_keys=[rabbit["resource_key"]])["participants"]] == [
+        first["participant_id"]]
+
+
+def test_a_read_by_quota_keys_flags_the_live_claim_and_orders_holders_without_liveness(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    live = h.register("live", scope=[rabbit])
+    h.now += 1
+    dead = h.register("dead", scope=[rabbit])
+    assert h.acquire(dead, rabbit)["status"] == "ok"
+    for _ in range(PAST_WINDOW_MINUTES):
+        h.now += 60
+        assert h.apply(live, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.acquire(live, rabbit)["status"] == "ok"
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [(c["participant_id"], c["quarantined"], c["live"]) for c in narrow["claims"]] == [
+        (live["participant_id"], False, True), (dead["participant_id"], True, False)]
+    # Registered later, the lapsed holder comes first: liveness moves without a
+    # revision, so the paged order does not use it.
+    assert [p["participant_id"] for p in narrow["participants"]] == [dead["participant_id"], live["participant_id"]]
+    # A read without quota_keys leaves the flag unset.
+    assert {c.get("live") for c in h.read()["claims"]} == {None}
+
+
+def test_a_read_by_quota_keys_flags_a_quarantined_claim_that_still_excludes_on_every_page(h):
+    """A restart quarantines every claim, and an allowance claim keeps excluding until its holder lapses."""
+    rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    h.now += 10
+    # Registered later, so its holder's record comes first.
+    lapsed = h.register("lapsed", scope=[copilot])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(lapsed, copilot, checkpoint=short)["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    # The newer claim's holder lapsed 130 seconds after the first acquire; the
+    # older claim's unit window runs until WINDOW after it.
+    h.now += 200
+    narrow = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]])
+    assert all(claim["quarantined"] for claim in narrow["claims"]), narrow["claims"]
+    spender = h.register("spender", scope=[rabbit, copilot])
+    assert h.acquire(spender, rabbit)["error"] == "claim_conflict"
+    assert [(c["participant_id"], c["live"]) for c in narrow["claims"]] == [
+        (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    # Paged one participant at a time, every page still carries the blocker's claim.
+    keys = [rabbit["resource_key"], copilot["resource_key"]]
+    first = h.read(quota_keys=keys, limit=1)
+    assert [p["participant_id"] for p in first["participants"]] == [lapsed["participant_id"]]
+    second = h.read(quota_keys=keys, limit=1, offset=1, snapshot_time=first["snapshot_time"])
+    assert [p["participant_id"] for p in second["participants"]] == [holder["participant_id"]]
+    for page in (first, second):
+        assert [(c["participant_id"], c["live"]) for c in page["claims"]] == [
+            (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    assert (first["next_snapshot_offset"], second["next_snapshot_offset"]) == (1, None)
+    # An ID filter leaves both holders out of the snapshot, not out of the decision.
+    other = h.read(quota_keys=keys, participant_ids=[spender["participant_id"]])
+    assert [(c["participant_id"], c["live"]) for c in other["claims"]] == [
+        (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    assert other["participants"] == []
+
+
+def test_a_read_by_quota_keys_pages_by_the_participants_not_by_the_claims(h):
+    """The claims come whole, so they never ask for another page (review of d39fdf8)."""
+    rabbit, copilot = _allowance("coderabbitai[bot]"), _allowance("copilot-pull-request-reviewer[bot]")
+    holder = h.register("holder", scope=[rabbit, copilot])
+    assert h.acquire(holder, rabbit, copilot)["status"] == "ok"
+    page = h.read(quota_keys=[rabbit["resource_key"], copilot["resource_key"]], limit=1)
+    assert [p["participant_id"] for p in page["participants"]] == [holder["participant_id"]]
+    assert len(page["claims"]) == page["snapshot_counts"]["claims"] == 2
+    assert (page["next_snapshot_offset"], page["snapshot_truncated"]) == (None, False)
+
+
+def test_a_read_by_quota_keys_decides_live_at_its_snapshot_time(h):
+    """A later page keeps the first page's time; only a fresh read sees a holder lapse since."""
+    rabbit = _allowance("coderabbitai[bot]")
+    start = h.now
+    holder = h.register("holder", scope=[rabbit])
+    publisher = h.register("publisher", scope=[rabbit])
+    assert h.checkpoint(publisher, external_quota=[_pause(h, "coderabbitai[bot]", wait=7200)])["status"] == "ok"
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(holder, rabbit, checkpoint=short)["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    keys = [rabbit["resource_key"]]
+    h.now = start + 30
+    first = h.read(quota_keys=keys, limit=1)
+    assert [(c["participant_id"], c["quarantined"], c["live"]) for c in first["claims"]] == [
+        (holder["participant_id"], True, True)]
+    # The holder's 120 seconds have run out by now, and it made no call.
+    h.now = start + 300
+    second = h.read(quota_keys=keys, limit=1, offset=1, snapshot_time=first["snapshot_time"])
+    assert second["revision"] == first["revision"]
+    assert [c["live"] for c in second["claims"]] == [True]
+    assert [c["live"] for c in h.read(quota_keys=keys)["claims"]] == [False]
+
+
+def test_a_read_by_quota_keys_returns_no_events_and_keeps_the_cursor(h):
+    rabbit = _allowance("coderabbitai[bot]")
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    assert h.apply(holder, {"kind": "heartbeat"})["status"] == "ok"
+    full = h.read()
+    latest = full["snapshot_cursor"]
+    assert latest > 1
+    # The read without the filter is unchanged: it pages events as before.
+    assert (full["next_cursor"], full["has_more_events"]) == (latest, False)
+    assert h.read(limit=1)["has_more_events"] is True
+    fresh = h.read(quota_keys=[rabbit["resource_key"]])
+    assert (fresh["events"], fresh["next_cursor"], fresh["has_more_events"]) == ([], max(0, fresh["minimum_cursor"]), False)
+    behind = h.read(cursor=1, quota_keys=[rabbit["resource_key"]])
+    assert (behind["events"], behind["next_cursor"], behind["has_more_events"]) == ([], 1, False)
+
+
+def test_a_read_by_quota_keys_keeps_the_open_agreements_and_live_waiters_naming_the_allowance(h):
+    rabbit, file = _allowance("coderabbitai[bot]"), resource("src/a.py")
+    owner, peer = h.register("owner", scope=[rabbit, file]), h.register("peer", scope=[rabbit, file])
+    waiting = h.register("waiting", scope=[rabbit])
+    assert h.apply(owner, h.proposal([owner, peer], name="allowance",
+                                     resources=[{**rabbit, "owner": owner["participant_id"]}]))["status"] == "ok"
+    assert h.apply(owner, h.proposal([owner, peer], name="files",
+                                     resources=[{**file, "owner": owner["participant_id"]}]))["status"] == "ok"
+    ended = h.apply(owner, h.proposal([owner, peer], name="ended",
+                                      resources=[{**rabbit, "owner": owner["participant_id"]}]))["agreement"]
+    assert h.apply(peer, {"kind": "reject", "agreement_id": "ended", "reason": "not needed",
+                          "proposal_revision": ended["proposal_revision"]})["status"] == "ok"
+    assert h.apply(waiting, _intent([rabbit]))["status"] == "ok"
+    assert h.apply(peer, _intent([file]))["status"] == "ok"
+    narrow = h.read(quota_keys=[rabbit["resource_key"]])
+    assert [a["agreement_id"] for a in narrow["agreements"]] == ["allowance"]
+    assert [t["participant_id"] for t in narrow["ready"]] == [waiting["participant_id"]]
+    assert [p["participant_id"] for p in narrow["participants"]] == [waiting["participant_id"]]
+    # The other filters still apply, and the queue follows the participants kept.
+    both = h.read(quota_keys=[rabbit["resource_key"]], participant_ids=[owner["participant_id"]])
+    assert (both["participants"], both["ready"]) == ([], [])
+    # A session that went quiet while waiting no longer counts as waiting.
+    h.now += 3600
+    later = h.read(quota_keys=[rabbit["resource_key"]])
+    assert (later["participants"], later["ready"]) == ([], [])
+
+
+def test_a_read_refuses_a_quota_key_that_is_not_an_allowance_key(h):
+    with pytest.raises(ValueError):
+        h.read(quota_keys=["src/a.py"])
 
 
 def test_a_lapsed_allowance_frees_an_agreement_assignment(h):
@@ -2284,6 +2515,93 @@ def test_a_revision_ahead_of_the_journal_is_refused(h):
     refused = h.apply(holder, {"kind": "heartbeat"}, expected_revision=ahead)
     assert refused["error"] == "stale_revision", refused
     assert refused["revision"] == ahead - 1
+    assert refused["message"] == STALE_REVISION_RETRY
+
+
+def test_a_stale_revision_refusal_says_how_to_retry(h):
+    """#797, option 4: the refusal states the retry contract and names no revision number to resend."""
+    holder, other = h.register("holder"), h.register("other")
+    seen = h.read()["revision"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, h.proposal([holder, other]), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    current = h.read()["revision"]
+    assert refused["revision"] == current
+    for phrase in ("Nothing was written and no receipt was stored.",
+                   "Read again, check the action against what the read returns, and resend it with that read's revision",
+                   "the same operation_id may be reused",
+                   "Do not resend the revision field of this refusal",
+                   "A refused call refreshes no liveness"):
+        assert phrase in refused["message"], refused["message"]
+    # The refusal hands out no number to resend: neither the one it refused nor its own.
+    assert str(seen) not in refused["message"] and str(current) not in refused["message"]
+
+
+def test_a_refused_call_is_retried_once_under_its_own_operation_id(h):
+    """A refusal stores no receipt, so its operation_id carries the retry, and the retry commits once (#797)."""
+    holder, other = h.register("holder"), h.register("other")
+    action, operation = h.proposal([holder, other]), str(uuid.uuid4())
+    seen = h.read()["revision"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    refused = h.apply(holder, action, expected_revision=seen, operation_id=operation)
+    assert refused["error"] == "stale_revision", refused
+    # The contract's path: read again, then resend with the read's revision.
+    retry = h.request(holder, action, expected_revision=h.read()["revision"], operation_id=operation)
+    accepted = h.service.apply(retry, h.identity)
+    assert accepted["status"] == "ok", accepted
+    revision = h.read()["revision"]
+    # The same request again answers from the receipt the retry stored and writes nothing.
+    assert h.service.apply(retry, h.identity) == accepted
+    assert h.read()["revision"] == revision
+
+
+def test_a_refused_call_refreshes_no_liveness(h):
+    """#797: only an accepted action moves last_seen, so retrying refused calls keeps no claim holder live."""
+    holder, other = h.register("holder"), h.register("other")
+    seen = h.read()["revision"]
+    before = _participant(h, holder)["last_seen"]
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    h.now += 60
+    refused = h.apply(holder, h.proposal([holder, other]), expected_revision=seen)
+    assert refused["error"] == "stale_revision", refused
+    assert _participant(h, holder)["last_seen"] == before
+
+
+def test_a_refusal_rolls_back_its_own_reconciliation(h):
+    """#797: a refusal's revision can count reconciliation the refused call rolled back; the read's is the one to resend."""
+    peer = h.register("peer")
+    assert h.acquire(peer, resource("peer.py"), checkpoint={"trigger": "unit done", "max_interval_seconds": 1})["status"] == "ok"
+    h.now += 100
+    caller = h.register("caller")
+    seen = h.read()["revision"]
+    # 125 seconds after its last call and past its unit's window, the peer lapses; nobody
+    # reads, so the lapse is still unrecorded, while the caller registered 25 seconds ago.
+    h.now += 25
+
+    def journal():
+        with h.service.store.transaction(write=False) as db:
+            return (db.execute("SELECT COUNT(*) FROM events").fetchone()[0],
+                    db.execute("SELECT revision FROM repositories WHERE id=?", (h.identity.repository_id,)).fetchone()[0])
+
+    before = journal()
+    operation = str(uuid.uuid4())
+
+    def declare(revision):
+        # Built by hand: the harness reads, and so reconciles, before every request.
+        return parse_apply({"protocol": PROTOCOL, "repository_id": h.identity.repository_id,
+                            "participant_id": caller["participant_id"], "capability": caller["capability"],
+                            "operation_id": operation, "expected_revision": revision,
+                            "expected_generation": caller["generation"],
+                            "action": {"kind": "declare_intent", "resources": [resource("next.py")],
+                                       "checkpoint": {"trigger": "unit done"}}})
+
+    refused = h.service.apply(declare(seen), h.identity)
+    assert refused["error"] == "stale_revision", refused
+    # The refusal counted the peer's reconciliation, then rolled it back with everything else.
+    assert refused["revision"] > before[1], refused
+    assert journal() == before
+    accepted = h.service.apply(declare(h.read()["revision"]), h.identity)
+    assert accepted["status"] == "ok", accepted
 
 
 def test_a_revision_older_than_the_checked_window_is_stale(h, monkeypatch):
@@ -2515,3 +2833,39 @@ def test_a_shorter_relayed_window_never_cuts_the_parents_own(h):
     assert h.apply(parent, short, **_relay(child))["status"] == "ok"
     h.now = own - 1  # past the relayed window and 120 s after the relayed call, inside the parent's own
     assert h.checkpoint(parent)["status"] == "ok"
+
+
+@pytest.mark.parametrize("child_after", ["nothing", "release", "recover"])
+def test_a_relaying_parents_allowance_excludes_until_the_relayed_window_closes(h, child_after):
+    """#912's follow-up: a unit a parent relays counts as its own for the allowance it holds."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    parent = h.register("parent", scope=[allowance, resource()])
+    other = h.register("other", scope=[allowance])
+    start = h.now
+    assert h.acquire(parent, allowance)["status"] == "ok"
+    for at in (100.0, 200.0):
+        h.now = start + at
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    # Inside its own unit's window the parent registers a child and relays its unit.
+    child = _relayed_child(h, parent)
+    due = h.apply(parent, _unit(), **_relay(child))["claims"][0]["checkpoint_due"]
+    assert due == start + 200 + WINDOW
+    if child_after == "release":
+        checkpoint = {"kind": "checkpoint", "checkpoint_id": "cp", "release_ready": True}
+        assert h.apply(parent, checkpoint, **_relay(child))["status"] == "ok"
+        claims = [{"claim_id": c["claim_id"], "expected_revision": c["revision"]}
+                  for c in h.read()["claims"] if c["participant_id"] == child["participant_id"]]
+        released = h.apply(parent, {"kind": "release", "reason": "unit done", "claims": claims}, **_relay(child))
+        assert released["status"] == "ok", released
+    elif child_after == "recover":
+        assert h.recover(parent, subject=child)["status"] == "ok"
+    # The parent calls no more. Past its own unit's window and 120 s after its last
+    # call, the relayed unit's window keeps the allowance excluding, its last second
+    # included, and frees it after.
+    for at in (300.0, 400.0, 500.0):
+        h.now = start + at
+        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+        assert h.acquire(other, allowance)["error"] == "claim_conflict"
+    h.now = due + 1
+    assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.acquire(other, allowance)["status"] == "ok"

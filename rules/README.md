@@ -18,6 +18,7 @@ In load order:
 | 10 | `no-fabrication` | [rule-no-fabrication.mdc](rule-no-fabrication.mdc) | Confirm load-bearing specifics this turn, or mark them. |
 | 15 | `serve-the-request` | [rule-serve-the-request.mdc](rule-serve-the-request.mdc) | The request outranks persona and skill defaults. |
 | 20 | `honest-uncertainty` | [rule-honest-uncertainty.mdc](rule-honest-uncertainty.mdc) | Calibrate confidence on judgment calls. |
+| 25 | `derived-values` | [rule-derived-values.mdc](rule-derived-values.mdc) | Re-derive values you computed; the check fixes mismatches only. |
 | 30 | `anti-sycophancy` | [rule-anti-sycophancy.mdc](rule-anti-sycophancy.mdc) | Don't agree to agree. Push back on errors. |
 | 40 | `agent-cooperation` | [rule-agent-cooperation.mdc](rule-agent-cooperation.mdc) | Coordinate intersecting agent work within existing authorization. |
 | 45 | `thread-status` | [rule-thread-status.mdc](rule-thread-status.mdc) | Keep the current chat's emoji title aligned with task state where supported. |

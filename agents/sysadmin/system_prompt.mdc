@@ -54,6 +54,7 @@ capable_skills:
 - skill-dev-security
 - skill-tech-writing
 - skill-sre-practices
+- skill-telegram-messaging
 preferred_implants:
 - implant-regression-first
 ---

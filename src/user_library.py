@@ -5,7 +5,8 @@ itself never reads them as flows:
 
 * ``.agents-library.json`` marks the directory as an Agents-Core library and
   records its format, so a sync can recognize a library remote and refuse a
-  newer format;
+  newer format. Sync raises it to ``MEMORY_FORMAT`` once the library holds
+  ``memory/``, which versions without that group must not sync at all;
 * ``.gitignore`` keeps machine-local and temporary files out of a repository that
   holds the library;
 * ``.gitattributes`` turns off line-ending conversion, because a flow's revision
@@ -28,7 +29,9 @@ import tempfile
 import threading
 from typing import Callable, Iterable
 
-FORMAT = 2
+FORMAT = 2         # a new library, and any library without agents' memory
+MEMORY_FORMAT = 3  # a library holding ``memory/``: older versions refuse to sync it (#981)
+READABLE_FORMAT = MEMORY_FORMAT  # the newest format this version syncs
 MARKER = ".agents-library.json"
 REPO_META = ".repo.json"         # a repository group's normalized origin; may be shared
 REPO_LOCAL = ".repo.local.json"  # this machine's clone path for that group; never shared

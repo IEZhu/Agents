@@ -253,7 +253,13 @@ invoking the helper again with the same repository, full source SHA, run ID,
 attempt and evidence directory. Do not start another invocation while the
 previous one is still running. Failed, skipped, cancelled, missing or
 inconsistent results and changed identities never establish success; assess
-optional skips explicitly under the project's rules.
+optional skips explicitly under the project's rules. A job cancelled because no
+runner picked it up (its annotation says the job was not acquired by a runner)
+says nothing about the change: re-run that run's failed and cancelled jobs
+(`gh run rerun <run-id> --failed`) in every round until the head's checks pass,
+and report a job still not acquired instead of calling the head ready. A runner
+session in [autodev mode](#autodev-mode) has no operation to re-run a job;
+its item 10 says what it does instead.
 
 When the host watches the pull request itself, as the Claude desktop app's
 Auto-fix monitor does (it wakes the session on failing checks, merge conflicts
@@ -357,6 +363,17 @@ review status or check, also require its latest run for that head to finish
 successfully. On GitHub, inspect commit statuses as well as check runs; a bot
 may use either. For a bot without a separate run status, a substantive completed
 review of the whole PR, including an explicit no-findings result, is sufficient.
+
+Where the Agents-Core validated-claims store is available, call `claim_lookup`
+for that bot's completion signal before deciding its completion from a check
+run or a summary (for CodeRabbit, how a clean round shows on the head), with
+`query` set to the subject `<bot login> completion signal` (for CodeRabbit,
+`coderabbitai[bot] completion signal`), and record what you observed with
+`claim_record` afterwards under that same `subject`, naming the check run or
+comment as its evidence. A claim's identity is its subject and statement, so
+one fixed subject per bot lets one lookup find what every session recorded about
+that bot. A `supported` claim says how the signal behaved when it was last
+checked; it never replaces reading the current head's evidence above.
 
 For CodeRabbit, verify its successful current-head status or check, completed
 walkthrough and reviewed commit range. A `pending` / `in_progress` status for
@@ -473,17 +490,31 @@ Register those keys in the scope passed to `cooperation_register`, then:
    running and resolving findings spend no allowance.
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
-   key from a `cooperation_read` snapshot and hold the request while the
-   applicable `next_free_at` is still ahead. A session that published a pause
-   releases the key as soon as its round ends, so the next holder inherits the
-   wait rather than a free reviewer, and the claim says nothing about it.
+   key from a `cooperation_read` with `quota_keys` naming it, which returns
+   only that allowance's claims, all of them on every page with `live`
+   saying whether each still excludes other sessions, the participants that
+   hold it or wait for it, and the participants that published one of its
+   pauses still ahead or its newest pause or newest `consumed` record, each
+   with all its observations of the key; follow `next_snapshot_offset` until
+   it is null, sending the first page's `snapshot_time` with every later page
+   and starting again from the first page when the `revision` or the
+   `service_epoch` changes, in this read and in each allowance read below,
+   because a page read at a later time can drop a publisher whose pause
+   expired in between and shift the next entry onto a page already read;
+   compare the observations' `observed_at` yourself, and hold the request
+   while the applicable `next_free_at` is still ahead. An answer that shows
+   nobody but you says only that nobody else used that exact key: confirm
+   the key's account part, as above, before reading it as a free reviewer.
+   A session that published a pause releases the key as soon as its round
+   ends, so the next holder inherits the wait rather than a free reviewer,
+   and the claim says nothing about it.
 3. **When the key is held, do not send the request.** The refusal carries the
    holder, the `resource_key` and, when the holder published one, its
    `next_free_at`. Record both, read any published observation from the
-   participants in a `cooperation_read` snapshot, continue with the other
-   reviewers, and treat that reviewer as unavailable for this round if the
-   recorded time has not passed. Do not wait on another session's claim in a
-   loop.
+   participants with a `cooperation_read` whose `quota_keys` name the key,
+   continue with the other reviewers, and treat that reviewer as unavailable
+   for this round if the recorded time has not passed. Do not wait on another
+   session's claim in a loop.
 4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
    excluding other sessions once its `checkpoint_due` has passed and 120
    seconds have passed since the holder's last call that refreshed its
@@ -503,11 +534,18 @@ Register those keys in the scope passed to `cooperation_register`, then:
    make a fresh `heartbeat` with a new `operation_id` before they run out. If
    that `ok` comes only after those 120 seconds have run out, it proves
    nothing: you may already be suspected and another session may hold the
-   allowance, so send no request under the claim, read a `cooperation_read`
-   snapshot, and when it shows you suspected, `recover`, then acquire again
-   before the next request. The reverse also holds:
+   allowance, so send no request under the claim, read your own record with
+   a `cooperation_read` whose `participant_ids` name only you, and when it
+   shows you suspected, `recover`, then acquire again before the next
+   request. The reverse also holds:
    let the claim lapse while still alive and another session may spend the
-   budget you were waiting on.
+   budget you were waiting on. A unit you acquire by relay for a child counts
+   as one of your own here: an allowance you hold keeps excluding other
+   sessions after you stop calling until that unit's `checkpoint_due` has
+   passed as well, at most 300 seconds after the relayed `acquire`, so up to
+   180 seconds past the 120 seconds that call alone would give, also when the
+   child has released the unit or recovered meanwhile
+   ([runtime guide](../docs/agent-cooperation/runtime.md#shared-external-allowances)).
 5. **Publish and release when the round ends.** Release each reviewer's claim,
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,
@@ -545,10 +583,10 @@ Register those keys in the scope passed to `cooperation_register`, then:
    before the push (item 1) rather than a claim taken after the fact.
 
 7. **Tell the other session before a shared window opens.** When a
-   `cooperation_read` snapshot shows another participant with a published
-   pause on the same key, so that both sessions wait for the same window,
-   message that participant with `cooperation_send` before the window opens,
-   naming the key, the next free time and both pull requests, and suggest
+   `cooperation_read` with `quota_keys` naming the key shows another
+   participant with a published pause on it, so that both sessions wait for
+   the same window, message that participant with `cooperation_send` before
+   the window opens, naming the key, the next free time and both pull requests, and suggest
    which goes first: the pull request with no review from that reviewer yet,
    otherwise the one whose pause has the earlier `observed_at`. The suggestion
    binds nobody: the key decides, and whoever acquires it first spends the
@@ -773,8 +811,33 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required project checks pass, and relevant local validation has passed.
 - Every actionable finding is fixed or moved to the PR's Follow-ups; each
   declined finding has an explanation.
-- Threads have been answered and resolved as appropriate; required approvals
-  are satisfied and no conflicts or other merge blockers remain.
+- Threads have been answered and resolved. On GitHub, run `pr_threads.py N`
+  here (with `--mode autodev` for a self-development pull request, where only
+  the agent's marked reply answers a thread), after the last bot reply, and go
+  on only when it lists no unresolved thread and no resolved thread whose last
+  comment is not yours. The helper reads only GitHub: on GitLab, list the merge
+  request's discussions through the platform's supported actions after the
+  last bot reply, and go on only when none is unresolved and no resolved one
+  ends with a note that is not yours. Where a runner session answered a
+  finding in its marked pull request comment, since it cannot reply in a
+  thread, the finding stays the thread's last comment. You, the owner or an
+  interactive run taking over, never the runner session (it follows its item
+  10), check that the comment links the finding, that its answer stands and
+  that nothing in the thread is newer than it, then reply in the thread naming
+  that comment (in autodev mode with the marker first), so the helper sees the
+  answer. Then read the thread once more: a comment that arrived between your
+  check and your reply now sits above your reply, where the helper does not
+  look, and sends the thread back to step 4. Resolve a thread that was
+  answered but left open (a cloud autodev run cannot resolve one) once you have
+  checked that its answer stands, in autodev mode only the threads its item 6
+  allows; a thread that still needs work goes back to step 4. In autodev mode a
+  thread item 6 does not let you resolve, such as one a person started, is the
+  owner's decision: name it in the report, and the pull request is ready only
+  once the owner has resolved it or said that it does not block. A `no-merge`
+  run makes the same check before it reports the pull request as ready to
+  merge.
+- Required approvals are satisfied and no conflicts or other merge blockers
+  remain.
 - The title and description reflect the final diff, and merge is authorized.
 - When the bots are paused or unavailable, the changes since the newest head
   that a bot fully reviewed have had an independent review if they touch code,
@@ -852,8 +915,8 @@ independent review covered (item 1). Every comment starts with the line
 mention or an `<!-- autodev:` sub-marker, except the exact bot commands
 `@coderabbitai review` and `@coderabbitai full review`, which go unmarked. Name
 a bot or a person in a description without the `@`. The broker has no
-operation to request a reviewer, reply inside a review thread, merge, close or
-delete.
+operation to request a reviewer, reply inside a review thread, re-run a
+workflow job, merge, close or delete.
 
 An interactive autodev run uses the owner's `gh` within the same limits: the
 same operations, markers and labels, `gh api` only for reads and for the
@@ -960,13 +1023,52 @@ covered (item 1). Merging, closing and deleting stay with the owner
    ahead; read the clock with `date -u`. The runner writes the state comment
    (`<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`) from this result,
    and the gate resumes the run when `next_attempt` comes or a new trusted
-   finding arrives ([gate rule 4](autodev-gate.md#rules)).
+   finding arrives ([gate rule 4](autodev-gate.md#rules)). A session that
+   writes the state comment itself, as an interactive run does, runs
+   [step 1](#1-establish-the-current-state)'s gating read, `claim_lookup`
+   first, before that comment or the description says anything about
+   mergeability, such as that only the owner's approval and merge are left:
+   `mergeable_state` alone does not say which approvals and checks gate the
+   base branch.
 10. **Never merge, close or delete.** [Step 5](#5-merge-when-ready) does not
-    apply. When the cycle is complete under
-    [step 4](#4-resolve-findings-and-repeat), the result is
-    `review_status: complete`. A conflict that cannot be resolved, a refused
-    push or an open security risk gives `review_status: blocked` with a
-    neutral reason.
+    apply, except its thread check. Before the result is `review_status:
+    complete`, list the threads (`{gh_cmd} threads`, or `pr_threads.py N --mode
+    autodev` in an interactive run) and resolve each thread that item 6 may
+    resolve whose finding is answered and whose answer stands. Only those
+    threads gate, and every other thread is listed in the report without gating.
+    One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat),
+    and so does every review comment of a trusted bot (item 3) newer than the
+    round's answer, even when a later comment in its thread is not a trusted
+    bot's: a thread's last comment is not the check. A run that cannot resolve
+    threads, as a cloud run cannot, does not send a thread whose answer stands
+    back to step 4 for staying open, since answering it again changes nothing:
+    it names each such thread in its report as left for the owner, and reports
+    neither the review as complete nor the pull request as ready; the owner, or
+    an interactive run, resolves those threads under step 5's thread check. A
+    runner session's
+    `{gh_cmd} threads` gives each thread's resolution and whether item 6 may
+    resolve it, but not its comments, so it lists them with `{gh_cmd} read
+    '{"endpoint": "pull_comments", "number": <PR>, "page": 1}'`, repeated with
+    `"page"` 2, 3 and so on until `next_page` is false (a read without `"page"`
+    gets GitHub's smaller default page, which page 2 would not continue), and a
+    page it cannot read leaves the check unpassed; an interactive run lists them
+    with `gh api --paginate repos/<owner>/<repo>/pulls/<PR>/comments`. A
+    thread listing the broker refuses (more thread pages than it reads) leaves
+    the check unpassed too: the run reports neither the review as complete nor
+    the pull request as ready and ends `review_status: blocked` with that
+    reason, and the owner or an interactive run makes the check with
+    `pr_threads.py N --mode autodev`. When
+    the cycle is complete under step 4 and this check passes, the result is
+    `review_status: complete`. A job that no runner picked up is re-run by an
+    interactive run as [step 1](#1-establish-the-current-state) says; a runner
+    session cannot re-run it, so it names the run, the job and `run-now --mode
+    resume --pr N` and ends `review_status: blocked` with that reason, for the
+    owner. A blocked result sets no `next_attempt`, so the gate does not take
+    the pull request up again by itself: the owner re-runs the job, checks that
+    the new attempt passed on the head the state records, and then runs that
+    command ([gate rule 1](autodev-gate.md#rules)) while the bot rounds are
+    below their limit. A conflict that cannot be resolved, a refused push or an
+    open security risk gives `review_status: blocked` with a neutral reason.
 
 **The result** replaces the report of [step 6](#6-report-the-outcome) in a
 runner session, whose final message is exactly one JSON object that conforms

@@ -5,16 +5,20 @@ name: Full suite
 # them. The focused workflows run chosen files on each change; this one is the only run of the whole
 # directory, so a green focused run no longer stands in for it.
 #
-# The suite takes about an hour and a half in one process, so each platform runs it in six jobs.
-# Each job collects the whole directory and keeps the tests that the opt-in tests.ci_shard plugin
-# assigns to its index, by a hash of the node ID: every test a platform collects lands in exactly
-# one of its jobs, and together they run what `pytest tests/` selects on that platform
-# (tests/test_ci_shard.py). pytest-xdist is not used.
+# The suite takes about an hour and a half in one process, so Linux and Windows run it in six jobs
+# each and macOS in two longer ones. Hosted macOS runners are scarce: a macOS job can queue for
+# hours, and one that no runner picks up is cancelled, so every extra macOS job adds a wait and a
+# chance of a cancelled check. Each job collects the whole directory and keeps the tests that the
+# opt-in tests.ci_shard plugin assigns to its index, by a hash of the node ID: every test a platform
+# collects lands in exactly one of its jobs, and together they run what `pytest tests/` selects on
+# that platform (tests/test_ci_shard.py). pytest-xdist is not used.
 #
 # Tests that build the skill and implant stores need the embedding model. The model job downloads it
-# once per platform into the Actions cache, keyed by the files that pin it (src/engine/
+# once per platform with six jobs into the Actions cache, keyed by the files that pin it (src/engine/
 # embedding_prompts.py holds the export revisions), and every shard restores it before the tests
-# run offline. The slow marker's tests are not in this selection; the slow job runs them on Linux.
+# run offline. The two macOS jobs restore it too and download it themselves on a cold key, which
+# costs less than waiting for one more macOS runner before either can start. The slow marker's
+# tests are not in this selection; the slow job runs them on Linux.
 #
 # Not every platform runs every file. The local autodev runner supports macOS alone (#210), so on
 # Windows tests/conftest.py leaves out the test files that import its POSIX-only modules, and on
@@ -39,7 +43,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        # Not macOS: its two test jobs download the model themselves on a cold key (see above).
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     # Preparing the model only saves the shards a download each: every shard can still download
@@ -81,8 +86,19 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         shard: [0, 1, 2, 3, 4, 5]
+        # macOS keeps shards 0 and 1 of two; each runs about three times as many tests as a job of
+        # six, so its limits are longer.
+        exclude:
+          - {os: macos-latest, shard: 2}
+          - {os: macos-latest, shard: 3}
+          - {os: macos-latest, shard: 4}
+          - {os: macos-latest, shard: 5}
+        include:
+          - {os: ubuntu-latest, shards: 6, suite_minutes: 50, job_minutes: 75}
+          - {os: windows-latest, shards: 6, suite_minutes: 50, job_minutes: 75}
+          - {os: macos-latest, shards: 2, suite_minutes: 100, job_minutes: 130}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 75
+    timeout-minutes: ${{ matrix.job_minutes }}
     # Windows is informational until #855: its first full run failed in 29 files no workflow had run
     # there. Its jobs still run on every pull request, but only their test step may fail without
     # failing the job: continue-on-error on the job would keep the workflow green yet still show each
@@ -92,7 +108,7 @@ jobs:
     env:
       LANGFUSE_TRACING_ENABLED: "false"
       PYTHONDONTWRITEBYTECODE: "1"
-      AGENTS_TEST_SHARD_COUNT: "6"
+      AGENTS_TEST_SHARD_COUNT: ${{ matrix.shards }}
       AGENTS_TEST_SHARD_INDEX: ${{ matrix.shard }}
     steps:
       - name: Preserve exact source bytes
@@ -127,7 +143,7 @@ jobs:
         run: python -B -c "from src.engine.embedder import embed_query; embed_query('warm up')"
       - name: Run this shard of the regular suite
         id: suite
-        timeout-minutes: 50
+        timeout-minutes: ${{ matrix.suite_minutes }}
         continue-on-error: ${{ matrix.os == 'windows-latest' }}
         env:
           HF_HUB_OFFLINE: "1"

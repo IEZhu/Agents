@@ -1205,6 +1205,13 @@
         "checkpoint_due": {
           "minimum": 0,
           "type": "number"
+        },
+        "live": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
         }
       },
       "required": [
@@ -2593,6 +2600,15 @@
         "task_ids": {
           "items": {
             "$ref": "#/schemas/Identifier"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "quota_keys": {
+          "items": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
           },
           "maxItems": 50,
           "type": "array"

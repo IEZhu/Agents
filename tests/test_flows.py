@@ -229,6 +229,28 @@ def test_pr_review_enumerates_the_cases_of_a_concurrent_rule():
         assert phrase in review, phrase
 
 
+def test_pr_review_reads_an_allowance_with_quota_keys():
+    """#697: the allowance read is the narrow one, never the whole roster."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("read the published observations for that key from a `cooperation_read` with "
+                   "`quota_keys` naming it",
+                   "follow `next_snapshot_offset` until it is null",
+                   # A mail call can revive a claim between two pages at one revision, so
+                   # the claims are not paged (Copilot and CodeRabbit, round 3 of #924).
+                   "all of them on every page with `live` saying whether each still excludes other sessions",
+                   # A later page read at a fresh time can drop an expired publisher and shift a
+                   # live pause onto a page already read (CodeRabbit on #924).
+                   "sending the first page's `snapshot_time` with every later page",
+                   "starting again from the first page when the `revision` or the `service_epoch` changes",
+                   "An answer that shows nobody but you says only that nobody else used that exact key",
+                   "read any published observation from the participants with a `cooperation_read` "
+                   "whose `quota_keys` name the key",
+                   "When a `cooperation_read` with `quota_keys` naming the key shows another participant "
+                   "with a published pause on it",
+                   "read your own record with a `cooperation_read` whose `participant_ids` name only you"):
+        assert phrase in review, phrase
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
@@ -239,6 +261,118 @@ def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
                    "Read a review's whole body before counting it as clean.",
                    'says "No open issues", which counts inline threads only',
                    "A problem named only in the summary is a finding"):
+        assert phrase in review, phrase
+
+
+def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergeability():
+    """Report #844: a state comment stated mergeability from mergeable_state before the gating read."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("A session that writes the state comment itself, as an interactive run does, runs "
+                   "[step 1](#1-establish-the-current-state)'s gating read, `claim_lookup` first, before "
+                   "that comment or the description says anything about mergeability",
+                   "`mergeable_state` alone does not say which approvals and checks gate the base branch"):
+        assert phrase in autodev, phrase
+
+
+def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
+    """Report #963: a round's completion was decided from CodeRabbit's check run before claim_lookup."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("### Verify completion evidence")
+    completion = review[start:review.index("### Quota, rate limits and errors", start)]
+    for phrase in ("call `claim_lookup` for that bot's completion signal before deciding its completion "
+                   "from a check run or a summary",
+                   # A claim's key is its subject and statement, so a subject each session words its own way
+                   # would scatter the verdicts over claims no lookup finds together.
+                   "with `query` set to the subject `<bot login> completion signal` (for CodeRabbit, "
+                   "`coderabbitai[bot] completion signal`), and record what you observed with `claim_record` "
+                   "afterwards under that same `subject`",
+                   "one fixed subject per bot lets one lookup find what every session recorded about that bot",
+                   "it never replaces reading the current head's evidence above"):
+        assert phrase in completion, phrase
+
+
+def test_pr_review_says_a_relayed_unit_extends_a_parents_allowance_hold():
+    """Report #913: #912 let a relayed unit's window cover the parent, and item 4 still gave 120 seconds."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("**Heartbeat while you hold it.**")
+    heartbeat = review[start:review.index("**Publish and release when the round ends.**", start)]
+    for phrase in ("A unit you acquire by relay for a child counts as one of your own here",
+                   "an allowance you hold keeps excluding other sessions after you stop calling until "
+                   "that unit's `checkpoint_due` has passed as well, at most 300 seconds after the relayed "
+                   "`acquire`, so up to 180 seconds past the 120 seconds that call alone would give",
+                   "also when the child has released the unit or recovered meanwhile"):
+        assert phrase in heartbeat, phrase
+
+
+def test_pr_review_reruns_runnerless_jobs_and_checks_threads_before_ready():
+    """2026-12-16: heads stayed red on macOS jobs no runner picked up, and pull requests were reported
+    ready, and merged, with threads still open."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("A job cancelled because no runner picked it up",
+                   "`gh run rerun <run-id> --failed`) in every round until the head's checks pass",
+                   "report a job still not acquired instead of calling the head ready",
+                   "On GitHub, run `pr_threads.py N` here (with `--mode autodev` for a self-development pull request",
+                   # The helper reads GitHub only, so a GitLab merge request gets the same condition another way.
+                   "The helper reads only GitHub: on GitLab, list the merge request's discussions through the "
+                   "platform's supported actions after the last bot reply, and go on only when none is unresolved "
+                   "and no resolved one ends with a note that is not yours.",
+                   # A runner's answer lives in a pull request comment, so the owner's check would see only the
+                   # finding as the thread's last word; the owner verifies it and carries it into the thread.
+                   "Where a runner session answered a finding in its marked pull request comment, since it cannot "
+                   "reply in a thread, the finding stays the thread's last comment.",
+                   # The reply in the thread is the owner's or an interactive run's: the broker has no thread reply.
+                   "You, the owner or an interactive run taking over, never the runner session (it follows its item "
+                   "10), check that the comment links the finding, that its answer stands and that nothing in the "
+                   "thread is newer than it, then reply in the thread naming that comment (in autodev mode with the "
+                   "marker first), so the helper sees the answer.",
+                   # The broker reads at most a bounded number of thread pages and refuses the rest.
+                   "A thread listing the broker refuses (more thread pages than it reads) leaves the check unpassed "
+                   "too: the run reports neither the review as complete nor the pull request as ready and ends "
+                   "`review_status: blocked` with that reason, and the owner or an interactive run makes the check "
+                   "with `pr_threads.py N --mode autodev`.",
+                   "after the last bot reply, and go on only when it lists no unresolved thread and no "
+                   "resolved thread whose last comment is not yours",
+                   "a thread that still needs work goes back to step 4",
+                   "A `no-merge` run makes the same check before it reports the pull request as ready to merge.",
+                   # The owner's reply in the thread could hide a comment that arrived just before it.
+                   "Then read the thread once more: a comment that arrived between your check and your reply now sits "
+                   "above your reply, where the helper does not look, and sends the thread back to step 4.",
+                   # A thread the agent may not resolve needs the owner's decision rather than wider authority.
+                   "In autodev mode a thread item 6 does not let you resolve, such as one a person started, is the "
+                   "owner's decision: name it in the report, and the pull request is ready only once the owner has "
+                   "resolved it or said that it does not block.",
+                   # Autodev mode: its completion passes the thread check, and a runner session hands a job no
+                   # runner picked up to the owner, since its broker cannot re-run one.
+                   "does not apply, except its thread check. Before the result is `review_status: complete`",
+                   "Only those threads gate, and every other thread is listed in the report without gating.",
+                   # Every trusted bot comment newer than the answer gates in both kinds of run, since a later
+                   # untrusted reply in the same thread would hide it from a check of the last comment.
+                   "One still unresolved goes back to [step 4](#4-resolve-findings-and-repeat), and so does every "
+                   "review comment of a trusted bot (item 3) newer than the round's answer, even when a later comment "
+                   "in its thread is not a trusted bot's: a thread's last comment is not the check.",
+                   # The broker returns one page per read, so a trusted reply on a later page would be missed.
+                   # The first read names page 1 too: without it GitHub's 30-item default page and the broker's
+                   # 100-item later pages would leave comments 31 to 100 unread.
+                   "so it lists them with `{gh_cmd} read '{\"endpoint\": \"pull_comments\", \"number\": <PR>, "
+                   "\"page\": 1}'`, repeated with `\"page\"` 2, 3 and so on until `next_page` is false (a read "
+                   "without `\"page\"` gets GitHub's smaller default page, which page 2 would not continue), and a "
+                   "page it cannot read leaves the check unpassed; an interactive run lists them with `gh api "
+                   "--paginate repos/<owner>/<repo>/pulls/<PR>/comments`.",
+                   # A run that cannot resolve a thread would loop on an answered one; it hands it to the owner.
+                   "A run that cannot resolve threads, as a cloud run cannot, does not send a thread whose answer "
+                   "stands back to step 4 for staying open, since answering it again changes nothing: it names each "
+                   "such thread in its "
+                   "report as left for the owner, and reports neither the review as complete nor the pull request as "
+                   "ready; the owner, or an interactive run, resolves those threads under step 5's thread check.",
+                   # A blocked result has no next attempt, so the handoff names how the owner continues it.
+                   "a runner session cannot re-run it, so it names the run, the job and `run-now --mode resume --pr N` "
+                   "and ends `review_status: blocked` with that reason, for the owner.",
+                   "A blocked result sets no `next_attempt`, so the gate does not take the pull request up again by "
+                   "itself: the owner re-runs the job, checks that the new attempt passed on the head the state "
+                   "records, and then runs that command ([gate rule 1](autodev-gate.md#rules)) while the bot rounds "
+                   "are below their limit.",
+                   "re-run a workflow job, merge, close or delete"):
         assert phrase in review, phrase
 
 
@@ -434,6 +568,52 @@ def test_list_flows_shows_the_autodev_flows_with_their_personas(tmp_path):
         assert "persona_error" not in listed[flow_id]
         assert listed[flow_id]["persona"] == spec
         assert listed[flow_id]["persona_source"] == ("frontmatter" if spec else None)
+
+
+def test_autodev_implement_tests_a_relaxed_check_against_its_property():
+    """Report #860: a fix skipped a mode check for every non-regular file and reopened what it refused."""
+    implement = " ".join(FlowCatalog().load("autodev-implement").content.split())
+    start = implement.index("**Not clean:**")
+    not_clean = implement[start:implement.index("**The limit**", start)]
+    for phrase in ("A fix that skips, narrows or relaxes a check names, in its commit message, the property "
+                   "the check protects",
+                   "the same commit adds a test of the newly accepted case against that property, "
+                   "not only against the finding that asked for the change, so the checks before the commit "
+                   "run it and the reviewed head holds it"):
+        assert phrase in not_clean, phrase
+    # A test added after the commit would miss the head handed over for review.
+    assert "before the next review adds a test" not in not_clean
+    # A clean round defers low and info fixes past the pre-mortem; a relaxed check among them keeps the rule.
+    deferred = implement[implement.index("edit after the pre-mortem"):implement.index("**Clean**")]
+    assert ("An edit among them that skips, narrows or relaxes a check follows the rule of step 6: its commit "
+            "names the property the check protects and adds the test of the newly accepted case against it."
+            in deferred)
+
+
+def test_autodev_interactive_push_accepts_the_github_address_without_dot_git():
+    """Report #913: a cloud checkout's origin had no `.git`, so a run pushed to a URL the rule never named."""
+    autodev = " ".join(FlowCatalog().load("autodev").content.split())
+    assert ("are `https://github.com/<repository>.git`, `https://github.com/<repository>` (a clone of the "
+            "address without `.git`) or `git@github.com:<repository>.git` for the run's repository") in autodev
+    assert "with git's certificate and host-key checks left on" in autodev
+
+
+def test_autodev_push_check_reads_the_head_from_the_branch():
+    """Report #932: the broker's change check ran first on a typed head id that named no commit."""
+    autodev = FlowCatalog().load("autodev").content
+    assert ('head=$(git -C <checkout> rev-parse --verify refs/heads/<branch>) &&\n'
+            '   echo "checked head: $head" &&\n'
+            '   .venv/bin/python - <checkout> <pinned> "$head" <label>...') in autodev
+    assert "rev-parse <branch>" not in autodev
+    assert ("It names the branch as `refs/heads/<branch>`, so a tag or another ref with the same short name "
+            "cannot stand in for it") in " ".join(autodev.split())
+    assert "<checkout> <pinned> <head> <label>..." not in autodev
+    assert ("the snippet reads `<head>` from the run's branch with `git rev-parse` instead of taking an id "
+            "typed by hand") in " ".join(autodev.split())
+    # The push sends the SHA the check printed: a commit made after the check stays unpushed.
+    assert ("The push then names that printed SHA as `<head>` and never resolves the branch again, so a commit "
+            "made after the check cannot reach the repository unchecked") in " ".join(autodev.split())
+    assert ("`<head>` being the full SHA the checks below printed as `checked head`") in autodev
 
 
 def test_delegated_step_flows_defer_to_the_prepared_package():

@@ -32,6 +32,17 @@ OWN_UNIT_KINDS = frozenset({"acquire", "heartbeat", "checkpoint", "release"})
 #: journal. Each event moves the revision by one, so this also bounds the
 #: events one call reads; an older revision is refused as before.
 STALE_REVISION_WINDOW = 256
+#: What the refusal of the revision check tells the caller (#797). A refused
+#: call writes nothing, stores no receipt and refreshes no liveness, so its
+#: retry may reuse the operation_id. The retry needs a read: the refusal
+#: proves the journal moved, not that the action still holds, and its revision
+#: is read after this call's own reconciliation, which the refusal rolls back.
+STALE_REVISION_RETRY = (
+    "Nothing was written and no receipt was stored. Read again, check the action against what the read "
+    "returns, and resend it with that read's revision; the same operation_id may be reused. Do not resend "
+    "the revision field of this refusal: it can count reconciliation that this refused call rolled back. "
+    "A refused call refreshes no liveness, so a participant that holds claims keeps sending its own "
+    "heartbeat while it retries.")
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -160,6 +171,87 @@ def _stale_assignment(holder, resource, agreement, now, windows):
     bound = next((binding["generation"] for binding in agreement["task_bindings"]
                   if binding["participant_id"] == resource["owner"]), None)
     return bound is not None and bound != holder["generation"]
+
+
+def _names_allowance(resource, keys):
+    """Whether a resource is one of the requested external allowances."""
+    return resource["resource_type"] == "external_quota" and resource["resource_key"] in keys
+
+
+def _observations_of(record, keys):
+    return [observation for observation in (record or {}).get("external_quota", ())
+            if observation["resource_key"] in keys]
+
+
+def _narrowed(participant, keys):
+    """A participant's copy whose observations, its last checkpoint's included, name only the keys."""
+    copy = {**participant, "external_quota": _observations_of(participant, keys)}
+    if participant.get("checkpoint"):
+        copy["checkpoint"] = {**participant["checkpoint"], "external_quota": _observations_of(participant["checkpoint"], keys)}
+    return copy
+
+
+def _concerning_allowances(snapshots, keys, now, holders, windows):
+    """Narrow a snapshot to what concerns the requested allowances (#697).
+
+    A session about to spend a reviewer's allowance needs who holds the key,
+    who waits for it and what the reviewer said last, not every participant
+    that ever ran. Finished participants stay in the journal with the
+    observations they published, so "every publisher" would grow with each
+    finished round. The observations that still matter are a pause whose next
+    free time is ahead, since its publisher waits for that window, and the
+    newest pause and the newest consumed record of each key, the reviewer's
+    last word. The snapshot keeps the claims on the keys; the participants
+    that hold one, the live ones that declared one as their next unit and the
+    publishers of those observations, each with all its observations of the
+    keys; the agreements still open and the ready entries of those
+    participants that name one. Artifacts and dependencies never concern an
+    allowance.
+
+    Each claim carries ``live``: whether it still excludes other sessions at
+    ``now``, the snapshot time, as conflict detection decides it
+    (``_lapsed_allowance``). A restart or another suspicion quarantines a claim
+    whose holder may still be live, and such a claim keeps refusing an acquire
+    until that holder lapses, so it is the current blocker. Liveness reads the
+    holder's last_seen, which an accepted send, delivery acknowledgement or
+    request update of a suspected holder, or of its parent relaying for it,
+    refreshes without advancing the revision, so ``live`` can change between
+    two pages read at one revision. The read therefore returns the claims whole
+    on every page rather than paging them, live ones first: the claims on a few
+    keys are few, and the blocker cannot be paged away. The participants are
+    paged, so their order uses nothing that moves without a revision: newest
+    observation of the keys first, then newest registration. Pages read at one
+    revision and one snapshot time therefore neither repeat nor skip a
+    participant.
+    ``holders`` are all the repository's participants, since an ID filter can
+    leave a claim's holder out of the snapshot.
+    """
+    claims = [{**claim, "live": not _lapsed_allowance(holders[claim["participant_id"]], claim, now, windows)}
+              for claim in snapshots["claims"] if _names_allowance(claim["resource"], keys)]
+    kept = {claim["participant_id"] for claim in claims}
+    newest = {}
+    for participant in snapshots["participants"]:
+        if participant["status"] == "active" and any(_names_allowance(resource, keys) for resource in participant.get("intent", ())):
+            kept.add(participant["participant_id"])
+        for observation in _observations_of(participant, keys):
+            if observation["kind"] == "paused" and observation["next_free_at"] > now:
+                kept.add(participant["participant_id"])
+            slot = (observation["resource_key"], observation["kind"])
+            if slot not in newest or observation["observed_at"] > newest[slot][0]:
+                newest[slot] = (observation["observed_at"], participant["participant_id"])
+    kept.update(publisher for _, publisher in newest.values())
+    claims.sort(key=lambda claim: (not claim["live"], -claim["acquired_at"], claim["claim_id"]))
+    participants = [participant for participant in snapshots["participants"] if participant["participant_id"] in kept]
+    participants.sort(key=lambda participant: (
+        -max((observation["observed_at"] for observation in _observations_of(participant, keys)), default=0.0),
+        -participant["created_at"], participant["participant_id"]))
+    return {"participants": [_narrowed(participant, keys) for participant in participants],
+            "agreements": [agreement for agreement in snapshots["agreements"]
+                           if agreement["state"] not in TERMINAL_AGREEMENT_STATES
+                           and any(_names_allowance(resource, keys) for resource in agreement["terms"]["resources"])],
+            "claims": claims, "artifacts": [], "dependencies": [],
+            "ready": [task for task in snapshots["ready"] if task["participant_id"] in kept
+                      and any(_names_allowance(resource, keys) for resource in task["resources"])]}
 
 
 def _error(error):
@@ -687,7 +779,14 @@ class CooperationService:
                 if cursor is not None and cursor < minimum:
                     raise CooperationError("cursor_expired", "Request a new snapshot without a cursor", minimum_cursor=minimum)
                 latest = db.execute("SELECT COALESCE(MAX(cursor),0) FROM events WHERE repository_id=?", (repo,)).fetchone()[0]
-                rows = db.execute("SELECT cursor,body FROM events WHERE repository_id=? AND cursor>? ORDER BY cursor LIMIT ?", (repo, cursor or 0, data["limit"])).fetchall()
+                allowances = set(data.get("quota_keys") or ())
+                # A read about allowances is a snapshot only: events would be
+                # most of its size, so it returns none, leaves the cursor where
+                # it was and reports no more events; events are read without it.
+                rows = [] if allowances else db.execute(
+                    "SELECT cursor,body FROM events WHERE repository_id=? AND cursor>? ORDER BY cursor LIMIT ?",
+                    (repo, cursor or 0, data["limit"])).fetchall()
+                next_cursor = rows[-1][0] if rows else max(cursor or 0, minimum)
                 participants = bodies(db, "participants", repo)
                 if data["participant_ids"]:
                     participants = [p for p in participants if p["participant_id"] in data["participant_ids"]]
@@ -700,17 +799,27 @@ class CooperationService:
                 snapshots = {"participants": participants, "agreements": agreements,
                              "claims": bodies(db, "claims", repo), "artifacts": bodies(db, "artifacts", repo),
                              "dependencies": bodies(db, "dependencies", repo), "ready": self._queue(db, repo, snapshot_time)}
+                if allowances:
+                    holders = {held["participant_id"]: held for held in bodies(db, "participants", repo)}
+                    snapshots = _concerning_allowances(snapshots, allowances, snapshot_time, holders,
+                                                       self._windows(db, repo))
                 counts = {name: len(items) for name, items in snapshots.items()}
                 cycles = self._cycles(self._declared_edges(db, repo))
                 offset, limit = data.get("offset", 0), data["limit"]
-                more = any(count > offset + limit for count in counts.values())
+                # A read by allowance returns its claims whole on every page,
+                # up to the 100 a response holds, so a claim whose liveness a
+                # mail call changed between pages is never paged away (#697).
+                whole = {"claims"} if allowances else set()
+                more = any(count > offset + limit for name, count in counts.items() if name not in whole)
+                cut = any(counts[name] > 100 for name in whole)
                 return {"protocol": PROTOCOL, "status": "ok", "repository_id": repo,
                         "revision": self._revision(db, repo), "service_epoch": self.epoch,
                         "minimum_cursor": minimum, "snapshot_cursor": latest, "snapshot_time": snapshot_time,
-                        "next_cursor": rows[-1][0] if rows else max(cursor or 0, minimum),
+                        "next_cursor": next_cursor,
                         "has_more_events": bool(rows and rows[-1][0] < latest),
-                        **{name: items[offset:offset + limit] for name, items in snapshots.items()},
-                        "snapshot_counts": counts, "snapshot_truncated": more or offset > 0,
+                        **{name: items[:100] if name in whole else items[offset:offset + limit]
+                           for name, items in snapshots.items()},
+                        "snapshot_counts": counts, "snapshot_truncated": more or cut or offset > 0,
                         "snapshot_offset": offset, "next_snapshot_offset": offset + limit if more else None,
                         "dependency_cycles": [cycle[:50] for cycle in cycles[:100]],
                         "dependency_cycles_count": len(cycles),
@@ -785,7 +894,7 @@ class CooperationService:
                             db, repo, data["expected_revision"], revision,
                             {actor["participant_id"], subject["participant_id"]},
                             resources if kind == "acquire" else ())):
-                    raise CooperationError("stale_revision", revision=revision)
+                    raise CooperationError("stale_revision", STALE_REVISION_RETRY, revision=revision)
                 revision += 1
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
                 subject["last_seen"] = now

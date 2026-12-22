@@ -10,7 +10,10 @@ import pytest
 from src.cooperation import mailbox
 from src.cooperation.models import PROTOCOL, SendResponse, ReceiveResponse, AckResponse
 from src.cooperation.models import parse_send, parse_receive, parse_ack
-from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance
+from tests.test_cooperation_service import UNKNOWN_REVIEWER, WINDOW, Harness, _allowance, _pause
+
+# Words that would steer a sender to pick a recipient by registration order (#633, PR 934).
+RECENCY = ("newest", "newly registered", "latest", "most recent", "registered last", "last registered")
 
 
 @pytest.fixture
@@ -132,6 +135,75 @@ def test_foreign_repository_cannot_read_send_or_ack(h):
     external = h.register("other", identity=foreign)
     assert send(h, a, external)["error"] == "unauthorized_actor"
     assert receive(h, external)["messages"] == []
+
+
+def test_unknown_recipient_refusal_names_the_roster_and_discloses_nothing(h):
+    a, b = h.register("a"), h.register("b")
+    elsewhere = h.register("other", identity=replace(h.identity, repository_id="different_repository"))
+    unknown = {**b, "participant_id": "participant_never_registered"}
+    refusals = [send(h, a, unknown), send(h, a, elsewhere)]
+    for refusal in refusals:
+        assert refusal["error"] == "unauthorized_actor"
+        for phrase in ("cooperation_read", "recipient_id", "active or suspect but not cancelled",
+                       "nothing was stored and the operation_id may be reused", "next_snapshot_offset",
+                       "task_ids", "another installation", "refreshes your liveness",
+                       "task_id, status and registration order only locate candidates",
+                       "confirm the one you mean as cooperation_send describes"):
+            assert phrase in refusal["message"], phrase
+        for recency in RECENCY:
+            assert recency not in refusal["message"], recency
+    # A participant of another repository and an identifier nobody holds read alike.
+    assert refusals[0]["message"] == refusals[1]["message"] == mailbox.UNKNOWN_RECIPIENT
+    assert receive(h, b)["messages"] == [] and receive(h, elsewhere)["messages"] == []
+    # The roster the refusal points to lists the candidate this test registered,
+    # and a peer that only listens turns suspect there yet still receives mail.
+    h.now += 121
+    roster = {p["task_id"]: p for p in h.read()["participants"]}
+    assert roster["b"]["status"] == "suspect"
+    listed = {**b, "participant_id": roster["b"]["participant_id"]}
+    assert send(h, a, listed)["status"] == "ok"
+    assert len(receive(h, b)["messages"]) == 1
+
+
+def test_a_refused_send_is_retried_under_its_operation_id_with_a_roster_recipient(h):
+    a, b = h.register("a"), h.register("b")
+    peers = [h.register(f"peer-{n}") for n in range(3)]
+    operation_id = str(uuid.uuid4())
+
+    def attempt(recipient_id):
+        request = parse_send(auth(a, operation_id=operation_id, recipient_id=recipient_id,
+                                  body="Please inspect artifact A before integration."))
+        return h.service.send(request, a["identity"])
+
+    assert attempt("participant_never_registered")["message"] == mailbox.UNKNOWN_RECIPIENT
+    # One page of the roster does not settle absence: the refusal names the way to the
+    # whole answer, following the snapshot offset, and task_ids, which only narrows it.
+    first = h.read(limit=2)
+    assert first["next_snapshot_offset"] is not None
+    pages, offset = [first], first["next_snapshot_offset"]
+    while offset is not None:
+        pages.append(h.read(limit=2, offset=offset, snapshot_time=first["snapshot_time"]))
+        offset = pages[-1]["next_snapshot_offset"]
+    listed = {p["task_id"]: p["participant_id"] for page in pages for p in page["participants"]}
+    assert set(listed) == {"a", "b"} | {peer["task"] for peer in peers}
+    narrowed = h.read(task_ids=["peer-2"])["participants"]
+    assert [p["participant_id"] for p in narrowed] == [listed["peer-2"]]
+    # The refusal stored nothing, so the same operation_id carries the corrected recipient.
+    sent = attempt(listed["peer-2"])
+    assert sent["status"] == "ok" and attempt(listed["peer-2"]) == sent
+    assert len(receive(h, peers[2])["messages"]) == 1
+
+
+def test_a_task_ids_read_still_pages_through_the_attempts_of_one_task(h):
+    """#934 review: task_ids narrows the roster but does not replace next_snapshot_offset."""
+    h.register("other")
+    attempts = [h.register("peer", attempt_id=str(n)) for n in range(1, 4)]
+    first = h.read(task_ids=["peer"], limit=2)
+    assert len(first["participants"]) == 2 and first["next_snapshot_offset"] is not None
+    rest = h.read(task_ids=["peer"], limit=2, offset=first["next_snapshot_offset"],
+                  snapshot_time=first["snapshot_time"])
+    listed = [p["participant_id"] for page in (first, rest) for p in page["participants"]]
+    assert sorted(listed) == sorted(a["participant_id"] for a in attempts)
 
 
 def test_parent_relay_requires_direct_child_and_explicit_mode(h):
@@ -293,7 +365,17 @@ def test_a_refused_mail_action_refreshes_no_liveness(h):
     a, gone = h.register("a"), h.register("gone")
     assert h.apply(gone, {"kind": "cancel", "reason": "done"})["status"] == "ok"
     h.now += 121
-    assert send(h, a, gone)["error"] == "scope_denied"
+    refusal = send(h, a, gone)
+    assert refusal["error"] == "scope_denied"
+    # Any session can register a new attempt under the cancelled task_id, so the refusal
+    # names no attempt to use and points at confirming the recipient instead.
+    assert refusal["message"] == mailbox.CANCELLED_RECIPIENT
+    # Cancelling ends one participant, not its task.
+    assert refusal["message"].startswith("Recipient participant is cancelled")
+    assert "Recipient task" not in refusal["message"]
+    assert "older or newer, is a different participant: confirm its participant_id" in refusal["message"]
+    for recency in RECENCY:
+        assert recency not in refusal["message"], recency
     states = {p["task_id"]: p for p in h.read()["participants"]}
     # The refresh runs inside the transaction that the refusal rolls back.
     assert states["a"]["last_seen"] < h.now and states["a"]["status"] == "suspect"
@@ -471,3 +553,41 @@ def test_v3_upgrade_preserves_legacy_send_receipt_and_backfills_request(h):
         assert tuple(db.execute("SELECT * FROM message_receipts").fetchone()) == receipt
         assert db.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
         assert db.execute("SELECT COUNT(*) FROM mailbox_notifications").fetchone()[0] == 0
+
+
+def test_a_mail_call_between_pages_of_an_allowance_read_neither_skips_nor_repeats(h):
+    """#697, round 3 of #924: a send revives a suspected holder at an unchanged revision.
+
+    Before, the read ordered holders of a live claim first, so a holder whose
+    quarantined claim had lapsed came after the live one; its send between two
+    pages made the claim exclude again and moved it ahead, and the second page,
+    read with the first page's snapshot_time at the same revision, repeated the
+    live holder and skipped the one with the pause. Now the claims come whole on
+    every page with ``live``, and the participants are ordered without liveness.
+    """
+    rabbit = _allowance("coderabbitai[bot]")
+    lapsed = h.register("lapsed", scope=[rabbit])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(lapsed, rabbit, checkpoint=short)["status"] == "ok"
+    assert h.checkpoint(lapsed, external_quota=[_pause(h, "coderabbitai[bot]", wait=7200)])["status"] == "ok"
+    h.service.close()
+    h.service.start()
+    h.now += 200
+    holder = h.register("holder", scope=[rabbit])
+    assert h.acquire(holder, rabbit)["status"] == "ok"
+    keys = [rabbit["resource_key"]]
+    first = h.read(quota_keys=keys, limit=1)
+    assert [(c["participant_id"], c["live"]) for c in first["claims"]] == [
+        (holder["participant_id"], True), (lapsed["participant_id"], False)]
+    assert send(h, lapsed, holder)["status"] == "ok"
+    second = h.read(quota_keys=keys, limit=1, offset=first["next_snapshot_offset"],
+                    snapshot_time=first["snapshot_time"])
+    # The documented restart signals do not see the send.
+    assert (second["revision"], second["service_epoch"]) == (first["revision"], first["service_epoch"])
+    assert second["next_snapshot_offset"] is None
+    paged = [p["participant_id"] for p in first["participants"] + second["participants"]]
+    assert paged == [lapsed["participant_id"], holder["participant_id"]]
+    # Each page carries every claim; the send made the quarantined one exclude again.
+    assert {(c["participant_id"], c["live"]) for c in second["claims"]} == {
+        (holder["participant_id"], True), (lapsed["participant_id"], True)}
+    assert first["snapshot_counts"]["claims"] == second["snapshot_counts"]["claims"] == 2

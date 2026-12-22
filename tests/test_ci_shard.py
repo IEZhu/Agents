@@ -51,6 +51,20 @@ def test_invalid_configuration_fails_before_collection(count, index, monkeypatch
         collection(environment, [], monkeypatch)
 
 
+def _platforms(job):
+    """Each platform's shard count, kept indexes and time limits in the Full suite's tests matrix.
+
+    The matrix crosses every platform with indexes 0 to 5, excludes the indexes a platform with fewer
+    jobs does not run, and its include entries add each platform's count and limits to its jobs.
+    """
+    matrix = job["strategy"]["matrix"]
+    excluded = {(entry["os"], entry["shard"]) for entry in matrix.get("exclude", [])}
+    return {entry["os"]: {"count": int(entry["shards"]),
+                          "shards": [shard for shard in matrix["shard"] if (entry["os"], shard) not in excluded],
+                          "suite": int(entry["suite_minutes"]), "job": int(entry["job_minutes"])}
+            for entry in matrix["include"]}
+
+
 def test_the_full_suite_workflow_runs_every_shard_of_the_whole_directory_on_three_platforms():
     # The Full suite workflow (#410) is the only run of the whole tests/ directory: each platform
     # gets one job per index, and every job selects the regular suite, as `pytest tests/` does.
@@ -66,9 +80,15 @@ def test_the_full_suite_workflow_runs_every_shard_of_the_whole_directory_on_thre
     job = workflow["jobs"]["tests"]
     matrix = job["strategy"]["matrix"]
     assert matrix["os"] == ["ubuntu-latest", "macos-latest", "windows-latest"]
-    count = int(job["env"]["AGENTS_TEST_SHARD_COUNT"])
-    assert matrix["shard"] == [str(index) for index in range(count)]
+    assert job["env"]["AGENTS_TEST_SHARD_COUNT"] == "${{ matrix.shards }}"
     assert job["env"]["AGENTS_TEST_SHARD_INDEX"] == "${{ matrix.shard }}"
+    platforms = _platforms(job)
+    assert set(platforms) == set(matrix["os"])  # an include entry for another platform would add a job
+    for name, platform in platforms.items():
+        # Each platform runs every index of its own count, and no other.
+        assert platform["shards"] == [str(index) for index in range(platform["count"])], name
+    # Hosted macOS runners are scarce, so macOS runs the suite in fewer, longer jobs.
+    assert platforms["macos-latest"]["count"] < platforms["ubuntu-latest"]["count"] == platforms["windows-latest"]["count"]
     run = next(step["run"] for step in job["steps"] if "pytest" in step.get("run", ""))
     assert run.split()[:7] == ["python", "-B", "-m", "pytest", "tests/", "-p", "tests.ci_shard"]
     assert " -m " not in run.split("pytest", 1)[1] and " -k " not in run  # the default selection
@@ -166,19 +186,27 @@ def test_windows_is_informational_and_macos_selects_the_command_line_tools():
     # A job cancelled by its own timeout shows as cancelled whatever continue-on-error says, so the
     # test step stops first (#852).
     # The job's own setup (checkout, installs, a model download on a cache miss) runs before the
-    # test step's clock starts, so the job keeps at least 20 minutes beyond it.
-    assert int(job["timeout-minutes"]) - int(run["timeout-minutes"]) >= 20
+    # test step's clock starts, so each platform's job keeps at least 20 minutes beyond it.
+    assert job["timeout-minutes"] == "${{ matrix.job_minutes }}"
+    assert run["timeout-minutes"] == "${{ matrix.suite_minutes }}"
+    for name, platform in _platforms(job).items():
+        assert platform["job"] - platform["suite"] >= 20, name
     select = next(step for step in job["steps"] if "xcode-select -s" in step.get("run", ""))
     assert select["if"] == "runner.os == 'macOS'" and "/Library/Developer/CommandLineTools" in select["run"]
 
 
 def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restores():
     # On a cold key, six shards per platform would each download the model; the model job downloads
-    # it once per platform, and every key names the file that pins its export revision (#852).
+    # it once for each platform with six jobs, and every key names the file that pins its export
+    # revision (#852). macOS's two jobs download it themselves rather than wait for one more scarce
+    # macOS runner before either can start.
     root = Path(__file__).resolve().parents[1]
     jobs = yaml.load((root / ".github" / "workflows" / "full-suite.yml").read_text(encoding="utf-8"),
                      Loader=yaml.BaseLoader)["jobs"]
-    assert jobs["model"]["strategy"]["matrix"]["os"] == jobs["tests"]["strategy"]["matrix"]["os"]
+    platforms = _platforms(jobs["tests"])
+    assert jobs["model"]["strategy"]["matrix"]["os"] == [
+        name for name in jobs["tests"]["strategy"]["matrix"]["os"] if platforms[name]["count"] == 6]
+    assert "macos-latest" not in jobs["model"]["strategy"]["matrix"]["os"]
     assert jobs["tests"]["needs"] == "model" and jobs["slow"]["needs"] == "model"
     assert jobs["model"]["continue-on-error"] == "true"  # an optimization, not a check of its own
     # Each job can still download the model itself, so one platform's failed preparation must not
@@ -187,12 +215,15 @@ def test_the_model_is_prepared_once_per_platform_under_the_key_every_job_restore
     # Every download, the model job's and each job's fallback, stops before its job does, so a hung
     # download fails its job rather than cancelling the run.
     for job in jobs.values():
+        limits = ([platform["job"] for platform in platforms.values()] if job is jobs["tests"]
+                  else [int(job["timeout-minutes"])])
         for step in job["steps"]:
             if "embed_query" in step.get("run", ""):
-                assert int(step["timeout-minutes"]) < int(job["timeout-minutes"]), step["name"]
-                if any("pytest" in later.get("run", "") for later in job["steps"]):
-                    # A job that tests after a fallback download keeps 20 minutes for its tests.
-                    assert int(job["timeout-minutes"]) - int(step["timeout-minutes"]) >= 20, step["name"]
+                for limit in limits:
+                    assert int(step["timeout-minutes"]) < limit, step["name"]
+                    if any("pytest" in later.get("run", "") for later in job["steps"]):
+                        # A job that tests after a fallback download keeps 20 minutes for its tests.
+                        assert limit - int(step["timeout-minutes"]) >= 20, step["name"]
     keys = {step["with"]["key"] for job in jobs.values() for step in job["steps"]
             if step.get("uses", "").startswith("actions/cache@")}
     assert len(keys) == 1 and "src/engine/embedding_prompts.py" in keys.pop()

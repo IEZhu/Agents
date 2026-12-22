@@ -1921,7 +1921,9 @@ def _queued(entry: dict, ts, sink: dict, actor: str) -> None:
     origin = attachment.get("origin")
     if (origin.get("kind") if isinstance(origin, dict) else None) != "human":
         return
-    prompt = _prompt_text(attachment.get("prompt")).strip()
+    text = _prompt_text(attachment.get("prompt"))
+    reminders = LEADING_REMINDERS.match(text)  # the app puts its blocks before the text the user typed
+    prompt = text[reminders.end():].strip() if reminders else text.strip()
     if prompt and not CLIENT_TAG.match(prompt):
         sink["prompts"].append({"ts": ts, "queued": True})
         _scan_refs(prompt, sink["refs"], ts)

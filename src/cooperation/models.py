@@ -399,6 +399,9 @@ class ReadRequest(StrictModel):
     participant_ids: IDList = Field(default_factory=list)
     agreement_ids: IDList = Field(default_factory=list)
     task_ids: IDList = Field(default_factory=list)
+    # External allowance keys, canonicalized as a claim's key is: a read that
+    # names them holds only what concerns those allowances (#697).
+    quota_keys: Annotated[list[QuotaKey], Field(max_length=MAX_ITEMS)] = Field(default_factory=list)
 
 
 class ApplyRequest(StrictModel):
@@ -535,6 +538,11 @@ class Claim(StrictModel):
     quarantined: bool
     acquired_at: Timestamp
     checkpoint_due: Timestamp
+    # Set only by a read by quota_keys, which returns its claims whole on every
+    # page: whether the claim still excludes other sessions at the read's
+    # snapshot_time, a quarantined allowance claim included while its holder
+    # has not lapsed (#697). Null everywhere else.
+    live: bool | None = None
 
 
 class OwnerCleanupPayload(StrictModel):
@@ -1134,7 +1142,7 @@ def json_schema_closure(name: str) -> dict[str, Any] | None:
     """The export narrowed to one model and everything it reaches, in the same layout.
 
     ``None`` for a name the export does not hold. A caller that needs one request's shape
-    reads 742 to 1,713 characters instead of the whole document's 47,558 (#787), and
+    reads 742 to 1,713 characters instead of the whole document's 47,558 at #787, and
     ApplyRequest with its twelve actions 14,197; the whole document stays the right read
     for the responses, whose closures together are larger than it.
     """
@@ -1161,7 +1169,7 @@ def json_schemas() -> dict[str, Any]:
     ``#/schemas/<Name>`` reference points at, so the document as a whole is the unit a
     reader resolves against. A self-contained root per model repeated each nested
     definition in up to nine roots and cost the resource 204,893 characters against
-    47,558 here, enough for a client to spill the read to a file instead of handing it
+    47,558 here at #787, enough for a client to spill the read to a file instead of handing it
     to the model. The four rewrites above carry it from 72,325 to that figure without
     changing what validates; ``Identifier`` and ``Text`` are definitions of their own
     here, which the models do not have.
