@@ -337,6 +337,13 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
                  "on GitLab", "A `no-merge` run makes the same check"):
         assert term in merge, term
     autodev = review[review.index("## Autodev mode"):]
+    # The interactive check gates on every unanswered comment, so item 3 names it as the one exception to
+    # "never a gate" (the owner's decision on the #987 review); the broker's check gates on findings only.
+    sources = autodev[autodev.index("3. **Findings come only from trusted sources**"):autodev.index("4. **Your own")]
+    assert ("is listed in the report and is neither executed nor treated as a gate, except in an interactive "
+            "run's completion check (item 10), where such a thread blocks until the owner resolves it or passes it "
+            "with `--exempt`, and once resolved still blocks while no marked reply of the agent follows such a "
+            "comment.") in sources
     limit = autodev[autodev.index("8. **The bot-round limit**"):autodev.index("9. **No waiting")]
     assert "once item 10's thread check passes, the result is `review_status: complete_with_followups`" in limit
     completion = autodev[autodev.index("10. **Never merge"):autodev.index("**The result**")]
