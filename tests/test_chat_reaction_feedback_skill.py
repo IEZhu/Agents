@@ -60,3 +60,19 @@ def test_the_host_keeps_what_each_version_was_sent():
     assert ("keeps per message version whether it was re-checked, the result and the "
             "follow-ups sent, or passes the agent's earlier follow-ups on that message with "
             "the update" in compiled)
+
+
+def test_confusion_and_a_surprising_figure_recheck_on_the_same_conditions_everywhere():
+    # on_confusion() re-checked any doubt on a claim and on_context_dependent() any surprising
+    # figure, whatever the emoji: wider than the body and the compiled line.
+    compiled, body = _skill()
+    doubt, figure = "🤨 or 🤔 on a factual claim", "😱 or 🤯 on a surprising figure"
+    assert doubt + " reads as doubt: re-check the claim" in _line(body, "- **Confusion:**")
+    assert figure + ": re-check that figure" in _line(body, "- **Context-dependent:**")
+    assert "(" + doubt + ": re-check instead)" in compiled
+    assert figure + ": re-check)" in compiled
+    for action, condition in (("- `on_confusion(message)`:", doubt),
+                              ("- `on_context_dependent(message)`:", figure)):
+        line = _line(body, action)
+        assert line.count("`recheck(message)`") == 1, line
+        assert condition + ": `recheck(message)`" in line
