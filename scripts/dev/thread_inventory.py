@@ -1982,8 +1982,14 @@ def _user(entry: dict, message: dict, ts, cwd, sink: dict, actor: str) -> None:
                     sink["ended"][task_id] = {"status": "stopped", "ts": ts}
             started = STARTED.get(tool.get("tool"))
             match = started.match(result) if started else None
-            if match:
-                sink["started"].append({**tool, "id": match.group(1), "by": actor})
+            task_id = match.group(1) if match else None
+            if task_id is None and tool.get("tool") in SHELL_TOOLS:
+                # A command that printed before its timeout has that output in front of the message. The
+                # client's own field names the task, so the output itself is never searched for the words.
+                detail = entry.get("toolUseResult")
+                task_id = detail.get("backgroundTaskId") if isinstance(detail, dict) else None
+            if isinstance(task_id, str) and task_id:
+                sink["started"].append({**tool, "id": task_id, "by": actor})
     if actor != "main" or entry.get("isMeta") or entry.get("isCompactSummary"):
         return
     stripped = text.strip()

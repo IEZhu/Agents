@@ -162,6 +162,22 @@ def test_task_markers_count_only_in_results_of_the_tools_that_start_or_stop_task
     assert tasks["real1"]["ended"] is None  # a log that mentions a stop stops nothing
 
 
+def test_a_command_that_printed_before_its_timeout_is_a_background_task():
+    moved = ("partial output\nCommand did not complete within its 120s timeout and was moved to the background "
+             "(ID: slow2). Output is being written to: y")
+    entries = [
+        *bash("python3 slow.py", "b1"),
+        {**result("b1", moved, "t1"), "toolUseResult": {"stdout": "partial output", "backgroundTaskId": "slow2",
+                                                        "timedOutAfterMs": 120000}},
+        *bash("cat old.log", "b2"),  # the same words printed by a command start nothing
+        {**result("b2", moved.replace("slow2", "fake3"), "t2"), "toolUseResult": {"stdout": moved}},
+        *assistant([tool("TaskStop", {"task_id": "slow2"}, "s1")], "2026-10-02T09:00:01Z", "ms"),
+        result("s1", "Successfully stopped task: slow2 (python3 slow.py)", "t3"),
+    ]
+    tasks = thread_inventory.inventory(entries)["background_tasks"]
+    assert [(task["id"], task["ended"]["status"]) for task in tasks] == [("slow2", "stopped")]
+
+
 def test_prompt_sources():
     entries = [
         user("This session is being continued from a previous conversation...", "t1", isCompactSummary=True),
