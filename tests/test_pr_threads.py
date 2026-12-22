@@ -297,8 +297,25 @@ def test_autodev_mode_marks_the_trust_of_the_last_word(monkeypatch, capsys, fake
     run(monkeypatch, "7", "--mode", "autodev")
     out = capsys.readouterr().out
     assert "  LAST WORD NOT YOURS src/x.py:7 coderabbitai c71, resolved; last: coderabbitai c72 TRUSTED\n" in out
-    # The shared account's last word on a resolved thread is the owner's or the agent's: not listed.
-    assert "src/x.py:4" not in out
+    # #987: under the shared account only the agent's marked reply is yours, so the owner's unmarked
+    # reply on a resolved thread is listed too; the default mode keeps the account rule (above).
+    assert f"  LAST WORD NOT YOURS src/x.py:4 coderabbitai c41, resolved; last: {ME} c42 untrusted\n" in out
+
+
+@pytest.mark.parametrize("author, body, mode, listed", [
+    (ME, "Fixed.", "default", False),
+    (AGENT, "<!-- autodev -->\nFixed.", "default", True),
+    (ME, "<!-- autodev -->\nFixed.", "autodev", False),
+    (AGENT, "<!-- autodev -->\nFixed.", "autodev", False),
+    (ME, "Fixed.", "autodev", True),
+    (AGENT, "Fixed.", "autodev", True),
+])
+def test_a_resolved_threads_last_word_is_yours_by_the_modes_rule(monkeypatch, author, body, mode, listed):
+    """#987: in autodev mode the marker decides for both accepted identities, the account and the pull
+    request's author; the default mode counts any comment of the account."""
+    resolved = {"id": "T_r", "isResolved": True, "first": {"nodes": [comment(11, BOT, "Finding")]},
+                "last": {"nodes": [comment(12, author, body, "User", 7)]}}
+    assert pr_threads.last_word_not_yours(resolved, ME, mode, AGENT) is listed
 
 
 def test_autodev_mode_counts_a_marked_reply_of_the_pull_requests_author(monkeypatch, capsys, fake_gh):

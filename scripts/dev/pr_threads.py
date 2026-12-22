@@ -19,7 +19,9 @@ when only unresolved threads are read. Its comment id names the reply to open.
 In `autodev` mode the owner and self-development share one account (docs/autodev-plan.md
 5.1), so the login cannot tell them apart: a thread counts as answered only when its last
 comment starts with the agent marker line and comes from that account or from the pull
-request's author, the account a cloud run opens its pull requests and writes its replies from, the owner's reviews on the head are printed
+request's author, the account a cloud run opens its pull requests and writes its replies from.
+The same rule picks the resolved threads listed as LAST WORD NOT YOURS, so the owner's unmarked
+reply on a resolved thread is listed too (#987). The owner's reviews on the head are printed
 even when `gh` is logged in as the owner, and `--resolve-mine` is refused. Each thread
 and review is also marked TRUSTED or untrusted: only an allowlisted bot, by login and
 numeric account ID (`gate.trusted_bot`), is a trusted source of findings (design 5.2).
@@ -106,16 +108,15 @@ def trust(user: dict | None) -> str:
 
 
 def last_word_not_yours(thread: dict, me: str, mode: str = DEFAULT, agent: str | None = None) -> bool:
-    """Resolved, but someone other than the account spoke last: a reply that came after the
+    """Resolved, but the last comment is not yours (`answered`): a reply that came after the
     resolution, or a reviewer that resolved its own thread and then answered in it. In autodev
-    mode the agent's marked reply from the pull request's author counts as yours too."""
-    last = thread["last"]["nodes"][0]
-    agents = login(last) == agent and mode == AUTODEV and marked(last.get("body"))
-    return thread["isResolved"] and login(last) != me and not agents
+    mode only the agent's marked reply is yours, from the account or the pull request's author,
+    so the owner's unmarked reply is listed too (#987)."""
+    return thread["isResolved"] and not answered(thread["last"]["nodes"][0], me, mode, agent)
 
 
 def answered(last: dict, me: str, mode: str, agent: str | None = None) -> bool:
-    """The last comment is yours; in autodev mode also marked, since the owner shares the account, and a
+    """The comment is yours; in autodev mode also marked, since the owner shares the account, and a
     marked comment of ``agent``, the pull request's author, counts too: a cloud run writes from its own account."""
     if mode != AUTODEV:
         return login(last) == me
