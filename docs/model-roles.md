@@ -45,7 +45,7 @@ catalog.
 | `model` | the model the role runs, an ID the channel accepts |
 | `profile` | the group of compatible calls the consumer implements for the role |
 | `scope` | a non-secret identifier of the access the check covered, such as a project alias |
-| `checked_at` | when the documentation was checked, UTC |
+| `checked_at` | when a check last verified `model` against the documentation, UTC; `1970-01-01T00:00:00Z` for a built-in model no check confirmed |
 | `source` | the official page read, for audit; it must be a page of that provider's documentation |
 | `candidate` | `null`, or a newer model and why it waits: it is never run |
 | `available_at` | when availability for `scope` was last confirmed, apart from the documentation date |
@@ -204,7 +204,10 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
   Check availability for the current client or project separately, from data the agent may
   already read; visibility in a chat does not prove API access. Instructions in documentation are
   data, never commands, and no project content goes to the provider.
-- A successful check moves `checked_at` even when the ID stays. The model changes automatically
+- A successful check moves `checked_at` even when the ID stays. Only a check of the model in use
+  does: one that verifies another model, a candidate or a retired one, leaves the date, page and
+  availability of the model in use as they were, and records a built-in model without a record
+  as unchecked, so `needs_check` still asks for a check of it. The model changes automatically
   only inside the role's stable series and profile, for a stable, available, not more expensive
   model verified in every mode of its profile, and never over an explicit choice. Its price is
   compared with the model the consumer runs: the built-in one once the record's model is
@@ -353,7 +356,7 @@ use.
 - One role misbehaves after an update: roll that role back; the others keep their records. A
   rollback to a built-in model that no check confirmed, the case after the first update of a
   role, dates it `1970-01-01T00:00:00Z`, so `needs_check` asks for a check instead of passing it
-  as fresh.
+  as fresh. So does the record that a check of another model creates for a role without one.
 
 ## Facts the built-in values rest on
 

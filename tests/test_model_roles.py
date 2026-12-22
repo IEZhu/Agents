@@ -448,6 +448,35 @@ def test_a_price_may_state_the_cache_rates(root):
     assert "price rises" in held.message and judge(root).model == NEW_SOL
 
 
+def test_a_check_of_another_model_never_renews_the_model_in_use(root):
+    """A check that verified another model, here one without the grader mode, records it as the
+    candidate and renews nothing of the model in use: its date and page stay, so needs_check still asks
+    for a check of it, and a built-in model no check confirmed is recorded unchecked. Neither does a
+    check of a retired model. A check of the model in use renews both as before."""
+    old = entry(checked=NOW - timedelta(days=40))
+    write(root, document({JUDGE: old}))
+    held = roles.update(root, judge_check(modes=frozenset({"pairwise"})), base=roles.load(root), now=NOW)
+    assert "waits as the candidate" in held.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["checked_at"], record["source"], record["candidate"]["model"]) == (
+        old["checked_at"], old["source"], NEW_SOL)
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("stale")
+    roles.retire(root, "openai", "direct", "gpt-6.48-sol", retires_at=NOW, source=OPENAI_DOCS + "gpt-6.48-sol",
+                 base=roles.load(root), now=NOW)
+    gone = roles.update(root, judge_check(model="gpt-6.48-sol"), base=roles.load(root), now=NOW)
+    assert "was retired" in gone.message and roles.load(root).entries[JUDGE]["checked_at"] == old["checked_at"]
+    (root / roles.FILE_NAME).unlink()
+    roles.update(root, judge_check(modes=frozenset({"pairwise"})), base=roles.load(root), now=NOW)
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["checked_at"]) == ("gpt-6.2-sol", roles.UNCHECKED)
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("unverified")
+    assert judge(root).note.startswith("not checked: no check has confirmed it")
+    renewed = roles.update(root, judge_check(model="gpt-6.2-sol"), base=roles.load(root), now=NOW)
+    assert "without a change of model" in renewed.message
+    assert roles.load(root).entries[JUDGE]["checked_at"] == roles.stamp(NOW)
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
+
+
 @pytest.mark.parametrize("change,reason", [
     (dict(available=False), "availability for this scope unconfirmed"),
     (dict(modes=frozenset({"pairwise"})), "modes not verified: grader"),
@@ -564,7 +593,7 @@ def test_a_rollback_to_the_built_in_asks_for_a_new_check(root):
     assert (record["model"], record["checked_at"], record["source"]) == ("gpt-6.2-sol", "1970-01-01T00:00:00Z",
                                                                          OPENAI_DOCS + NEW_SOL)
     assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("unverified")
-    assert judge(root).note.startswith("not checked since a rollback")
+    assert judge(root).note.startswith("not checked: no check has confirmed it")
     checked = roles.update(root, judge_check(model="gpt-6.2-sol"), base=roles.load(root), now=NOW)
     assert "without a change of model" in checked.message
     assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None

@@ -46,8 +46,9 @@ MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last
 PRICE_UNIT = "usd_per_1m_tokens"
 # The reason a rollback gives the model it rolled back: a later check keeps it a candidate.
 ROLLED_BACK = "rolled back; applying it again needs the owner's decision"
-# The check date of the built-in model a rollback restores when no check ever confirmed it: the
-# record then asks for a check (`needs_check`) instead of passing for fresh.
+# The check date of a built-in model that a record holds while no check ever confirmed it, after
+# a rollback restored it or beside a candidate a check of another model recorded: the record then
+# asks for a check (`needs_check`) instead of passing for fresh.
 UNCHECKED = "1970-01-01T00:00:00Z"
 
 
@@ -662,7 +663,7 @@ def _record_note(record: dict, now: datetime) -> str | None:
     notes = []
     age = now - parse_time(record["checked_at"])
     if record["checked_at"] == UNCHECKED:
-        notes.append("not checked since a rollback restored it")
+        notes.append("not checked: no check has confirmed it")
     elif age >= FRESH_FOR:
         notes.append(f"checked {age.days} days ago")
     if record.get("candidate"):
@@ -710,7 +711,8 @@ def needs_check(role: str, *, scope: str | None, root: Path | str | None = None,
     if checked > now:
         return "the check date lies in the future"
     if record["checked_at"] == UNCHECKED:
-        return "unverified: a rollback restored the built-in model, which no check has confirmed"
+        return (f"unverified: no check has confirmed {record['model']}, which a rollback restored or a check "
+                "of another model recorded beside its candidate")
     if now - checked >= FRESH_FOR:
         return f"stale: checked {(now - checked).days} days ago"
     if record["model"] in retired(snapshot, *provider_channel(role), now):
@@ -929,6 +931,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
         candidate = None
     rolled_back = list((record or {}).get("rolled_back") or [])
     held: list[str] = []
+    verified = False  # the check verified the model in use, whose evidence it then renews
     if check.model in gone:
         message = f"{check.model} was retired on {gone[check.model]}; {check.role} keeps {in_use}"
     elif check.model == in_use and profile == in_use_profile:
@@ -936,6 +939,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
             # Not a check of the model in use: its date would say the record holds for another 30 days.
             return None, (f"the check of {check.role} did not verify {in_use}: {'; '.join(unverified)}; "
                           "the record was not updated")
+        verified = True
         message = f"{check.role} checked without a change of model: {in_use}"
     else:
         held = _held(spec, record, check, in_use, in_use_profile, profile, gone, changed)
@@ -959,14 +963,22 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
                      **({"approval": approval} if approval else {})},
                     f"{check.role} now runs {check.model} instead of {in_use}"
                     + (f", as {approval['approved_by']} decided" if approval else ""))
+    # Only a check that verified the model in use renews its date, page and availability. A check of
+    # another model, a candidate or a retired one, leaves them as they were, and a built-in model no
+    # check ever confirmed is recorded unchecked: needs_check keeps asking for a check of what runs.
+    if verified:
+        checked_at, source = stamp(now), check.source
+    elif record is not None:
+        checked_at, source = record["checked_at"], record["source"]
+    else:
+        checked_at, source = UNCHECKED, check.source
     # A reading taken before another writer's change never replaces the price that writer left.
     known = None if changed else check.prices.get(in_use)
     # A model that stays keeps the decision that applied it.
     approval = (record or {}).get("approval")
-    return ({"model": in_use, "profile": in_use_profile, "scope": check.scope, "checked_at": stamp(now),
-             "source": check.source, "candidate": candidate,
-             "available_at": stamp(now) if check.available and check.model == in_use
-             else (record or {}).get("available_at"),
+    return ({"model": in_use, "profile": in_use_profile, "scope": check.scope, "checked_at": checked_at,
+             "source": source, "candidate": candidate,
+             "available_at": stamp(now) if verified else (record or {}).get("available_at"),
              "price": _price_record(known, now) if known else (record or {}).get("price"),
              "previous": (record or {}).get("previous"), **({"rolled_back": rolled_back} if rolled_back else {}),
              **({"approval": approval} if approval else {})},
