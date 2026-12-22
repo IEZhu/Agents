@@ -52,7 +52,7 @@ ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionErr
 class _Session:
     """What one session's own rows say, split into the day and everything up to the day's end."""
 
-    uuids: dict = field(default_factory=dict)  # uuid -> whether the copy applied so far had a time
+    uuids: dict = field(default_factory=dict)  # uuid -> rank of the copy applied so far (``_own_row``)
     day_times: list = field(default_factory=list)
     day_activity: bool = False
     prompts: int = 0
@@ -310,15 +310,17 @@ class Reader:
             return
         if moment is not None and moment >= end:
             return
+        in_day = moment is not None and start <= moment < end
         uuid = row.get("uuid")
         if isinstance(uuid, str):
-            # A row counts once, but a copy with no time at all, read first, does not reserve it: a later
-            # copy with a time applies the row again, as if it were the copy read, and counts it in its day.
-            timed = state.uuids.get(uuid)
-            if timed or (timed is not None and moment is None):
+            # A row counts once, but a later copy that ranks higher applies it again, as if it were the copy
+            # read: 2 with a time in the day, 1 with a time before it, 0 with no time at all. So the row
+            # counts in the day whichever project directory is read first.
+            rank = 2 if in_day else 0 if moment is None else 1
+            applied = state.uuids.get(uuid)
+            if applied is not None and applied >= rank:
                 return
-            state.uuids[uuid] = moment is not None
-        in_day = moment is not None and start <= moment < end
+            state.uuids[uuid] = rank
         kind = _kind(row)
         order = moment or EARLIEST
         entry = row.get("entrypoint")

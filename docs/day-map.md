@@ -34,8 +34,8 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
   `isSidechain` or `isCompactSummary`. A fork or a resumed session copies its parent's rows under the
   old `sessionId`, and a compaction summary carries `turnOrigin: "human"`. The same session in two
   project directories is one thread, and a row's `uuid` counts once. A copy of a row with no time at
-  all (see below) does not keep a copy with a time, in another directory, from counting in that
-  time's day, whichever directory is read first.
+  all, or with a time before the day (see below), does not keep a copy whose time is in the day, in
+  another directory, from counting in the day, whichever directory is read first.
 - A row without a `timestamp`, or with one that does not parse into a UTC time between the years 1000
   and 9999, takes the time of the nearest earlier row that has one, and has no time at all when no
   earlier row of its file has one.
