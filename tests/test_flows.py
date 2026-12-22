@@ -551,8 +551,8 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                    "Autodev heads lack the setting until it reaches `main`: each branch is cut from `main`, and a "
                    "run cannot change that file, a control path, so read the file rather than assume either case.",
                    # Without the setting the push's own pass comes first, so the read waits for it.
-                   "On a head without the setting, make that read no sooner than a few minutes after the head was "
-                   "pushed: until then the push's own pass may not show yet, a request beside it would be "
+                   "On a head without the setting, read its check runs for this no sooner than a few minutes after "
+                   "its arrival: until then the push's own pass may not show yet, a request beside it would be "
                    "redundant, and the head waits for that pass (item 9).",
                    # The trigger is the head, not this run's push; past `success`, so a skipped run added to
                    # the list fails the pin. A push's pass stopped by the rate limit leaves no request to hold
@@ -560,23 +560,23 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                    "Ask on the head, not only after your own push: whenever the current head has no CodeRabbit "
                    "run queued, in progress or concluded `success` in its check runs "
                    "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`), no CodeRabbit pause is "
-                   "ahead, and no earlier `@coderabbitai review` comment for it, one newer than the head commit, "
-                   "among the pull request's comments",
-                   "ask CodeRabbit for that head once, with the exact comment `@coderabbitai review` "
-                   "(`{gh_cmd} comment`, without the marker), never `@coderabbitai full review`.",
+                   "ahead and no earlier request counts for it, ask CodeRabbit for that head once, with the exact "
+                   "comment `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
+                   "`@coderabbitai full review`.",
                    "That covers a head this run pushed, one an earlier run pushed without asking, and one "
                    "someone else pushed.",
                    # A push's own pass can meet the rate limit as a request does.
                    "apply: a request answered with a rate limit, or a push's pass that met one, is a pause that "
                    "ends the session as item 9 says, and the resumed run asks again once the pause has passed if "
-                   "the head still has no CodeRabbit review, although a request that pause answered is an earlier "
-                   "comment for it.",
+                   "the head still has no CodeRabbit review, although a request that pause answered counts for it.",
                    "On a head with the setting of item 5 a push alone gives CodeRabbit nothing to run, so the head "
-                   "waits for it only after a request for that head, item 5's or an earlier one; a head without "
-                   "the setting also waits for the pass its push starts, from the push until item 5's read a few "
-                   "minutes later finds that pass or asks for one.",
-                   "When the current head waits for a bot review (asked for, started by a push, queued, running or "
-                   "paused), end the session with `review_status: waiting_bots`",
+                   "waits for it only after a request that counts for that head under item 5, until a CodeRabbit "
+                   "run of the head shows; a head without the setting also waits for the pass its push starts, "
+                   "from the push until item 5's read a few minutes later finds that pass or asks for one.",
+                   # Once a run of the head has shown, only its own state keeps the head waiting: a request
+                   # a skipped run answered leaves nothing to wait for, and item 10 decides.
+                   "When the current head waits for a bot review (a request or a push whose run has not shown yet, "
+                   "or a review queued, running or paused), end the session with `review_status: waiting_bots`",
                    # The broker still accepts both commands; the flow sends one.
                    "this flow sends only the first (item 5)"):
         assert phrase in autodev, phrase
@@ -587,6 +587,31 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                  "opening the pull request does.",
                  "A push alone gives CodeRabbit nothing to run, so a head waits"):
         assert gone not in autodev, gone
+
+
+def test_pr_review_autodev_counts_a_request_by_the_heads_arrival_and_bounds_the_wait():
+    """A request counted for a head when it was newer than the head commit, yet a commit's date is not when the
+    head reached the pull request: a head pushed after the request for the one before it got no request, and
+    every resumed run found the same comment and waited again. A request CodeRabbit never answered looped the
+    same way, since the gate resumes a waiting run until its rounds run out and no review raises them."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("An earlier `@coderabbitai review` comment among the pull request's comments "
+                   "(`{gh_cmd} read '{\"endpoint\": \"issue_comments\", \"number\": <PR>, \"page\": 1}'` and its "
+                   "later pages while `next_page` is true) counts for the head only when it is newer than the "
+                   "head's arrival on the pull request, which is the time of your own push of it or else the "
+                   "earliest `started_at` among its check runs, or when CodeRabbit answered it on that head: on a "
+                   "head with the setting, a CodeRabbit run of the head that started after the request; on a head "
+                   "without it no run shows that, since the push's own pass starts one too.",
+                   "A commit's own date is not its arrival: a head pushed after a request for the head before it "
+                   "gets its own request.",
+                   # The wait for an answer is bounded: one more request, then the owner decides.
+                   "A request that counts for the head but that no CodeRabbit run of the head followed within a "
+                   "few minutes went unanswered: ask once more although it counts, and when that request goes "
+                   "unanswered too, end `review_status: blocked` with that reason instead of waiting again.",
+                   "After a second unanswered request it waits no more: item 5 ends the run blocked."):
+        assert phrase in autodev, phrase
+    assert "one newer than the head commit" not in autodev
 
 
 def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():

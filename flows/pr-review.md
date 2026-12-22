@@ -1172,25 +1172,36 @@ covered (item 1). Merging, closing and deleting stay with the owner
    the current head has no CodeRabbit run queued, in progress or concluded
    `success` in its check runs
    (`{gh_cmd} read '{"endpoint": "check_runs", "sha": "<sha>"}'`), no
-   CodeRabbit pause is ahead, and no earlier `@coderabbitai review` comment
-   for it, one newer than the head commit, among the pull request's comments
+   CodeRabbit pause is ahead and no earlier request counts for it, ask
+   CodeRabbit for that head once, with the exact comment
+   `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never
+   `@coderabbitai full review`. An earlier `@coderabbitai review` comment
+   among the pull request's comments
    (`{gh_cmd} read '{"endpoint": "issue_comments", "number": <PR>, "page": 1}'`
-   and its later pages while `next_page` is true), ask CodeRabbit for that head
-   once, with the exact comment `@coderabbitai review` (`{gh_cmd} comment`,
-   without the marker), never `@coderabbitai full review`. On a head without
-   the setting, make that read no sooner than a few minutes after the head was
-   pushed: until then the push's own pass may not show yet, a request beside
-   it would be redundant, and the head waits for that pass (item 9). That
-   covers a head this run pushed, one an earlier run pushed without asking,
-   and one someone else pushed. Copilot reviews the first head when the
+   and its later pages while `next_page` is true) counts for the head only
+   when it is newer than the head's arrival on the pull request, which is the
+   time of your own push of it or else the earliest `started_at` among its
+   check runs, or when CodeRabbit answered it on that head: on a head with the
+   setting, a CodeRabbit run of the head that started after the request; on a
+   head without it no run shows that, since the push's own pass starts one
+   too. A commit's own date is not its arrival: a head pushed after a request
+   for the head before it gets its own request.
+   That covers a head this run pushed, one an earlier run pushed without
+   asking, and one someone else pushed. On a head without the setting, read
+   its check runs for this no sooner than a few minutes after its arrival:
+   until then the push's own pass may not show yet, a request beside it would
+   be redundant, and the head waits for that pass (item 9). A request that
+   counts for the head but that no CodeRabbit run of the head followed within
+   a few minutes went unanswered: ask once more although it counts, and when
+   that request goes unanswered too, end `review_status: blocked` with that
+   reason instead of waiting again. Copilot reviews the first head when the
    repository runs it automatically; a runner session cannot re-request it,
    so record Copilot as not requested for a later head. The quota and pause
    rules of [Quota, rate limits and errors](#quota-rate-limits-and-errors)
    apply: a request answered with a rate limit, or a push's pass that met
    one, is a pause that ends the session as item 9 says, and the resumed run
    asks again once the pause has passed if the head still has no CodeRabbit
-   review, although a request that pause answered is an earlier comment for
-   it.
+   review, although a request that pause answered counts for it.
 6. **Replies and threads.** Answer each round's findings in one marked pull
    request comment that names each finding by its link, with the conclusion and
    fix commit or the reason, in the style of
@@ -1210,13 +1221,15 @@ covered (item 1). Merging, closing and deleting stay with the owner
    with a neutral reason, for the owner.
 9. **No waiting inside the session.** On a head with the setting of item 5 a
    push alone gives CodeRabbit nothing to run, so the head waits for it only
-   after a request for that head, item 5's or an earlier one; a head without
-   the setting also waits for the pass its push starts, from the push until
-   item 5's read a few minutes later finds that pass or asks for one. When the
-   current head waits for a bot review (asked for, started by a push, queued,
-   running or paused), end the session with
+   after a request that counts for that head under item 5, until a CodeRabbit
+   run of the head shows; a head without the setting also waits for the pass
+   its push starts, from the push until item 5's read a few minutes later
+   finds that pass or asks for one. After a second unanswered request it
+   waits no more: item 5 ends the run blocked. When the current head waits
+   for a bot review (a request or a push whose run has not shown yet, or a
+   review queued, running or paused), end the session with
    `review_status: waiting_bots` and `next_attempt`, the earliest time to look
-   again: for a review asked for, started by a push, queued or running a short
+   again: for a run not shown yet, or a review queued or running, a short
    interval such as 15 minutes, for a paused bot the end of its pause. It
    lies at most `max_wait_minutes` ahead unless a recorded pause ends later,
    and never more than 24 hours ahead; read the clock with `date -u`. The
