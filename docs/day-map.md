@@ -120,7 +120,8 @@ state directory that cannot be resolved (a symbolic link loop, or `~` without a 
 error that does not name it.
 `threads` works while the day map is
 disabled; it refuses a state directory that does not exist and a `--day` whose start or end cannot be
-represented (9999-12-31, or 0001-01-01 in a zone east of UTC). It creates the digest key on first use,
+represented (9999-12-31, or 0001-01-01 in a zone more than `day_start_hour` hours east of UTC on that
+date, such as Asia/Tokyo). It creates the digest key on first use,
 and in place of an empty key file, and then prints the state directory as the commands that write do.
 `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
