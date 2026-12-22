@@ -300,12 +300,12 @@
    "body": ""
   },
   {
-   "number": 818,
+   "number": 9818,
    "title": "Roadmap map: a wave with no issues of its own needs a capacity bar",
    "state": "open",
    "state_reason": null,
    "labels": [],
-   "html_url": "https://github.com/IEZhu/Agents/issues/818",
+   "html_url": "https://github.com/IEZhu/Agents/issues/9818",
    "created_at": "2026-12-05T16:00:00Z",
    "updated_at": "2026-12-05T16:00:00Z",
    "closed_at": null,
@@ -347,7 +347,7 @@
    "body": "Seen while working on #633 and #697."
   },
   {
-   "number": 826,
+   "number": 9826,
    "title": "Close report: #739 Protocol: no trigger for claim_lookup and claim_record",
    "state": "open",
    "state_reason": null,
@@ -356,7 +356,7 @@
      "name": "autodev:close-report"
     }
    ],
-   "html_url": "https://github.com/IEZhu/Agents/issues/826",
+   "html_url": "https://github.com/IEZhu/Agents/issues/9826",
    "created_at": "2026-12-04T18:00:00Z",
    "updated_at": "2026-12-04T18:00:00Z",
    "closed_at": null,
@@ -739,7 +739,7 @@
    "body": "",
    "html_url": "https://github.com/IEZhu/Agents/pull/873",
    "head": {
-    "ref": "claude/issue-818-capacity-bar",
+    "ref": "claude/issue-9818-capacity-bar",
     "repo": {
      "full_name": "IEZhu/Agents"
     },
@@ -1060,7 +1060,7 @@
  ],
  "close_reports": [
   {
-   "number": 826,
+   "number": 9826,
    "title": "Close report: #739 Protocol: no trigger for claim_lookup and claim_record",
    "state": "open",
    "state_reason": null,
@@ -1069,7 +1069,7 @@
      "name": "autodev:close-report"
     }
    ],
-   "html_url": "https://github.com/IEZhu/Agents/issues/826",
+   "html_url": "https://github.com/IEZhu/Agents/issues/9826",
    "created_at": "2026-12-04T18:00:00Z",
    "updated_at": "2026-12-04T18:00:00Z",
    "closed_at": null,

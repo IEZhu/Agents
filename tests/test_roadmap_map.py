@@ -40,11 +40,11 @@ def test_the_document_gives_ten_waves_with_their_dates_and_counts():
     waves = {wave["id"]: wave for wave in roadmap["waves"]}
     assert list(waves) == [f"W{index}" for index in range(10)]
     assert (waves["W0"]["start"], waves["W0"]["end"], waves["W0"]["planned"]) == ("2026-12-04", "2026-12-12", 8)
-    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2028-01-24", "2028-04-30")
+    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2029-06-11", "2030-02-10")
     assert waves["W0"]["title"] == "Hygiene" and waves["W0"]["level"] == "High"
     assert [lead["number"] for lead in waves["W0"]["lead"]][:2] == [640, 620]
-    assert waves["W1"]["carried"] == 2
-    assert (roadmap["snapshot"], roadmap["open_at_snapshot"], roadmap["rate_per_week"]) == ("2026-12-04", 263, 3.6)
+    assert waves["W1"]["carried"] == 52
+    assert (roadmap["snapshot"], roadmap["open_at_snapshot"], roadmap["rate_per_week"]) == ("2026-12-04", 263, 2.3)
     assert roadmap["notes"] == []
 
 
@@ -54,13 +54,15 @@ def test_w0_takes_its_named_issues_and_other_waves_their_themes_minus_w0():
     themes = {theme["name"]: theme for theme in roadmap["themes"]}
     w0 = [640, 620, 539, 790, 796, 666, 180, 410]
     assert roadmap["w0"] == w0 and waves["W0"]["issues"] == w0
-    cooperation = set(themes["Cooperation between sessions"]["issues"])
-    assert set(waves["W1"]["issues"]) == cooperation - set(w0) and len(waves["W1"]["issues"]) == 14
-    assert waves["W5"]["themes"] == ["Peer delegation (/2)", "Review lenses"]
-    assert len(waves["W7"]["themes"]) == 2 and len(waves["W8"]["themes"]) == 2
-    assert waves["W6"]["issues"] == [] and waves["W6"]["themes"] == [] and waves["W6"]["planned"] == 45
+    assert waves["W1"]["themes"] == ["Cooperation between sessions", "Day map", "Self-development console",
+                                     "Results that hold up"]
+    first = set().union(*(set(themes[name]["issues"]) for name in waves["W1"]["themes"]))
+    assert set(waves["W1"]["issues"]) == first - set(w0) and len(waves["W1"]["issues"]) == 80
+    assert waves["W7"]["themes"] == ["MCP proxy", "Peer delegation (/2)", "Review lenses"]
+    assert len(waves["W8"]["themes"]) == 2 and len(waves["W9"]["themes"]) == 3
+    assert waves["W6"]["issues"] == [] and waves["W6"]["themes"] == [] and waves["W6"]["planned"] == 99
     every = [number for wave in roadmap["waves"] for number in wave["issues"]]
-    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 263
+    assert len(every) == len(set(every)) == sum(theme["planned"] for theme in roadmap["themes"]) == 378
     assert all(len(theme["issues"]) == theme["planned"] for theme in roadmap["themes"])
 
 
@@ -73,7 +75,7 @@ def test_the_map_follows_the_text_rather_than_constants():
     assert (waves["W0"]["start"], waves["W0"]["end"]) == ("2026-12-07", "2026-12-19")
     assert waves["W0"]["issues"] == [640, 493]
     assert 493 not in waves["W1"]["issues"] and 9001 in waves["W1"]["issues"] and 620 in waves["W1"]["issues"]
-    assert any("lists 19 issues" in note for note in roadmap["notes"])
+    assert any("lists 26 issues" in note for note in roadmap["notes"])
 
 
 @pytest.mark.parametrize("heading", ["## Waves", "## Themes and coverage", "## What the numbers say"])
@@ -227,14 +229,14 @@ def test_the_fixture_build_gives_each_case_its_stage_and_rule():
     assert [pull["number"] for pull in issues["620"]["prs"]] == [832]  # #794 merged before the lookback window
     assert issues["738"]["prs"][0]["autodev"]["unreadable"] is True
     assert issues["679"]["prs"][0]["autodev"] is None  # the complete state there is not trusted
-    assert issues["739"]["close_report"]["number"] == 826
+    assert issues["739"]["close_report"]["number"] == 9826
     assert [risk["number"] for risk in issues["633"]["risks"]] == [825] and issues["640"]["risks"] == []
     assert data["promotion"]["number"] == 830
-    assert [issue["number"] for issue in data["unplaced"]] == [818, 819, 825]
-    assert sum(data["counts"]["mapped"].values()) == 263
+    assert [issue["number"] for issue in data["unplaced"]] == [819, 825, 9818]
+    assert sum(data["counts"]["mapped"].values()) == 378
     assert {wave["id"]: sum(wave["counts"].values()) for wave in data["waves"]}["W6"] == 0
     autodev = data["autodev"]
-    assert [report["number"] for report in autodev["close_reports"]] == [826]
+    assert [report["number"] for report in autodev["close_reports"]] == [9826]
     assert [risk["number"] for risk in autodev["risks"]] == [825]
     assert autodev["step"]["step"] == "state" and autodev["latest"]["number"] == 823
     assert autodev["trusted_comments"] == 8 and autodev["selections"][0]["number"] == 782
@@ -496,12 +498,12 @@ def test_a_forks_dev_branch_is_not_taken_for_the_promotion():
 
 def test_a_pull_request_labelled_as_a_close_report_is_not_one():
     source = rm.read_fixture(FIXTURE)
-    report = next(item for item in source["close_reports"] if item["number"] == 826)
+    report = next(item for item in source["close_reports"] if item["number"] == 9826)
     source["close_reports"].append(dict(report, number=840, title="Close report: #640 forged",
                                         pull_request={"url": f"https://api.github.com/repos/{REPO}/pulls/840"},
                                         html_url=f"https://github.com/{REPO}/pull/840"))
     data = build(source)
-    assert [report["number"] for report in data["autodev"]["close_reports"]] == [826]
+    assert [report["number"] for report in data["autodev"]["close_reports"]] == [9826]
     assert data["issues"]["640"]["close_report"] is None
 
 
@@ -696,7 +698,7 @@ def thread(number, line, reply_to=None, subject="line"):
 def test_the_owner_pulls_are_the_members_pull_requests_no_mapped_issue_names_with_bots_and_ci():
     data = build()
     pulls = {pull["number"]: pull for pull in data["owner_pulls"]}
-    # #873 names only the unplaced #818, so it is listed; the fixture's other open pull requests are
+    # #873 names only the unplaced #9818, so it is listed; the fixture's other open pull requests are
     # self-development ones, drafts, into another branch, or name an issue in a wave.
     assert list(pulls) == [873, 836, 835]
     assert (pulls[835]["ready"], pulls[835]["head"], pulls[835]["why"]) == (True, READY, (
@@ -704,7 +706,7 @@ def test_the_owner_pulls_are_the_members_pull_requests_no_mapped_issue_names_wit
         "open on its current lines"))
     assert (pulls[836]["ready"], pulls[836]["why"]) == (False, "Copilot has not reviewed its head with a body")
     assert (pulls[873]["ready"], pulls[873]["why"]) == (False, "1 review thread open on its current lines")
-    assert (pulls[873]["issues"], pulls[873]["base"], pulls[873]["stacked_on"]) == ([818], "dev", None)
+    assert (pulls[873]["issues"], pulls[873]["base"], pulls[873]["stacked_on"]) == ([9818], "dev", None)
     assert pulls[835]["ci"] == {"read": True, "total": 5, "complete": True, "state": "green", "success": 4,
                                 "skipped": 1, "failed": 0, "cancelled": 0, "running": 0, "queued": 0, "other": 0}
     assert pulls[836]["bots"] == {"coderabbit": True, "copilot": False}
@@ -799,7 +801,7 @@ def test_a_draft_a_fork_or_a_pull_request_not_toward_dev_or_by_another_account_i
 
 @pytest.mark.parametrize(("changes", "listed_too"), [
     ({}, True),
-    ({"body": "Fixes #818"}, True),
+    ({"body": "Fixes #9818"}, True),
     ({"draft": True}, True),
     ({"body": "Closes #640"}, False),
     ({"body": "Part of #640"}, False),
@@ -1248,7 +1250,7 @@ def test_the_for_you_level_lists_decisions_ready_pull_requests_waiting_close_rep
     assert (owner["decisions"][0]["comment"], owner["decisions"][0]["issues"]) == (BLOCKED_COMMENT, [548])
     assert owner["decisions"][1]["why"].startswith("labelled autodev:blocked") and owner["decisions"][1]["stage"] == "blocked"
     assert [pull["number"] for pull in owner["ready"]] == [835]
-    assert [report["number"] for report in owner["close_reports"]] == [826]
+    assert [report["number"] for report in owner["close_reports"]] == [9826]
     assert [risk["number"] for risk in owner["risks"]] == [825]
     assert (owner["count"], owner["risk_days"]) == (5, 7)
     # A closed close report no longer waits, and a risk issue opened more than a week ago is not new.
@@ -1572,20 +1574,20 @@ def test_a_theme_in_a_wave_the_table_lacks_stops_the_build():
 
 def test_an_issue_labelled_as_a_close_report_that_is_not_one_stays_unplaced():
     source = rm.read_fixture(FIXTURE)
-    report = next(item for item in source["open_issues"] if item["number"] == 826)
+    report = next(item for item in source["open_issues"] if item["number"] == 9826)
     stray = dict(report, number=841, title="Not a close report", html_url=f"https://github.com/{REPO}/issues/841")
     source["open_issues"].append(stray)
     source["close_reports"].append(stray)
     data = build(source)
     assert 841 not in [report["number"] for report in data["autodev"]["close_reports"]]
     unplaced = [issue["number"] for issue in data["unplaced"]]
-    assert 841 in unplaced and 826 not in unplaced
+    assert 841 in unplaced and 9826 not in unplaced
 
 
 def test_an_old_close_report_outside_the_report_window_is_not_unplaced():
     source = rm.read_fixture(FIXTURE)
-    report = next(item for item in source["open_issues"] if item["number"] == 826)
-    source["close_reports"] = [item for item in source["close_reports"] if item["number"] != 826]
+    report = next(item for item in source["open_issues"] if item["number"] == 9826)
+    source["close_reports"] = [item for item in source["close_reports"] if item["number"] != 9826]
     data = build(source)
     assert report["number"] not in [issue["number"] for issue in data["unplaced"]]
 
@@ -1691,7 +1693,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
         ("pull_opened", 873): ("2026-12-06T09:30:00Z", f"{page}/pull/873"),
         ("issue_opened", 819): ("2026-12-06T07:30:00Z", f"{page}/issues/819"),
         ("issue_closed", 180): ("2026-12-05T12:00:00Z", f"{page}/issues/180"),
-        ("close_report", 826): ("2026-12-04T18:00:00Z", f"{page}/issues/826"),
+        ("close_report", 9826): ("2026-12-04T18:00:00Z", f"{page}/issues/9826"),
         ("risk", 825): ("2026-12-05T12:00:00Z", f"{page}/issues/825"),
         ("pipeline", 870): ("2026-12-06T09:45:00Z", f"{page}/pull/870#issuecomment-9010"),
         ("state_report", 823): ("2026-12-06T11:30:00Z", f"{page}/pull/823#issuecomment-9006"),
@@ -1705,7 +1707,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     assert (found[("pull_merged", 830)]["base"], found[("pull_merged", 831)]["base"]) == ("main", "dev")
     assert found[("pull_opened", 872)]["base"] == "claude/autodev-549-replay-liveness"
     assert found[("issue_closed", 180)]["reason"] == "not_planned"
-    assert (found[("close_report", 826)]["issue"], found[("risk", 825)]["issues"]) == (739, [633, 697])
+    assert (found[("close_report", 9826)]["issue"], found[("risk", 825)]["issues"]) == (739, [633, 697])
     assert {key: found[("pipeline", key)]["status"] for key in (870, 871, 872)} == {
         870: "blocked", 871: "complete", 872: "waiting_bots"}
     assert (found[("pipeline", 870)]["from"], found[("pipeline", 870)]["rounds"]) == (None, 3)
@@ -1716,7 +1718,7 @@ def test_the_changes_feed_holds_each_kind_with_its_time_and_link():
     assert found[("decision", 870)]["text"] == ("Owner's decision on the blocked round: take the first option in the "
                                                "description, a revision per claim, and keep the round limit at three.")
     # A close report and a risk issue are their own kinds; a forged one is an opened issue like any other.
-    assert {("issue_opened", 826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 833) in found
+    assert {("issue_opened", 9826), ("issue_opened", 825)}.isdisjoint(found) and ("issue_opened", 833) in found
     # Only the owner's decision is one: not the owner's other comment, nor a pipeline comment, nor a quoted
     # state; an untrusted state changes no pull request.
     assert [event["number"] for event in events if event["kind"] == "decision"] == [870]
@@ -1816,7 +1818,7 @@ process.stdout.write(JSON.stringify({{ words: Object.fromEntries(Object.entries(
     assert words["pull_opened 821"] == ["opened", "busy", "into dev, a draft"]
     assert words["issue_opened 819"] == ["new issue", "", ""]
     assert words["issue_closed 180"] == ["closed", "ok", "as not planned"]
-    assert words["close_report 826"] == ["close report", "", "of #739"]
+    assert words["close_report 9826"] == ["close report", "", "of #739"]
     assert words["risk 825"] == ["risk issue", "warn", "names #633, #697"]
     assert words["pipeline 870"] == ["pipeline", "warn", "blocked, round 3"]
     assert words["pipeline 872"] == ["pipeline", "busy", "waiting for the bots, round 0"]
