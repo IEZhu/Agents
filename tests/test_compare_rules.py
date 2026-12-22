@@ -302,15 +302,26 @@ def test_full_ab_refuses_an_unpinned_openrouter_pool(monkeypatch):
     ("VERDICT: PASS | FAIL\nREASON: <one sentence>", "invalid"),
     ("**VERDICT:** _FAIL_ / _PASS_", "invalid"),
     ("VERDICT: `PASS`|`FAIL`", "invalid"),
+    # The other outcome after any separator, a word or a comma included
+    ("VERDICT: PASS or FAIL", "invalid"),
+    ("VERDICT: PASS, FAIL", "invalid"),
     # One formatted verdict stays valid, underscores for emphasis and a later slash in its own words
     ("**Verdict**: **PASS**", "PASS"),
     ("**Verdict:** _FAIL_", "FAIL"),
     ("VERDICT: **PASS** (the answer cites its source / date)", "PASS"),
+    ("VERDICT: PASS / minor issues aside", "PASS"),
 ])
 def test_a_grade_is_pass_fail_or_invalid(reply, verdict):
     from evals.scripts.compare_rules import parse_grade
 
     assert parse_grade(reply)[0] == verdict
+
+
+def test_a_line_that_lists_both_outcomes_is_reported_as_both():
+    from evals.scripts.compare_rules import parse_grade
+
+    verdict, why = parse_grade("VERDICT: PASS or FAIL\nREASON: unsure")
+    assert verdict == "invalid" and why.startswith("grader reply has both PASS and FAIL"), why
 
 
 @pytest.mark.parametrize("reply", ["VERDICT: PASS\n**REASON:** ", "VERDICT: FAIL\nREASON: \n\n", "VERDICT: PASS\nREASON:"])
