@@ -235,7 +235,9 @@ CLIENT_LOCAL_TOOLS = {
     "mcp__ccd_connectors__session_connectors_status",
     "mcp__ccd_connectors__set_session_connector_enabled",
     # the user's own file manager, which is shown a path and nothing more
-    "mcp__ccd_host__reveal_path"}
+    "mcp__ccd_host__reveal_path",
+    # holds off this computer's idle sleep while the session works; no setting is changed
+    "mcp__ccd_host__request_keep_awake"}
 # Tools whose name starts with a write verb but which only return text or a verdict.
 READ_ONLY_TOOLS = {"run_flow", "validate_subagent_result"}
 TARGET_KEYS = ("trigger_id", "id", "task_id", "list_id", "doc_id", "url", "owner", "repo", "pullNumber",

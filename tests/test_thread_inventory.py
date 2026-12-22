@@ -276,6 +276,7 @@ def test_mcp_tool_classification(name, expected):
     ("mcp__ccd_session__mark_chapter", "client_local"),
     ("mcp__ccd_session_mgmt__set_session_title", "client_local"),
     ("mcp__ccd_turn__wrap_up", "client_local"),
+    ("mcp__ccd_host__request_keep_awake", "client_local"),
     ("mcp__Agents-Core__run_flow", "read"),
     ("mcp__Agents-Core__validate_subagent_result", "read"),
     ("mcp__gitlab__get_merge_request_notes", "read"),
