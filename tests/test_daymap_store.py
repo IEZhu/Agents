@@ -46,6 +46,14 @@ def titled(session_id: str, title: str, at: str) -> dict:
     return {"type": "custom-title", "sessionId": session_id, "customTitle": title, "timestamp": at}
 
 
+def active(day: date, n: int = 1) -> dict:
+    """The record of thread ``n`` active on ``day``, as a reader's ``Result`` holds it."""
+    return {"thread": "claude:" + sid(n), "app": None, "entry": "cli", "prompted": True, "status": "working",
+            "status_at": None, "workspace": None, "prs": [], "started_by": None, "continues": None,
+            "first": f"{day}T09:00:00Z", "last": f"{day}T10:00:00Z", "prompts": 1, "responses": 1,
+            "out_tokens": 5, "models": [], "messages_from": {}}
+
+
 def test_saved_day_round_trips(tmp_path):
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     path = write(config, "-work-demo", sid(1), rows(sid(1)))
@@ -869,13 +877,6 @@ def test_an_older_scan_keeps_a_threads_activity_over_a_carry_made_in_the_same_sa
     yesterday = DAY - timedelta(days=1)
     counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
     bounds = settings_module.load(state).bounds
-
-    def active(day: date, n: int = 1) -> dict:
-        return {"thread": "claude:" + sid(n), "app": None, "entry": "cli", "prompted": True, "status": "working",
-                "status_at": None, "workspace": None, "prs": [], "started_by": None, "continues": None,
-                "first": f"{day}T09:00:00Z", "last": f"{day}T10:00:00Z", "prompts": 1, "responses": 1,
-                "out_tokens": 5, "models": [], "messages_from": {}}
-
     held = active(DAY, 2)
     store.save(state, [Result(DAY, [held], counted)], [(DAY, *bounds(DAY))], noon(DAY, 13), b"k" * 32)
     store.save(state, [Result(yesterday, [active(yesterday)], counted)], [(yesterday, *bounds(yesterday))],
@@ -884,3 +885,29 @@ def test_an_older_scan_keeps_a_threads_activity_over_a_carry_made_in_the_same_sa
                        noon(DAY), b"k" * 32)[-1]
     assert older["records"] == [active(DAY), held]
     assert older["scanned"] == f"{DAY}T13:00:00Z"
+
+
+def _day_after_two_saves(state: Path, older_first: bool) -> dict:
+    """Yesterday holds thread 1. A scan at 12:00 found it active today; one at 13:00 could not read its
+    transcript, so its result lacks the thread and its merge carries it from yesterday."""
+    yesterday = DAY - timedelta(days=1)
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    enabled(state)
+    bounds = settings_module.load(state).bounds
+    store.save(state, [Result(yesterday, [active(yesterday)], counted)], [(yesterday, *bounds(yesterday))],
+               noon(yesterday, 23), b"k" * 32)
+    older = ([Result(DAY, [active(DAY)], counted)], [(DAY, *bounds(DAY))], noon(DAY, 12), b"k" * 32)
+    newer = ([Result(DAY, [], counted)], [(DAY, *bounds(DAY))], noon(DAY, 13), b"k" * 32)
+    for save in ((older, newer) if older_first else (newer, older)):
+        store.save(state, *save)
+    return store.load_days(state, [DAY])[DAY]
+
+
+def test_an_older_scans_activity_replaces_a_carry_the_newer_scan_saved(tmp_path):
+    """#950: a scan older than the day's last one leaves alone only the records of the day's activity the
+    file holds. A thread the newer scan could only carry (first null) takes the older scan's record, so the
+    day is the same whichever of the two saves first."""
+    serial = _day_after_two_saves(tmp_path / "serial", older_first=True)
+    interleaved = _day_after_two_saves(tmp_path / "interleaved", older_first=False)
+    assert [(r["first"], r["prompts"]) for r in serial["records"]] == [(f"{DAY}T09:00:00Z", 1)]
+    assert [(r["first"], r["prompts"]) for r in interleaved["records"]] == [(f"{DAY}T09:00:00Z", 1)]
