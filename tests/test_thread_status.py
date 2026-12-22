@@ -176,6 +176,24 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
     assert context.index(exception) < context.index("Set needs_user, review or ready_to_close last")
 
 
+def _reference() -> str:
+    """The reference, docs/thread-status.md, with its line wrapping undone."""
+    return " ".join((ROOT / "docs" / "thread-status.md").read_text(encoding="utf-8").split())
+
+
+def test_reference_says_a_live_session_may_not_show_a_hook_written_title():
+    # The helper confirms persistence, not a live refresh, so the reference must not say that a
+    # terminal hook could put needs_user on screen during a permission prompt.
+    text = _reference()
+    assert ("In terminal and IDE sessions a hook could persist the title through the SDK helper, "
+            "though a live session may not show it "
+            "(see [Explicit helper and limits](#explicit-helper-and-limits)), "
+            "and none is installed for a permission prompt") in text
+    assert "a hook could write the title" not in text
+    limits = text.split("## Explicit helper and limits", 1)[1].split(" ## ", 1)[0]
+    assert "`live_ui_refresh_verified: false`" in limits
+
+
 def test_no_unsupported_title_fields_in_codex_or_cursor(monkeypatch):
     # A desktop entrypoint applies only to Claude events.
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)

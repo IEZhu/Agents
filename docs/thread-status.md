@@ -96,12 +96,13 @@ Response-end hooks that set a status are deliberately absent: the end of a
 response does not establish task completion. No hook reacts to a permission
 prompt either: in the desktop Code tab a hook cannot write the sidebar title, so
 the model sets `needs_user` before a call it knows will ask. That reason holds
-only for the desktop Code tab. In terminal and IDE sessions a hook could write
-the title through the SDK helper, but none is installed for a permission prompt:
-there too the title shows `needs_user` during a prompt only when the model set it
-before the call, and a prompt the model did not expect leaves it at `working`. The
-interrupt watcher's `Stop` handler only records where a turn stopped and changes
-no title.
+only for the desktop Code tab. In terminal and IDE sessions a hook could persist
+the title through the SDK helper, though a live session may not show it (see
+[Explicit helper and limits](#explicit-helper-and-limits)), and none is
+installed for a permission prompt: there too the title shows `needs_user` during
+a prompt only when the model set it before the call, and a prompt the model did
+not expect leaves it at `working`. The interrupt watcher's `Stop` handler only
+records where a turn stopped and changes no title.
 Subagent and background events cannot rename the parent chat.
 
 When the chat identity is known, Claude's prompt hook also reminds the model, once
