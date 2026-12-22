@@ -165,6 +165,23 @@ the one repository here that is not an install target anyway.
 default branch is `dev` while every pull request targets `testing`, so the
 configuration must list `testing` for CodeRabbit to review anything.
 
+## One review per round after the opening one
+
+The template sets `reviews.auto_review.auto_incremental_review` to `false`, as
+the hand-written `.coderabbit.yaml` of Agents-Core does. CodeRabbit then reviews
+a pull request by itself only when it opens or leaves draft, and a later push
+starts no review. Push each round's fixes once, then ask for the next review
+with one `@coderabbitai review` comment, which reviews the commits since
+CodeRabbit's last review, rather than `@coderabbitai full review`, which
+reviews every file again for the same allowance. That allowance follows the
+account that opens the pull request, across all its repositories, and a review
+on every push had brought this owner's account down to one review an hour in
+2026-12. The review flow of Agents-Core
+([flows/pr-review.md](../flows/pr-review.md#3-obtain-reviews-for-the-current-head))
+holds the full procedure, and the installed section's
+[Converge the cycle](../scripts/templates/review/review-discipline.md) rule
+already asks for a fresh review after each round of fixes.
+
 ## Agents-Core itself
 
 This repository is not a target of the installer. Its review procedure is

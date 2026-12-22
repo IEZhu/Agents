@@ -508,6 +508,19 @@ def test_composed_configuration_parses_and_leads_with_the_universal_set(tmp_path
     assert config["knowledge_base"]["code_guidelines"]["filePatterns"] == ["AGENTS.md"]
 
 
+def test_the_installed_configuration_reviews_only_the_opening_push_as_this_repository_does(tmp_path):
+    # A review on every push spent the allowance, which follows the pull request author's account
+    # across repositories, so the template and this repository's own file carry the same setting.
+    repo = git_repo(tmp_path / "repo", {"a.py": "x\n", "b.py": "x\n"})
+
+    config = yaml.safe_load(installer.compose_config(installer.repository_files(repo), [], None, None, []))
+    own = yaml.safe_load((INSTALLER.parents[1] / ".coderabbit.yaml").read_text(encoding="utf-8"))
+
+    assert config["reviews"]["auto_review"]["enabled"] is True
+    assert config["reviews"]["auto_review"]["auto_incremental_review"] is False
+    assert own["reviews"]["auto_review"]["auto_incremental_review"] is False
+
+
 def test_base_branch_becomes_an_anchored_regex_and_language_is_set(tmp_path):
     repo = git_repo(tmp_path / "repo", {"a.py": "x\n"})
     branches = installer.base_branch_patterns(["dev", "release/1.0"], [])
