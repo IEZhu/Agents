@@ -342,8 +342,13 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
     completion = autodev[autodev.index("10. **Never merge"):autodev.index("**The result**")]
     for term in ("`review_status: complete`", "`complete_with_followups`", "only once the check passes",
                  "`{gh_cmd} check_complete", "`pr_threads.py N --check-complete --mode autodev`", "`for_owner`",
-                 "ends `review_status: blocked` with the check's reason"):
+                 "ends `review_status: blocked` with the check's reason",
+                 # The check also lists the threads it leaves for the owner and the exempt ones; only a
+                 # blocking thread goes back to step 4 or ends the run blocked (#987 review).
+                 "A thread the check reports as blocking goes back to [step 4](#4-resolve-findings-and-repeat)",
+                 "the open threads it leaves `for_owner`, which do not gate and which the report names"):
         assert term in completion, term
+    assert "A thread the check lists" not in completion
     table = autodev[:autodev.index("1. **Every push")]  # the operations table
     assert "`{gh_cmd} check_complete" in table
     # A result that names no finding still makes the check: the broker takes an empty `findings`.

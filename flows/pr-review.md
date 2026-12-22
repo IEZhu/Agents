@@ -1044,16 +1044,17 @@ covered (item 1). Merging, closing and deleting stay with the owner
     check: a runner session with `{gh_cmd} check_complete '{"findings":
     "comment:<id>,review:<id>"}'`, naming every finding of its result
     (`findings` below), which answers `passed`, each thread that blocks with
-    the reason, and the open threads it leaves `for_owner`, which the report
-    names; an interactive run with
+    the reason, and the open threads it leaves `for_owner`, which do not gate
+    and which the report names; an interactive run with
     `pr_threads.py N --check-complete --mode autodev`, where the owner decides
-    a thread it leaves to them as in step 5. A thread the check lists goes back
-    to [step 4](#4-resolve-findings-and-repeat) while the run can still answer
-    or resolve it. When it cannot, as a cloud run cannot resolve a thread, or
-    when the check cannot run or the broker refuses it (more thread pages than
-    it reads), the run reports neither the review as complete nor the pull
-    request as ready: it ends `review_status: blocked` with the check's reason,
-    and the owner or an interactive run makes the check under step 5. When the
+    a thread it leaves to them as in step 5. A thread the check reports as
+    blocking goes back to [step 4](#4-resolve-findings-and-repeat) while the
+    run can still answer or resolve it. When it cannot, as a cloud run cannot
+    resolve a thread, or when the check cannot run or the broker refuses it
+    (more thread pages than it reads), the run reports neither the review as
+    complete nor the pull request as ready: it ends `review_status: blocked`
+    with the check's reason, and the owner or an interactive run makes the
+    check under step 5. When the
     cycle is complete under step 4 and the check passes, the
     result is `review_status: complete`. A job that no runner picked up is
     re-run by an interactive run as [step 1](#1-establish-the-current-state)
