@@ -151,8 +151,11 @@ def main(argv=None) -> int:
     threads = commands.add_parser("threads", help="list the day's threads")
     threads.add_argument("--day", help="YYYY-MM-DD; default: the current day")
     threads.add_argument("--json", action="store_true")
-    commands.add_parser("scan", help="save the current day")
-    backfill = commands.add_parser("backfill", help="save the last N days, the current one included")
+    commands.add_parser("scan", help="save the current day and fill in the days since the newest saved one, "
+                                     "when it ended at most 7 days before, days the day map was disabled included")
+    backfill = commands.add_parser("backfill", help="save the last N days, the current one included, and fill in the "
+                                                    "days since the newest saved one before them, when it ended at "
+                                                    "most 7 days before, days the day map was disabled included")
     backfill.add_argument("--days", type=int, required=True, help="1 to 30")
     report = commands.add_parser("coverage", help="compare the saved days with a second count of the transcripts")
     report.add_argument("--days", type=int, default=1, help="1 to 30 (default 1)")

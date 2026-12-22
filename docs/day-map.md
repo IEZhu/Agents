@@ -215,8 +215,12 @@ python -m src.daymap open-repo add|remove|list [repository]
 ```
 
 Each takes `--state <dir>` before the command, as in `python -m src.daymap --state <dir> threads`.
-`scan` saves the current day and `backfill` the last N days, the current one included (at most 30);
-both refuse while the day map is disabled, and one that was already reading the transcripts when
+`scan` saves the current day and `backfill` the last N days, the current one included (at most 30).
+Both also fill in the days between the newest saved day before their first one and that first day,
+when the saved day ended at most 7 days before ("One pass, several days" above), and so also the
+days the day map was disabled: nothing records when it was off, so a day it missed then cannot be
+told from one no scan saved.
+Both refuse while the day map is disabled, and one that was already reading the transcripts when
 `disable` ran saves nothing: the save reads the setting again under the lock that `disable` takes,
 so no day file is written once `disable` has returned. `coverage` reads the last N days (1 by default, at most 30).
 `threads` works while the day map is

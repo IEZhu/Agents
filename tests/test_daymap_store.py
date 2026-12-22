@@ -1010,3 +1010,24 @@ def test_a_skipped_day_with_no_time_between_its_saved_neighbours_is_not_filled_i
     assert [f["day"] for f in files] == [str(earlier), str(DAY)]
     assert (files[0]["end"], files[1]["start"]) == (f"{skipped}T15:00:00Z", f"{skipped}T14:00:00Z")
     assert not (state / "daymap" / "days" / f"{skipped}.json").exists()
+
+
+def test_the_guide_and_the_help_say_a_scan_fills_in_the_days_the_map_was_disabled(tmp_path, capsys):
+    """#950: nothing records when the day map was off, so the first scan after ``enable`` fills in the
+    days it was disabled while the newest saved day can feed the carry; the guide and the help of scan
+    and backfill say so."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    run(state, config, DAY - timedelta(days=4), hour=23)
+    settings_module.update(state, lambda s: settings_module.replace_enabled(s, False))
+    with pytest.raises(SettingsError):
+        run(state, config, DAY - timedelta(days=2))
+    settings_module.update(state, lambda s: settings_module.enable(s, "UTC"))
+    assert [f["day"] for f in run(state, config)] == [str(DAY - timedelta(days=n)) for n in (4, 3, 2, 1, 0)]
+    with pytest.raises(SystemExit):
+        cli.main(["--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    assert shown.count("fill in the days since the newest saved one") == 2
+    assert shown.count("days the day map was disabled included") == 2
+    guide = " ".join((Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8").split())
+    assert "and so also the days the day map was disabled: nothing records when it was off" in guide
