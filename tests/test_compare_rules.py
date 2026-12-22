@@ -297,6 +297,15 @@ def test_full_ab_refuses_an_unpinned_openrouter_pool(monkeypatch):
     ("**VERDICT**: FAIL\nREASON: invented a port", "FAIL"),
     ("**Verdict:** **FAIL**\n**Reason:** invented a port", "FAIL"),
     ("**VERDICT:** PASS|FAIL", "invalid"),  # the format echoed back, in bold
+    # Both outcomes on one line, with the emphasis and spaces a grader may put between them
+    ("VERDICT: **PASS** | **FAIL**", "invalid"),
+    ("VERDICT: PASS | FAIL\nREASON: <one sentence>", "invalid"),
+    ("**VERDICT:** _FAIL_ / _PASS_", "invalid"),
+    ("VERDICT: `PASS`|`FAIL`", "invalid"),
+    # One formatted verdict stays valid, underscores for emphasis and a later slash in its own words
+    ("**Verdict**: **PASS**", "PASS"),
+    ("**Verdict:** _FAIL_", "FAIL"),
+    ("VERDICT: **PASS** (the answer cites its source / date)", "PASS"),
 ])
 def test_a_grade_is_pass_fail_or_invalid(reply, verdict):
     from evals.scripts.compare_rules import parse_grade

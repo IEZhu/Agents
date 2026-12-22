@@ -275,12 +275,14 @@ _GRADER_SYSTEM = (
 # is invalid, never a FAIL.
 GRADE_ATTEMPTS = 2  # a grade that holds no verdict is asked again once; the answer is kept
 ANSWER_ATTEMPTS = 2  # an answer refused, empty or cut off before any text is asked again once
-# A verdict line as the grader prompt asks for it, allowing Markdown emphasis around the label, the
-# colon and the verdict ("**VERDICT:** PASS", "**Verdict**: **FAIL**") and trailing words, but not
-# an echo of the format itself ("VERDICT: PASS|FAIL").
+# A verdict line as the grader prompt asks for it, with trailing words but not an echo of the format
+# itself ("VERDICT: PASS|FAIL"). The Markdown emphasis a grader may put around the label, the colon
+# and the verdict ("**VERDICT:** PASS", "**Verdict**: _FAIL_") is removed from each line first, so a
+# line that lists both outcomes with emphasis between them ("VERDICT: **PASS** | **FAIL**") is seen
+# as the echo it is.
 _EMPHASIS = r"[\s*_`]*"
-_VERDICT_LINE = re.compile(rf"^[\s*_`#>-]*VERDICT{_EMPHASIS}:{_EMPHASIS}(PASS|FAIL)\b(?![|/])",
-                           re.IGNORECASE | re.MULTILINE)
+_MARKUP = re.compile(r"[*_`]")
+_VERDICT_LINE = re.compile(r"^[\s#>-]*VERDICT\s*:\s*(PASS|FAIL)\b(?!\s*[|/])", re.IGNORECASE)
 _REASON = re.compile(rf"REASON{_EMPHASIS}:{_EMPHASIS}(.+)", re.IGNORECASE | re.DOTALL)
 
 
@@ -288,9 +290,10 @@ def parse_grade(text: str) -> tuple[str, str]:
     """PASS or FAIL and the grader's reason, or ("invalid", why) when the reply holds no verdict.
 
     A reply without a verdict line (cut off by the budget, refused, or off-format) and one that
-    gives both verdicts are invalid: neither is a FAIL.
+    gives both verdicts, on two lines or as alternatives on one, are invalid: neither is a FAIL.
     """
-    verdicts = {m.group(1).upper() for m in _VERDICT_LINE.finditer(text or "")}
+    lines = (_MARKUP.sub("", line) for line in (text or "").splitlines())
+    verdicts = {m.group(1).upper() for line in lines if (m := _VERDICT_LINE.match(line))}
     if len(verdicts) != 1:
         problem = "no VERDICT line" if not verdicts else "both PASS and FAIL"
         return "invalid", f"grader reply has {problem}: {(text or '').strip()[:160]!r}"
