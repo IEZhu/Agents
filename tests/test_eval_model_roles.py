@@ -375,14 +375,15 @@ def _cut_anthropic(need: int, reached: dict | None):
     return SimpleNamespace(messages=SimpleNamespace(create=create)), budgets
 
 
-def _cut_compatible(need: int, reached: str):
-    """A local or OpenRouter judge whose verdict needs ``need`` tokens: a smaller max_tokens ends the
-    reply there (finish_reason length) with ``reached``, the text it got to."""
+def _cut_compatible(need: int, reached: str, budget_key: str = "max_tokens"):
+    """A Chat Completions judge (local, OpenRouter, or OpenAI with ``max_completion_tokens``) whose
+    verdict needs ``need`` tokens: a smaller budget ends the reply there (finish_reason length) with
+    ``reached``, the text it got to."""
     budgets: list[int] = []
 
     def create(**request):
-        budgets.append(request["max_tokens"])
-        whole = request["max_tokens"] >= need
+        budgets.append(request[budget_key])
+        whole = request[budget_key] >= need
         choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(VERDICT) if whole else reached),
                                  finish_reason="stop" if whole else "length")
         return SimpleNamespace(choices=[choice], usage=None, model=request["model"])
@@ -412,6 +413,44 @@ def test_every_judge_provider_retries_a_verdict_its_budget_cut_with_twice_the_bu
                                               call=prov.Call(prov.PAIRWISE)))
     assert budgets == [4096, 8192] * 2  # each position: cut once, then whole at twice the budget
     assert verdict.pos1.winner == verdict.pos2.winner == "right"
+
+
+@pytest.mark.parametrize("provider, budget_key", [("openai", "max_completion_tokens"), ("local", "max_tokens"),
+                                                  ("openrouter", "max_tokens")])
+def test_a_verdict_object_its_budget_cut_is_retried_with_twice_the_budget(provider, budget_key, monkeypatch):
+    """A reply the budget cut can still parse as an object without every field ({"winner": "right"}):
+    it is JudgeTruncated, retried once with twice the budget, never three times with the budget that
+    cut it. A whole verdict that ends at its budget is kept, and a malformed reply with a normal stop
+    stays an ordinary validation error."""
+    from evals.judges.pairwise_judge import JudgeTruncated, JudgeValidationError
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    monkeypatch.setattr(rmv.asyncio, "sleep", _no_sleep)
+    judge = prov.get_provider(provider)
+    sync_client, budgets = _cut_compatible(6000, '{"winner": "right"}', budget_key)
+    verdict = asyncio.run(rmv.judge_with_swap(judge_provider=judge, judge_sync_client=sync_client, query="q",
+                                              vanilla_text="v", mcp_text="m", judge_model="m",
+                                              judge_max_tokens=4096, call=prov.Call(prov.PAIRWISE)))
+    assert budgets == [4096, 8192] * 2  # each position: cut once, then whole at twice the budget
+    assert verdict.pos1.winner == verdict.pos2.winner == "right"
+
+    def reply(content: str, finish: str):
+        choice = SimpleNamespace(message=SimpleNamespace(content=content), finish_reason=finish)
+        response = SimpleNamespace(choices=[choice], usage=None, model="m")
+        return SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=lambda **_: response)))
+
+    def judged(client):
+        return judge.call_judge(client, "q", "L", "R", "m", JUDGE_SYSTEM_PROMPT, 4096, VERDICT_SCHEMA,
+                                call=prov.Call(prov.PAIRWISE))[0]
+    assert judged(reply(json.dumps(VERDICT), "length")) == VERDICT
+    with pytest.raises(JudgeTruncated, match="ended at its budget"):
+        judged(reply('{"winner": "right"}', "length"))
+    # With a normal stop the same object goes on as it is: run_judge's validation raises an ordinary
+    # JudgeValidationError for it, which the runner retries with the same budget.
+    assert judged(reply('{"winner": "right"}', "stop")) == {"winner": "right"}
+    with pytest.raises(JudgeValidationError):
+        rmv.run_judge(provider=judge, sync_client=reply('{"winner": "right"}', "stop"), query="q", left="L",
+                      right="R", model="m", call=prov.Call(prov.PAIRWISE))
 
 
 @pytest.mark.parametrize("effort, thinks, budget", [

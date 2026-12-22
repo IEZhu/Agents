@@ -166,7 +166,9 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
   4,096 tokens where the judge cannot reason, 16,000 from effort low on, the role's own
   `gpt-6.2-sol` at low included, or on a Claude model that thinks by default, since it reasons
   over two long answers before a strict verdict. A verdict its budget cut (`finish_reason`
-  `length`) is retried once with twice the budget instead of the same one. A run records both
+  `length`) is retried once with twice the budget instead of the same one, also when the cut
+  reply still parses as an object that lacks fields; a whole verdict that ends at the budget is
+  kept. A run records both
   budgets, and `bench_significance` pairs two reports only when they match. More than a tenth of
   invalid queries (`MAX_INVALID_SHARE` in `evals/scripts/bench_significance.py`) gives
   "Insufficient data" in the bench headline, its decision gate and its paired results, since the

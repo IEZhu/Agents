@@ -47,7 +47,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 from urllib.parse import urlsplit
 
-from evals.judges.pairwise_judge import JudgeTruncated, JudgeValidationError, strict_schema
+from evals.judges.pairwise_judge import (
+    JudgeTruncated, JudgeValidationError, _validate_verdict_payload, strict_schema,
+)
 from src import model_roles
 
 
@@ -600,6 +602,24 @@ def _openai_refusal(choice) -> str | None:
     return refusal if isinstance(refusal, str) and refusal.strip() else None
 
 
+def _whole_verdict(payload: dict[str, Any], finish: str | None, what: str) -> dict[str, Any]:
+    """The verdict object of a judge reply, or JudgeTruncated when its budget cut it short.
+
+    A reply that ended at its budget (finish_reason length) can still parse as an object without
+    every field, such as `{"winner": "right"}`: that is a cut verdict, which the runner retries once
+    with a larger budget, never a malformed one retried with the budget that cut it. A whole
+    verdict that happens to end at the budget is kept, and with a normal stop the object goes on to
+    run_judge's validation as before.
+    """
+    if finish == "length":
+        try:
+            _validate_verdict_payload(payload)
+        except JudgeValidationError as error:
+            raise JudgeTruncated(f"{what} ended at its budget before a complete verdict: {error}; "
+                                 f"finish_reason={finish}") from error
+    return payload
+
+
 async def complete_openai(
     client,
     model: str,
@@ -710,11 +730,11 @@ def call_judge_openai(
         # Valid JSON but not an object (e.g. `[]` / `null` from a proxy) would raise an
         # untyped AttributeError in _validate_verdict_payload's `.get`, bypassing the
         # JudgeValidationError retry path. Type it here instead.
-        raise JudgeValidationError(
+        raise unusable(
             f"OpenAI judge content is valid JSON but not an object "
             f"(got {type(args).__name__}); first 200 chars: {content[:200]!r}"
         )
-    return args, usage
+    return _whole_verdict(args, choice.finish_reason, "OpenAI judge reply"), usage
 
 
 # --------------------------------------------------------------------------- #
@@ -954,7 +974,7 @@ def call_judge_local(
     args = _first_json_object(content)
     if args is None:
         raise unusable(f"local judge returned no JSON object; first 200 chars: {content[:200]!r}")
-    return args, usage
+    return _whole_verdict(args, response.choices[0].finish_reason, "local judge reply"), usage
 
 
 def _first_json_object(text: str) -> dict[str, Any] | None:
@@ -1179,7 +1199,7 @@ def call_judge_openrouter(
     args = _first_json_object(content)
     if args is None:
         raise unusable(f"openrouter judge returned no JSON object; first 200 chars: {content[:200]!r}")
-    return args, usage
+    return _whole_verdict(args, response.choices[0].finish_reason, "openrouter judge reply"), usage
 
 
 # --------------------------------------------------------------------------- #
