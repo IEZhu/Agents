@@ -111,7 +111,7 @@ A dedicated user and account remain a possible hardening (10.5). They would move
 | An issue created through an app (`performed_via_github_app` is not `null`) | Only with `autodev:ready` or `autodev:next` |
 | Comments by other people, bots and agents on the issue | Evidence by reference; not copied into criteria or comments |
 | Findings from allowlisted bots (login and numeric ID: CodeRabbit, Copilot) | Only from review objects and their inline comments, plus the bots' replies to comments by the agent or the owner. Unresolved findings on earlier heads are also in scope. Bot replies in threads started by others are ignored |
-| Other reviews and comments on the PR | Listed in the report; not executed and not treated as gates, except in an interactive run's completion check: such a thread blocks until the owner resolves it after the agent's marked reply follows its newest comment, or exempts it (amended for #987, `flows/pr-review.md`, autodev item 3) |
+| Other reviews and comments on the PR | Listed in the report; not executed and not treated as gates, except in an interactive run's completion check: such a thread blocks until it is resolved (by the owner, unless the flow's autodev item 6 lets the agent resolve it) with the agent's marked reply as its newest comment, or the owner exempts it (amended for #987, `flows/pr-review.md`, autodev item 3) |
 | The PR state comment and the selection comment on the issue | Trusted only if their IDs are in the runner's local run records. Copies are ignored. They store links, SHAs and times, without the text of findings; selection scores are recomputed, not taken from the comment |
 | Files of the working branch | Data. Instructions and roles come only from `pinned` |
 
