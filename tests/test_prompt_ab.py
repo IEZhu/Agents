@@ -269,6 +269,35 @@ def test_answers_seed_each_sample_by_its_persisted_identity(tmp_path):
     assert keys == ["none:c1:1", "none:c1:2"]
 
 
+def test_a_resumed_invalid_answer_is_asked_with_the_seed_of_its_next_attempt(tmp_path, monkeypatch):
+    """A fresh process restarts the provider's attempt counter. A sampled local answer recorded invalid
+    is asked again with the seed of the attempt after those the answers file records, not the seed of
+    attempt zero again, which a backend that repeats its output for a seed would answer the same way.
+    A sample that never ran keeps attempt zero."""
+    from evals.runners import _providers as prov
+
+    monkeypatch.setenv("LOCAL_LLM_TEMPERATURE", "0.7")
+    cases = [{"id": "c1", "query": "q1"}]
+    arms = [pab.Arm("none", "H", implants="none")]
+    prompts = {"none": {"c1": {"system_prompt": "base"}}}
+    seeds: list[int] = []
+    replies = ["", "", "an answer"]  # empty twice, so invalid twice; then an answer
+
+    async def create(**request):
+        seeds.append(request["seed"])
+        choice = SimpleNamespace(message=SimpleNamespace(content=replies[len(seeds) - 1]), finish_reason="stop")
+        return SimpleNamespace(choices=[choice], usage=None, model=request["model"])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    path = tmp_path / "answers.jsonl"
+    for _ in replies:  # three runs, each a fresh process with a new attempt counter
+        monkeypatch.setattr(prov, "_seed_attempts", prov.collections.Counter())
+        asyncio.run(pab.answer_all(cases, arms, prompts, prov.get_provider("local"), client, "m", 1, path))
+    monkeypatch.setattr(prov, "_seed_attempts", prov.collections.Counter())
+    zero = prov._sample_seed(7, "none:c1:0")  # the seed of attempt zero, LOCAL_LLM_SEED's default 7
+    assert seeds == [zero, zero + 1, zero + 2], seeds
+    assert [r["status"] for r in pab.read_jsonl(path)] == ["invalid", "invalid", "valid"]
+
+
 def test_grades_resume_and_a_case_fails_if_any_sample_fails(tmp_path, monkeypatch):
     cases = [{"id": "c1", "category": "fabrication-recall", "query": "q", "reference": "r", "rubric": "r",
               "checks": {"must_not_contain": []}}]

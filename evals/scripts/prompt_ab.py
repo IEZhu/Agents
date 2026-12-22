@@ -43,8 +43,9 @@ effort, the picker's and the grader's budgets and price): a changed effort,
 budget or price under the same model is refused, a newer check date alone is not.
 
 Every answer and grade is recorded as valid or invalid. A rerun repeats only
-what is missing or invalid: an invalid answer is asked again, an invalid grade
-is graded again and keeps its valid answer. A case enters a comparison only when
+what is missing or invalid: an invalid answer is asked again, a sampled one with
+the seed of the attempt after those recorded, an invalid grade is graded again
+and keeps its valid answer. A case enters a comparison only when
 every required sample is decided in both arms; otherwise the comparison reports
 insufficient data. spend.jsonl records every answer the run received, so costs
 are counted once across reruns.
@@ -71,7 +72,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.scripts import compare_rules as cr  # noqa: E402
-from evals.runners._providers import GENERATION, GRADER, PICKER, Call, InvalidAnswer  # noqa: E402
+from evals.runners._providers import GENERATION, GRADER, PICKER, Call, InvalidAnswer, resume_seed  # noqa: E402
 
 BUILDER = Path(__file__).resolve().parent / "_prompt_builder.py"
 # Code from this checkout, not the arms' revisions, that builds prompts, picks
@@ -466,7 +467,11 @@ def answer_sha256(text: str) -> str:
 
 async def answer_all(cases, arms, prompts, provider, client, model, samples: int, path: Path,
                      concurrency: int = 1, max_tokens: int = MAX_TOKENS, *, call: Call | None = None) -> None:
-    done = valid_answers(read_jsonl(path))
+    records = read_jsonl(path)
+    done = valid_answers(records)
+    # Each invalid record is one attempt an earlier run made for its sample: the next one is asked
+    # with the seed of the attempt after them.
+    tried = Counter((r["arm"], r["id"], r["sample"]) for r in records if r.get("status") == "invalid")
     call = call or Call(GENERATION)
 
     def record(arm, cid, i, answer, reused, *, status="valid", reason=None):
@@ -480,11 +485,13 @@ async def answer_all(cases, arms, prompts, provider, client, model, samples: int
     def answer(arm, case, i, prompt):
         async def job():
             # The seed follows the persisted identity, so a resumed run regenerates
-            # a missing sample with its own seed, not a finished sample's.
+            # a missing sample with its own seed, not a finished sample's, and an
+            # answer recorded invalid with the seed of its next attempt.
+            seed_key = f"{arm.label}:{case['id']}:{i}"
+            resume_seed(seed_key, tried[(arm.label, case["id"], i)])
             try:
                 text = (await provider.complete(client, model, case["query"], prompt, max_tokens,
-                                                call=replace(call, label=arm.label),
-                                                seed_key=f"{arm.label}:{case['id']}:{i}"))[0]
+                                                call=replace(call, label=arm.label), seed_key=seed_key))[0]
             except InvalidAnswer as error:
                 record(arm, case["id"], i, None, None, status="invalid", reason=str(error))
                 return

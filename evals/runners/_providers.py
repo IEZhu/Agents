@@ -871,7 +871,8 @@ def _sample_seed(base: int, seed_key: str | None) -> int:
     """Seed for one sampled call.
 
     With a key (a caller's persisted identity such as arm, case and sample) the
-    seed depends only on that key and on the attempt number within this process.
+    seed depends only on that key and on the attempt number: this process's
+    attempts, counted on from those the caller resumed with `resume_seed`.
     A resumed run then regenerates a missing sample with the seed it would have
     had, instead of one that follows call order and may repeat a finished
     sample's. Retries of the same key still get a fresh seed. Without a key,
@@ -883,6 +884,16 @@ def _sample_seed(base: int, seed_key: str | None) -> int:
     _seed_attempts[seed_key] += 1
     offset = int(hashlib.sha256(seed_key.encode()).hexdigest()[:8], 16) % (1 << 20)
     return base + offset * 64 + attempt
+
+
+def resume_seed(seed_key: str, attempts: int) -> None:
+    """Continue `seed_key` after the `attempts` its caller persisted for it in an earlier process.
+
+    This process's attempt counter starts at zero, so without it a resumed sample that was asked
+    before would get its attempt-zero seed again, and a backend that repeats its output for a seed
+    would repeat the unusable answer. A sample that never ran (`attempts` 0) keeps attempt zero.
+    """
+    _seed_attempts[seed_key] = max(_seed_attempts[seed_key], attempts)
 
 
 def _local_request(
