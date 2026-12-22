@@ -360,6 +360,10 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
     assert "`{gh_cmd} check_complete" in table
     # A result that names no finding still makes the check: the broker takes an empty `findings`.
     assert "an empty or absent `findings` is fine when the result names no finding" in table
+    # The broker answers one page per read, so a list is read until `next_page` is false; the first read
+    # names page 1 too, since GitHub's smaller default page would leave the rest of page 1 unread.
+    assert ("A list comes one page per read: name `\"page\": 1`, then 2, 3 and so on until `next_page` is false "
+            "(a read without `\"page\"` gets GitHub's smaller default page, which page 2 would not continue)") in table
     # The conditions live in the code now, not in sentences of the flow.
     for condition in ("lists no unresolved thread and no resolved thread whose last comment is not yours",
                       "a thread's last comment is not the check", "newer than the round's answer"):
