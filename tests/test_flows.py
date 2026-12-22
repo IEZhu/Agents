@@ -509,7 +509,14 @@ def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
         assert "because each pushed head is a new review round" in texts[name], name
         assert "each push starts the bots' reviews" not in texts[name], name
     assert "what stacking costs is that opening review" in texts["pr-queue"]
-    assert "A later push starts no CodeRabbit review" in texts["playbook"]
+    # The playbook names the head's setting, since a head without it still gets a pass on every push.
+    for phrase in ("On a head whose `.coderabbit.yaml` turns off CodeRabbit's reviews of later pushes, a later push "
+                   "starts no CodeRabbit review: after that push,",
+                   "A head without that setting still gets a pass on every push, so "
+                   "[obtain reviews](../flows/pr-review.md#3-obtain-reviews-for-the-current-head) reads the head's "
+                   "file before asking."):
+        assert phrase in texts["playbook"], phrase
+    assert "the fixes once. A later push starts no CodeRabbit review" not in texts["playbook"]
     assert "CodeRabbit normally reviews later pushes" not in texts["playbook"]
 
 

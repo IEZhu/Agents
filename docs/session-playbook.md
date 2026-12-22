@@ -111,11 +111,14 @@ without long dashes or judgments about findings.
 Review the diff yourself before the bots, and every fix before pushing it.
 CodeRabbit and Copilot start the first review automatically in the expected GitHub
 setup. Confirm that they started. Handle each round's findings together and push
-the fixes once. A later push starts no CodeRabbit review: after that push, the
-session holding CodeRabbit's allowance claim asks for one with a single
-`@coderabbitai review` comment, never `@coderabbitai full review`, and a round
-CodeRabbit cannot take now gets the local independent review instead
-([obtain reviews](../flows/pr-review.md#3-obtain-reviews-for-the-current-head)).
+the fixes once. On a head whose `.coderabbit.yaml` turns off CodeRabbit's
+reviews of later pushes, a later push starts no CodeRabbit review: after that
+push, the session holding CodeRabbit's allowance claim asks for one with a
+single `@coderabbitai review` comment, never `@coderabbitai full review`, and a
+round CodeRabbit cannot take now gets the local independent review instead. A
+head without that setting still gets a pass on every push, so
+[obtain reviews](../flows/pr-review.md#3-obtain-reviews-for-the-current-head)
+reads the head's file before asking.
 Re-request Copilot explicitly after each push of fixes while it is available, at
 the Lite review effort: a review at Balanced (GitHub's default since
 2026-09-28) stops further requests until the owner switches it. From the third

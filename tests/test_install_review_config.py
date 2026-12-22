@@ -526,11 +526,17 @@ def test_the_discipline_section_asks_coderabbit_once_after_the_rounds_push():
     # who pushed the round's fixes waited for a review nothing had started.
     section = " ".join(installer.DISCIPLINE_TEMPLATE.read_text(encoding="utf-8").split())
     converge = section[section.index("### Converge the cycle"):section.index("### Self-review before asking")]
-    for phrase in ("Push the round's fixes once: a push starts no CodeRabbit review, because "
-                   "`.coderabbit.yaml` turns off its reviews of later pushes, so follow that push with one "
+    for phrase in ("Push the round's fixes once. On a head whose `.coderabbit.yaml` turns off CodeRabbit's reviews "
+                   "of later pushes, that push starts no CodeRabbit review, so follow it with one "
                    "`@coderabbitai review` comment, which reviews the commits since its last review,",
-                   "never `@coderabbitai full review`, which reviews every file again."):
+                   "never `@coderabbitai full review`, which reviews every file again.",
+                   # A branch cut before the file was installed still gets a review on every push, where the
+                   # same comment would ask beside the push's own review.
+                   "A head whose file lacks that setting, such as a branch cut before the file was installed, still "
+                   "gets a review on every push, so read the head's file (`git show <head>:.coderabbit.yaml`) "
+                   "before asking."):
         assert phrase in converge, phrase
+    assert "a push starts no CodeRabbit review, because" not in converge
     # The section asks for ordinary punctuation, so its own text has no en or em dash.
     assert not any(dash in converge for dash in (chr(0x2013), chr(0x2014)))
 
