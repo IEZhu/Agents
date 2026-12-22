@@ -9,6 +9,7 @@ transport; no request leaves the process and nothing is paid.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 import json
 import subprocess
 import sys
@@ -605,6 +606,27 @@ def test_a_damaged_file_stops_the_automatic_choice_but_not_an_explicit_one(state
         _choice("responder")
     explicit = _choice("judge", "gpt-6.2-sol")
     assert explicit.model == "gpt-6.2-sol" and "retirements unchecked" in explicit.note
+
+
+def test_openai_regional_hosts_are_the_direct_api(state):
+    """OpenAI's regional data residency hosts are first-party: a run there applies the project's verified
+    record, the strict judge schema and the direct API's retirements, and its price basis says that
+    the regional uplift is not included. A look-alike or plain-http host stays a gateway."""
+    for host in ("eu", "us", "jp", "gb"):
+        assert prov.provider_channel("openai", {"OPENAI_BASE_URL": f"https://{host}.api.openai.com/v1"}) == "direct"
+    for gateway in ("https://eu.api.openai.com.example.net/v1", "http://eu.api.openai.com/v1",
+                    "https://xx.api.openai.com/v1", "https://eu.api.anthropic.com"):
+        assert prov.provider_channel("openai", {"OPENAI_BASE_URL": gateway}) == "gateway", gateway
+    assert _update_judge(state).status == "written"
+    regional = {"OPENAI_BASE_URL": "https://eu.api.openai.com/v1", "OPENAI_PROJECT_ID": PROJECT}
+    judge = _choice("judge", environ=regional)
+    assert (judge.model, judge.source, judge.channel, judge.strict) == (NEW_SOL, "models.json", "direct", True)
+    assert judge.pricing["basis"].startswith("confirmed: models.json") and "10% uplift" in judge.pricing["basis"]
+    assert "uplift" not in _choice("judge", environ={"OPENAI_PROJECT_ID": PROJECT}).pricing["basis"]
+    roles.retire(state, "openai", "direct", "gpt-4o", retires_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                 source=DOCS + "gpt-4o", base=roles.load(state))
+    with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
+        _choice("judge", "gpt-4o", environ=regional)
 
 
 def test_channels_and_scopes_name_no_secret_or_address():

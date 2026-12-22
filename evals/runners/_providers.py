@@ -1382,26 +1382,40 @@ EVAL_ROLES = {
     ("anthropic", "responder"): "anthropic.direct.eval.responder",
     ("anthropic", "judge"): "anthropic.direct.eval.judge",
 }
-_DIRECT_HOSTS = {"openai": "api.openai.com", "anthropic": "api.anthropic.com"}
+# OpenAI's regional data residency hosts, first-party endpoints for projects whose data stays in
+# a region (developers.openai.com/api/docs/guides/data-residency, read 2026-12-22). They serve the
+# direct API's model IDs, but bill "a 10% uplift for models released on or after March 5, 2026".
+OPENAI_REGIONAL_HOSTS = frozenset(f"{region}.api.openai.com"
+                                  for region in ("us", "eu", "au", "in", "jp", "ae", "ca", "sg", "kr", "gb"))
+REGIONAL_UPLIFT = "not included: the data residency endpoint's 10% uplift for models released from 2026-03-05"
+_DIRECT_HOSTS = {"openai": frozenset({"api.openai.com", *OPENAI_REGIONAL_HOSTS}),
+                 "anthropic": frozenset({"api.anthropic.com"})}
 _BASE_URL_ENV = {"openai": "OPENAI_BASE_URL", "anthropic": "ANTHROPIC_BASE_URL"}
 _SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
+
+
+def _base_host(provider: str, environ: Mapping[str, str]) -> str | None:
+    """The https host the provider's base URL names; None when it is unset, and "" for any other scheme."""
+    url = (environ.get(_BASE_URL_ENV[provider]) or "").strip()
+    if not url:
+        return None
+    parts = urlsplit(url)
+    return (parts.hostname or "") if parts.scheme == "https" else ""
 
 
 def provider_channel(provider: str, environ: Mapping[str, str] | None = None) -> str:
     """Where a provider's requests go: direct, gateway, local or openrouter.
 
-    The SDK clients honour OPENAI_BASE_URL and ANTHROPIC_BASE_URL. Unset, or naming the provider's
-    own API host over https, the requests reach the direct API the eval roles describe; any other
-    address is a gateway, whose models, prices and retirements are its own.
+    The SDK clients honour OPENAI_BASE_URL and ANTHROPIC_BASE_URL. Unset, or naming one of the
+    provider's own API hosts over https (OpenAI's regional data residency hosts included), the
+    requests reach the direct API the eval roles describe; any other address is a gateway, whose
+    models, prices and retirements are its own.
     """
     if provider not in _DIRECT_HOSTS:
         return provider
     environ = os.environ if environ is None else environ
-    url = (environ.get(_BASE_URL_ENV[provider]) or "").strip()
-    if not url:
-        return "direct"
-    parts = urlsplit(url)
-    return "direct" if parts.scheme == "https" and parts.hostname == _DIRECT_HOSTS[provider] else "gateway"
+    host = _base_host(provider, environ)
+    return "direct" if host is None or host in _DIRECT_HOSTS[provider] else "gateway"
 
 
 def eval_scope(provider: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -1530,6 +1544,8 @@ def resolve_model(provider: ProviderImpl, kind: str, explicit: str | None = None
             effort = openai_effort(picked.model, OPENAI_PROFILE_EFFORTS[picked.profile] if managed else None)
         pricing = (confirmed_pricing(record, picked.model) if spec.paid else None) or get_pricing(
             picked.model, provider.name)
+        if pricing is not None and _base_host(provider.name, environ) in OPENAI_REGIONAL_HOSTS:
+            pricing = {**pricing, "basis": f"{pricing['basis']}; {REGIONAL_UPLIFT}"}
         choice = ModelChoice(provider.name, kind, picked.model, channel, picked.source, role=role,
                              profile=picked.profile if managed else None, effort=effort,
                              strict=provider.name == "openai" and PAIRWISE in purposes and managed,

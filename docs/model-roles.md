@@ -141,6 +141,9 @@ so a `.env` line does not set it ([OCR server guide](../src/mcp_servers/document
 - **Channel.** A role describes the direct API. With `OPENAI_BASE_URL` or `ANTHROPIC_BASE_URL`
   naming another host, the requests reach a gateway: neither a record, a price nor a
   retirement of the direct API applies there, and the judge never gets the strict schema.
+  OpenAI's regional data residency hosts (`us`, `eu`, `au`, `in`, `jp`, `ae`, `ca`, `sg`, `kr`
+  and `gb` before `.api.openai.com`) are first-party and count as the direct API; their price
+  basis says that the 10% uplift they bill for models released from 2026-03-05 is not included.
   Without `--model` or `--judge-model` a gateway run sends the roles' built-in models with the
   lowest effort they take: `gpt-6-luna` at none for answers and picks and `gpt-6.2-sol` at
   low for verdicts and grades, where it sent `gpt-4o` without an effort before these roles,
@@ -384,6 +387,7 @@ Read on 2026-12-15 in the providers' official documentation; no model was called
 | An image may hold 10 MB of base64 on the Claude API; Claude 4.7 and later downscale a long edge above 2,576 px | [vision](https://platform.claude.com/docs/en/build-with-claude/vision) |
 | `claude-sonnet-4-20250514` retired on 2026-06-15, replacement `claude-sonnet-5-5`; `claude-sonnet-4-6` and `claude-opus-4-8` active | [model deprecations](https://platform.claude.com/docs/en/about-claude/model-deprecations) |
 | Codex uses `models_cache.json` for 300 seconds before it fetches the list again | `DEFAULT_MODEL_CACHE_TTL` in `codex-rs/models-manager/src/manager.rs` of openai/codex |
+| OpenAI's regional hosts are `us`, `eu`, `au`, `in`, `jp`, `ae`, `ca`, `sg`, `kr` and `gb` `.api.openai.com`, and data residency endpoints bill a 10% uplift for models released on or after 2026-03-05 (read 2026-12-22) | [data residency](https://developers.openai.com/api/docs/guides/data-residency) |
 
 ## Tests
 
