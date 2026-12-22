@@ -421,6 +421,22 @@ def test_sidechain_rows_and_rows_after_the_day_do_not_count(tmp_path):
     assert result.counted["scheduled"] == {"threads": 1, "out_tokens": 4}
 
 
+@pytest.mark.parametrize("undated_first", [True, False])
+def test_an_undated_copy_of_a_row_does_not_hide_a_copy_with_a_time(tmp_path, undated_first):
+    """A row without a timestamp takes the time of an earlier row in its own file, so two copies of it in
+    two project directories can differ. A copy with no time at all no longer keeps one whose time is in
+    the day from counting, whichever directory is read first, and the row still counts once (#1008)."""
+    s, t = sid(95), "2026-12-08T10:00:00Z"
+    prompt = _user(s, sid(951), t, turnOrigin="human")
+    del prompt["timestamp"]
+    undated, dated_copy, again = ("a", "m", "z") if undated_first else ("z", "a", "m")
+    write(tmp_path, undated, s, [prompt])  # the first row of its file: no time at all
+    write(tmp_path, dated_copy, s, [_assistant(s, sid(952), t, "m-1", 5), prompt])  # takes 10:00
+    write(tmp_path, again, s, [_assistant(s, sid(953), t, "m-2", 7), prompt])
+    record = read(tmp_path).threads[0]
+    assert (record["prompted"], record["prompts"], record["responses"]) == (True, 1, 2)
+
+
 def test_the_workspace_comes_from_the_folder_origin(tmp_path):
     write(tmp_path, "p", SID, ROWS)
     listed = Settings(timezone="UTC", open_repositories=("github.com/owner/name",))

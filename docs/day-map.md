@@ -32,9 +32,12 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
 - Only a session's own rows count: rows whose `sessionId` equals the file's name, without
   `isSidechain` or `isCompactSummary`. A fork or a resumed session copies its parent's rows under the
   old `sessionId`, and a compaction summary carries `turnOrigin: "human"`. The same session in two
-  project directories is one thread, and a row's `uuid` counts once.
+  project directories is one thread, and a row's `uuid` counts once. A copy of a row with no time at
+  all (see below) does not keep a copy with a time, in another directory, from counting in that
+  time's day, whichever directory is read first.
 - A row without a `timestamp`, or with one that does not parse into a UTC time between the years 1000
-  and 9999, takes the time of the nearest earlier row that has one.
+  and 9999, takes the time of the nearest earlier row that has one, and has no time at all when no
+  earlier row of its file has one.
 - `git config --local --get remote.origin.url`, run in the folder a thread worked in, once per folder
   and process, with a five-second limit; the folder is git's working directory, never an argument, so a
   process listing does not show it, and the variables that point git at another repository (those

@@ -49,7 +49,7 @@ ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionErr
 class _Session:
     """What one session's own rows say, split into the day and everything up to the day's end."""
 
-    uuids: set = field(default_factory=set)
+    uuids: dict = field(default_factory=dict)  # uuid -> whether the copy applied so far had a time
     day_times: list = field(default_factory=list)
     day_activity: bool = False
     prompts: int = 0
@@ -300,9 +300,12 @@ class Reader:
             return
         uuid = row.get("uuid")
         if isinstance(uuid, str):
-            if uuid in state.uuids:
+            # A row counts once, but a copy with no time at all, read first, does not reserve it: a later
+            # copy with a time applies the row again, as if it were the copy read, and counts it in its day.
+            timed = state.uuids.get(uuid)
+            if timed or (timed is not None and moment is None):
                 return
-            state.uuids.add(uuid)
+            state.uuids[uuid] = moment is not None
         in_day = moment is not None and start <= moment < end
         kind = _kind(row)
         order = moment or EARLIEST
