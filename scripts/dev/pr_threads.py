@@ -228,7 +228,7 @@ def as_thread(node: dict) -> dict:
             "comments": comments}
 
 
-def owners_decision(thread: dict, me: str, agent: str | None) -> bool:
+def owners_decision(thread: dict, me: str, agent: dict | None) -> bool:
     """Autodev item 6 lets the agent resolve only a thread an allowlisted bot or the agent itself
     started; any other thread is the owner's to resolve, or to say that it does not block."""
     first = thread["comments"][0]
