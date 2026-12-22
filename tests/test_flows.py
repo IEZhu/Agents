@@ -368,8 +368,7 @@ def test_pr_review_states_the_owners_merge_rule():
                    "one on the head, is not.",
                    "`Review paused`, `Review skipped` and `No files to review` concluded `skipped`",
                    "The second review is Copilot's completed review, or a contract-validated review by a model "
-                   "of another family than the one that wrote the change, recorded with its `contract_revision` "
-                   "and the `result_sha256` that `validate_subagent_result` returned",
+                   "of another family than the one that wrote the change, recorded with its `contract_revision`",
                    "one of an earlier head still counts when every later commit only fixes review findings or "
                    "brings in the target branch unchanged",
                    "While either review is missing, do not merge: report which one, and its earliest next "
@@ -401,6 +400,28 @@ def test_pr_review_states_one_rule_for_the_local_review_of_a_round():
                    "review of [step 3](#3-obtain-reviews-for-the-current-head) covered in CodeRabbit's place."):
         assert phrase in review, phrase
     assert "fixes for them get the session's own review, not another subagent round" not in review
+
+
+def test_pr_review_routes_and_records_the_second_review_by_family():
+    """The second review had to come from another family, yet the flow named no way to start one and
+    recorded no model, so a worker of the writer's own family could pass for it."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("recorded with its `contract_revision`, the `result_sha256` that `validate_subagent_result` "
+                   "returned, the model the worker ran on and the model that wrote the change, in the working "
+                   "record and the final report",
+                   "A worker of the writer's family is not the second review, however it was prepared and "
+                   "validated.",
+                   # The route in this tree: autodev's worker service reviews on Codex by default.
+                   "an autodev run's worker service runs [code-review-pass](code-review-pass.md) on Codex by "
+                   "default",
+                   "so an attempt that fell back to the writer's family is not the second review",
+                   "Where no worker of another family than the writer's can be started, the session asks the "
+                   "owner for the second review, or waits for a review from Copilot or from another bot of "
+                   "another family that the owner configured as a second reviewer.",
+                   # The report carries both models.
+                   "with the `contract_revision`, `result_sha256`, worker's model and writer's model of a "
+                   "contract-validated one, or which of them is missing"):
+        assert phrase in review, phrase
 
 
 def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():

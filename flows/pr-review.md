@@ -937,9 +937,10 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   `No files to review` concluded `skipped`, `Review rate limited` `neutral` and
   `Review cancelled` `cancelled`. The second review is Copilot's completed
   review, or a contract-validated review by a model of another family than the
-  one that wrote the change, recorded with its `contract_revision` and the
-  `result_sha256` that `validate_subagent_result` returned, in the working
-  record and the final report. It covers the final head as well; one of an
+  one that wrote the change, recorded with its `contract_revision`, the
+  `result_sha256` that `validate_subagent_result` returned, the model the
+  worker ran on and the model that wrote the change, in the working record and
+  the final report. It covers the final head as well; one of an
   earlier head still counts when every later commit only fixes review findings
   or brings in the target branch unchanged, because CodeRabbit's review of the
   final head covers those commits. While either review is missing, do not
@@ -954,7 +955,18 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   `get_subagent_context` for `code_reviewer` with `result_type="review"`, a
   read-only scope and explicit review criteria; require `status: prepared` and
   start the fresh worker as the receipt says, on a model of another family when
-  it is the second review. Require `validate_subagent_result` to return
+  it is the second review. A worker of the writer's family is not the second
+  review, however it was prepared and validated. The route to another family
+  depends on the client: an autodev run's worker service runs
+  [code-review-pass](code-review-pass.md) on Codex by default while its stages
+  that write the change run on another family
+  ([autodev](../docs/autodev.md#codex-optional)), and its attempt record names
+  the client and model it applied, so an attempt that fell back to the
+  writer's family is not the second review. Where no worker of another family
+  than the writer's can be started, the session asks the owner for the second
+  review, or waits for a review from Copilot or from another bot of another
+  family that the owner configured as a second reviewer. Require
+  `validate_subagent_result` to return
   `valid: true` for the unchanged output (`result_ref`, or `result` when no file
   holds it) and the receipt's `contract_revision` before using the review, then
   assess its evidence under the [delegation contract](README.md#delegated-workers).
@@ -985,8 +997,8 @@ Reply in the language of the original invocation. Include:
   with the follow-up issue when one was opened.
 - Tests and required checks, their results, and any validation limitations.
 - The final head's CodeRabbit review and its second independent review, with
-  the `contract_revision` and `result_sha256` of a contract-validated one, or
-  which of them is missing.
+  the `contract_revision`, `result_sha256`, worker's model and writer's model
+  of a contract-validated one, or which of them is missing.
 - Any unavailable bots, quota failures, or a Copilot review effort other than Lite,
   and the rounds that the local independent review covered instead of CodeRabbit.
 
