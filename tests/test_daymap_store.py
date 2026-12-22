@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 import json
 import os
@@ -839,3 +840,23 @@ def test_a_status_set_on_a_day_no_scan_saved_reaches_the_carry(tmp_path, title, 
                  f"{saved_day if timed else skipped}T09:04:00Z")] if status else []
     assert [(r["status"], r["status_at"], r["first"], r["last"]) for r in files[-1]["records"]] == expected
     assert [f["day"] for f in files] == [str(DAY - timedelta(days=n)) for n in (3, 2, 1, 0)]
+
+
+def test_the_earlier_days_window_starts_where_the_first_days_file_does(tmp_path):
+    """#950: whether the earlier day is read again, and the days after it saved, is decided from the start
+    the first day's file keeps, which its span uses, not from the start the settings give that day now."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    earlier = DAY - timedelta(days=store.CARRY_DAYS + 1)
+
+    def start_hour(hour: int) -> None:
+        settings_module.update(state, lambda s: replace(s, day_start_hour=hour))
+
+    run(state, config)  # the day keeps its start at 04:00
+    start_hour(5)
+    run(state, config, earlier)  # it ends at 05:00 on the day the window starts, and its scan ended before it did
+    start_hour(6)
+    files = run(state, config, hour=13)
+    assert files[0]["day"] == str(earlier) and files[0]["scanned"] == f"{DAY}T13:00:00Z"
+    assert [f["day"] for f in files] == [str(earlier + timedelta(days=n)) for n in range(store.CARRY_DAYS + 2)]
+    assert files[-1]["start"] == f"{DAY}T04:00:00Z"

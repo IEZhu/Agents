@@ -130,12 +130,13 @@ says so for that day, and the next scan reads it with the stored bounds.
   day it would have been listed on.
   Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
   replace the day files. When the newest earlier day file ended at most 7 days before the scan's
-  first day, `scan` also saves every day between the two, which no scan saved, so each day carries
-  from the day before it; and when that earlier day's last scan ended before the day did, or could
-  not read a file of it (`unreadable` above 0), `scan` reads that day again first, so its records
-  and the status carried from it include what happened between that scan and the day's end. An
-  older day is neither rewritten nor filled in, since its transcripts may be gone. What stays
-  unreadable without a modification time, such as a project
+  first day starts (by the start stored in that day's file when it has one, which its span uses,
+  not the one the settings give it now), `scan` also saves every day between the two, which no
+  scan saved, so each day carries from the day before it; and when that earlier day's last scan
+  ended before the day did, or could not read a file of it (`unreadable` above 0), `scan` reads
+  that day again first, so its records and the status carried from it include what happened
+  between that scan and the day's end. An older day is neither rewritten nor filled in, since its
+  transcripts may be gone. What stays unreadable without a modification time, such as a project
   folder that cannot be listed, counts in every day, so every scan reads the previous day again, and
   that day takes its counts and found records from each such scan, until it is readable or the day
   leaves that window; a transcript that cannot be opened counts only in the days up to its last

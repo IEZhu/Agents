@@ -52,9 +52,11 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     if not current.enabled:
         raise SettingsError("the day map is disabled; run enable first")
     wanted = _days(current, now, days)
+    # One read of the days decides the window below and gives their spans: the first day's file, when
+    # it has one, keeps the start its span uses, whatever the settings give that day now.
+    spans = _spans(current, wanted, store.load_days(state, wanted))
     previous = store.newest_before(state, wanted[0])
-    start = current.bounds(wanted[0])[0]
-    if previous is not None and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS):
+    if previous is not None and store.bounds(previous)[1] >= spans[0][1] - timedelta(days=store.CARRY_DAYS):
         # It can still feed the carry. Save the days after it that no scan saved, so each day carries
         # from the day before it and a title set on a skipped day reaches the carry; and when its last
         # scan ended before the day did, or could not read a file of it, read it again first, so its
@@ -63,8 +65,10 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
         earlier = date.fromisoformat(previous["day"])
         skipped = [earlier + timedelta(days=offset) for offset in range(1, (wanted[0] - earlier).days)]
         again = store.moment(previous["scanned"]) < store.bounds(previous)[1] or previous["unreadable"]
-        wanted[:0] = ([earlier] if again else []) + skipped
-    spans = _spans(current, wanted, store.load_days(state, wanted))
+        # The skipped days are read before the transcripts too, as each day a scan saves: one whose
+        # name holds an entry that is not a regular file stops the scan before anything is saved.
+        added = {earlier: previous, **store.load_days(state, skipped)}
+        spans = _spans(current, ([earlier] if again else []) + skipped, added) + spans
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git,
                      link_check=link_check).read_days(spans)
