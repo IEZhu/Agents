@@ -850,6 +850,32 @@ def test_a_hold_on_a_retired_model_takes_no_place(root, monkeypatch):
     assert "rolled back earlier" in oldest.message and judge(root).model == "gpt-6.2-sol"
 
 
+def test_a_rollback_off_a_retired_model_adds_no_hold(root):
+    """A rollback off a model the file retires adds no hold for it, since no check applies a retired
+    model, and so needs no place for it: beside MAX_ROLLED_BACK live holds it is written and keeps them
+    all, where a rollback off a live model is refused (test_a_rollback_never_releases_a_hold_to_make_room)."""
+    def apply_and_retire(model):
+        roles.update(root, judge_check(model=model, prices={"gpt-6.2-sol": PRICE, model: PRICE}), base=roles.load(root),
+                     now=NOW)
+        roles.retire(root, "openai", "direct", model, retires_at=NOW - timedelta(days=1), source=OPENAI_DOCS + model,
+                     base=roles.load(root), now=NOW)
+        assert roles.load(root).entries[JUDGE]["model"] == model and judge(root).model == "gpt-6.2-sol"
+    apply_and_retire("gpt-6.3-sol")
+    back = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+    assert back.status == "written" and "rolled_back" not in roles.load(root).entries[JUDGE], back.message
+    models = [f"gpt-6.{4 + number}-sol" for number in range(roles.MAX_ROLLED_BACK + 1)]
+    for model in models[:-1]:
+        roles.update(root, judge_check(model=model, prices={"gpt-6.2-sol": PRICE, model: PRICE}), base=roles.load(root),
+                     now=NOW)
+        assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    assert roles.load(root).entries[JUDGE]["rolled_back"] == models[:-1]
+    apply_and_retire(models[-1])
+    full = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+    assert full.status == "written", full.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["rolled_back"]) == ("gpt-6.2-sol", models[:-1])
+
+
 def test_a_passed_retirement_is_never_moved_later(root):
     """A rollback drops a hold on a model whose retirement the file records as passed, and a later date
     would not bring that hold back: retire keeps such a retirement and answers not_written with the hand

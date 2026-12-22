@@ -915,8 +915,8 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
     its candidate: no later check applies it again without the owner's decision
     (``Check.approved``), however many checks follow and whatever candidate they record. A record
     keeps at most ``MAX_ROLLED_BACK`` such holds, and a rollback that would need one more is refused
-    rather than releasing one; a hold on a model the file records as retired takes no place and is
-    dropped.
+    rather than releasing one; a model the file records as retired takes no place, since no check
+    applies it: a rollback neither keeps a hold on it nor adds one when it rolls back off it.
     """
     spec = _role(role)
     if now is not None:
@@ -947,7 +947,10 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
         # ends no hold, since the processes that read the file would not know the model is retired.
         ended = _recorded(current, *provider_channel(role), moment)
         held = [model for model in record.get("rolled_back") or [] if model != record["model"] and model not in ended]
-        if len(held) >= MAX_ROLLED_BACK:
+        # For the same reason the model rolled back is held, and takes a place, only while the file
+        # does not retire it.
+        holds = held if record["model"] in ended else [*held, record["model"]]
+        if len(holds) > MAX_ROLLED_BACK:
             # Only the owner's decision ends a hold: a full list is never shortened to make room.
             return Outcome("not_written", f"{role} already holds {MAX_ROLLED_BACK} rolled-back models "
                                           f"({', '.join(held)}), the most a record keeps, and rolling back "
@@ -960,7 +963,7 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
             "model": previous["model"], "profile": previous["profile"], "scope": scope,
             "checked_at": previous["checked_at"], "source": previous["source"],
             "candidate": {"model": record["model"], "reason": ROLLED_BACK}, "available_at": None,
-            "price": None, "previous": None, "rolled_back": [*held, record["model"]]}
+            "price": None, "previous": None, **({"rolled_back": holds} if holds else {})}
         return f"{role} rolled back from {record['model']} to {previous['model']}"
     return _write(root, base, role, change)
 
