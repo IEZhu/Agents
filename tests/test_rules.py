@@ -155,6 +155,9 @@ def test_thread_status_rule_and_hook_policy_exempt_the_same_calls():
             # Both rules are exempt: the final handoff and setting the status last.
             ("One case is exempt from the final-handoff and set-it-last rules",
              "One exception to the final-handoff rule above and to setting the status last below:"),
+            # The same permission prompts: one a hook, a permission rule or the tool always raises.
+            ("a hook or permission rule that always asks for it, or a tool that always asks",
+             "a permission prompt that a hook, permission rule or tool always raises for it"),
             ("a question through a host tool whose answer returns within the turn",
              "a host question tool whose answer returns within the turn"),
             ("Never set 🙋 for a call that only might ask", "never for a call that only might ask"),
