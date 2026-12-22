@@ -794,7 +794,9 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
                                           f"not replaced: {check.scope} keeps its own value and {check.model} "
                                           "stays a candidate there")
         gone = retired(current, *provider_channel(check.role), now)
-        new, message = _decide(spec, record, check, gone, now)
+        # The check read its prices before any change another writer made to this role meanwhile.
+        changed = base.entries.get(check.role) != record
+        new, message = _decide(spec, record, check, gone, now, changed)
         if new is None:
             return Outcome("not_written", message)
         document["entries"][check.role] = new
@@ -915,9 +917,10 @@ def _version(series: str | None, model: str) -> tuple[int, ...] | None:
 
 
 def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, str],
-            now: datetime) -> tuple[dict | None, str]:
+            now: datetime, changed: bool = False) -> tuple[dict | None, str]:
     """The role's next record for ``check`` and a sentence saying what changed; no record when the check of the
-    model in use verified neither its availability nor every mode of its profile."""
+    model in use verified neither its availability nor every mode of its profile. ``changed``: another
+    writer changed the role's record during the check, so the check's price readings predate it."""
     in_use = record["model"] if record else spec.builtin
     in_use_profile = record["profile"] if record else spec.profile
     profile = check.profile or in_use_profile
@@ -935,7 +938,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
                           "the record was not updated")
         message = f"{check.role} checked without a change of model: {in_use}"
     else:
-        held = _held(spec, record, check, in_use, in_use_profile, profile, gone)
+        held = _held(spec, record, check, in_use, in_use_profile, profile, gone, changed)
         if held:
             candidate = {"model": check.model, "reason": "; ".join(held)[:240]}
             message = f"{check.role} keeps {in_use}; {check.model} waits as the candidate: {candidate['reason']}"
@@ -956,7 +959,8 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
                      **({"approval": approval} if approval else {})},
                     f"{check.role} now runs {check.model} instead of {in_use}"
                     + (f", as {approval['approved_by']} decided" if approval else ""))
-    known = check.prices.get(in_use)
+    # A reading taken before another writer's change never replaces the price that writer left.
+    known = None if changed else check.prices.get(in_use)
     # A model that stays keeps the decision that applied it.
     approval = (record or {}).get("approval")
     return ({"model": in_use, "profile": in_use_profile, "scope": check.scope, "checked_at": stamp(now),
@@ -970,7 +974,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
 
 
 def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_profile: str,
-          profile: str, gone: Mapping[str, str]) -> list[str]:
+          profile: str, gone: Mapping[str, str], changed: bool = False) -> list[str]:
     """Why ``check.model`` cannot replace the model in use without the owner; empty when it can."""
     held = []
     if check.explicit:
@@ -989,13 +993,20 @@ def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_pro
             held.append("rolled back earlier, so only the owner's decision applies it again")
         if spec.paid:
             running = _running(spec, record, gone)
-            current = None if running is None else _price_of(running, record, check)
+            stored = _stored_price(running, record)
             offered = check.prices.get(check.model)
+            # Every price known for the model the consumer runs: the one its locked record states and
+            # the check's own reading. An offer may rise over none of them.
+            known = [each for each in (stored, check.prices.get(running)) if each is not None]
             if running is None:
                 held.append("price unconfirmed (no model of the role runs)")
-            elif current is None or offered is None:
+            elif changed and stored is None:
+                # Another writer changed the record during the check, and only a price read after that
+                # change could stand for the model in use now: the record states none.
+                held.append("price unconfirmed (the record changed during the check)")
+            elif not known or offered is None:
                 held.append("price unconfirmed")
-            elif offered.rises_over(current):
+            elif any(offered.rises_over(each) for each in known):
                 held.append("price rises")
     return held + _unverified(spec, check, profile)
 
@@ -1009,11 +1020,9 @@ def _running(spec: Role, record: dict | None, gone: Mapping[str, str]) -> str | 
     return None if spec.builtin in gone else spec.builtin
 
 
-def _price_of(model: str, record: dict | None, check: Check) -> Price | None:
-    """The known price of ``model``: the check's reading, else the price its record states for it."""
-    if (found := check.prices.get(model)) is not None:
-        return found
-    if record is not None and record["model"] == model and record.get("price"):
+def _stored_price(model: str | None, record: dict | None) -> Price | None:
+    """The price the locked record states for ``model``; None when it states none for it."""
+    if model is not None and record is not None and record["model"] == model and record.get("price"):
         return price(record["price"])
     return None
 

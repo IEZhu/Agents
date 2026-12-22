@@ -803,6 +803,47 @@ def test_a_change_of_the_same_role_during_the_check_is_decided_again(root):
     assert (record["model"], record["previous"]["model"]) == (NEW_SOL, "gpt-6.3-sol")
 
 
+def _price(value: float) -> dict:
+    return {"input": value, "output": 10.0, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
+
+
+def test_a_late_check_never_prices_against_its_older_reading_alone(root):
+    """Another writer corrected the price of the model in use during a check: the late check read 5
+    before the correction to 2 and offers 4. The offer may rise over neither the locked price nor the
+    check's reading, and the locked record keeps the corrected price, never the older reading."""
+    write(root, document({JUDGE: entry(price=_price(5.0))}))
+    base = roles.load(root)  # the late check starts here and reads 5 for gpt-6.2-sol
+    corrected = roles.update(root, judge_check(model="gpt-6.2-sol", prices={"gpt-6.2-sol": roles.Price(2.0, 10.0)}),
+                             base=roles.load(root), now=NOW)
+    assert corrected.status == "written" and roles.load(root).entries[JUDGE]["price"]["input"] == 2.0
+    readings = {"gpt-6.2-sol": roles.Price(5.0, 10.0), NEW_SOL: roles.Price(4.0, 10.0)}
+    late = roles.update(root, judge_check(prices=readings), base=base, now=NOW)
+    assert late.reevaluated and "price rises" in late.message, late.message
+    record = roles.load(root).entries[JUDGE]
+    assert (record["model"], record["price"]["input"]) == ("gpt-6.2-sol", 2.0) and judge(root).model == "gpt-6.2-sol"
+
+
+def test_a_late_check_waits_when_the_changed_record_states_no_price(root):
+    """The record changed during the check and states no price of the model in use: no price read after
+    the change exists, so the update waits instead of trusting the check's older reading."""
+    base = roles.load(root)
+    other = roles.update(root, judge_check(model="gpt-6.2-sol", prices={}), base=roles.load(root), now=NOW)
+    assert other.status == "written" and roles.load(root).entries[JUDGE]["price"] is None
+    late = roles.update(root, judge_check(), base=base, now=NOW)
+    assert late.reevaluated and "price unconfirmed" in late.message, late.message
+    assert judge(root).model == "gpt-6.2-sol"
+
+
+def test_an_update_never_writes_a_rise_over_the_stored_price(root):
+    """Without any concurrent change, the record states 2 for the model in use while the check reads 5:
+    an offer of 4 rises over the stored price and waits for the owner."""
+    write(root, document({JUDGE: entry(price=_price(2.0))}))
+    readings = {"gpt-6.2-sol": roles.Price(5.0, 10.0), NEW_SOL: roles.Price(4.0, 10.0)}
+    held = roles.update(root, judge_check(prices=readings), base=roles.load(root), now=NOW)
+    assert not held.reevaluated and "price rises" in held.message, held.message
+    assert judge(root).model == "gpt-6.2-sol"
+
+
 def test_a_concurrent_retirement_is_honoured_by_a_write_that_began_before_it(root):
     base = roles.load(root)
     roles.retire(root, "openai", "direct", NEW_SOL, retires_at=NOW, source=OPENAI_DOCS + NEW_SOL,

@@ -237,8 +237,11 @@ daemon or runner and stays writable. The writer takes the state directory
 none, so no checkout starts a second file. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
 without one refuses the write), reads the file again and compares it with the snapshot taken
 before the check: changes of other roles are kept, and a change of the same role is decided
-again against what is there now. The new file is checked with the reader's own size and
-validation first; a file the reader would call damaged, or a record or retirement of the change
+again against what is there now. An offered price may rise over neither the price the locked
+record states for the model in use nor the check's own reading of it; when the record changed
+during the check, whose readings predate that change, an update waits without a stated price
+and a reading never replaces the price the other writer left.
+The new file is checked with the reader's own size and validation first; a file the reader would call damaged, or a record or retirement of the change
 it could not use, is refused with `not_written` and the old file stays. The checked UTF-8 bytes
 go through `atomic_private`, the write of `write_json` in `src/daemon/state.py` (a private
 temporary file, `fsync`, `os.replace`, `fsync` of the directory), and are read back before the
