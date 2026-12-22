@@ -788,6 +788,20 @@ def test_a_head_coderabbit_paused_passes_the_checks_yet_has_no_review():
         False, "CodeRabbit's check run did not succeed on its head")
 
 
+def test_the_documentation_names_both_places_the_map_is_stricter_than_the_merge_rule():
+    # The merge rule accepts a contract-validated second review, and one of an earlier head when the later
+    # commits only fix findings or bring in the target; the map sees neither, and its documentation says so.
+    doc = " ".join((ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8").split())
+    assert "so the map shows such a pull request as not ready until Copilot reviews its head." in doc
+    assert ("The rule also lets a second review of an earlier head count when every later commit only fixes "
+            "review findings or brings in the target branch unchanged, while the map wants Copilot's review of "
+            "the current head itself (its `commit_id`), so there too the map is stricter than the rule") in doc
+    # What the sentence describes: a Copilot review of the head before does not count for this one.
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    runs, reviews = source["check_runs"][SHA840], [copilot_review(SHA841)]
+    assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": True, "copilot": False}
+
+
 def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_not():
     # A push that changed a thread's lines outdated it: GitHub then gives its comments no line.
     source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
