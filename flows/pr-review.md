@@ -439,7 +439,8 @@ Inspect failed requests and bot status before retrying. If every bot is
 unavailable, handle all existing findings and continue to the
 [merge conditions](#5-merge-when-ready). They still need CodeRabbit's review of
 the final head and a second independent review, so such a pull request waits
-for those rather than merging. Unavailability is not approval.
+for those rather than merging, and is a blocker for the owner's decision when
+no request can bring CodeRabbit's review. Unavailability is not approval.
 
 ### Quota, rate limits and errors
 
@@ -853,7 +854,8 @@ unavailable or out of quota, after existing findings are handled.
 If one bot is unavailable, continue with every bot that can still review.
 A cycle that ends without CodeRabbit's review of the final head does not meet
 the [merge conditions](#5-merge-when-ready): report the pull request as waiting
-for that review, with CodeRabbit's next attempt time.
+for that review, with CodeRabbit's next attempt time, or as blocked for the
+owner's decision when no request can bring it, as step 5 says.
 
 ### Keep the cycle converging
 
@@ -946,6 +948,12 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   final head covers those commits. While either review is missing, do not
   merge: report which one, and its earliest next attempt. A `no-merge` run
   makes the same check before it reports the pull request as ready to merge.
+  A missing CodeRabbit review that no request can bring has no next attempt:
+  a run of the final head that concluded `skipped` for a reason a request does
+  not change, such as `No files to review` on a diff of files CodeRabbit leaves
+  out (a lock-only diff, for example), or a CodeRabbit that is explicitly
+  unavailable. Report it as a blocker for the owner's decision, with that run
+  or that evidence, never as waiting for a review and never as ready.
 - A contract-validated review, whether it is the second review or the local
   independent review of [step 3](#3-obtain-reviews-for-the-current-head), is a
   fresh subagent that reviews, without this session's reasoning, the pull
@@ -1204,7 +1212,12 @@ covered (item 1). Merging, closing and deleting stay with the owner
     reason, and the owner or an interactive run makes the check with
     `pr_threads.py N --mode autodev`. When
     the cycle is complete under step 4 and this check passes, the result is
-    `review_status: complete`. A job that no runner picked up is re-run by an
+    `review_status: complete`, unless the final head lacks a CodeRabbit review
+    that no request can bring ([step 5](#5-merge-when-ready)): a run of it
+    that concluded `skipped` for a reason a request does not change, or an
+    explicitly unavailable CodeRabbit, ends `review_status: blocked` with that
+    reason, for the owner's decision, never `complete` or
+    `complete_with_followups`. A job that no runner picked up is re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
     session cannot re-run it, so it names the run, the job and `run-now --mode
     resume --pr N` and ends `review_status: blocked` with that reason, for the

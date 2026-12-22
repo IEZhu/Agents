@@ -379,7 +379,8 @@ def test_pr_review_states_the_owners_merge_rule():
     for phrase in ("A cycle that ends without CodeRabbit's review of the final head does not meet the "
                    "[merge conditions](#5-merge-when-ready)",
                    "They still need CodeRabbit's review of the final head and a second independent review, so "
-                   "such a pull request waits for those rather than merging."):
+                   "such a pull request waits for those rather than merging, and is a blocker for the owner's "
+                   "decision when no request can bring CodeRabbit's review."):
         assert phrase in review, phrase
     assert "A `no-merge` run skips this check" not in review
 
@@ -422,6 +423,28 @@ def test_pr_review_routes_and_records_the_second_review_by_family():
                    "with the `contract_revision`, `result_sha256`, worker's model and writer's model of a "
                    "contract-validated one, or which of them is missing"):
         assert phrase in review, phrase
+
+
+def test_pr_review_blocks_a_final_head_no_request_can_bring_a_coderabbit_review_to():
+    """A final head whose CodeRabbit run concluded skipped with no files to review, or a CodeRabbit that is
+    explicitly unavailable, has no next attempt, so waiting for it never ends and autodev called it complete."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("## 5. Merge when ready")
+    merge = review[start:review.index("## 6. Report the outcome", start)]
+    for phrase in ("A missing CodeRabbit review that no request can bring has no next attempt: a run of the "
+                   "final head that concluded `skipped` for a reason a request does not change, such as "
+                   "`No files to review` on a diff of files CodeRabbit leaves out",
+                   "or a CodeRabbit that is explicitly unavailable.",
+                   "Report it as a blocker for the owner's decision, with that run or that evidence, never as "
+                   "waiting for a review and never as ready."):
+        assert phrase in merge, phrase
+    assert ("report the pull request as waiting for that review, with CodeRabbit's next attempt time, or as "
+            "blocked for the owner's decision when no request can bring it, as step 5 says.") in review
+    autodev = review[review.index("## Autodev mode"):]
+    assert ("unless the final head lacks a CodeRabbit review that no request can bring "
+            "([step 5](#5-merge-when-ready)): a run of it that concluded `skipped` for a reason a request does "
+            "not change, or an explicitly unavailable CodeRabbit, ends `review_status: blocked` with that "
+            "reason, for the owner's decision, never `complete` or `complete_with_followups`.") in autodev
 
 
 def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
