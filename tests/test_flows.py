@@ -376,6 +376,27 @@ def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergea
         assert phrase in autodev, phrase
 
 
+def test_pr_review_autodev_requests_coderabbit_after_each_push():
+    """A runner's push no longer starts a CodeRabbit pass, so a run that only pushed would wait for nothing."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("A push starts no CodeRabbit pass ([step 3](#3-obtain-reviews-for-the-current-head)); only "
+                   "opening the pull request does.",
+                   "After each push to the open pull request, ask CodeRabbit for that head once, with the exact "
+                   "comment `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
+                   "`@coderabbitai full review`",
+                   # A run of the head that is going, or a finished review, makes the request redundant.
+                   "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`) already show a "
+                   "CodeRabbit run of it queued, in progress or concluded `success`",
+                   "the resumed run asks again once the pause has passed if the head still has no CodeRabbit review",
+                   "A push alone gives CodeRabbit nothing to run, so a head waits for it only after item 5's "
+                   "request.",
+                   # The broker still accepts both commands; the flow sends one.
+                   "this flow sends only the first (item 5)"):
+        assert phrase in autodev, phrase
+    assert "Request CodeRabbit with the exact comment" not in autodev
+
+
 def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
     """Report #963: a round's completion was decided from CodeRabbit's check run before claim_lookup."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())

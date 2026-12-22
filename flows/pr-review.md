@@ -1003,8 +1003,9 @@ The broker pushes only the run's branch and only a head that a validated
 independent review covered (item 1). Every comment starts with the line
 `<!-- autodev -->`; no comment, pull request title or description holds an `@`
 mention or an `<!-- autodev:` sub-marker, except the exact bot commands
-`@coderabbitai review` and `@coderabbitai full review`, which go unmarked. Name
-a bot or a person in a description without the `@`. The broker has no
+`@coderabbitai review` and `@coderabbitai full review`, which go unmarked; this
+flow sends only the first (item 5). Name a bot or a person in a description
+without the `@`. The broker has no
 operation to request a reviewer, reply inside a review thread, re-run a
 workflow job, merge, close or delete.
 
@@ -1081,12 +1082,21 @@ covered (item 1). Merging, closing and deleting stay with the owner
    covers only the commits added since the last validated independent review,
    and only when that review covered the pull request's head; otherwise review
    the whole pull request.
-5. **Bot requests.** Request CodeRabbit with the exact comment
-   `@coderabbitai review` (`{gh_cmd} comment`, without the marker). Copilot
+5. **Bot requests.** A push starts no CodeRabbit pass
+   ([step 3](#3-obtain-reviews-for-the-current-head)); only opening the pull
+   request does. After each push to the open pull request, ask CodeRabbit for
+   that head once, with the exact comment `@coderabbitai review`
+   (`{gh_cmd} comment`, without the marker), never `@coderabbitai full review`,
+   unless the head's check runs
+   (`{gh_cmd} read '{"endpoint": "check_runs", "sha": "<sha>"}'`) already show a
+   CodeRabbit run of it queued, in progress or concluded `success`. Copilot
    reviews the first head when the repository runs it automatically; a runner
    session cannot re-request it, so record Copilot as not requested for a later
    head. The quota and pause rules of
-   [Quota, rate limits and errors](#quota-rate-limits-and-errors) apply.
+   [Quota, rate limits and errors](#quota-rate-limits-and-errors) apply: a
+   request answered with a rate limit is a pause that ends the session as item
+   9 says, and the resumed run asks again once the pause has passed if the head
+   still has no CodeRabbit review.
 6. **Replies and threads.** Answer each round's findings in one marked pull
    request comment that names each finding by its link, with the conclusion and
    fix commit or the reason, in the style of
@@ -1104,8 +1114,9 @@ covered (item 1). Merging, closing and deleting stay with the owner
    remaining finding that needs a fix (security, or `critical`/`high` from a
    trusted bot) is not a follow-up: the result is `review_status: blocked`
    with a neutral reason, for the owner.
-9. **No waiting inside the session.** When the current head waits for a bot
-   review (queued, running or paused), end the session with
+9. **No waiting inside the session.** A push alone gives CodeRabbit nothing to
+   run, so a head waits for it only after item 5's request. When the current
+   head waits for a bot review (queued, running or paused), end the session with
    `review_status: waiting_bots` and `next_attempt`, the earliest time to look
    again: for a queued or running review a short interval such as 15 minutes,
    for a paused bot the end of its pause. It lies at most `max_wait_minutes`
