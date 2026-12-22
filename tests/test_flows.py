@@ -161,24 +161,76 @@ def test_coderabbit_reviews_a_pull_request_by_itself_only_when_it_opens():
     assert config["inheritance"] is True
 
 
-def test_pr_review_claims_a_reviewer_allowance_before_a_push():
-    """A push into a closed review window spent an automatic pass that no claim covered."""
+def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
+    """Every push started a CodeRabbit review: 117 in seven days, about 4.9 per merged pull request."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
-    for phrase in ("**Acquire before an explicit request or re-request, and before a push.**",
-                   "A push to the head of an open pull request spends the allowance of every "
-                   "reviewer that reviews its base branch automatically",
-                   "Acquire those keys before the push and publish the pass it starts as consumed",
-                   "An automatic pass cannot be held back once the push has landed, so claim the "
-                   "allowance before the push",
-                   "under the claim taken before the push (item 1)",
+    for phrase in ("**A push starts no CodeRabbit pass.**",
+                   "sets `reviews.auto_review.auto_incremental_review` to `false`, so CodeRabbit reviews "
+                   "a pull request by itself only when it opens or leaves draft",
+                   "the round's fixes go out in one push",
+                   "then the session holding CodeRabbit's `external_quota` claim",
+                   "posts one `@coderabbitai review` comment on the pull request, which reviews the commits "
+                   "since CodeRabbit's last review",
+                   # A full review spends the same allowance on files already reviewed.
+                   "Never post `@coderabbitai full review`",
+                   # A head that predates the setting still has a pass on every push.
+                   "still gets a pass on every push",
+                   "(`git show <head>:.coderabbit.yaml`)",
+                   "A push to a head with the setting starts nothing, so each round's head needs its one "
+                   "explicit request",
+                   "Updating the branch from a target that carries the file does not by itself bring a "
+                   "review of the new head",
+                   # A round CodeRabbit cannot review now does not wait for it.
+                   "CodeRabbit is asked at most once per round.",
+                   "the local independent review covers that round",
+                   "it does not stand in for CodeRabbit's review of the final head, which a merge still needs",
+                   # Step 4 asks after the round's one push.
+                   # A rate-limited or paused run of the head is finished, yet it is no review.
+                   "post one `@coderabbitai review` comment when CodeRabbit is not paused and no run of this "
+                   "head is going or has completed a review",
+                   "request one as for any other round when no run of that head is going or has completed a "
+                   "review",
+                   "for CodeRabbit the local independent review of [step 3](#3-obtain-reviews-for-the-current-head) "
+                   "covers the round instead"):
+        assert phrase in review, phrase
+    for gone in ("CodeRabbit normally reviews subsequent pushes automatically",
+                 "A push inside an open window is reviewed without any request.",
+                 "is reviewed automatically after its next push"):
+        assert gone not in review, gone
+
+
+def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
+    """A pass that started by itself spent an allowance that no claim covered."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("**Acquire before an explicit request or re-request, and before a pass that starts "
+                   "by itself.**",
+                   # The request spends CodeRabbit's allowance now, not the push.
+                   "CodeRabbit's allowance is spent by the one `@coderabbitai review` that follows a "
+                   "round's push, not by the push",
+                   "acquire its key right before that request",
+                   # The passes that still start by themselves.
+                   "CodeRabbit's opening review when this flow opens the pull request or marks a draft ready, "
+                   "and the pass of a push to a head without that setting",
+                   "Acquire those keys before the opening or the push, hold them as item 5 holds a claim "
+                   "taken before a push, and publish the pass it starts as consumed (item 6).",
+                   "A pass that starts by itself, on the opening of a pull request or on a push to a head "
+                   "without the setting, cannot be held back once it is triggered, so claim the allowance "
+                   "before that",
                    "### Claim a reviewer's allowance before spending it",
-                   "Claim each reviewer's allowance right before that push, because the push "
-                   "starts their automatic passes",
-                   "Make the request under the claim taken before the push in item 4",
-                   # The branch update of step 1 pushes into an open pull request too.
-                   "When the pull request is already open, this push starts the reviewers' "
-                   "automatic passes, so first register the reviewer allowance keys",
-                   "just as a request does, wherever this flow makes it: updating the branch in",
+                   # An accepted request spends the allowance as an automatic pass does.
+                   "**Publish a spent allowance as consumed.**",
+                   "an explicit request the reviewer accepted spends it too",
+                   "under the claim taken before it (item 1) rather than a claim taken after the fact",
+                   "A request the reviewer accepted is published as consumed (item 6) before its claim is "
+                   "released.",
+                   "Only for a head without it, or for another reviewer that runs on every push, claim that "
+                   "reviewer's allowance right before the push",
+                   "ask for the round's reviews under one `acquire` made then for every reviewer you ask",
+                   # The branch update of step 1 still claims when its push starts a pass.
+                   "When the pull request is already open and this push starts a reviewer's automatic pass, "
+                   "as it does for CodeRabbit only on a head whose `.coderabbit.yaml` leaves its reviews of "
+                   "later pushes on",
+                   "wherever this flow pushes: updating the branch in",
                    "or pushing a round's fixes in",
                    # A claim taken before a push outlives another reviewer's pause.
                    "A claim taken before a push stays held until that reviewer's automatic pass "
@@ -190,6 +242,11 @@ def test_pr_review_claims_a_reviewer_allowance_before_a_push():
                    "When the outcome is unclear, for example because the command ended without an "
                    "answer, it keeps the claim until the outcome is established."):
         assert phrase in review, phrase
+    # Every push no longer spends CodeRabbit's allowance, so no step claims it for that reason.
+    for gone in ("A push to the head of an open pull request spends the allowance of every reviewer",
+                 "because the push starts their automatic passes",
+                 "Make the request under the claim taken before the push in item 4"):
+        assert gone not in review, gone
 
 
 def test_pr_review_coordinates_a_shared_review_window():

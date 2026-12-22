@@ -139,8 +139,10 @@ target branch can make a reviewed head unmergeable while the bots are working.
    repository forbids rewriting history or the branch is shared. Resolve each
    conflict by keeping the intent of both sides: read the merged change, adapt
    this branch to new names and interfaces, and update tests that both sides
-   touched. Run the relevant checks. When the pull request is already open,
-   this push starts the reviewers' automatic passes, so first register the
+   touched. Run the relevant checks. When the pull request is already open and
+   this push starts a reviewer's automatic pass, as it does for CodeRabbit only
+   on a head whose `.coderabbit.yaml` leaves its reviews of later pushes on
+   ([step 3](#3-obtain-reviews-for-the-current-head)), first register the
    reviewer allowance keys if this session has not yet (the registration later
    in this step names them) and acquire them as
    [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
@@ -295,19 +297,44 @@ into the base branches listed under `reviews.auto_review.base_branches` in
 the file must be present there. In Agents-Core the list holds `dev`, the
 target branch of every pull request. Confirm that those reviews actually
 started.
-CodeRabbit normally reviews subsequent pushes automatically, but its quota is
-often exhausted.
+
+**A push starts no CodeRabbit pass.** The same file sets
+`reviews.auto_review.auto_incremental_review` to `false`, so CodeRabbit reviews
+a pull request by itself only when it opens or leaves draft. Every later round
+asks for its review: the round's fixes go out in one push
+([step 4](#4-resolve-findings-and-repeat)), then the session holding
+CodeRabbit's `external_quota` claim
+([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it))
+posts one `@coderabbitai review` comment on the pull request, which reviews the
+commits since CodeRabbit's last review. Never post `@coderabbitai full review`:
+it reviews every file again and spends the same allowance on findings already
+handled. A head whose `.coderabbit.yaml` lacks the setting, such as a branch
+cut before it reached the target and not updated since, still gets a pass on
+every push; read the file in the commit about to be pushed
+(`git show <head>:.coderabbit.yaml`) to know which applies.
+
+CodeRabbit is asked at most once per round. A round whose request cannot go
+out, because another session holds CodeRabbit's key or a pause is ahead, or
+whose request was answered with a pause, does not wait for CodeRabbit: the local
+independent review covers that round. It is a fresh contract-validated review
+of the round's changes, prepared and validated as the
+[merge conditions](#5-merge-when-ready) describe, and its findings are handled
+like a bot's. It keeps the cycle moving; it does not stand in for CodeRabbit's
+review of the final head, which a merge still needs.
+
 Read the head's own check runs before asking it for anything
-(`gh api repos/OWNER/REPO/commits/<sha>/check-runs`). Its automatic pass starts
-within seconds of a push into a base branch it lists, so a request sent after
-that adds nothing and spends one of the few reviews the hourly allowance leaves:
-measured here, a push at 00:09:38Z had `CodeRabbit` `in_progress` at 00:10:07Z
-while the request sent at 00:10:13Z was already redundant. What suppresses a
-request is a run still going or a completed review of that head, and nothing
-else: a rate-limited, paused or skipped status is a run of a kind and not a
-review, and those are exactly the states the rows above tell you to retry once
-their wait has passed. An automatic pass cannot be held back once the push has
-landed, so claim the allowance before the push, as
+(`gh api repos/OWNER/REPO/commits/<sha>/check-runs`). A pass that already
+started makes a request redundant, and a redundant request spends one of the
+few reviews the hourly allowance leaves: measured here, on a branch that still
+had a pass on every push, a push at 00:09:38Z had `CodeRabbit` `in_progress` at
+00:10:07Z while the request sent at 00:10:13Z was already redundant. What
+suppresses a request is a run still going or a completed review of that head,
+and nothing else: a rate-limited, paused or skipped status is a run of a kind
+and not a review, and those are exactly the states the rows of
+[Quota, rate limits and errors](#quota-rate-limits-and-errors) tell you to retry
+once their wait has passed. A pass that starts by itself, on the opening of a
+pull request or on a push to a head without the setting, cannot be held back
+once it is triggered, so claim the allowance before that, as
 [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
 says, and publish the pass as consumed allowance rather than claiming it
 afterwards.
@@ -431,9 +458,9 @@ no "no rule, so request freely" case.
 | Bot | Evidence | Meaning | Next action |
 |---|---|---|---|
 | CodeRabbit | A comment marked `rate limited by coderabbit.ai`: "Review limit reached. Next included review available in N minutes." | Rate limit with a stated wait | Pause CodeRabbit until the time the comment was last updated plus N minutes: CodeRabbit rewrites this text into its long-lived summary comment, so its creation time is too early. After that, if no review of the current head has started, request one with a PR comment `@coderabbitai review`, once. A rate-limit reply to that request starts a new pause. |
-| CodeRabbit | A reply to `@coderabbitai review`: "Action not completed" and "Review rate limited.", with the status `Review rate limited`; after a push, the status alone | The same rate limit; the reply states no wait | Read the wait from CodeRabbit's summary comment on the PR, which then says "Review limit reached" and "Next included review available in N minutes", and pause as in the row above. CodeRabbit can replace that block within a minute (seen in 2026-10), so read the comment when the status appears, or from its edit history; when the wait can no longer be read, pause for one hour from the status time. |
-| CodeRabbit | The status `Review skipped: reviews are disabled for this base branch` | Not a quota pause: automatic review is off for this base branch, because the `.coderabbit.yaml` of the branch under review does not list it (for example a branch cut from `dev` before the file existed) | Do not record a pause. Request one review of the current head with `@coderabbitai review` and wait for it like any other review; the request counts against the hourly allowance. A branch updated from a target that carries the file is reviewed automatically after its next push. |
-| CodeRabbit | The status `Review paused`, and "Reviews paused" in its summary comment | Not a quota pause: CodeRabbit is available but stopped reviewing new pushes on its own because the branch received many commits | Do not record a pause. Request one review of the current head with `@coderabbitai review` when the head needs one, and wait for it like any other review. Do not send `@coderabbitai resume`, which reviews every later push. |
+| CodeRabbit | A reply to `@coderabbitai review`: "Action not completed" and "Review rate limited.", with the status `Review rate limited`; on a pass that started by itself, the status alone | The same rate limit; the reply states no wait | Read the wait from CodeRabbit's summary comment on the PR, which then says "Review limit reached" and "Next included review available in N minutes", and pause as in the row above. CodeRabbit can replace that block within a minute (seen in 2026-10), so read the comment when the status appears, or from its edit history; when the wait can no longer be read, pause for one hour from the status time. |
+| CodeRabbit | The status `Review skipped: reviews are disabled for this base branch` | Not a quota pause: automatic review is off for this base branch, because the `.coderabbit.yaml` of the branch under review does not list it (for example a branch cut from `dev` before the file existed) | Do not record a pause. Request one review of the current head with `@coderabbitai review` and wait for it like any other review; the request counts against the hourly allowance. Updating the branch from a target that carries the file does not by itself bring a review of the new head: read its check runs, and request one as for any other round when no run of that head is going or has completed a review. |
+| CodeRabbit | The status `Review paused`, and "Reviews paused" in its summary comment | Not a quota pause: CodeRabbit is available but stopped reviewing new pushes on its own because the branch received many commits | Do not record a pause. Request one review of the current head with `@coderabbitai review` when the head needs one, and wait for it like any other review. Do not send `@coderabbitai resume`, which restarts automatic reviews and on a head without the setting reviews every later push. |
 | Copilot | A review body "...the user who requested the review has reached their quota limit." | Account quota exhausted; no reset time is given (in 2026-09 it returned within days, not at a fixed date) | Pause Copilot. While paused, request a review at most once per 24 hours, and only when the current head still needs one. A normal review ends the pause. |
 | Copilot | "Copilot encountered an error and was unable to review this pull request." | Transient failure | Re-request once after a few minutes. After a second failure on the same head, treat Copilot as unavailable for this round. |
 | **Any reviewer with no row above** | Any quota, rate-limit, budget or allowance response, in whatever words it uses | An allowance pause with the wait it states, or with none stated | Pause that reviewer. Read the wait from its own response when it states one ("in N minutes", "retry after N seconds", "available in N hours"); when it states none, pause for one hour from the evidence time, which is `quota.DEFAULT_BACKOFF_SECONDS`. Publish the next free time with the evidence quoted verbatim, and record which of the two it was. Never treat an unrecognised reviewer as unlimited. |
@@ -446,9 +473,13 @@ attempts of the past seven days set its hourly allowance (in 2026-10, 92 to 93
 attempts set it to one review per hour; on 2026-11-14, 60 attempts over 31 pull
 requests set it to four reviews per hour, and a request for
 [#653](https://github.com/IEZhu/Agents/pull/653) found all four already spent by
-other sessions). Request a review only for a head that needs one; batching
-fixes into one push per round, as in
-[Resolve findings](#4-resolve-findings-and-repeat), keeps those heads few.
+other sessions; in 2026-12, 117 reviews in seven days, about 4.9 per merged pull
+request, set it to one review per hour again, because every push to an open
+pull request started one). Request a review only for a head that needs one;
+batching fixes into one push per round, as in
+[Resolve findings](#4-resolve-findings-and-repeat), keeps those heads few, and
+with reviews of later pushes off a round costs CodeRabbit's allowance one
+review.
 
 ### Claim a reviewer's allowance before spending it
 
@@ -478,15 +509,22 @@ read excludes no other session while the allowance is still being spent.
 
 Register those keys in the scope passed to `cooperation_register`, then:
 
-1. **Acquire before an explicit request or re-request, and before a push.**
-   One `acquire` names every reviewer this round will ask, because a claim set
-   is all-or-none. A push to the head of an open pull request spends the
-   allowance of every reviewer that reviews its base branch automatically, just
-   as a request does, wherever this flow makes it: updating the branch in
+1. **Acquire before an explicit request or re-request, and before a pass that
+   starts by itself.** One `acquire` names every reviewer this round will ask,
+   because a claim set is all-or-none. CodeRabbit's allowance is spent by the
+   one `@coderabbitai review` that follows a round's push, not by the push,
+   since `.coderabbit.yaml` turns its reviews of later pushes off
+   ([step 3](#3-obtain-reviews-for-the-current-head)): acquire its key right
+   before that request. A pass that starts by itself spends its reviewer's
+   allowance just as a request does: CodeRabbit's opening review when this flow
+   opens the pull request or marks a draft ready, and the pass of a push to a
+   head without that setting, or of another reviewer that reviews its base
+   branch on every push, wherever this flow pushes: updating the branch in
    [step 1](#keep-the-branch-current-and-git-healthy) or pushing a round's fixes
    in [step 4](#4-resolve-findings-and-repeat). Acquire those keys before the
-   push and publish the pass it starts as consumed (item 6). Nothing else in
-   this flow needs the claim: reading check runs, waiting for a review already
+   opening or the push, hold them as item 5 holds a claim taken before a push,
+   and publish the pass it starts as consumed (item 6). Nothing else in this
+   flow needs the claim: reading check runs, waiting for a review already
    running and resolving findings spend no allowance.
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
@@ -554,15 +592,16 @@ Register those keys in the scope passed to `cooperation_register`, then:
    the head, for Copilot the review request the `requestCopilotCodeReview`
    mutation returns or a quota response in its review body), its automatic
    pass was observed and published as consumed, or its pause was published. A
-   claim taken before a push stays held until that reviewer's automatic pass
-   has appeared (item 6), even when another reviewer's pause is already
-   published, because releasing it earlier lets another session take the key
-   before the pass spends it. That wait applies only to a push the remote
-   accepted: a push that git reports as rejected, by the lease, by branch
-   protection or otherwise, starts no pass of its own, so the session releases
-   that claim. When the outcome is unclear, for example because the command
-   ended without an answer, it keeps the claim until the outcome is
-   established.
+   request the reviewer accepted is published as consumed (item 6) before its
+   claim is released. A claim taken before a push stays held until that
+   reviewer's automatic pass has appeared (item 6), even when another
+   reviewer's pause is already published, because releasing it earlier lets
+   another session take the key before the pass spends it. That wait applies
+   only to a push the remote accepted: a push that git reports as rejected, by
+   the lease, by branch protection or otherwise, starts no pass of its own, so
+   the session releases that claim. When the outcome is unclear, for example
+   because the command ended without an answer, it keeps the claim until the
+   outcome is established.
    Never hold the allowance across a wait for findings to be fixed. A pause
    goes into `checkpoint.external_quota` as a `paused`
    observation with its next free time, the verbatim evidence and whether the
@@ -576,11 +615,13 @@ Register those keys in the scope passed to `cooperation_register`, then:
    "
    ```
 
-6. **Publish an automatic review as consumed.** A reviewer that runs itself on a
-   push cannot be queued, and its run still spends the allowance. Publish a
+6. **Publish a spent allowance as consumed.** A reviewer that runs itself, on
+   an opening or a push, cannot be queued, and its run still spends the
+   allowance; an explicit request the reviewer accepted spends it too. Publish a
    `consumed` observation (`quota.consumed_observation`), which carries no next
-   free time, with the evidence after you observe it, under the claim taken
-   before the push (item 1) rather than a claim taken after the fact.
+   free time, with the evidence once you observe the pass or the acceptance,
+   under the claim taken before it (item 1) rather than a claim taken after the
+   fact.
 
 7. **Tell the other session before a shared window opens.** When a
    `cooperation_read` with `quota_keys` naming the key shows another
@@ -616,14 +657,17 @@ that needs one, the matcher, the published next free time in the working record 
 and say in the final report that the allowance was not serialised.
 
 For CodeRabbit, read an attempt's state from its own check run on the head, and
-from nothing else. Measured on this repository on 2026-11-14: a push starts
-CodeRabbit's automatic pass whatever the allowance says, so a push into an
-exhausted window spends that attempt and the pass never re-runs by itself; the
-head then needs exactly one explicit request once the window opens. A push
-inside an open window is reviewed without any request. The surfaces that look
-like state are not: a summary comment is rewritten within seconds of a refusal
-and may then hold no pause block at all, so its silence says nothing and only
-the wait it does state can be read; an empty `COMMENTED` review appears on the
+from nothing else. Measured on this repository on 2026-11-14, while every push
+still started a pass: a pass started whatever the allowance said, so one that
+landed in an exhausted window spent that attempt and never re-ran by itself,
+and the head then needed exactly one explicit request once the window opened.
+The opening review, and the pass of a push to a head without the setting,
+still behave that way. A push to a head with the setting starts nothing, so
+each round's head needs its one explicit request, sent once no published pause
+is ahead of it. The surfaces that look like state are not: a summary comment is
+rewritten within seconds of a refusal and may then hold no pause block at all,
+so its silence says nothing and only the wait it does state can be read; an
+empty `COMMENTED` review appears on the
 current head whenever the reviewer replies in an older thread; and a round that
 finds nothing creates no review object, so completion shows up as the
 walkthrough's `coveredCommitId` reaching that head. Do not derive an interval
@@ -727,8 +771,10 @@ pushed head the bots review is a new round.
    check title/description alignment.
    [Keep the branch current](#keep-the-branch-current-and-git-healthy) before
    pushing, so that one push carries the round's fixes and any branch update.
-   Claim each reviewer's allowance right before that push, because the push
-   starts their automatic passes
+   That push starts no CodeRabbit pass on a head that carries the setting of
+   [step 3](#3-obtain-reviews-for-the-current-head). Only for a head without it,
+   or for another reviewer that runs on every push, claim that reviewer's
+   allowance right before the push
    ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
    Confirm the remote head matches the pushed commit. Do not count an
    older review or an earlier passing check as verification of the new head.
@@ -748,15 +794,22 @@ pushed head the bots review is a new round.
    review body without a thread,
    respond in the platform's corresponding discussion, identifying the finding.
    Do not mark unresolved human approval requirements as satisfied by a reply.
-7. Re-request Copilot after every push of fixes when the integration is
-   available and Copilot is not paused, using the current platform's supported
-   action. Make the request under the claim taken before the push in item 4, and
-   release it when the round ends
-   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
-   Request a review from a paused bot only once its recorded next attempt
-   time has passed. Check CodeRabbit's automatic review or explicit quota result.
-   Wait for the available bots to review the current head, read the new results,
-   and repeat when there are actionable findings.
+7. Once the remote head matches the push, ask for the round's reviews under one
+   `acquire` made then for every reviewer you ask, and release each claim when
+   the round ends
+   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)):
+   post one `@coderabbitai review` comment when CodeRabbit is not paused and no
+   run of this head is going or has completed a review, and re-request Copilot
+   when the integration is available and Copilot is not paused, using the
+   current platform's supported action. A reviewer whose key another session
+   holds, or whose pause is ahead, is not asked this round, and for CodeRabbit
+   the local independent review of
+   [step 3](#3-obtain-reviews-for-the-current-head) covers the round instead.
+   Request a review from a paused bot only once its recorded next attempt time
+   has passed. Read CodeRabbit's answer from its check run on the head: a
+   review going or finished, or a quota result. Wait for the available bots to
+   review the current head, read the new results, and repeat when there are
+   actionable findings.
 
 On GitHub, `python "$AGENTS_CORE_ROOT/scripts/dev/pr_threads.py" N --resolve-mine`
 (with the source root and target working directory established above) resolves threads
