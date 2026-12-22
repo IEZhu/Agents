@@ -294,11 +294,28 @@ def load(root: Path | str | None) -> Snapshot:
     except (OSError, ValueError) as error:
         return Snapshot(root, "damaged", error=f"{FILE_NAME} cannot be read: {error}")
     try:
-        document = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_no_constant)
+        document = _parse(raw)
         entries, problems, retirements = _validate(document)
     except (UnicodeDecodeError, ValueError, RecursionError) as error:
         return Snapshot(root, "damaged", error=f"{FILE_NAME} is damaged: {error}")
     return Snapshot(root, "read", entries, problems, retirements, document)
+
+
+# The most digits of an integer the reader converts: Python converts that many in every process,
+# however low it sets its limit (sys.int_info.str_digits_check_threshold), and by default refuses
+# more than 4,300. A longer integer reads as the float it spells, an infinity, as a float literal
+# beyond a float's range does: no rate is one, so its record is unusable and the file is not damaged.
+_INT_DIGITS = 640
+
+
+def _parse(data: bytes):
+    """The file's JSON as the reader and the writer's check parse it (``load``, ``_refusal``)."""
+    return json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys, parse_constant=_no_constant,
+                      parse_int=_integer)
+
+
+def _integer(text: str) -> int | float:
+    return int(text) if len(text.lstrip("-")) <= _INT_DIGITS else float(text)
 
 
 def _read(path: Path) -> bytes:
@@ -1186,8 +1203,7 @@ def _refusal(data: bytes, current: Snapshot) -> str | None:
     if len(data) > MAX_BYTES:
         return f"it would be larger than {MAX_BYTES} bytes"
     try:
-        _, problems, _ = _validate(json.loads(data.decode("utf-8"), object_pairs_hook=_unique_keys,
-                                              parse_constant=_no_constant))
+        _, problems, _ = _validate(_parse(data))
     except (ValueError, RecursionError) as error:
         return str(error)
     return next((problem for key, problem in problems.items() if current.problems.get(key) != problem), None)

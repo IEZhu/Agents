@@ -66,7 +66,10 @@ approval's, is shown and never acted on, and holds no key. Reading creates nothi
 changes no permissions. A missing file means built-in values. A damaged file is not a missing
 one: it is never overwritten, and the automatic choice of every managed role stops with its
 reason, while explicit choices, unmanaged roles and the main chat keep working. A damaged record
-or retirement stops only the roles it concerns. A damaged retirement leaves its channel
+or retirement stops only the roles it concerns. An integer of more than 640 digits, longer than
+Python always converts, reads as the infinity it spells, as `1e400` does: only its record is
+unusable, and since the writer cannot write an infinity back, every write answers `not_written`
+until the owner repairs that record by hand. A damaged retirement leaves its channel
 incomplete, which stops that channel's automatic choices, while the valid retirements beside it
 still forbid their models to an explicit choice. The error names the route its consumer really
 has ([Recovery](#recovery)).

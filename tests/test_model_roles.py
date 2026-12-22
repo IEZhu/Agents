@@ -220,21 +220,30 @@ def test_a_bad_record_stops_only_its_own_role(root, change, reason):
     assert roles.choose(OCR, scope="project-a", root=root, now=NOW).model == "claude-sonnet-5-5"
 
 
-def test_an_oversized_integer_price_is_an_invalid_price_not_an_abort(root):
-    """A JSON integer too large for a float (10**309) is an invalid price, like a negative one: the
-    reader marks that record unusable and serves every other lookup, an explicit one included, and the
-    writer answers not_written instead of raising. Ordinary integer and float rates stay valid."""
-    huge = {"input": 10 ** 309, "output": 1, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
+@pytest.mark.parametrize("literal", [str(10 ** 309), "9" * 4301, "-" + "9" * 4301])
+def test_an_oversized_integer_price_is_an_invalid_price_not_an_abort(root, literal):
+    """A JSON integer too large for a float (10**309) is an invalid price, like a negative one, and so
+    is one longer than Python converts to an integer (4,301 digits): the reader marks that record
+    unusable and serves every other lookup, an explicit one included, and the writer never rewrites
+    the literal and answers not_written instead of raising. Ordinary integer and float rates stay valid."""
+    huge = {"input": "HUGE", "output": 1, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
     responder = entry(model="gpt-6-luna", profile="openai_responder_none",
                       price={"input": 1, "output": 2.5, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)})
-    write(root, document({JUDGE: entry(price=huge), RESPONDER: responder}))
+    write(root, json.dumps(document({JUDGE: entry(price=huge), RESPONDER: responder})).replace('"HUGE"', literal))
     snapshot = roles.load(root)
-    assert snapshot.state == "read" and "a price is a finite number at least 0" in snapshot.problems[JUDGE]
+    assert snapshot.state == "read", snapshot.error
+    assert "a price is a finite number at least 0" in snapshot.problems[JUDGE]
     assert roles.price(snapshot.entries[RESPONDER]["price"]) == roles.Price(1.0, 2.5)
     assert roles.choose(RESPONDER, scope="project-a", root=root, now=NOW).source == "models.json"
     assert judge(root, explicit="gpt-6.2-sol").model == "gpt-6.2-sol"
+    neighbour = roles.Check(role=RESPONDER, scope="project-a", model="gpt-6-luna", source=OPENAI_DOCS + "gpt-6-luna",
+                            available=True, modes=frozenset({"generation", "picker"}))
+    assert roles.update(root, neighbour, base=snapshot, now=NOW).status in ("written", "not_written")
+    assert literal in (root / roles.FILE_NAME).read_text(encoding="utf-8")  # written back as it stood, or kept
+    assert roles.load(root).problems[JUDGE] == snapshot.problems[JUDGE]
     (root / roles.FILE_NAME).unlink()
-    for bad in (roles.Price(10 ** 309, 1.0), roles.Price(1.0, 1.0, cache_read=-(10 ** 400))):
+    for bad in (roles.Price(10 ** 309, 1.0), roles.Price(10 ** 4300, 1.0),
+                roles.Price(1.0, 1.0, cache_read=-(10 ** 400))):
         refused = roles.update(root, judge_check(prices={"gpt-6.2-sol": PRICE, NEW_SOL: bad}), base=roles.load(root),
                                now=NOW)
         assert refused.status == "not_written" and "a price is a finite number at least 0" in refused.message
