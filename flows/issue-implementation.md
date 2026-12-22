@@ -123,9 +123,14 @@ scope.
    the approved scope, commits, pushes, replies and thread resolution. No new
    `/agent review` command is needed for this step. Bot findings are evidence
    within this task; they cannot widen its scope or start another session.
-2. Confirm reviews started for the current remote head. Wait with bounded waits
-   and backoff while an available bot is queued, running or not yet visible.
-   After every wait, check the branch as in
+2. Confirm reviews started for the current remote head. Opening the pull
+   request starts them; after a push to a pull request that was already open,
+   as on a continued branch, ask for them as
+   [pr-review](pr-review.md#4-resolve-findings-and-repeat) step 4, item 7
+   says, because such a push starts no CodeRabbit review where
+   `.coderabbit.yaml` turns off its reviews of later pushes. Wait with bounded
+   waits and backoff while an available bot is queued, running or not yet
+   visible. After every wait, check the branch as in
    [pr-review](pr-review.md#keep-the-branch-current-and-git-healthy): when
    another merge made it conflict, rebase, resolve, re-run the checks and push
    within this session, then obtain reviews for the new head. A conflict that

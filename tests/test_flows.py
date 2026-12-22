@@ -469,6 +469,19 @@ def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
     assert "CodeRabbit normally reviews later pushes" not in texts["playbook"]
 
 
+def test_issue_implementation_asks_for_reviews_after_a_push_to_an_open_pull_request():
+    """Step 6 only confirmed that reviews started, which a push to a pull request already open no longer does."""
+    implementation = " ".join(FlowCatalog().load("issue-implementation").content.split())
+    for phrase in ("2. Confirm reviews started for the current remote head. Opening the pull request starts them; "
+                   "after a push to a pull request that was already open, as on a continued branch, ask for them "
+                   "as [pr-review](pr-review.md#4-resolve-findings-and-repeat) step 4, item 7 says, because such a "
+                   "push starts no CodeRabbit review where `.coderabbit.yaml` turns off its reviews of later "
+                   "pushes.",
+                   "Wait with bounded waits and backoff while an available bot is queued, running or not yet "
+                   "visible."):
+        assert phrase in implementation, phrase
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
