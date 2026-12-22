@@ -531,10 +531,11 @@ Register those keys in the scope passed to `cooperation_register`, then:
    `.coderabbit.yaml` turns its reviews of later pushes off
    ([step 3](#3-obtain-reviews-for-the-current-head)). A pass that starts by
    itself spends its reviewer's allowance just as a request does: CodeRabbit's
-   opening review when this flow opens the pull request or marks a draft ready,
-   and the pass of a push to a head without that setting, or of another
-   reviewer that reviews its base branch on every push, wherever this flow
-   pushes: updating the branch in
+   opening review when this flow opens the pull request or marks a draft ready
+   (opening a draft starts none, so acquire before marking it ready, not before
+   opening it), and the pass of a push to a head without that setting, or of
+   another reviewer that reviews its base branch on every push, wherever this
+   flow pushes: updating the branch in
    [step 1](#keep-the-branch-current-and-git-healthy) or pushing a round's fixes
    in [step 4](#4-resolve-findings-and-repeat). When such a pass starts, make
    the round's `acquire` before the opening or the push, naming the reviewers
@@ -626,7 +627,11 @@ Register those keys in the scope passed to `cooperation_register`, then:
    outcome is established. A key that the same `acquire` took for a reviewer
    the round asks, as Copilot is asked once the head is pushed, waits for no
    pass: it is released once that request is settled, as above, or with the
-   other keys when the push was rejected.
+   other keys when the push was rejected. A claim held for a pass, after an
+   opening as after a push, waits a few minutes at most: when no run of that
+   head appears in that time, the pass did not start, so release the claim
+   without a `consumed` record and, once this session holds no claim, request
+   that reviewer's review of the head once, as item 1 says.
    Never hold the allowance across a wait for findings to be fixed. A pause
    goes into `checkpoint.external_quota` as a `paused`
    observation with its next free time, the verbatim evidence and whether the

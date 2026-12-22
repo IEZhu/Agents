@@ -211,9 +211,15 @@ def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
                    # The request spends CodeRabbit's allowance now, not the push.
                    "CodeRabbit's allowance is spent by the one `@coderabbitai review` that follows a "
                    "round's push, not by the push",
-                   # The passes that still start by themselves.
-                   "CodeRabbit's opening review when this flow opens the pull request or marks a draft ready, "
+                   # The passes that still start by themselves; a draft opening is not one of them.
+                   "CodeRabbit's opening review when this flow opens the pull request or marks a draft ready "
+                   "(opening a draft starts none, so acquire before marking it ready, not before opening it), "
                    "and the pass of a push to a head without that setting",
+                   # A pass that never appears does not hold the key for good.
+                   "A claim held for a pass, after an opening as after a push, waits a few minutes at most: "
+                   "when no run of that head appears in that time, the pass did not start, so release the "
+                   "claim without a `consumed` record and, once this session holds no claim, request that "
+                   "reviewer's review of the head once, as item 1 says.",
                    "hold each key whose pass is still to come as item 5 holds a claim taken before a push, "
                    "and publish the pass it starts as consumed (item 6).",
                    "A pass that starts by itself, on the opening of a pull request or on a push to a head "
