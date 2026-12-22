@@ -197,6 +197,13 @@ def test_reference_says_a_live_session_may_not_show_a_hook_written_title():
     assert "`live_ui_refresh_verified: false`" in limits
 
 
+def test_reference_bounds_both_places_the_wait_marker_may_be_set():
+    # "With no other call in between" binds the previous message and the same message alike.
+    assert ("sets `needs_user` just before the call, in the message immediately before the call "
+            "or earlier in the same message, with no other call in between, and sets `working` "
+            "again") in _reference()
+
+
 def test_no_unsupported_title_fields_in_codex_or_cursor(monkeypatch):
     # A desktop entrypoint applies only to Claude events.
     monkeypatch.setenv("CLAUDE_CODE_ENTRYPOINT", runtime.DESKTOP_ENTRYPOINT)
