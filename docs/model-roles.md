@@ -221,7 +221,9 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
 - A successful check moves `checked_at` even when the ID stays. Only a check of the model in use
   does: one that verifies another model, a candidate or a retired one, leaves the date, page and
   availability of the model in use as they were, and records a built-in model without a record
-  as unchecked, so `needs_check` still asks for a check of it. The model changes automatically
+  as unchecked, so `needs_check` still asks for a check of it. When the newest model waits as the
+  candidate, the outcome says that the model in use stays unverified and that a check of it
+  renews its date, since checking the candidate again never does. The model changes automatically
   only inside the role's stable series and profile, for a stable, available, not more expensive
   model verified in every mode of its profile, and never over an explicit choice. Its price is
   compared with the model the consumer runs: the built-in one once the record's model is

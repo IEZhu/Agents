@@ -548,6 +548,29 @@ def test_a_check_of_another_model_never_renews_the_model_in_use(root):
     assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
 
 
+def test_a_held_candidate_says_how_to_renew_the_model_in_use(root):
+    """A check that holds the newest model as the candidate verifies nothing of the model in use, which
+    stays unverified however often that check is repeated: the message says so and names the check that
+    renews it, as the rule of the routing protocol does. A retired model in use is not offered."""
+    dear = judge_check(model="gpt-6.3-sol", prices={"gpt-6.2-sol": PRICE, "gpt-6.3-sol": roles.Price(3.0, 12.0)})
+    for day in (0, 1):
+        held = roles.update(root, dear, base=roles.load(root), now=NOW + timedelta(days=day))
+        assert "waits as the candidate" in held.message and "price rises" in held.message
+        assert held.message.endswith(
+            "gpt-6.2-sol stays unverified by this check: a check of gpt-6.2-sol itself renews its date"), held.message
+        assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW).startswith("unverified")
+    renewed = roles.update(root, judge_check(model="gpt-6.2-sol"), base=roles.load(root), now=NOW)
+    assert "without a change of model" in renewed.message
+    assert roles.needs_check(JUDGE, scope="project-a", root=root, now=NOW) is None
+    assert roles.load(root).entries[JUDGE]["candidate"]["model"] == "gpt-6.3-sol"
+    rule = " ".join(protocol_text.part("models", "full").split())
+    assert "only a check of the model in use renews its date" in rule
+    roles.retire(root, "openai", "direct", "gpt-6.2-sol", retires_at=NOW, source=OPENAI_DOCS + "gpt-6.2-sol",
+                 base=roles.load(root), now=NOW)
+    gone = roles.update(root, judge_check(model="gpt-6.48-sol", stable=False), base=roles.load(root), now=NOW)
+    assert "waits as the candidate" in gone.message and "renews its date" not in gone.message
+
+
 @pytest.mark.parametrize("change,reason", [
     (dict(available=False), "availability for this scope unconfirmed"),
     (dict(modes=frozenset({"pairwise"})), "modes not verified: grader"),

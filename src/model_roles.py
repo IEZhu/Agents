@@ -1008,6 +1008,9 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
         if held:
             candidate = {"model": check.model, "reason": "; ".join(held)[:240]}
             message = f"{check.role} keeps {in_use}; {check.model} waits as the candidate: {candidate['reason']}"
+            if in_use not in gone:
+                # Checking the candidate again renews nothing, so the lead agent is told what does.
+                message += f". {in_use} stays unverified by this check: a check of {in_use} itself renews its date"
         else:
             # The model it replaces becomes ``previous``, so the owner can roll the role back to it.
             previous = ({key: record[key] for key in ("model", "profile", "checked_at", "source")}
