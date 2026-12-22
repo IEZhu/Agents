@@ -531,6 +531,19 @@ def test_reads_take_a_shared_lock_and_threads_refuses_a_missing_state(tmp_path, 
     assert seen == [True, True]
 
 
+@pytest.mark.parametrize("zone, day", [("UTC", "9999-12-31"), ("Asia/Tokyo", "0001-01-01")])
+def test_threads_refuses_a_day_whose_bounds_cannot_be_represented(tmp_path, monkeypatch, capsys, zone, day):
+    """The day after 9999-12-31 does not exist, and 0001-01-01 04:00 in Tokyo is a time before the first
+    UTC date; such a day is refused like a malformed one, not raised past the command's errors (#1008)."""
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [])
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "enable", "--timezone", zone]) == 0
+    capsys.readouterr()
+    assert cli.main(["--state", str(state), "threads", "--day", day]) == 2
+    assert "error: --day" in capsys.readouterr().err
+    assert cli.main(["--state", str(state), "threads", "--day", "9999-12-30"]) == 0
+
+
 def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
     troll = Settings(timezone="Antarctica/Troll", day_start_hour=2)
     jump = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)  # local 03:30: the clock went from 01:00 to 03:00

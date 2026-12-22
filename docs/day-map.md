@@ -113,7 +113,8 @@ python -m src.daymap open-repo add|remove|list [repository]
 
 Each takes `--state <dir>` before the command, as in `python -m src.daymap --state <dir> threads`.
 `threads` works while the day map is
-disabled; it refuses a state directory that does not exist, and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
+disabled; it refuses a state directory that does not exist and a `--day` whose start or end cannot be
+represented (9999-12-31, or 0001-01-01 in a zone east of UTC), and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
 has no zone database of its own and none is found there, so on Windows run `pip install tzdata` in
 the installation's environment first: without it no zone name, `--timezone` included, can be saved. Commands that write print the state directory and warn when it

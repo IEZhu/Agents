@@ -35,9 +35,14 @@ def _day(text: str | None, current: settings_module.Settings) -> date:
     if text is None:
         return current.day_of(datetime.now(timezone.utc))
     try:
-        return date.fromisoformat(text)
+        day = date.fromisoformat(text)
     except ValueError:
         raise SettingsError("--day takes YYYY-MM-DD") from None
+    try:
+        current.bounds(day)
+    except OverflowError:  # its start or its end lies outside the dates a datetime can hold
+        raise SettingsError("--day names a day whose start or end cannot be represented") from None
+    return day
 
 
 def _threads(state: Path, arguments) -> int:
