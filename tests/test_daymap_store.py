@@ -48,6 +48,8 @@ def titled(session_id: str, title: str, at: str) -> dict:
 def test_saved_day_round_trips(tmp_path):
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
     path = write(config, "-work-demo", sid(1), rows(sid(1)))
+    modified = noon(DAY).timestamp()
+    os.utime(path, (modified, modified))  # #950: inside the day scanned, whatever the clock says
     first = run(state, config)
     assert [r["thread"] for r in first[0]["records"]] == ["claude:" + sid(1)]
     path.unlink()
