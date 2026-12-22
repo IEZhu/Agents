@@ -979,8 +979,7 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   the client and model it applied, so an attempt that fell back to the
   writer's family is not the second review. Where no worker of another family
   than the writer's can be started, the session asks the owner for the second
-  review, or waits for a review from Copilot or from another bot of another
-  family that the owner configured as a second reviewer. Require
+  review, or waits for a review from Copilot. Require
   `validate_subagent_result` to return
   `valid: true` for the unchanged output (`result_ref`, or `result` when no file
   holds it) and the receipt's `contract_revision` before using the review, then

@@ -426,13 +426,15 @@ def test_pr_review_routes_and_records_the_second_review_by_family():
                    "an autodev run's worker service runs [code-review-pass](code-review-pass.md) on Codex by "
                    "default",
                    "so an attempt that fell back to the writer's family is not the second review",
+                   # The owner's rule names only Copilot and a contract-validated review of another family,
+                   # so the route waits for no other bot.
                    "Where no worker of another family than the writer's can be started, the session asks the "
-                   "owner for the second review, or waits for a review from Copilot or from another bot of "
-                   "another family that the owner configured as a second reviewer.",
+                   "owner for the second review, or waits for a review from Copilot. Require",
                    # The report carries both models.
                    "with the `contract_revision`, `result_sha256`, worker's model and writer's model of a "
                    "contract-validated one, or which of them is missing"):
         assert phrase in review, phrase
+    assert "another bot of another family that the owner configured as a second reviewer" not in review
 
 
 def test_pr_review_blocks_a_final_head_no_request_can_bring_a_coderabbit_review_to():
