@@ -17,6 +17,7 @@ import yaml
 
 from src.engine import rules as rules_module
 from src.engine.config import RULES_DIR
+from src.thread_status import STATUS_GUIDANCE
 from src.utils.prompt_loader import split_frontmatter
 
 
@@ -137,6 +138,22 @@ def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
                    "with 🛑 unless its request resumes work",
                    "Never set 🙋 for a call that only might ask"):
         assert phrase in text
+
+
+def test_thread_status_rule_and_hook_policy_exempt_the_same_calls():
+    # Installed hooks serve the policy where the rule does not reach (rules disabled, a flow
+    # selection without it), so the two must not drift apart.
+    rule = next(rule for rule in rules_module.get_rules() if rule.name == "thread-status")
+    text = " ".join(rule.body.split())
+    for in_rule, in_policy in (
+            # Both rules are exempt: the final handoff and setting the status last.
+            ("One case is exempt from the final-handoff and set-it-last rules",
+             "One exception to this and to setting the status last below:"),
+            ("a question through a host tool whose answer returns within the turn",
+             "a host question tool whose answer returns within the turn"),
+            ("Never set 🙋 for a call that only might ask", "never for a call that only might ask")):
+        assert in_rule in text
+        assert in_policy in STATUS_GUIDANCE
 
 
 def test_get_rules_disabled_returns_empty(monkeypatch):
