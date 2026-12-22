@@ -160,6 +160,11 @@ def test_thread_status_rule_and_hook_policy_exempt_the_same_calls():
              "a permission prompt that a hook, permission rule or tool always raises for it"),
             ("a question through a host tool whose answer returns within the turn",
              "a host question tool whose answer returns within the turn"),
+            # The same bound on where the marker may be set, which covers both places.
+            ("in the message immediately before the call or earlier in the same message, "
+             "with no other call in between",
+             "in the message immediately before the call or earlier in the same message, "
+             "with no other call in between"),
             ("Never set 🙋 for a call that only might ask", "never for a call that only might ask"),
             ("nor where a rename itself asks the user for approval",
              "nor where a rename itself asks the user for approval")):
