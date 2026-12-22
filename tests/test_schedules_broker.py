@@ -780,15 +780,28 @@ def test_check_complete_decides_with_the_shared_rule(tmp_path, credentials, monk
 @pytest.mark.parametrize("body, expected", [
     (MARKER, True), (f"{MARKER}\nFixed.", True), (f"{MARKER}\r\nFixed.", True), (f" {MARKER}\nFixed.", False),
     (f"{MARKER}Fixed.", False), ("Fixed.", False), (None, False)])
-def test_the_agents_comment_is_marked_by_the_helpers_rule(body, expected):
+def test_the_agents_comment_is_marked_by_the_helpers_rule(tmp_path, credentials, body, expected):
     """#987: the broker reads the marker by `thread_check.marked`, the rule `scripts/dev/pr_threads.py`
-    reads it by, so a line ending of the web editor (CRLF) or a marker alone counts in both."""
+    reads it by, so a line ending of the web editor (CRLF) or a marker alone counts in both. The owner
+    account is a User node with OWNER_ID: the owner's login on another account and a Bot with that ID
+    answer nothing, marked or not, so a bot's finding they reply to still blocks (#987 review)."""
     from src.schedules import thread_check
 
     assert thread_check.marked(body) is expected
     assert broker_module._agents(note(1, OWNER, body)) is expected
     assert broker_module._agents(note(1, STRANGER, body)) is False
     assert broker_module.MARKER == thread_check.MARKER
+    impostors = {"PRRT_login": {**OWNER, "databaseId": OWNER_ID + 1}, "PRRT_bot_id": {**OWNER, "__typename": "Bot"}}
+    for author in impostors.values():
+        assert broker_module._agents(note(1, author, body)) is False
+    threads = [checked(thread_id, note(10 * n + 1, CODERABBIT), note(10 * n + 2, author, body))
+               for n, (thread_id, author) in enumerate({"PRRT_owner": OWNER, **impostors}.items(), 1)]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    blocking = ask(registry, "gh.check_complete")["result"]["blocking"]
+    assert [(item["thread"], item["reason"]) for item in blocking] == [
+        *([] if expected else [("PRRT_owner", "resolved, but c11 by coderabbitai waits for an answer")]),
+        ("PRRT_login", "resolved, but c21 by coderabbitai waits for an answer"),
+        ("PRRT_bot_id", "resolved, but c31 by coderabbitai waits for an answer")]
 
 
 def test_a_marked_answer_with_crlf_line_endings_answers_and_names_the_agents_thread(tmp_path, credentials):
