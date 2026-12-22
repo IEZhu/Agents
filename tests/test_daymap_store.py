@@ -1088,6 +1088,37 @@ def test_a_filled_day_starts_where_a_skipped_day_saved_meanwhile_ends(tmp_path, 
     assert [[r["thread"] for r in f["records"] if r["first"]] for f in files[1:]] == [["claude:" + sid(1)], [], []]
 
 
+@pytest.mark.parametrize("ours, theirs, skipped, kept, expected", [
+    # Days from 12:00 UTC here, from 00:00 in Tongatapu (UTC+13) for the other scan: the skipped day it
+    # saved ends at 11:00 on 12-02, an hour before the earlier day does.
+    (("UTC", 12), ("Pacific/Tongatapu", 0), 3, date(2026, 12, 2), [
+        ("2026-12-02", "2026-12-01T11:00:00Z", "2026-12-02T11:00:00Z"),
+        ("2026-12-03", "2026-12-02T12:00:00Z", "2026-12-04T12:00:00Z"),
+        ("2026-12-04", "2026-12-04T12:00:00Z", "2026-12-05T12:00:00Z")]),
+    # Days from 00:00 UTC here, from 23:00 in Pago Pago (UTC-11) for the other scan: the skipped day it
+    # saved starts at 10:00 on 12-04, ten hours after the first day does.
+    (("UTC", 0), ("Pacific/Pago_Pago", 23), 2, date(2026, 12, 3), [
+        ("2026-12-02", "2026-12-02T00:00:00Z", "2026-12-04T00:00:00Z"),
+        ("2026-12-03", "2026-12-04T10:00:00Z", "2026-12-05T10:00:00Z")]),
+])
+def test_a_skipped_day_saved_meanwhile_past_the_window_moves_no_filled_day_out_of_it(ours, theirs, skipped, kept,
+                                                                                    expected):
+    """#950: another scan, whose start hour and time zone put a day more than 24 hours from where this
+    scan's do, saved a skipped day meanwhile, so the bounds stored in its file reach before the end of
+    the earlier day or past the start of the scan's first day. That day keeps them, and the days filled
+    in beside it still cover only the time between those two: none overlaps the earlier day or runs
+    into the first one, and no time between them is left in no day."""
+    from src.daymap.scan import _filled
+    ours, theirs = (settings_module.Settings(timezone=zone, day_start_hour=hour) for zone, hour in (ours, theirs))
+    earlier = date(2026, 12, 1)
+    days = [earlier + timedelta(days=n) for n in range(1, skipped + 1)]
+    start, end = theirs.bounds(kept)
+    saved = {kept: {"start": records.time_text(start), "end": records.time_text(end)}}
+    low, high = ours.bounds(earlier)[1], ours.bounds(days[-1] + timedelta(days=1))[0]
+    assert [(str(day), records.time_text(start), records.time_text(end))
+            for day, start, end in _filled(ours, days, saved, low, high)] == expected
+
+
 def test_a_day_too_large_to_write_never_stops_the_later_days_from_being_saved(tmp_path, monkeypatch, capsys):
     """The previous day, read again, would outgrow the size the day map reads back: its file stays as it
     was, the scan still saves the day asked for, and the command line names the day not saved and exits

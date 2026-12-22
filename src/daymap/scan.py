@@ -50,18 +50,20 @@ def _filled(current, skipped, saved: dict, low: datetime, high: datetime) -> lis
     start hour or the time zone a filled day neither overlaps a saved one beside it nor leaves time
     between them in no day; a day with no time left between the two is not filled in. A day another
     scan saved meanwhile keeps the bounds stored in its file and holds the days on each side of it the
-    same way: the one before ends where it starts, the one after starts where it ends."""
+    same way: the one before ends where it starts and the one after starts where it ends, both edges
+    held between the two as well, so no filled day reaches before ``low`` or past ``high`` even when
+    that scan's start hour and time zone put the day more than 24 hours from where these settings do."""
     filled, missing = [], []
     for day in [*skipped, None]:
         if day is not None and day not in saved:
             missing.append(day)
             continue
-        top = high if day is None else store.bounds(saved[day])[0]
+        top = high if day is None else min(max(store.bounds(saved[day])[0], low), high)
         edges = [low, *(min(max(current.bounds(d)[1], low), top) for d in missing[:-1]), top]
         filled += [(d, start, end) for d, start, end in zip(missing, edges, edges[1:]) if start < end]
         if day is not None:
             filled.append((day, *store.bounds(saved[day])))
-            low, missing = store.bounds(saved[day])[1], []
+            low, missing = max(low, min(store.bounds(saved[day])[1], high)), []
     return filled
 
 
