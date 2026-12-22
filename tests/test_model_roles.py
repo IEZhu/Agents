@@ -850,6 +850,46 @@ def test_a_hold_on_a_retired_model_takes_no_place(root, monkeypatch):
     assert "rolled back earlier" in oldest.message and judge(root).model == "gpt-6.2-sol"
 
 
+def test_a_passed_retirement_is_never_moved_later(root):
+    """A rollback drops a hold on a model whose retirement the file records as passed, and a later date
+    would not bring that hold back: retire keeps such a retirement and answers not_written with the hand
+    repair, so the rolled-back model never returns without the owner's decision. An earlier date of a
+    passed retirement, and a later one of a retirement still ahead, are recorded as before."""
+    held, other = "gpt-6.3-sol", "gpt-6.4-sol"
+    every = {"gpt-6.2-sol": PRICE, held: PRICE, other: PRICE}
+    yesterday = NOW - timedelta(days=1)
+    for model in (held, other):
+        applied = roles.update(root, judge_check(model=model, prices=every), base=roles.load(root), now=NOW)
+        assert applied.status == "written" and judge(root).model == model, applied.message
+        assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+        if model == held:
+            assert roles.retire(root, "openai", "direct", held, retires_at=yesterday, source=OPENAI_DOCS + held,
+                                base=roles.load(root), now=NOW).status == "written"
+    assert roles.load(root).entries[JUDGE]["rolled_back"] == [other]  # the hold on the retired model is gone
+    data = (root / roles.FILE_NAME).read_bytes()
+    later = roles.retire(root, "openai", "direct", held, retires_at=NOW + timedelta(days=90),
+                         source=OPENAI_DOCS + held, base=roles.load(root), now=NOW)
+    assert later.status == "not_written", later.message
+    assert f"{held} on openai.direct retired on {roles.stamp(yesterday)}" in later.message, later.message
+    assert "by hand" in later.message and "this process only" not in later.message
+    assert (root / roles.FILE_NAME).read_bytes() == data
+    with roles._local_lock:
+        roles._local_retirements.clear()  # another process, which reads only the file
+    again = roles.update(root, judge_check(model=held, prices=every), base=roles.load(root), now=NOW)
+    assert f"{held} was retired" in again.message and judge(root).model == "gpt-6.2-sol", again.message
+    earlier = roles.retire(root, "openai", "direct", held, retires_at=yesterday - timedelta(days=1),
+                           source=OPENAI_DOCS + held, base=roles.load(root), now=NOW)
+    assert earlier.status == "written", earlier.message
+    ahead = NOW + timedelta(days=30)
+    for date in (ahead, ahead + timedelta(days=60)):  # a retirement still ahead may move later
+        moved = roles.retire(root, "openai", "direct", "gpt-4o", retires_at=date, source=OPENAI_DOCS + "gpt-4o",
+                             base=roles.load(root), now=NOW)
+        assert moved.status == "written", moved.message
+    retirements = roles.load(root).retirements
+    assert retirements[("openai", "direct", held)]["retires_at"] == roles.stamp(yesterday - timedelta(days=1))
+    assert retirements[("openai", "direct", "gpt-4o")]["retires_at"] == roles.stamp(ahead + timedelta(days=60))
+
+
 def test_a_scheduled_retirement_binds_from_its_date(root):
     retires = NOW + timedelta(days=30)
     roles.retire(root, "openai", "direct", "gpt-4o", retires_at=retires, source=OPENAI_DOCS + "gpt-4o",
@@ -1031,9 +1071,10 @@ def test_a_concurrent_retirement_is_honoured_by_a_write_that_began_before_it(roo
 
 
 def test_retirements_bind_at_the_time_the_writer_holds_the_lock(root, monkeypatch):
-    """update and rollback read the clock once the lock is theirs: a retirement that takes effect while
-    they wait for it binds them, so neither applies nor restores a model retired by then, and the
-    working judge stays. An injected time still decides alone, which keeps tests deterministic."""
+    """update, rollback and retire read the clock once the lock is theirs: a retirement that takes effect
+    while they wait for it binds them, so neither update nor rollback applies or restores a model retired
+    by then, the working judge stays, and retire keeps that retirement's date instead of moving it later.
+    An injected time still decides alone, which keeps tests deterministic."""
     clock = [NOW]
 
     class Clock(datetime):
@@ -1069,6 +1110,11 @@ def test_retirements_bind_at_the_time_the_writer_holds_the_lock(root, monkeypatc
     # An injected time is used as given, wherever the clock stands.
     clock[0] = NOW
     assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+    # The retirement of NEW_SOL passes while retire waits for the lock, so its later date is refused.
+    clock[0] = NOW
+    later = roles.retire(root, "openai", "direct", NEW_SOL, retires_at=NOW + timedelta(days=90),
+                         source=OPENAI_DOCS + NEW_SOL, base=roles.load(root))
+    assert later.status == "not_written" and f"retired on {roles.stamp(effective)}" in later.message, later.message
 
 
 def test_other_roles_changed_during_a_check_are_kept(root):

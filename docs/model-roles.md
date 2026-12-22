@@ -342,7 +342,10 @@ would need a ninth answers `not_written`, and the owner frees a place by applyin
 again or by removing it from `rolled_back` by hand, while an explicit model replaces the one in
 use. A hold on a model whose retirement the file records binds nothing, since no check applies a
 retired model: it takes no place, and the next rollback drops it. A retirement that only the
-process recording it knows, because its write failed, ends no hold.
+process recording it knows, because its write failed, ends no hold. A dropped hold never comes
+back, so `retire` keeps a retirement whose recorded date has passed: a later date answers
+`not_written`, and if the provider did move it, the owner writes the date into `models.json` by
+hand, after adding the model to the `rolled_back` of each role that must not run it again.
 
 ## Known limits
 

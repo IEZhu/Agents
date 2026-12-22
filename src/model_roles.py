@@ -865,26 +865,42 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
     """Record the confirmed retirement of one exact model ID on one provider channel.
 
     It holds in this process at once, whatever the write does; when the write fails the outcome
-    warns that other processes do not know of it yet. Replacing a model never lifts its retirement.
+    warns that other processes do not know of it yet. Replacing a model never lifts its retirement,
+    and a retirement whose date the file records as passed is never moved later: a rollback may
+    have dropped a hold on its model since, which a later date would not bring back.
     """
     model_id(model, provider, channel)
     _source(source, provider)
-    now = _now(now)
-    value = {"retires_at": stamp(retires_at), "source": source, "checked_at": stamp(now)}
+    value = {"retires_at": stamp(retires_at), "source": source, "checked_at": stamp(_now(now))}
     if root is None:
         return Outcome("not_written", "no trusted installation here: the retirement was not recorded anywhere")
     with _local_lock:
         _local_retirements[(_root_key(root), provider, channel, model)] = value
+    kept: list[dict] = []  # the passed retirement the file keeps, which binds every process already
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
         if problem := retirements_problem(current, provider, channel):
             return _left_alone(problem)
-        if (provider, channel, model) not in current.retirements and len(current.retirements) >= MAX_RETIREMENTS:
+        recorded = current.retirements.get((provider, channel, model))
+        # A rollback drops a hold on a model the file retires (rollback), so once the recorded date has
+        # passed, a later one could let a rolled-back model run again without the owner's decision. The
+        # time is read under the lock, as a rollback reads it: a date that passed while retire waited counts.
+        if (recorded is not None and parse_time(recorded["retires_at"]) <= _now(now)
+                and parse_time(value["retires_at"]) > parse_time(recorded["retires_at"])):
+            kept.append(recorded)
+            return Outcome("not_written", f"{model} on {provider}.{channel} retired on {recorded['retires_at']}, as "
+                                          f"{FILE_NAME} records, so retire keeps that date: since it passed, a "
+                                          f"rollback may have dropped a hold on {model}, which the later date "
+                                          f"{value['retires_at']} would not bring back, and nothing was written. If "
+                                          "the provider did move the date, the owner writes it into "
+                                          f"{FILE_NAME} by hand, after adding {model} to the rolled_back of each "
+                                          "role that must not run it again")
+        if recorded is None and len(current.retirements) >= MAX_RETIREMENTS:
             return Outcome("not_written", f"the file already holds {MAX_RETIREMENTS} retirements")
         document["retirements"].setdefault(provider, {}).setdefault(channel, {})[model] = value
         return f"{model} on {provider}.{channel} retires on {value['retires_at']}"
     outcome = _write(root, base, None, change)
-    if outcome.status != "written":
+    if outcome.status != "written" and not kept:
         outcome = Outcome(outcome.status, f"{outcome.message}; the retirement holds in this process only: other "
                                           "processes do not know of it yet", outcome.record, outcome.reevaluated)
     return outcome
