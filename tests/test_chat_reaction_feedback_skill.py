@@ -51,15 +51,19 @@ def test_each_recheck_outcome_goes_out_at_most_once_per_version():
 
 
 def test_the_host_keeps_what_each_version_was_sent():
-    # The agent acts on each update it is given, so the host carries what was already sent.
+    # The agent acts on each update it is given, so the host carries what was already sent and
+    # the re-check result: a re-check that sent nothing, such as a bystander's with no flaw found,
+    # leaves no follow-up that could say the version was already re-checked.
     compiled, body = _skill()
     host = _section(body, "### Host requirements (Telegram Bot API)")
     assert ("Keep, per message version, whether it was re-checked, the result and the "
-            "follow-ups sent, or pass the agent's earlier follow-ups on that message with "
-            "the update" in host)
+            "follow-ups sent, or pass the agent's earlier follow-ups and the re-check result "
+            "on that message with the update" in host)
+    assert ("without that record a later reaction would repeat the re-check or a follow-up "
+            "already sent" in host)
     assert ("keeps per message version whether it was re-checked, the result and the "
-            "follow-ups sent, or passes the agent's earlier follow-ups on that message with "
-            "the update" in compiled)
+            "follow-ups sent, or passes the agent's earlier follow-ups and the re-check result "
+            "on that message with the update" in compiled)
 
 
 def test_confusion_and_a_surprising_figure_recheck_on_the_same_conditions_everywhere():
