@@ -322,7 +322,13 @@ independent review covers that round. It is a fresh contract-validated review
 of the round's changes, prepared and validated as the
 [merge conditions](#5-merge-when-ready) describe, and its findings are handled
 like a bot's. It keeps the cycle moving; it does not stand in for CodeRabbit's
-review of the final head, which a merge still needs.
+review of the final head, which a merge still needs. One rule holds here and
+in step 5: a round whose changes only fix findings of a contract-validated
+review, a local one or the second review, gets the session's own review
+instead of another contract-validated one. A round the local review covers
+counts toward the third-round triage of
+[Keep the cycle converging](#keep-the-cycle-converging) like one a bot
+reviewed.
 
 Read the head's own check runs before asking it for anything
 (`gh api repos/OWNER/REPO/commits/<sha>/check-runs`). A pass that already
@@ -855,7 +861,9 @@ A bot reports a few findings per pass, and every fix is new code to review, so a
 large PR can run many rounds without converging: in 2026-10, a PR of about 3,400
 added lines took 14 Copilot rounds with one to four findings in each. Count
 rounds over the PR's whole history, earlier sessions included: each head with a
-completed bot review is one. From the third round on, decide each real finding
+completed bot review is one, and so is each head the local independent review
+of [step 3](#3-obtain-reviews-for-the-current-head) covered in CodeRabbit's
+place. From the third round on, decide each real finding
 by its impact. Start from the bot's severity label (CodeRabbit's Major or Minor,
 Copilot's high or medium, for example) and judge the impact yourself.
 
@@ -950,9 +958,11 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   `valid: true` for the unchanged output (`result_ref`, or `result` when no file
   holds it) and the receipt's `contract_revision` before using the review, then
   assess its evidence under the [delegation contract](README.md#delegated-workers).
-  Its findings are handled as in step 4; fixes for them get the session's own
-  review, not another subagent round. The session's own review of its fixes
-  does not replace this one. Without preparation, spawning or successful
+  Its findings are handled as in step 4, and a round whose changes only fix
+  findings of a contract-validated review gets the session's own review, not
+  another contract-validated one
+  ([step 3](#3-obtain-reviews-for-the-current-head)). The session's own review
+  of its fixes does not replace this one. Without preparation, spawning or successful
   validation there is no such review: report it as missing, with the changes it
   would have covered.
 

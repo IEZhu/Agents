@@ -385,6 +385,24 @@ def test_pr_review_states_the_owners_merge_rule():
     assert "A `no-merge` run skips this check" not in review
 
 
+def test_pr_review_states_one_rule_for_the_local_review_of_a_round():
+    """Step 3 gave every round CodeRabbit could not take a fresh local review, while step 5 gave fixes
+    for a contract-validated review's findings the session's own review, and the triage never counted
+    the rounds the local review covered."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("One rule holds here and in step 5: a round whose changes only fix findings of a "
+                   "contract-validated review, a local one or the second review, gets the session's own review "
+                   "instead of another contract-validated one.",
+                   "A round the local review covers counts toward the third-round triage of "
+                   "[Keep the cycle converging](#keep-the-cycle-converging) like one a bot reviewed.",
+                   "a round whose changes only fix findings of a contract-validated review gets the session's own "
+                   "review, not another contract-validated one ([step 3](#3-obtain-reviews-for-the-current-head))",
+                   "each head with a completed bot review is one, and so is each head the local independent "
+                   "review of [step 3](#3-obtain-reviews-for-the-current-head) covered in CodeRabbit's place."):
+        assert phrase in review, phrase
+    assert "fixes for them get the session's own review, not another subagent round" not in review
+
+
 def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
     """The issue flows, the queue and the playbook said that a push started the bots' reviews."""
     catalog = FlowCatalog()
