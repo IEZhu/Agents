@@ -317,14 +317,17 @@ every push; read the file in the commit about to be pushed
 
 CodeRabbit is asked at most once per round, and once more after each pause
 that answered one of its requests has passed, while the head still has no
-review. A round
-whose request cannot go out, because another session holds CodeRabbit's key or
-a pause is ahead, or whose request was answered with a pause, does not wait
-for CodeRabbit: the local independent review covers that round. It is a fresh
-contract-validated review of the round's changes, prepared and validated as
-the [merge conditions](#5-merge-when-ready) describe, and its findings are
-handled like a bot's. It keeps the cycle moving; it does not stand in for
-CodeRabbit's review of the final head, which a merge still needs. One rule
+review; the head's first unanswered request, as
+[Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
+item 5 defines it, allows one more. A round whose request cannot go out, because
+another session holds CodeRabbit's key or a pause is ahead, or whose request
+was answered with a pause, or whose second request went unanswered too, does
+not wait for CodeRabbit: the local independent review covers that round. It
+is a fresh contract-validated review of the round's changes, prepared and
+validated as the [merge conditions](#5-merge-when-ready) describe, and its
+findings are handled like a bot's. It keeps the cycle moving; it does not
+stand in for CodeRabbit's review of the final head, which a merge still
+needs. One rule
 holds here and in step 5: a round whose changes only fix findings of a
 contract-validated review, a local one or the second review, gets the
 session's own review instead of another contract-validated one. A round the
@@ -642,7 +645,14 @@ Register those keys in the scope passed to `cooperation_register`, then:
    opening as after a push, waits a few minutes at most: when no run of that
    head appears in that time, the pass did not start, so release the claim
    without a `consumed` record and, once this session holds no claim, request
-   that reviewer's review of the head once, as item 1 says.
+   that reviewer's review of the head once, as item 1 says. A claim held for a
+   request waits a few minutes at most as well: when neither a reply to the
+   request nor a run of the head appears in that time, the request went
+   unanswered, so release the claim without a `consumed` record, record the
+   request as unanswered in the working record, and allow the head one more
+   request, under a new `acquire` once this session holds no claim, and none
+   after a second unanswered one
+   ([step 3](#3-obtain-reviews-for-the-current-head)).
    Never hold the allowance across a wait for findings to be fixed. A pause
    goes into `checkpoint.external_quota` as a `paused`
    observation with its next free time, the verbatim evidence and whether the

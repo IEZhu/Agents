@@ -184,8 +184,14 @@ def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
                    # the pause rules and autodev item 5 ask once more after every pause, so this does
                    # too: two paused requests in one round must not leave the head unaskable.
                    "CodeRabbit is asked at most once per round, and once more after each pause that answered "
-                   "one of its requests has passed, while the head still has no review.",
-                   "the local independent review covers that round",
+                   "one of its requests has passed, while the head still has no review; the head's first "
+                   "unanswered request, as [Claim a reviewer's allowance]"
+                   "(#claim-a-reviewers-allowance-before-spending-it) item 5 defines it, allows one more.",
+                   # The whole trigger list, so a condition added to it fails the pin. A request CodeRabbit
+                   # never answered held the key for good; after a second one the round goes on without it.
+                   "A round whose request cannot go out, because another session holds CodeRabbit's key or a "
+                   "pause is ahead, or whose request was answered with a pause, or whose second request went "
+                   "unanswered too, does not wait for CodeRabbit: the local independent review covers that round.",
                    "it does not stand in for CodeRabbit's review of the final head, which a merge still needs",
                    # Step 4 asks after the round's one push.
                    # A rate-limited or paused run of the head is finished, yet it is no review. Each phrase
@@ -222,6 +228,12 @@ def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
                    "when no run of that head appears in that time, the pass did not start, so release the "
                    "claim without a `consumed` record and, once this session holds no claim, request that "
                    "reviewer's review of the head once, as item 1 says.",
+                   # A request nobody answers does not hold the key for good either.
+                   "A claim held for a request waits a few minutes at most as well: when neither a reply to the "
+                   "request nor a run of the head appears in that time, the request went unanswered, so release "
+                   "the claim without a `consumed` record, record the request as unanswered in the working record, "
+                   "and allow the head one more request, under a new `acquire` once this session holds no claim, "
+                   "and none after a second unanswered one ([step 3](#3-obtain-reviews-for-the-current-head)).",
                    "hold each key whose pass is still to come as item 5 holds a claim taken before a push, "
                    "and publish the pass it starts as consumed (item 6).",
                    "A pass that starts by itself, on the opening of a pull request or on a push to a head "
