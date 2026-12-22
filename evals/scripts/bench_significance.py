@@ -372,13 +372,16 @@ def judge_facts(report: dict[str, Any]) -> dict[str, Any] | None:
 
 def comparability(baseline: dict[str, Any], other: dict[str, Any], base_name: str = "baseline",
                   other_name: str = "variant") -> list[str]:
-    """Why two reports cannot be paired; empty when they can."""
-    facts = {base_name: judge_facts(baseline), other_name: judge_facts(other)}
-    missing = [name for name, found in facts.items() if found is None]
+    """Why two reports cannot be paired; empty when they can.
+
+    The reports are told apart by position: their names only label the text, and two files in
+    different folders may share one (old/report.json against new/report.json).
+    """
+    base, oth = judge_facts(baseline), judge_facts(other)
+    missing = [name for name, found in ((base_name, base), (other_name, oth)) if found is None]
     if missing:
         return [f"{name} does not record its judge's channel, model, profile, effort, temperature, schema mode, "
                 "rubric version and scale" for name in missing]
-    base, oth = facts[base_name], facts[other_name]
     # A report with no recorded answer model next to one with them is not known to match: only two
     # reports that both record none compare equal on it.
     return [f"judge {key}: {base[key]!r} vs {oth[key]!r}" for key in base if base[key] != oth[key]]

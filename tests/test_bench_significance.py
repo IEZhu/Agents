@@ -342,6 +342,28 @@ class TestComparability:
         assert "McNemar exact p" in capsys.readouterr().out
 
 
+    def test_reports_with_the_same_file_name_are_compared_by_position(self, tmp_path, capsys):
+        """old/report.json against new/report.json: the names only label the text, so the variant's
+        judge never stands in for the baseline's, and neither does a missing one."""
+        import json as _json
+
+        from evals.scripts.bench_significance import comparability, main
+
+        assert any(r.startswith("judge model") for r in comparability(
+            _report(), _report(judge={"model": "gpt-6.3-sol"}), "report.json", "report.json"))
+        old = {"config": {"model": "gpt-4o", "judge_model": "gpt-4o"}, "runs": []}
+        assert comparability(old, _report(), "report.json", "report.json") == [
+            "report.json does not record its judge's channel, model, profile, effort, temperature, schema mode, "
+            "rubric version and scale"]
+        assert comparability(_report(), old, "report.json", "report.json") != []
+        for folder, report in (("old", _report()), ("new", _report(judge={"model": "gpt-6.3-sol"}))):
+            (tmp_path / folder).mkdir()
+            (tmp_path / folder / "report.json").write_text(_json.dumps(report))
+        assert main([str(tmp_path / "old" / "report.json"), str(tmp_path / "new" / "report.json")]) == 0
+        out = capsys.readouterr().out
+        assert "NOT COMPARABLE  report.json  vs  report.json" in out and "McNemar" not in out
+
+
 class TestCoverage:
     """More than MAX_INVALID_SHARE of invalid queries decides nothing: the decision gate and every
     paired result with such a report read insufficient data, as the bench headline does."""
