@@ -49,10 +49,20 @@ def _filled(current, skipped, saved: dict, low: datetime, high: datetime) -> lis
     two, the first one starting at ``low`` and the last one ending at ``high``, so after a change of the
     start hour or the time zone a filled day neither overlaps a saved one beside it nor leaves time
     between them in no day; a day with no time left between the two is not filled in. A day another
-    scan saved meanwhile keeps the bounds stored in its file."""
-    edges = [low, *(min(max(current.bounds(day)[1], low), high) for day in skipped[:-1]), high]
-    return [(day, *(store.bounds(saved[day]) if day in saved else (start, end)))
-            for day, start, end in zip(skipped, edges, edges[1:]) if start < end]
+    scan saved meanwhile keeps the bounds stored in its file and holds the days on each side of it the
+    same way: the one before ends where it starts, the one after starts where it ends."""
+    filled, missing = [], []
+    for day in [*skipped, None]:
+        if day is not None and day not in saved:
+            missing.append(day)
+            continue
+        top = high if day is None else store.bounds(saved[day])[0]
+        edges = [low, *(min(max(current.bounds(d)[1], low), top) for d in missing[:-1]), top]
+        filled += [(d, start, end) for d, start, end in zip(missing, edges, edges[1:]) if start < end]
+        if day is not None:
+            filled.append((day, *store.bounds(saved[day])))
+            low, missing = store.bounds(saved[day])[1], []
+    return filled
 
 
 def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None, git=None,

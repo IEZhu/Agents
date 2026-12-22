@@ -146,11 +146,13 @@ says so for that day, and the next scan reads it with the stored bounds.
   that day has a file: the first day filled in starts where the earlier day ends and the last one
   ends where the scan's first day starts, so after a change of the start hour or the time zone no row
   counts in a filled day and a saved one beside it, and a day left with no time between the two is
-  not filled in. What stays unreadable without a modification time, such as a project
-  folder that cannot be listed, counts in every day, so every scan reads the previous day again, and
-  that day takes its counts and found records from each such scan, until it is readable or the day
-  leaves that window; a transcript that cannot be opened counts only in the days up to its last
-  modification, so its day is read again only while it is the newest earlier day.
+  not filled in. A day between them that another scan saved meanwhile keeps its stored bounds and
+  holds the days filled in on each side of it the same way. What stays unreadable without a
+  modification time, such as a project folder that cannot be listed, counts in every day, so every
+  scan reads the previous day again, and that day takes its counts and found records from each such
+  scan, until it is readable or the day leaves that window; a transcript that cannot be opened counts
+  only in the days up to its last modification, so its day is read again only while it is the newest
+  earlier day.
 - **Merge.** A thread the scan finds replaces its record of that day; one it does not find stays, so
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be

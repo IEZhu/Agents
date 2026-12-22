@@ -1058,3 +1058,32 @@ def test_a_saved_day_that_cannot_be_opened_is_named_without_its_path(tmp_path, m
     assert cli.main(["--state", str(state), "scan"]) == 2
     line = [text for text in capsys.readouterr().err.splitlines() if text.startswith("error:")][-1]
     assert str(DAY) in line and str(tmp_path) not in line and "daymap" not in line
+
+
+def test_a_filled_day_starts_where_a_skipped_day_saved_meanwhile_ends(tmp_path, monkeypatch):
+    """Another scan, whose start hour was 6, saves the first skipped day while this one, at 4, reads the
+    days it would fill in: that day keeps its stored bounds and holds the next one filled in, which starts
+    where it ends, so a row of the hour between the two start hours counts in that day only."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    config.mkdir()
+    earlier, between, yesterday = (DAY - timedelta(days=n) for n in (3, 2, 1))
+    run(state, config, earlier, hour=23)
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{yesterday}T05"))
+    stamp = noon(yesterday, 5).timestamp() + 1800
+    os.utime(path, (stamp, stamp))
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    other = settings_module.Settings(timezone="UTC", day_start_hour=6).bounds(between)
+    real_load = store.load_skipped
+
+    def load_skipped(state_dir, days):
+        store.save(state_dir, [Result(between, [], counted)], [(between, *other)], noon(DAY, 12), b"k" * 32)
+        return real_load(state_dir, days)
+
+    monkeypatch.setattr(store, "load_skipped", load_skipped)
+    files = run(state, config, hour=13)
+    assert files[0]["day"] == str(earlier)  # saved before its end, so it is read again first
+    assert [(f["day"], f["start"], f["end"]) for f in files[1:]] == [
+        (str(between), f"{between}T06:00:00Z", f"{yesterday}T06:00:00Z"),
+        (str(yesterday), f"{yesterday}T06:00:00Z", f"{DAY}T04:00:00Z"),
+        (str(DAY), f"{DAY}T04:00:00Z", f"{DAY + timedelta(days=1)}T04:00:00Z")]
+    assert [[r["thread"] for r in f["records"] if r["first"]] for f in files[1:]] == [["claude:" + sid(1)], [], []]
