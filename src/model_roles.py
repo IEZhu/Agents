@@ -860,6 +860,19 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
     return _write(root, base, check.role, change)
 
 
+def _hold_locally(key: tuple[str, str, str, str], entry: dict, now: datetime) -> str | None:
+    """Put ``entry`` into this process's retirements unless the date already there has passed by ``now``
+    and ``entry``'s is later, since a passed date this process knows never moves later. Returns the date
+    kept instead, or None when ``entry`` holds."""
+    with _local_lock:
+        known = _local_retirements.get(key)
+        if (known is not None and parse_time(known["retires_at"]) <= now
+                and parse_time(entry["retires_at"]) > parse_time(known["retires_at"])):
+            return known["retires_at"]
+        _local_retirements[key] = dict(entry)
+        return None
+
+
 def retire(root: Path | str, provider: str, channel: str, model: str, *, retires_at: datetime, source: str,
            base: Snapshot, now: datetime | None = None) -> Outcome:
     """Record the confirmed retirement of one exact model ID on one provider channel.
@@ -867,9 +880,10 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
     It holds in this process at once, whatever the write does; when the write fails the outcome
     warns that other processes do not know of it yet. Replacing a model never lifts its retirement,
     and a retirement whose date the file records as passed is never moved later: a rollback may
-    have dropped a hold on its model since, which a later date would not bring back. This process
-    then keeps the recorded date as well, so the model stays retired here even when the file's
-    entry becomes unusable.
+    have dropped a hold on its model since, which a later date would not bring back. Nor does a
+    passed date this process knows, from an earlier retire or from the file, move later here: the
+    model stays retired in this process whatever the write does, even when the file's entry becomes
+    unusable, and the outcome says so.
     """
     model_id(model, provider, channel)
     _source(source, provider)
@@ -877,8 +891,7 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
     if root is None:
         return Outcome("not_written", "no trusted installation here: the retirement was not recorded anywhere")
     key = (_root_key(root), provider, channel, model)
-    with _local_lock:
-        _local_retirements[key] = value
+    earlier = _hold_locally(key, value, _now(now))  # the passed date this process keeps instead, if any
     kept: list[dict] = []  # the passed retirement the file keeps, which binds every process already
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
@@ -888,12 +901,12 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
         # A rollback drops a hold on a model the file retires (rollback), so once the recorded date has
         # passed, a later one could let a rolled-back model run again without the owner's decision. The
         # time is read under the lock, as a rollback reads it: a date that passed while retire waited counts.
-        if (recorded is not None and parse_time(recorded["retires_at"]) <= _now(now)
+        moment = _now(now)
+        if (recorded is not None and parse_time(recorded["retires_at"]) <= moment
                 and parse_time(value["retires_at"]) > parse_time(recorded["retires_at"])):
             kept.append(recorded)
-            # The later date went into this process before the file decided: the recorded one replaces it.
-            with _local_lock:
-                _local_retirements[key] = dict(recorded)
+            # This process takes the file's passed date too, unless it knows an earlier passed one.
+            _hold_locally(key, recorded, moment)
             return Outcome("not_written", f"{model} on {provider}.{channel} retired on {recorded['retires_at']}, as "
                                           f"{FILE_NAME} records, so retire keeps that date: since it passed, a "
                                           f"rollback may have dropped a hold on {model}, which the later date "
@@ -908,7 +921,11 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
         document["retirements"].setdefault(provider, {}).setdefault(channel, {})[model] = value
         return f"{model} on {provider}.{channel} retires on {value['retires_at']}"
     outcome = _write(root, base, None, change)
-    if outcome.status != "written" and not kept:
+    if earlier is not None and not kept:
+        outcome = Outcome(outcome.status, f"{outcome.message}; this process keeps the passed date {earlier} it "
+                                          f"already knew, so {model} stays retired here", outcome.record,
+                          outcome.reevaluated)
+    elif outcome.status != "written" and not kept:
         outcome = Outcome(outcome.status, f"{outcome.message}; the retirement holds in this process only: other "
                                           "processes do not know of it yet", outcome.record, outcome.reevaluated)
     return outcome

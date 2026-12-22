@@ -278,9 +278,11 @@ it, a failed `fsync` of the directory included, leaves the new file possibly vis
 says its durability is not confirmed and nothing is rolled back blindly; when the result cannot
 be told at all, the outcome says to stop the dependent choice until the file is checked. A
 confirmed retirement holds in the writing process at once and the outcome warns when other
-processes could not learn of it. A record of one scope is never replaced from another: projects
-A and B and a gateway with the same ID never share a confirmation, a price or a replacement. A
-check that is not valid, a scope of `None` included, answers `not_written`.
+processes could not learn of it. A passed date that process already knows, from its own `retire`
+or from the file, never moves later in it: a later date leaves the model retired there, whatever
+the write does, and the outcome says so. A record of one scope is never replaced from another:
+projects A and B and a gateway with the same ID never share a confirmation, a price or a
+replacement. A check that is not valid, a scope of `None` included, answers `not_written`.
 
 ## Trusted roots
 

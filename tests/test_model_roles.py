@@ -916,6 +916,8 @@ def test_a_passed_retirement_is_never_moved_later(root):
                                 base=roles.load(root), now=NOW).status == "written"
     assert roles.load(root).entries[JUDGE]["rolled_back"] == [other]  # the hold on the retired model is gone
     data = (root / roles.FILE_NAME).read_bytes()
+    with roles._local_lock:  # as if another process had retired it: this one knows the date from the file only
+        roles._local_retirements.clear()
     later = roles.retire(root, "openai", "direct", held, retires_at=NOW + timedelta(days=90),
                          source=OPENAI_DOCS + held, base=roles.load(root), now=NOW)
     assert later.status == "not_written", later.message
@@ -929,8 +931,8 @@ def test_a_passed_retirement_is_never_moved_later(root):
     documentation = " ".join((ROOT / "docs" / "model-roles.md").read_text(encoding="utf-8").split())
     assert repair.format("the model", "`rolled_back`") in documentation
     assert (root / roles.FILE_NAME).read_bytes() == data
-    # This process keeps the recorded date as well: with the later one it would list no retirement of
-    # the model once the file's entry became unusable.
+    # This process takes the recorded date, which it knew from the file only: with the later one it would
+    # list no retirement of the model once the file's entry became unusable.
     with roles._local_lock:
         local = roles._local_retirements[(roles._root_key(root), "openai", "direct", held)]
     assert local["retires_at"] == roles.stamp(yesterday), local
@@ -954,6 +956,34 @@ def test_a_passed_retirement_is_never_moved_later(root):
     retirements = roles.load(root).retirements
     assert retirements[("openai", "direct", held)]["retires_at"] == roles.stamp(yesterday - timedelta(days=1))
     assert retirements[("openai", "direct", "gpt-4o")]["retires_at"] == roles.stamp(ahead + timedelta(days=60))
+
+
+def test_a_passed_date_this_process_knows_is_never_moved_later(root):
+    """retire puts its date into this process before the write decides, and a passed date this process
+    already knows stays there when the new one is later, on every path: left alone at the model's
+    unusable entry, and written once that entry is gone, the later date leaves the model retired here,
+    and the outcome says so."""
+    held, yesterday, ahead = "gpt-6.3-sol", NOW - timedelta(days=1), NOW + timedelta(days=90)
+    assert roles.retire(root, "openai", "direct", held, retires_at=yesterday, source=OPENAI_DOCS + held,
+                        base=roles.load(root), now=NOW).status == "written"
+    damaged = json.loads((root / roles.FILE_NAME).read_bytes())
+    damaged["retirements"]["openai"]["direct"][held]["retires_at"] = "not a date"
+    write(root, damaged)
+    keeps = f"this process keeps the passed date {roles.stamp(yesterday)} it already knew, so {held} stays retired here"
+    left = roles.retire(root, "openai", "direct", held, retires_at=ahead, source=OPENAI_DOCS + held,
+                        base=roles.load(root), now=NOW)
+    assert left.status == "not_written" and "left as it is" in left.message, left.message
+    assert roles.retired(roles.load(root), "openai", "direct", NOW) == {held: roles.stamp(yesterday)}
+    with pytest.raises(roles.RoleError, match=f"{held} was retired on {roles.stamp(yesterday)}"):
+        judge(root, explicit=held)
+    assert keeps in left.message and "this process only" not in left.message, left.message
+    del damaged["retirements"]["openai"]["direct"][held]  # the owner removes the unusable entry by hand
+    write(root, damaged)
+    moved = roles.retire(root, "openai", "direct", held, retires_at=ahead, source=OPENAI_DOCS + held,
+                         base=roles.load(root), now=NOW)
+    assert moved.status == "written" and keeps in moved.message, moved.message
+    assert roles.load(root).retirements[("openai", "direct", held)]["retires_at"] == roles.stamp(ahead)
+    assert roles.retired(roles.load(root), "openai", "direct", NOW) == {held: roles.stamp(yesterday)}
 
 
 def test_a_scheduled_retirement_binds_from_its_date(root):
