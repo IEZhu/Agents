@@ -313,6 +313,25 @@ def test_a_grade_is_pass_fail_or_invalid(reply, verdict):
     assert parse_grade(reply)[0] == verdict
 
 
+@pytest.mark.parametrize("reply", ["VERDICT: PASS\n**REASON:** ", "VERDICT: FAIL\nREASON: \n\n", "VERDICT: PASS\nREASON:"])
+def test_an_empty_reason_falls_back_like_a_missing_one(reply):
+    """A valid verdict whose REASON label holds only spaces, as Anthropic returns text untrimmed, takes
+    the same fallback as a reply without a REASON line instead of aborting the run."""
+    import asyncio
+    from types import SimpleNamespace
+
+    from evals.scripts.compare_rules import grade_sample, parse_grade
+
+    verdict, reason = parse_grade(reply)
+    assert verdict in ("PASS", "FAIL") and reason == reply.strip()[:160]
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
+        return reply, {}, 0
+    provider = SimpleNamespace(name="anthropic", complete=complete)
+    case = {"query": "q", "reference": "r", "rubric": "r", "category": "general", "checks": {}}
+    assert asyncio.run(grade_sample(provider, None, "m", case, "an answer"))[1] == verdict
+
+
 def test_a_bold_reason_label_is_not_part_of_the_reason():
     from evals.scripts.compare_rules import parse_grade
 

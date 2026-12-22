@@ -297,8 +297,11 @@ def parse_grade(text: str) -> tuple[str, str]:
     if len(verdicts) != 1:
         problem = "no VERDICT line" if not verdicts else "both PASS and FAIL"
         return "invalid", f"grader reply has {problem}: {(text or '').strip()[:160]!r}"
+    # A REASON label followed only by spaces, as an untrimmed reply may end, gives no reason line:
+    # it takes the fallback of a reply without the label.
     m = _REASON.search(text)
-    reason = m.group(1).strip().splitlines()[0] if m else text.strip()[:160]
+    lines = m.group(1).strip().splitlines() if m else []
+    reason = lines[0] if lines else text.strip()[:160]
     return verdicts.pop(), reason
 
 
