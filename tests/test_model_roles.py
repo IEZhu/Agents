@@ -921,6 +921,13 @@ def test_a_passed_retirement_is_never_moved_later(root):
     assert later.status == "not_written", later.message
     assert f"{held} on openai.direct retired on {roles.stamp(yesterday)}" in later.message, later.message
     assert "by hand" in later.message and "this process only" not in later.message
+    # The hand repair is one edit, as the outcome and the documentation both say: between two saves a
+    # rollback drops the hold just added, since the file still records the passed date.
+    repair = ("in the same edit that adds {} to the {} of each role that must not run it again: between two "
+              "saves, a rollback drops a hold added beside the passed date")
+    assert repair.format(held, "rolled_back") in later.message, later.message
+    documentation = " ".join((ROOT / "docs" / "model-roles.md").read_text(encoding="utf-8").split())
+    assert repair.format("the model", "`rolled_back`") in documentation
     assert (root / roles.FILE_NAME).read_bytes() == data
     # This process keeps the recorded date as well: with the later one it would list no retirement of
     # the model once the file's entry became unusable.

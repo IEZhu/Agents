@@ -345,8 +345,9 @@ retired model: it takes no place, the next rollback drops it, and a rollback off
 adds none. A retirement that only the process recording it knows, because its write failed, ends
 no hold. A dropped hold never comes back, so `retire` keeps a retirement whose recorded date has
 passed: a later date answers `not_written`, and if the provider did move it, the owner writes the
-date into `models.json` by hand, after adding the model to the `rolled_back` of each role that
-must not run it again.
+date into `models.json` by hand in the same edit that adds the model to the `rolled_back` of each
+role that must not run it again: between two saves, a rollback drops a hold added beside the
+passed date, and a check may apply the model beside a moved date without its hold.
 
 ## Known limits
 

@@ -899,8 +899,10 @@ def retire(root: Path | str, provider: str, channel: str, model: str, *, retires
                                           f"rollback may have dropped a hold on {model}, which the later date "
                                           f"{value['retires_at']} would not bring back, and nothing was written. If "
                                           "the provider did move the date, the owner writes it into "
-                                          f"{FILE_NAME} by hand, after adding {model} to the rolled_back of each "
-                                          "role that must not run it again")
+                                          f"{FILE_NAME} by hand in the same edit that adds {model} to the "
+                                          "rolled_back of each role that must not run it again: between two saves, "
+                                          "a rollback drops a hold added beside the passed date, and a check may "
+                                          f"apply {model} beside a moved date without its hold")
         if recorded is None and len(current.retirements) >= MAX_RETIREMENTS:
             return Outcome("not_written", f"the file already holds {MAX_RETIREMENTS} retirements")
         document["retirements"].setdefault(provider, {}).setdefault(channel, {})[model] = value
