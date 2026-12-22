@@ -376,7 +376,7 @@ It is a decision about order, not about closing a backlog.
 ## Provenance
 
 - The backlog was not re-triaged. The 263 placements of 2026-12-04 are kept as they were, from the work map `roadmap-2026-12`, which took them from the `triage` node of `release-2026-12-promo-5dd7`. The 115 issues filed since the snapshot (111 that the map's 17:11Z build of 2026-12-22 showed as unplaced, and #1019 and #1022 to #1024 filed after it) were classified here, by epic first (#877, #888, #908, #914, #968) and then by title and labels.
-- The order of W1 to W3 follows the owner's decisions recorded in the project's journal: W1 began on 2026-12-07; after W0 come the watch service and the round cap, then search with its eval set first, then the cloud coordinator; and the dates come from measured experience rather than a planned rate (all three decided on 2026-12-08). The first map's themes keep their relative order behind them.
+- The order of W1 to W3 follows the owner's decisions recorded in the project's journal: W1 began on 2026-12-07; after W0 come the watch service and the round cap, then search with its eval set first, then the cloud coordinator; and the dates come from measured experience rather than a planned rate (all three decided on 2026-12-08); processes enter W3 ahead of search once their issues are filed (decided on 2026-12-22). The first map's themes keep their relative order behind them.
 - Throughput was measured on 2026-12-22 with `gh` and the map's own link rules, as "What the numbers say" describes.
 - This plan moves no label: the autodev labels follow the owner's yes to a wave.
 - Produced by the personal `roadmap` workflow, which refuses to publish a map while any open issue is unplaced.
