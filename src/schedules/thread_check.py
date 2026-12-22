@@ -14,11 +14,12 @@ thread by its first comment, whose database ID is the one in the thread's ``#dis
 link, and that newest comment, so a finding that arrives after the owner's decision blocks again.
 
 Who "we" are, and which threads and comments count, is the caller's to say: the helper passes
-every thread with its first and last comment, the broker only the threads a runner session may
-resolve, with the comments it has to answer (design 5.2). In autodev mode both tell the agent's
-comments by one rule, `marked`. Nothing here reads GitHub, so a caller that cannot list the
-threads whole fails the check itself. Only the standard library is imported: the helper needs
-nothing but ``gh`` and this checkout.
+every thread with its first and last comment, the broker the threads a runner session may
+resolve and those the owner started while a trusted reply in them waits, with the comments it
+has to answer (design 5.2). In autodev mode both tell the agent's comments by one rule,
+`marked`. Nothing here reads GitHub, so a caller that cannot list the threads whole fails the
+check itself. Only the standard library is imported: the helper needs nothing but ``gh`` and
+this checkout.
 """
 from __future__ import annotations
 
