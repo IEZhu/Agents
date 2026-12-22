@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from src.daymap import __main__ as cli, settings as settings_module, store
+from src.daymap import __main__ as cli, records, settings as settings_module, store
 from src.daymap.scan import coverage, scan
 from src.daymap.settings import SettingsError
 from src.daymap.transcripts import Reader, Result
@@ -1110,3 +1110,27 @@ def test_a_day_too_large_to_write_never_stops_the_later_days_from_being_saved(tm
     assert cli.main(["--state", str(state), "scan"]) == 1
     output = capsys.readouterr()
     assert f"day {DAY}: " in output.out and f"error: day {yesterday}: not saved" in output.err
+
+
+def test_a_day_is_saved_only_while_open_repo_remove_can_still_rewrite_it(tmp_path, monkeypatch, capsys):
+    """A short open name takes less room than its digest, so a day that only just fits the size the day
+    map reads back could not be rewritten without the name: the scan does not write it. With that room
+    left it writes the day, and open-repo remove rewrites it to exactly that size."""
+    short = "h.io/o/n"
+    state, config = enabled(tmp_path / "state", short), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    git = lambda folder: short  # noqa: E731 - the workspace is the only open place
+    path = state / "daymap" / "days" / f"{DAY}.json"
+    run(state, config, git=git)
+    size = len(path.read_bytes())
+    path.unlink()
+    grown = len(json.dumps(records.private_place(b"k", short))) - len(json.dumps({"class": "open", "repo": short}))
+    assert grown > 0
+    monkeypatch.setattr(store, "MAX_DAY_BYTES", size + grown - 1)
+    left = run(state, config, git=git)
+    assert left == [] and left.refused == [DAY] and not path.exists()
+    monkeypatch.setattr(store, "MAX_DAY_BYTES", size + grown)
+    assert [f["day"] for f in run(state, config, git=git)] == [str(DAY)] and len(path.read_bytes()) == size
+    assert cli.main(["--state", str(state), "open-repo", "remove", short]) == 0
+    assert "rewritten: 1" in capsys.readouterr().out and len(path.read_bytes()) == size + grown
+    assert "h.io" not in path.read_text(encoding="utf-8")

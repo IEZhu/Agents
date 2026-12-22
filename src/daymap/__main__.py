@@ -85,8 +85,8 @@ def _scan(state: Path, days: int) -> int:
         print(f"day {day.isoformat()}: not filled in, its name in the days directory holds an entry that is not "
               "a regular file; no day before the first one scanned was filled in")
     for day in saved.refused:
-        print(f"error: day {day.isoformat()}: not saved, its file would be too large to read back; "
-              "it is left as it was", file=sys.stderr)
+        print(f"error: day {day.isoformat()}: not saved, its file would be too large to read back, now or once "
+              "open-repo remove replaced its open repositories by digests; it is left as it was", file=sys.stderr)
     return 1 if saved.refused else 0
 
 
