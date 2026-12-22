@@ -118,6 +118,12 @@ the installation's environment first: without it no zone name, `--timezone` incl
 holds no `service.json`: a state directory belongs to one installation, and the running service may
 use another.
 
+`open-repo add` and `open-repo remove` take a repository as `host/owner/name`, as
+`host:port/owner/name` or as its clone URL. A clone URL is named as the reader names an `origin`
+remote (`origin_identity` in `src/daymap/transcripts.py`), with an explicit port kept:
+`https://host.example:8443/owner/name.git` is `host.example:8443/owner/name`, and adding or removing
+it leaves `host.example/owner/name` as it is.
+
 ## Verification
 
 `tests/test_daymap_transcripts.py` builds every field of the record from the committed rows in

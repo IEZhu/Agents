@@ -81,8 +81,8 @@ def _open_repo(state: Path, arguments) -> int:
         for repo in settings_module.load(state).open_repositories:
             print(repo)
         return 0
-    from src.user_flows import normalize_origin
-    repo = records.repository(normalize_origin(arguments.repo) or arguments.repo)
+    from .transcripts import origin_identity  # a clone URL named as the reader names a remote, port kept
+    repo = records.repository(origin_identity(arguments.repo) or arguments.repo)
     if repo is None:
         raise SettingsError("give the repository as host/owner/name or as its clone URL")
     _note_write(state)

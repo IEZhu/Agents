@@ -321,6 +321,19 @@ def test_settings_commands_and_a_linked_directory(tmp_path, monkeypatch, capsys)
     assert list((tmp_path / "elsewhere").iterdir()) == []
 
 
+def test_open_repo_names_a_clone_url_with_its_port_as_the_reader_does(tmp_path, capsys):
+    """A clone URL's explicit port is kept, as ``origin_identity`` keeps it, so adding or removing the
+    repository on another port never changes the entry of the one on the default port (#1008)."""
+    state = tmp_path / "state"
+    for repo in ("host.example/owner/name", "host.example:2222/owner/name", "https://host.example:8443/Owner/Name.git"):
+        assert cli.main(["--state", str(state), "open-repo", "add", repo]) == 0
+    assert settings_module.load(state).open_repositories == (
+        "host.example/owner/name", "host.example:2222/owner/name", "host.example:8443/owner/name")
+    assert cli.main(["--state", str(state), "open-repo", "remove", "ssh://git@host.example:8443/owner/name.git"]) == 0
+    assert "removed host.example:8443/owner/name" in capsys.readouterr().out
+    assert settings_module.load(state).open_repositories == ("host.example/owner/name", "host.example:2222/owner/name")
+
+
 def test_the_guide_states_what_is_read_kept_and_never_kept():
     guide = (Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8")
     for heading in ("## What is read", "## What is kept", "## What is never kept"):
