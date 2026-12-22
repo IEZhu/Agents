@@ -6,8 +6,10 @@
 # fails again. When a fixed version ships, bump the dependency and delete its
 # entry in the same change; with no entry left, keep the file as
 # `vulnerabilities: []`, because Trivy fails when the named ignore file is missing.
-# tests/test_vulnerability_gate.py rejects an entry without a reason or an
-# expiry, and any field Trivy does not read.
+# .github/scripts/check_scan_exceptions.py, which the scan runs before Trivy and
+# tests/test_vulnerability_gate.py loads, rejects an entry without a reason or
+# with a missing, zero or far expiry, and any field Trivy does not read; each
+# release publication also refuses while an entry has expired.
 vulnerabilities:
   - id: CVE-2026-137940
     statement: >-
