@@ -719,6 +719,42 @@ def test_check_complete_blocks_on_what_a_runner_session_has_not_answered(tmp_pat
                                      "reason": "unresolved, and c11 by coderabbitai waits for an answer"}
 
 
+@pytest.mark.parametrize("resolved, state", [(False, "unresolved, and"), (True, "resolved, but")])
+def test_check_complete_gates_a_trusted_reply_in_a_thread_the_owner_started(tmp_path, credentials, resolved, state):
+    """Item 3 counts a trusted bot's reply to the owner as a finding, so the check reads the threads the
+    owner account started too, open or resolved. Resolving one stays the owner's (item 6), so it gates
+    only while such a reply waits for an answer, as a resolved thread would, and is left for the owner
+    once answered; both lists name it by its first comment."""
+    threads = [
+        checked("PRRT_owner", note(1, OWNER, "Should x be renamed?"), note(2, CODERABBIT, "Yes, and y has a bug."),
+                note(3, STRANGER, "+1"), resolved=resolved),
+        # The agent's marked reply answers the bot's reply before it, not the one after it.
+        checked("PRRT_owner_late", note(11, OWNER, "Why x?"), note(12, CODERABBIT, "Because of y."),
+                note(13, OWNER, f"{MARKER}\nChanged in abc1234."), note(14, CODERABBIT, "Not addressed yet"),
+                resolved=resolved),
+        checked("PRRT_owner_answered", note(21, OWNER, "Why x?"), note(22, CODERABBIT, "Because of y."),
+                note(23, OWNER, f"{MARKER}\nChanged in abc1234."), resolved=resolved),
+        # Without a trusted reply the owner's thread holds no finding: it never gates.
+        checked("PRRT_owner_alone", note(31, OWNER, "A note to self"), note(32, STRANGER, "Me too"),
+                resolved=resolved),
+    ]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+
+    def owners(*names):
+        return [] if resolved else [{"thread": name, "path": "src/x.py", "line": 1, "comment": first}
+                                    for name, first in names]
+    assert ask(registry, "gh.check_complete")["result"] == {"passed": False, "blocking": [
+        {"thread": "PRRT_owner", "path": "src/x.py", "line": 1, "comment": 1,
+         "reason": f"{state} c2 by coderabbitai waits for an answer"},
+        {"thread": "PRRT_owner_late", "path": "src/x.py", "line": 1, "comment": 11,
+         "reason": f"{state} c14 by coderabbitai waits for an answer"}],
+        "for_owner": owners(("PRRT_owner_answered", 21), ("PRRT_owner_alone", 31))}
+    # Answered in the round's pull request comment: no longer gating, and left for the owner while open.
+    assert ask(registry, "gh.check_complete", {"findings": "comment:2,comment:14"})["result"] == {
+        "passed": True, "blocking": [], "for_owner": owners(("PRRT_owner", 1), ("PRRT_owner_late", 11),
+                                                            ("PRRT_owner_answered", 21), ("PRRT_owner_alone", 31))}
+
+
 def test_check_complete_decides_with_the_shared_rule(tmp_path, credentials, monkeypatch):
     """The broker's check is `thread_check.decide`, the rule of `scripts/dev/pr_threads.py --check-complete`,
     with the agent's marked comments as its own and the result's comment findings as answered."""

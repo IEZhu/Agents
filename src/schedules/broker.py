@@ -39,8 +39,9 @@ write below refuses for any other stage, so the implement session has only the r
   autodev items 8 and 10; #987) with `src.schedules.thread_check`, the rule of
   ``scripts/dev/pr_threads.py --check-complete``, on what a runner session answers: the threads it
   may resolve, with the comments of allowlisted bots and its own, a finding its ``findings`` name
-  counting as answered (the session answers in a pull request comment, not in the thread). Other
-  open threads are listed for the owner. A listing it cannot read whole refuses the check.
+  counting as answered (the session answers in a pull request comment, not in the thread), and a
+  thread the owner account started while an allowlisted bot's reply in it waits for an answer.
+  Other open threads are listed for the owner. A listing it cannot read whole refuses the check.
 * ``gh.read`` reads one endpoint of `READS` under ``/repos/<repository>/``.
 
 Runner-internal operations are methods, never registered: `Broker.cleanup` executes the gate's
@@ -1156,25 +1157,35 @@ class Broker:
         decided by `thread_check.decide` as ``scripts/dev/pr_threads.py --check-complete`` decides it.
         A runner session answers in a pull request comment, so it is checked on what it answers: the
         threads it may resolve (`_resolvable`), with only the comments of allowlisted bots and its own
-        (design 5.2), where a comment its result's ``findings`` name counts as answered. The other
-        open threads do not gate; they are listed for the owner. A thread longer than
+        (design 5.2), where a comment its result's ``findings`` name counts as answered. A thread the
+        owner account started (`_owner_started`) is the owner's to resolve, but an allowlisted bot's
+        reply in it is a finding (item 3): read the same way, such a thread gates only while one of
+        those replies waits for an answer, resolved or not. The other open threads do not gate; they
+        are listed for the owner. Both lists name a thread by its first comment. A thread longer than
         `MAX_THREAD_COMMENTS`, like any listing the broker cannot read whole, refuses the check."""
         self._bound("check_complete")
         handled = {int(item.partition(":")[2]) for item in (args.get("findings") or "").split(",")
                    if item.startswith("comment:")}
-        gating, owner = [], []
+        gating, owner, firsts = [], [], {}
         for thread in self._threads(request, CHECK_QUERY, "check_complete"):
             comments = thread.get("comments") if isinstance(thread.get("comments"), dict) else {}
             if (comments.get("pageInfo") or {}).get("hasNextPage"):
                 raise BrokerRefused(f"check_complete: a thread has more than {MAX_THREAD_COMMENTS} comments")
             nodes = [node for node in comments.get("nodes") or [] if isinstance(node, dict)]
-            if _resolvable(thread):
-                gating.append({**thread, "comments": [node for node in nodes if _trusted(node) or _agents(node)]})
+            answerable = [node for node in nodes if _trusted(node) or _agents(node)]
+            first = nodes[0].get("databaseId") if nodes else None
+            # The owner resolves a thread it started, so only a trusted reply that waits makes it gate.
+            owners_finding = _owner_started(thread) and thread_check.waiting(answerable, _agents, handled)
+            if _resolvable(thread) or owners_finding:
+                gating.append({**thread, "comments": answerable})
+                # The rule names a thread by the first comment it reads: in an owner's thread, a bot's reply.
+                firsts[thread["id"]] = first
             elif not thread.get("isResolved"):
                 owner.append({"thread": thread["id"], "path": thread.get("path"), "line": thread.get("line"),
-                              "comment": nodes[0].get("databaseId") if nodes else None})
+                              "comment": first})
         decision = thread_check.decide(gating, _agents, handled=handled)
-        return {"passed": decision.passed, "blocking": [asdict(verdict) for verdict in decision.blocking],
+        return {"passed": decision.passed,
+                "blocking": [{**asdict(verdict), "comment": firsts[verdict.thread]} for verdict in decision.blocking],
                 "for_owner": owner}
 
     def resolve_thread(self, args: dict, request: RequestContext) -> dict:
@@ -1479,12 +1490,22 @@ def _utc(text: Any) -> datetime | None:
     return moment
 
 
+def _first(thread: Mapping) -> Mapping:
+    """The thread's first comment as GraphQL returns it, or an empty mapping."""
+    comments = ((thread.get("comments") or {}).get("nodes") or [])
+    return comments[0] if comments and isinstance(comments[0], dict) else {}
+
+
 def _resolvable(thread: Mapping) -> bool:
     """The first comment is an allowlisted bot's, or the owner account's with the agent marker."""
-    comments = ((thread.get("comments") or {}).get("nodes") or [])
-    if not comments or not isinstance(comments[0], dict):
-        return False
-    return _trusted(comments[0]) or _agents(comments[0])
+    first = _first(thread)
+    return _trusted(first) or _agents(first)
+
+
+def _owner_started(thread: Mapping) -> bool:
+    """The first comment is the owner account's without the agent marker: a thread the owner started."""
+    first = _first(thread)
+    return _owners(first) and not _agents(first)
 
 
 def _author(comment: Mapping) -> Mapping:
@@ -1501,12 +1522,16 @@ def _trusted(comment: Mapping) -> bool:
             and trusted_bot({"login": f"{login}[bot]", "id": identifier}))
 
 
+def _owners(comment: Mapping) -> bool:
+    """A GraphQL comment of the owner account, which the owner and the agent share (design 5.1)."""
+    author = _author(comment)
+    return author.get("__typename") == "User" and author.get("databaseId") == OWNER_ID
+
+
 def _agents(comment: Mapping) -> bool:
     """A GraphQL comment of the agent: the owner account's, starting with the marker line by the rule
     the thread helper reads it with (`thread_check.marked`)."""
-    author = _author(comment)
-    return (author.get("__typename") == "User" and author.get("databaseId") == OWNER_ID
-            and thread_check.marked(comment.get("body")))
+    return _owners(comment) and thread_check.marked(comment.get("body"))
 
 
 def register(registry: Registry, broker: Broker) -> Broker:
