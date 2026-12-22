@@ -1,7 +1,9 @@
 """The thread check before a review completes (#987): which review threads block, and why.
 
 flows/pr-review.md runs it in step 5 and before both completion statuses of its autodev mode
-(items 8 and 10), with `scripts/dev/pr_threads.py --check-complete` in an interactive session.
+(items 8 and 10). One rule decides it for both callers: `scripts/dev/pr_threads.py
+--check-complete` in an interactive session, and the broker's ``gh.check_complete``
+(`src.schedules.broker`) in a runner session.
 
 A thread blocks while it is unresolved, and while a comment in it waits for an answer: a comment
 that is not ours, with no comment of ours after it in the thread, and that the caller does not
@@ -10,9 +12,10 @@ since it cannot reply in a thread). A thread the owner said does not block is ex
 by its first comment, whose database ID is the one in the thread's ``#discussion_r<ID>`` link.
 
 Who "we" are, and which threads and comments count, is the caller's to say: the helper passes
-every thread with its first and last comment. Nothing here reads GitHub, so a caller that cannot
-list the threads whole fails the check itself. Only the standard library is imported: the helper
-needs nothing but ``gh`` and this checkout.
+every thread with its first and last comment, the broker only the threads a runner session may
+resolve, with the comments it has to answer (design 5.2). Nothing here reads GitHub, so a caller
+that cannot list the threads whole fails the check itself. Only the standard library is imported:
+the helper needs nothing but ``gh`` and this checkout.
 """
 from __future__ import annotations
 

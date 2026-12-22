@@ -107,8 +107,9 @@ add the PR, its rounds, the findings already seen and the head of the trusted st
    paths as `session_writable` and the session's root PID as `session_root`; the record's
    `endpoint` is written before the session starts. The runner names the stage to the broker
    (`Broker.enter_stage`) for the session's length: only the submit session's `gh.*` writes are
-   answered, so the implement session has `gh.read` and `gh.threads` and nothing else (design
-   9.4); each broker log entry of a session names its stage.
+   answered, so the implement session has the reads `gh.read`, `gh.threads` and
+   `gh.check_complete` and nothing else (design 9.4); each broker log entry of a session names
+   its stage.
 6. `sandbox.build` with the stage's output schema as `--json-schema`, `probes.guard` (a probe
    session for a stage with Bash, the static checks for `select`), `probes.record_report`. A
    failed report refuses the run before the session and turns the schedule off (#350;

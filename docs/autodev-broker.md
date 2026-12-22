@@ -64,10 +64,11 @@ branch deletion, no issue-body edit and no repository-label operation.
 (`Broker.enter_stage`, None between sessions; the constructor's `stage` is None by default). A
 session's write (`gh.push`, `gh.pr_create`, `gh.pr_edit`, `gh.comment`, `gh.comment_edit`,
 `gh.label`, `gh.resolve_thread`) is refused unless the stage is one of `SESSION_WRITE_STAGES`,
-which is only `submit`: the implement session reads (`gh.read`, `gh.threads`) and nothing more,
-so its push and pull request wait for the runner's checks after the stage (design 9.4). The
-refusal is logged, and every log entry written while a stage is named carries `stage`. The
-runner-internal operations pass no request and are not bound to a stage.
+which is only `submit`: the implement session reads (`gh.read`, `gh.threads`,
+`gh.check_complete`) and nothing more, so its push and pull request wait for the runner's checks
+after the stage (design 9.4). The refusal is logged, and every log entry written while a stage is
+named carries `stage`. The runner-internal operations pass no request and are not bound to a
+stage.
 
 | Type | Arguments | What the broker checks |
 |---|---|---|
@@ -78,12 +79,13 @@ runner-internal operations pass no request and are not bound to a stage.
 | `gh.comment_edit` | `comment_id`, `body` | Only a comment this run's `gh.comment` wrote (a `done` entry of the broker log). Never the selection comment, a state comment or any comment an earlier run recorded. |
 | `gh.label` | `number`, `label`, `action` (`add` or `remove`) | `autodev` may only be added, and only to this run's PR; `autodev:blocked` may be added or removed on this run's issue or PR. Removing `autodev` and setting or removing the claim `autodev:in-progress` are runner-internal (`select`, `cleanup`), because the gate's WIP limit and claim depend on them. The owner's labels (`autodev:ready`, `autodev:next`, `autodev:skip`) are never set or removed. |
 | `gh.threads` | none | Lists this run's PR review threads (fixed GraphQL query) with whether each is resolvable. |
+| `gh.check_complete` | `findings` (the result's finding IDs, comma-separated, at most 200) | Read only. The thread check before a completion status ([pr-review](../flows/pr-review.md#autodev-mode), items 8 and 10; #987), decided by `src.schedules.thread_check`, the rule `scripts/dev/pr_threads.py --check-complete` uses. A session answers in a pull request comment, not in a thread, so the check covers the threads `gh.resolve_thread` would resolve, with only the comments of allowlisted bots and the agent's own marked ones, and a `comment:<id>` the findings name counts as answered. A thread blocks while it is unresolved or while one of those comments has neither an answer of the agent after it in the thread nor a mention in the findings. The answer is `{"passed", "blocking": [{"thread", "path", "line", "comment", "reason"}], "for_owner"}`, where `for_owner` lists the other open threads, which do not gate (design 5.2). More than `MAX_THREAD_PAGES` thread pages, or more than 100 comments in one thread, refuses the check. |
 | `gh.resolve_thread` | `thread_id` | Only a thread of this run's PR that the broker fetched itself, whose first comment is from an allowlisted bot (login and account ID, `gate.TRUSTED_BOTS`) or is the owner account's and starts with the marker. GraphQL names a bot author with `__typename` `Bot` and a login without `[bot]` (`coderabbitai`, account ID 136622811, checked on PR #365); the broker appends `[bot]` to a Bot's login before the allowlist check, and a User node never counts as a bot. A Bot without an integer `databaseId` never matches, and `gate.trusted_bot` requires an allowlisted login with its integer ID. |
 | `gh.read` | `endpoint`, `number` or `sha`, `page` | One of the fixed endpoints under `/repos/<repository>/`: `issue`, `issue_comments`, `issue_events`, `pull`, `pull_reviews`, `pull_comments`, `pull_files`, `pull_commits`, `commit_status`, `check_runs`. The answer is `{"data": <GitHub's JSON>, "next_page": <whether the Link header names a next page>}`. |
 
-GraphQL is sent only by the broker, only with the two documents in `DOCUMENTS` (the thread query
-and the `resolveReviewThread` mutation), compared by identity, so no session text becomes a
-GraphQL document. REST paths are built by the broker and must lie under `/repos/<repository>/`.
+GraphQL is sent only by the broker, only with the three documents in `DOCUMENTS` (the thread
+query, the `resolveReviewThread` mutation and the check's thread query with every comment),
+compared by identity, so no session text becomes a GraphQL document. REST paths are built by the broker and must lie under `/repos/<repository>/`.
 
 **Closing keywords** (`close`, `fix`, `resolve` and their forms, after any character but a
 letter or digit, so `_Closes #12_` counts, followed by `#N`, `GH-N`, `OWNER/REPO#N` or an issue or
@@ -107,9 +109,9 @@ zero-width and other invisible format characters removed, and with HTML entities
 until nothing changes (`&#64;` and `&amp;#64;` render as `@`).
 
 **Closing and deadlines.** A session's write checks the socket's `closing()` again right before it
-is sent, after the checks and scans. `gh.threads` and `gh.resolve_thread` start a GraphQL call only
-while a whole API timeout (`TIMEOUT`, 30 s) still fits before the request's deadline, so a slow
-GitHub answers "ask again" instead of outlasting it.
+is sent, after the checks and scans. `gh.threads`, `gh.check_complete` and `gh.resolve_thread`
+start a GraphQL call only while a whole API timeout (`TIMEOUT`, 30 s) still fits before the
+request's deadline, so a slow GitHub answers "ask again" instead of outlasting it.
 
 ## Runner-internal operations
 

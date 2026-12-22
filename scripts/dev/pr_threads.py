@@ -30,10 +30,10 @@ numeric account ID (`gate.trusted_bot`), is a trusted source of findings (design
 `--check-complete` makes the thread check of flows/pr-review.md (step 5, and autodev items 8
 and 10) and exits 0 when the threads allow completion, 1 when a thread blocks, each printed with
 its reason, and 2 when the check cannot run: a listing `gh` or the broker refuses does not pass.
-The rule is `src.schedules.thread_check`: a thread blocks while it is unresolved, or while a
-comment in it has no answer of yours after it, with "yours" as above for the mode. `--exempt`
-names a thread the owner said does not block, by its first comment as the check prints it
-(`c123`), or as the number of its `#discussion_r123` link.
+The rule is `src.schedules.thread_check`, which the broker's `gh.check_complete` shares: a thread
+blocks while it is unresolved, or while a comment in it has no answer of yours after it, with
+"yours" as above for the mode. `--exempt` names a thread the owner said does not block, by its
+first comment as the check prints it (`c123`), or as the number of its `#discussion_r123` link.
 """
 import argparse
 import json
@@ -189,8 +189,8 @@ def show(repo: str, number: int, me: str, resolve_mine: bool, mode: str = DEFAUL
 
 
 def thread_check():
-    """`src.schedules.thread_check`, the check's rule; it imports only the standard library, so the
-    default mode still needs nothing but `gh`."""
+    """`src.schedules.thread_check`, the rule the broker's `gh.check_complete` shares; it imports only
+    the standard library, so the default mode still needs nothing but `gh`."""
     _on_path()
     from src.schedules import thread_check as rule
 

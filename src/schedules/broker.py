@@ -9,8 +9,8 @@ passthrough. The broker sends GraphQL itself, with the fixed documents of `DOCUM
 
 Socket operations (all session-bound). Only the ``submit`` stage session writes (#347 review):
 the runner names the stage whose session the socket serves (`Broker.enter_stage`), and every
-write below refuses for any other stage, so the implement session has only ``gh.read`` and
-``gh.threads``. Each log entry of a session operation names the stage.
+write below refuses for any other stage, so the implement session has only the reads ``gh.read``,
+``gh.threads`` and ``gh.check_complete``. Each log entry of a session operation names the stage.
 
 * ``gh.push`` pushes the run's branch with the deploy key, only when the head is the promoted
   ``refs/heads/claude/autodev-<issue>-<slug>`` of the trusted repository (a commit the runner
@@ -35,6 +35,12 @@ write below refuses for any other stage, so the implement session has only ``gh.
 * ``gh.threads`` lists this run's PR review threads and ``gh.resolve_thread`` resolves one of
   them, only when its first comment is from an allowlisted bot (`src.schedules.gate.TRUSTED_BOTS`,
   login and ID) or is the owner account's and starts with `MARKER`.
+* ``gh.check_complete`` makes the thread check before a completion status (flows/pr-review.md,
+  autodev items 8 and 10; #987) with `src.schedules.thread_check`, the rule of
+  ``scripts/dev/pr_threads.py --check-complete``, on what a runner session answers: the threads it
+  may resolve, with the comments of allowlisted bots and its own, a finding its ``findings`` name
+  counting as answered (the session answers in a pull request comment, not in the thread). Other
+  open threads are listed for the owner. A listing it cannot read whole refuses the check.
 * ``gh.read`` reads one endpoint of `READS` under ``/repos/<repository>/``.
 
 Runner-internal operations are methods, never registered: `Broker.cleanup` executes the gate's
@@ -78,7 +84,7 @@ import stat
 import subprocess
 import threading
 import unicodedata
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -86,7 +92,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request
 
-from . import github, gitsafe, paths, records, repos, scan
+from . import github, gitsafe, paths, records, repos, scan, thread_check
 from .gate import (
     CLAIM_LABEL,
     OWNER_ID,
@@ -143,6 +149,7 @@ WRITE_DEADLINE = 60.0
 PUSH_DEADLINE = 120.0
 MAX_OUTGOING_BYTES = 4_000_000  # diff and commit messages of one push, at most what the scan takes
 MAX_THREAD_PAGES = 5
+MAX_THREAD_COMMENTS = 100  # the comments of one thread the check reads; a longer thread refuses it
 TITLE_MAX = 256
 COMMENT_ID_MAX = 2 ** 53  # GitHub's numeric IDs exceed the socket's default integer range
 
@@ -152,6 +159,9 @@ _LABEL = re.compile(r"[a-z][a-z0-9:-]{0,49}")
 _ACTION = re.compile(r"add|remove")
 _THREAD_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FINDING_ID = re.compile(r"(?:review|comment):[0-9]{1,20}")
+# The ``findings`` of `Broker.check_complete`: the result's finding IDs, comma-separated (the socket
+# takes no list), at most as many as a state comment holds.
+_FINDINGS = re.compile(rf"{_FINDING_ID.pattern}(?:,{_FINDING_ID.pattern}){{0,{MAX_STATE_FINDINGS - 1}}}")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # GitHub's closing keywords followed by a reference: #N, GH-N, OWNER/REPO#N or an issue/PR URL.
 # The keyword may follow any non-alphanumeric character, also ``_`` of Markdown emphasis.
@@ -215,7 +225,25 @@ RESOLVE_MUTATION = """\
 mutation($threadId: ID!) {
   resolveReviewThread(input: {threadId: $threadId}) { thread { id isResolved } }
 }"""
-DOCUMENTS = (THREADS_QUERY, RESOLVE_MUTATION)
+# The thread check reads every comment of a thread, oldest first (`MAX_THREAD_COMMENTS`).
+CHECK_QUERY = """\
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          id isResolved path line
+          comments(first: 100) {
+            pageInfo { hasNextPage }
+            nodes { databaseId body author { __typename login ... on Bot { databaseId } ... on User { databaseId } } }
+          }
+        }
+      }
+    }
+  }
+}"""
+DOCUMENTS = (THREADS_QUERY, RESOLVE_MUTATION, CHECK_QUERY)
 
 ApiTransport = Callable[[str, str, Mapping[str, str], "bytes | None"], tuple[int, Mapping[str, str], bytes]]
 PushRunner = Callable[..., subprocess.CompletedProcess]
@@ -1107,21 +1135,47 @@ class Broker:
                              "resolvable": _resolvable(thread), "path": thread.get("path")}
                             for thread in self._threads(request)]}
 
-    def _threads(self, request: RequestContext) -> list[dict]:
+    def _threads(self, request: RequestContext, document: str = THREADS_QUERY, op: str = "threads") -> list[dict]:
         if self.run.pr is None:
-            raise BrokerRefused("threads: this run has no PR")
+            raise BrokerRefused(f"{op}: this run has no PR")
         owner, name = self.run.repository.split("/", 1)
         found, after = [], None
         for _ in range(MAX_THREAD_PAGES):
-            self._time_left("threads", request)
-            data = self._graphql(THREADS_QUERY, {"owner": owner, "name": name, "number": self.run.pr, "after": after})
+            self._time_left(op, request)
+            data = self._graphql(document, {"owner": owner, "name": name, "number": self.run.pr, "after": after})
             threads = (((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {})
             found.extend(node for node in threads.get("nodes") or [] if isinstance(node, dict) and node.get("id"))
             page = threads.get("pageInfo") or {}
             if not page.get("hasNextPage"):
                 return found
             after = page.get("endCursor")
-        raise BrokerRefused(f"threads: more than {MAX_THREAD_PAGES} pages")
+        raise BrokerRefused(f"{op}: more than {MAX_THREAD_PAGES} pages")
+
+    def check_complete(self, args: dict, request: RequestContext) -> dict:
+        """The thread check before a completion status (flows/pr-review.md, autodev items 8 and 10),
+        decided by `thread_check.decide` as ``scripts/dev/pr_threads.py --check-complete`` decides it.
+        A runner session answers in a pull request comment, so it is checked on what it answers: the
+        threads it may resolve (`_resolvable`), with only the comments of allowlisted bots and its own
+        (design 5.2), where a comment its result's ``findings`` name counts as answered. The other
+        open threads do not gate; they are listed for the owner. A thread longer than
+        `MAX_THREAD_COMMENTS`, like any listing the broker cannot read whole, refuses the check."""
+        self._bound("check_complete")
+        handled = {int(item.partition(":")[2]) for item in (args.get("findings") or "").split(",")
+                   if item.startswith("comment:")}
+        gating, owner = [], []
+        for thread in self._threads(request, CHECK_QUERY, "check_complete"):
+            comments = thread.get("comments") if isinstance(thread.get("comments"), dict) else {}
+            if (comments.get("pageInfo") or {}).get("hasNextPage"):
+                raise BrokerRefused(f"check_complete: a thread has more than {MAX_THREAD_COMMENTS} comments")
+            nodes = [node for node in comments.get("nodes") or [] if isinstance(node, dict)]
+            if _resolvable(thread):
+                gating.append({**thread, "comments": [node for node in nodes if _trusted(node) or _agents(node)]})
+            elif not thread.get("isResolved"):
+                owner.append({"thread": thread["id"], "path": thread.get("path"), "line": thread.get("line"),
+                              "comment": nodes[0].get("databaseId") if nodes else None})
+        decision = thread_check.decide(gating, _agents, handled=handled)
+        return {"passed": decision.passed, "blocking": [asdict(verdict) for verdict in decision.blocking],
+                "for_owner": owner}
 
     def resolve_thread(self, args: dict, request: RequestContext) -> dict:
         self._writable("resolve_thread", request)
@@ -1430,17 +1484,28 @@ def _resolvable(thread: Mapping) -> bool:
     comments = ((thread.get("comments") or {}).get("nodes") or [])
     if not comments or not isinstance(comments[0], dict):
         return False
-    first = comments[0]
-    author = first.get("author") or {}
-    if not isinstance(author, dict):
-        return False
+    return _trusted(comments[0]) or _agents(comments[0])
+
+
+def _author(comment: Mapping) -> Mapping:
+    author = comment.get("author")
+    return author if isinstance(author, dict) else {}
+
+
+def _trusted(comment: Mapping) -> bool:
+    """A GraphQL comment of an allowlisted bot. GraphQL names a bot ``coderabbitai`` (``__typename``
+    Bot); REST and TRUSTED_BOTS say ``coderabbitai[bot]``. The account ID is the same in both."""
+    author = _author(comment)
     login, identifier = author.get("login"), author.get("databaseId")
-    # GraphQL names a bot ``coderabbitai`` (``__typename`` Bot); REST and TRUSTED_BOTS say
-    # ``coderabbitai[bot]``. The account ID is the same in both.
-    if author.get("__typename") == "Bot" and isinstance(login, str) and type(identifier) is int:
-        return trusted_bot({"login": f"{login}[bot]", "id": identifier})
-    return (author.get("__typename") == "User" and identifier == OWNER_ID
-            and str(first.get("body") or "").startswith(MARKER + "\n"))
+    return (author.get("__typename") == "Bot" and isinstance(login, str) and type(identifier) is int
+            and trusted_bot({"login": f"{login}[bot]", "id": identifier}))
+
+
+def _agents(comment: Mapping) -> bool:
+    """A GraphQL comment of the agent: the owner account's, starting with the marker line."""
+    author = _author(comment)
+    return (author.get("__typename") == "User" and author.get("databaseId") == OWNER_ID
+            and str(comment.get("body") or "").startswith(MARKER + "\n"))
 
 
 def register(registry: Registry, broker: Broker) -> Broker:
@@ -1467,6 +1532,8 @@ def register(registry: Registry, broker: Broker) -> Broker:
                                                  "action": Field(str, pattern=_ACTION)},
                       deadline=WRITE_DEADLINE, **session)
     registry.register("gh.threads", broker.threads, deadline=WRITE_DEADLINE, **session)
+    registry.register("gh.check_complete", broker.check_complete,
+                      {"findings": Field(str, pattern=_FINDINGS, required=False)}, deadline=WRITE_DEADLINE, **session)
     registry.register("gh.resolve_thread", broker.resolve_thread, {"thread_id": Field(str, pattern=_THREAD_ID)},
                       deadline=WRITE_DEADLINE, **session)
     registry.register("gh.read", broker.read,

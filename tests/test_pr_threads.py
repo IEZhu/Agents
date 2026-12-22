@@ -1,5 +1,6 @@
 """The PR thread helper in its default mode and in the autodev mode of flows/pr-review.md (#346),
-and its thread check (`--check-complete`, #987) with its rule, `src.schedules.thread_check`.
+and its thread check (`--check-complete`, #987) with the rule it shares with the broker,
+`src.schedules.thread_check`.
 
 Offline: `gh` is replaced by a fake that answers from recorded shapes and records every call.
 The fake's GraphQL answer holds only the comment fields the query asks for, as GitHub's does.
@@ -344,6 +345,8 @@ def reasons(decision):
 
 
 def test_the_check_is_the_shared_rule():
+    # The broker's gh.check_complete uses the same module (tests/test_schedules_broker.py); the broker
+    # is not imported here, since its socket service needs POSIX signals and this file runs everywhere.
     assert pr_threads.thread_check() is thread_check
 
 

@@ -54,7 +54,8 @@ def test_a_run_may_start_unbound_but_not_with_a_bad_issue():
     ("gh.pr_edit", {"body": "b"}), ("gh.comment", {"number": ISSUE, "body": f"{MARKER}\nx"}),
     ("gh.comment_edit", {"comment_id": 1, "body": f"{MARKER}\nx"}),
     ("gh.label", {"number": ISSUE, "label": "autodev", "action": "add"}), ("gh.threads", {}),
-    ("gh.resolve_thread", {"thread_id": "PRRT_bot"}), ("gh.read", {"endpoint": "issue", "number": ISSUE})])
+    ("gh.resolve_thread", {"thread_id": "PRRT_bot"}), ("gh.check_complete", {}),
+    ("gh.read", {"endpoint": "issue", "number": ISSUE})])
 def test_every_session_operation_refuses_while_unbound(tmp_path, credentials, request_type, args):
     _, registry, api = unbound(tmp_path, credentials)
     refused(ask(registry, request_type, args), "bound to no issue yet")
