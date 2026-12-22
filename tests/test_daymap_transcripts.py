@@ -544,6 +544,20 @@ def test_threads_refuses_a_day_whose_bounds_cannot_be_represented(tmp_path, monk
     assert cli.main(["--state", str(state), "threads", "--day", "9999-12-30"]) == 0
 
 
+@pytest.mark.parametrize("saved, noted", [(None, True), (b"", True), (b"ab" * 32 + b"\n", False)])
+def test_threads_notes_the_state_directory_whenever_it_writes_the_key(tmp_path, monkeypatch, capsys, saved, noted):
+    """A missing or empty key file gets a new key, and then ``threads`` names the state directory as the
+    commands that write do; reading a valid key stays quiet (#1008)."""
+    monkeypatch.setattr("src.daemon.client_dirs.claude_config_dirs", lambda directory=None: [])
+    state = tmp_path / "state"
+    settings_module.update(state, lambda s: s)  # the day-map directory, with no key yet
+    if saved is not None:
+        (state / "daymap" / settings_module.KEY_FILE).write_bytes(saved)
+    assert cli.main(["--state", str(state), "threads", "--day", "2026-12-08"]) == 0
+    assert ("state directory:" in capsys.readouterr().err) is noted
+    assert len(settings_module.digest_key(state)) == 32
+
+
 def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
     troll = Settings(timezone="Antarctica/Troll", day_start_hour=2)
     jump = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)  # local 03:30: the clock went from 01:00 to 03:00

@@ -52,9 +52,8 @@ def _threads(state: Path, arguments) -> int:
         raise SettingsError("the state directory does not exist; pass --state with an installation's state directory")
     current = settings_module.load(state)
     day = _day(arguments.day, current)
-    key_exists = (settings_module.directory(state) / settings_module.KEY_FILE).exists()
-    key = settings_module.digest_key(state)
-    if not key_exists:
+    key, written = settings_module.ensure_digest_key(state)
+    if written:  # also an empty key file replaced, which a check for the file would miss
         _note_write(state)
     result = Reader(current, claude_config_dirs(state), key).read(day)
     if arguments.json:
