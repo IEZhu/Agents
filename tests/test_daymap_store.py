@@ -946,3 +946,30 @@ def test_an_entry_under_a_skipped_days_name_stops_only_the_fill(tmp_path, monkey
     assert cli.main(["--state", str(state), "scan"]) == 0
     assert (f"day {entry}: not filled in, its name in the days directory holds an entry that is not a regular file; "
             "no day before the first one scanned was filled in") in capsys.readouterr().out
+
+
+def test_a_directory_under_a_skipped_days_name_still_lets_the_earlier_day_be_read_again(tmp_path):
+    """#950: the skipped days are read before the transcripts. A directory under one's name makes the scan
+    fill in no day, but the earlier day, whose last scan ended before it did, is still read again first:
+    its file takes the rows written after that scan, no day past the directory's gets a file, and the day
+    asked for carries from the earlier day as read again."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    earlier, skipped = DAY - timedelta(days=3), DAY - timedelta(days=2)
+    morning = write(config, "-work-a", sid(1), rows(sid(1), at=f"{earlier}T09"))
+    stamp = noon(earlier, 10).timestamp()
+    os.utime(morning, (stamp, stamp))
+    run(state, config, earlier)  # saved at noon, before its end: the next scan reads it again first
+    days = state / "daymap" / "days"
+    before = (days / f"{earlier}.json").read_bytes()
+    tail = write(config, "-work-b", sid(2), rows(sid(2), at=f"{earlier}T15"))  # the afternoon, after that scan
+    stamp = noon(earlier, 16).timestamp()
+    os.utime(tail, (stamp, stamp))
+    (days / f"{skipped}.json").mkdir()
+    files = run(state, config)
+    assert [f["day"] for f in files] == [str(earlier), str(DAY)] and files.blocked == [skipped]
+    assert (days / f"{earlier}.json").read_bytes() != before and files[0]["scanned"] == f"{DAY}T12:00:00Z"
+    assert [(r["thread"], r["first"]) for r in files[0]["records"]] == [
+        ("claude:" + sid(1), f"{earlier}T09:00:00Z"), ("claude:" + sid(2), f"{earlier}T15:00:00Z")]
+    assert sorted(p.name for p in days.iterdir()) == [f"{earlier}.json", f"{skipped}.json", f"{DAY}.json"]
+    assert [(r["thread"], r["first"]) for r in files[1]["records"]] == [("claude:" + sid(1), None),
+                                                                         ("claude:" + sid(2), None)]
