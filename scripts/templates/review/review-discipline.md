@@ -65,9 +65,13 @@ the same push as the code.
 
 ### Converge the cycle
 
-Request a fresh review for the new head after each round of fixes. Do not merge
-while a thread is unanswered, while the reviewed head is older than the branch
-head, or while a required check has not reported.
+Request a fresh review for the new head after each round of fixes. Push the
+round's fixes once: a push starts no CodeRabbit review, because
+`.coderabbit.yaml` turns off its reviews of later pushes, so follow that push
+with one `@coderabbitai review` comment, which reviews the commits since its
+last review, never `@coderabbitai full review`, which reviews every file again.
+Do not merge while a thread is unanswered, while the reviewed head is older
+than the branch head, or while a required check has not reported.
 
 ### Self-review before asking for a review
 

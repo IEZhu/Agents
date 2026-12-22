@@ -521,6 +521,20 @@ def test_the_installed_configuration_reviews_only_the_opening_push_as_this_repos
     assert own["reviews"]["auto_review"]["auto_incremental_review"] is False
 
 
+def test_the_discipline_section_asks_coderabbit_once_after_the_rounds_push():
+    # The section installed beside that configuration asked only for "a fresh review", so an author
+    # who pushed the round's fixes waited for a review nothing had started.
+    section = " ".join(installer.DISCIPLINE_TEMPLATE.read_text(encoding="utf-8").split())
+    converge = section[section.index("### Converge the cycle"):section.index("### Self-review before asking")]
+    for phrase in ("Push the round's fixes once: a push starts no CodeRabbit review, because "
+                   "`.coderabbit.yaml` turns off its reviews of later pushes, so follow that push with one "
+                   "`@coderabbitai review` comment, which reviews the commits since its last review,",
+                   "never `@coderabbitai full review`, which reviews every file again."):
+        assert phrase in converge, phrase
+    # The section asks for ordinary punctuation, so its own text has no en or em dash.
+    assert not any(dash in converge for dash in (chr(0x2013), chr(0x2014)))
+
+
 def test_base_branch_becomes_an_anchored_regex_and_language_is_set(tmp_path):
     repo = git_repo(tmp_path / "repo", {"a.py": "x\n"})
     branches = installer.base_branch_patterns(["dev", "release/1.0"], [])

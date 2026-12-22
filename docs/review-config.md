@@ -180,7 +180,8 @@ on every push had brought this owner's account down to one review an hour in
 ([flows/pr-review.md](../flows/pr-review.md#3-obtain-reviews-for-the-current-head))
 holds the full procedure, and the installed section's
 [Converge the cycle](../scripts/templates/review/review-discipline.md) rule
-already asks for a fresh review after each round of fixes.
+gives the author the same round: one push of the round's fixes, then one
+`@coderabbitai review` comment.
 
 ## Agents-Core itself
 
