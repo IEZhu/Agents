@@ -1,6 +1,6 @@
 # Development reference
 
-Source of truth for behavior: `.github/workflows/vulnerability-scan.yml`, `src/utils/debug_logger.py`, `src/engine/config.py`.
+Source of truth for behavior: `.github/workflows/vulnerability-scan.yml`, `.trivyignore.yaml`, `src/utils/debug_logger.py`, `src/engine/config.py`.
 
 ## Vulnerability gate
 
@@ -19,15 +19,22 @@ so the audit still reaches it and its transitive dependencies. The
 report must include every expected package name and version from both inventories,
 including conditional versions. This audit resolves the
 requirements at scan time; it does not turn independent pip installs into locked installs.
-No repository ignore policy is loaded. Release publication scans the exact merged
+No Trivy configuration file or ignore policy is loaded. Exceptions live only in
+[`.trivyignore.yaml`](../.trivyignore.yaml), the one ignore file the scan reads: each
+entry names one advisory, the reason it is accepted (`statement`) and an expiry
+(`expired_at`), and `tests/test_vulnerability_gate.py` rejects an entry without either.
+From 00:00 UTC on that date Trivy no longer ignores the advisory, so the scan fails
+again. Release publication scans the exact merged
 release commit again and depends on both inventories passing.
 
 A failing scan blocks a merge into `dev` or `main` only when the repository rules
 require the `Vulnerability scan` check; add that required check to enforce the
 gate before a merge. Release publication waits for its own scan of the merge
-commit either way. Fix dependencies rather than adding an automatic exception for
-a vulnerability without an available fix. Revert the workflow change to roll back
-this policy, updating any required-check rule at the same time.
+commit either way. Fix dependencies rather than adding an exception, and keep one
+only while no fixed version exists: when it ships, bump the dependency and delete
+the entry in the same change, leaving `vulnerabilities: []` once none remains.
+Revert the workflow change to roll back this policy, updating any required-check
+rule at the same time.
 
 ## Debug Logging
 

@@ -99,9 +99,13 @@ same conditions as publication and calls the scan with the PR's merge SHA, and
 the `publish` job declares `needs: vulnerability-scan`. An advisory of any
 severity, an unfixed advisory, a package missing from the scanned inventory or a
 scanner/resolver error fails the scan, and then no tag or GitHub Release is
-created. The same scan runs on the promotion PR, so a finding normally appears
-before the merge; the release run repeats it with the advisory data current at
-publication. Rerunning the failed jobs scans the same commit again. To publish
+created. The only advisories it accepts are the unexpired entries of
+[`.trivyignore.yaml`](../.trivyignore.yaml), each with a reason and an expiry
+([vulnerability gate](development.md#vulnerability-gate)), so an exception that
+expires before publication fails the release scan too. The same scan runs on the
+promotion PR, so a finding normally appears before the merge; the release run
+repeats it with the advisory data current at publication. Rerunning the failed
+jobs scans the same commit again. To publish
 with fixed dependencies, merge the fix into `dev` and make a new promotion with
 a higher `VERSION`, because `main` already carries the unpublished one. The
 [quality guide](quality-checks.md) states the scan's inventory and limits.
