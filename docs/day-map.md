@@ -100,7 +100,11 @@ the two agree where a clock change skips the start hour.
 
 `<state dir>/daymap/settings.json` holds `enabled` (false), `timezone`, `day_start_hour` (4),
 `open_repositories` ([]), `weekly_cap` (85) and `page_titles` (false); the last two are for later
-parts of the day map. Files in that directory are written only with `private_dir`, `atomic_private`
+parts of the day map. An `open_repositories` entry that an earlier version saved with a port above
+65535 or with a leading zero (`host:08443/owner/name`) no longer loads, so every command then fails
+with an error: edit `settings.json` by hand to correct or remove the entry, and add the repository
+again with `open-repo add` if it is still wanted. Files in that directory are written only with
+`private_dir`, `atomic_private`
 and `write_json` (`src/daemon/state.py`) under `file_lock` (`src/file_lock.py`), and read only
 through `open_regular` under a shared `file_lock`, so a writer waits for a reader instead of failing
 on Windows; a linked `daymap` directory is refused before anything is created in it.
