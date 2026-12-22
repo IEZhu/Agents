@@ -201,8 +201,10 @@ def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
                    "available",
                    "request one as for any other round when no run of that head is going or has completed a "
                    "review. |",
-                   "for CodeRabbit the local independent review of [step 3](#3-obtain-reviews-for-the-current-head) "
-                   "covers the round instead"):
+                   # Step 4 item 7's whole trigger list, so a reason added to it fails the pin.
+                   "A reviewer whose key another session holds, or whose pause is ahead, is not asked this round, "
+                   "and for CodeRabbit the local independent review of "
+                   "[step 3](#3-obtain-reviews-for-the-current-head) covers the round instead."):
         assert phrase in review, phrase
     for gone in ("CodeRabbit normally reviews subsequent pushes automatically",
                  "A push inside an open window is reviewed without any request.",
@@ -278,8 +280,9 @@ def test_pr_review_makes_one_acquire_per_round():
                    "When such a pass starts, make the round's `acquire` before the opening or the push, naming "
                    "the reviewers whose pass it starts and every reviewer the round then asks",
                    "and send those requests under it",
+                   # Run on to the sentence's end, so a second moment for the acquire fails the pin.
                    "Only when no reviewer runs on the push does the `acquire` wait until after it, right before "
-                   "the round's requests",
+                   "the round's requests, the `@coderabbitai review` among them.",
                    # A refusal takes nothing, so the round goes on with one new acquire.
                    "A refused `acquire` takes no claim at all, so continuing means one new `acquire` of the "
                    "other reviewers' keys without that one.",
@@ -296,8 +299,10 @@ def test_pr_review_makes_one_acquire_per_round():
                    "reviewers' keys only, and record in the working record and the final report that the pass "
                    "ran without the claim.",
                    "Beyond that bounded hold, do not wait on another session's claim in a loop.",
-                   # Copilot's key in the push's acquire waits for its request, not for a pass.
-                   "waits for no pass: it is released once that request is settled",
+                   # Copilot's key in the push's acquire waits for its request, not for a pass, and for
+                   # nothing else: the pin runs on to the sentence's end.
+                   "waits for no pass: it is released once that request is settled, as above, or with the other "
+                   "keys when the push was rejected.",
                    # Step 4 item 4 and item 7, and step 1 item 3, say the same.
                    "make the round's one `acquire` right before the push, naming that reviewer and every "
                    "reviewer item 7 will ask",
@@ -404,8 +409,10 @@ def test_pr_review_states_the_owners_merge_rule():
                    "`Review paused`, `Review skipped` and `No files to review` concluded `skipped`",
                    "The second review is Copilot's completed review, or a contract-validated review by a model "
                    "of another family than the one that wrote the change, recorded with its `contract_revision`",
+                   # On to the reason, so another kind of later commit appended to the list fails the pin.
                    "one of an earlier head still counts when every later commit only fixes review findings or "
-                   "brings in the target branch unchanged",
+                   "brings in the target branch unchanged, because CodeRabbit's review of the final head covers "
+                   "those commits.",
                    "While either review is missing, do not merge: report which one, and its earliest next "
                    "attempt. A `no-merge` run makes the same check",
                    "on a model of another family when it is the second review"):
