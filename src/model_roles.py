@@ -785,7 +785,8 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
         reason = ("a consumer without a scope takes no record, only a retirement of its model (retire)"
                   if check.scope is None else str(error))
         return Outcome("not_written", f"the check of {check.role} is not valid: {reason}; the record was not updated")
-    now = _now(now)
+    if now is not None:
+        _aware(now)
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
         if problem := current.problems.get(check.role):
@@ -795,10 +796,13 @@ def update(root: Path | str, check: Check, *, base: Snapshot, now: datetime | No
             return Outcome("not_written", f"the record of {check.role} belongs to scope {record['scope']} and was "
                                           f"not replaced: {check.scope} keeps its own value and {check.model} "
                                           "stays a candidate there")
-        gone = retired(current, *provider_channel(check.role), now)
+        # The time is read once the lock is held: a retirement that took effect while the writer
+        # waited for it binds this write.
+        moment = _now(now)
+        gone = retired(current, *provider_channel(check.role), moment)
         # The check read its prices before any change another writer made to this role meanwhile.
         changed = base.entries.get(check.role) != record
-        new, message = _decide(spec, record, check, gone, now, changed)
+        new, message = _decide(spec, record, check, gone, moment, changed)
         if new is None:
             return Outcome("not_written", message)
         document["entries"][check.role] = new
@@ -847,7 +851,8 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
     rather than releasing one.
     """
     spec = _role(role)
-    now = _now(now)
+    if now is not None:
+        _aware(now)
 
     def change(current: Snapshot, document: dict) -> str | Outcome:
         if problem := current.problems.get(role):
@@ -859,7 +864,8 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
         # ask for one instead of passing the replaced record's date and page off as its own.
         previous = record.get("previous") or {"model": spec.builtin, "profile": spec.profile,
                                               "checked_at": UNCHECKED, "source": record["source"]}
-        gone = retired(current, *provider_channel(role), now)
+        # Read under the lock: a target retired while the rollback waited for it is refused.
+        gone = retired(current, *provider_channel(role), _now(now))
         if previous["model"] in gone:
             return Outcome("not_written", f"{previous['model']} was retired on {gone[previous['model']]}: "
                                           f"{role} cannot roll back to it")

@@ -885,6 +885,47 @@ def test_a_concurrent_retirement_is_honoured_by_a_write_that_began_before_it(roo
     assert (record["model"], record["candidate"]) == ("gpt-6.2-sol", None)
 
 
+def test_retirements_bind_at_the_time_the_writer_holds_the_lock(root, monkeypatch):
+    """update and rollback read the clock once the lock is theirs: a retirement that takes effect while
+    they wait for it binds them, so neither applies nor restores a model retired by then, and the
+    working judge stays. An injected time still decides alone, which keeps tests deterministic."""
+    clock = [NOW]
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock[0]
+    effective = NOW + timedelta(hours=1)
+    for model in (NEW_SOL, "gpt-6.2-sol"):
+        roles.retire(root, "openai", "direct", model, retires_at=effective, source=OPENAI_DOCS + model,
+                     base=roles.load(root), now=NOW)
+    real = roles.file_lock
+
+    @contextmanager
+    def slow(path, **options):
+        with real(path, **options) as lease:
+            clock[0] = NOW + timedelta(hours=2)  # the wait for the lock outlasted the retirement's date
+            yield lease
+    monkeypatch.setattr(roles, "datetime", Clock)
+    monkeypatch.setattr(roles, "file_lock", slow)
+    late = roles.update(root, judge_check(), base=roles.load(root))
+    assert f"{NEW_SOL} was retired" in late.message, late.message
+    assert roles.load(root).entries[JUDGE]["model"] == "gpt-6.2-sol"
+    # A working judge whose rollback target retires while the rollback waits keeps running.
+    working = {**entry(model="gpt-6.3-sol"), "previous": {key: entry()[key] for key in
+                                                          ("model", "profile", "checked_at", "source")}}
+    document_now = json.loads((root / roles.FILE_NAME).read_text(encoding="utf-8"))
+    document_now["entries"][JUDGE] = working
+    write(root, document_now)
+    clock[0] = NOW
+    refused = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root))
+    assert refused.status == "not_written" and "gpt-6.2-sol was retired" in refused.message, refused.message
+    assert judge(root, now=clock[0]).model == "gpt-6.3-sol"
+    # An injected time is used as given, wherever the clock stands.
+    clock[0] = NOW
+    assert roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW).status == "written"
+
+
 def test_other_roles_changed_during_a_check_are_kept(root):
     base = roles.load(root)
     responder = roles.Check(role=RESPONDER, scope="project-a", model="gpt-6-luna", source=OPENAI_DOCS + "gpt-6-luna",

@@ -238,7 +238,8 @@ installation claims, such as a temporary `AGENTS_SERVICE_DIR`, is read by no ins
 daemon or runner and stays writable. The writer takes the state directory
 `installation_state_dir` names and refuses with `not_written` when it does not exist, creating
 none, so no checkout starts a second file. Each takes a separate inter-process lock (`src/file_lock.py`; a file system
-without one refuses the write), reads the file again and compares it with the snapshot taken
+without one refuses the write), reads the file and the time again under it, so a retirement that
+took effect while the writer waited binds the write, and compares the file with the snapshot taken
 before the check: changes of other roles are kept, and a change of the same role is decided
 again against what is there now. An offered price may rise over neither the price the locked
 record states for the model in use nor the check's own reading of it; when the record changed
