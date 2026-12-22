@@ -385,9 +385,11 @@ def save(state: Path, results, spans, scanned: datetime, key: bytes) -> Saved:
     """Merge each day's ``Result`` into its file, oldest day first, under one lock; returns the files.
 
     The lock is held only here, never while transcripts are read. The settings are read again under
-    the lock: a day map disabled meanwhile saves nothing (``SettingsError``), so no file is written
-    once ``disable`` has returned, and a repository removed from the open list meanwhile is saved
-    only as a digest. A day whose file
+    the lock: a day map that is disabled then saves nothing (``SettingsError``), so no save writes a
+    file from the moment ``disable`` returns until ``enable`` runs, while one enabled again by then
+    saves what the scan read; a repository removed from the open list meanwhile is saved only as a
+    digest.
+    A day whose file
     another scan saved meanwhile with other bounds (the time zone changed between the two) is left
     as it is and listed in ``left`` instead: its result was read for another window, and the next
     scan reads the day with the bounds stored in its file. A day whose merged file would be too

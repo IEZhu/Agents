@@ -1134,3 +1134,25 @@ def test_a_day_is_saved_only_while_open_repo_remove_can_still_rewrite_it(tmp_pat
     assert cli.main(["--state", str(state), "open-repo", "remove", short]) == 0
     assert "rewritten: 1" in capsys.readouterr().out and len(path.read_bytes()) == size + grown
     assert "h.io" not in path.read_text(encoding="utf-8")
+
+
+def test_a_scan_disabled_and_enabled_again_while_it_reads_saves_what_it_read(tmp_path, monkeypatch):
+    """The save reads under its lock only whether the day map is enabled: after a ``disable`` and an
+    ``enable`` that both return while it reads the transcripts, the scan saves. The guide promises that
+    such a scan saves nothing only while the day map is still disabled when it saves."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    real = store._locked
+
+    @contextmanager
+    def toggled_then_lock(state_dir):
+        assert cli.main(["--state", str(state), "disable"]) == 0
+        assert cli.main(["--state", str(state), "enable", "--timezone", "UTC"]) == 0
+        with real(state_dir) as folder:
+            yield folder
+
+    monkeypatch.setattr(store, "_locked", toggled_then_lock)
+    assert [[r["thread"] for r in f["records"]] for f in run(state, config)] == [["claude:" + sid(1)]]
+    guide = " ".join((Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8").split())
+    assert "saves nothing if the day map is still disabled when it saves" in guide
+    assert "no day file is written once `disable` has returned" not in guide

@@ -227,8 +227,10 @@ when the saved day ended at most 7 days before ("One pass, several days" above),
 days the day map was disabled: nothing records when it was off, so a day it missed then cannot be
 told from one no scan saved.
 Both refuse while the day map is disabled, and one that was already reading the transcripts when
-`disable` ran saves nothing: the save reads the setting again under the lock that `disable` takes,
-so no day file is written once `disable` has returned. `coverage` reads the last N days (1 by default, at most 30).
+`disable` ran saves nothing if the day map is still disabled when it saves: the save reads the
+setting again under the lock that `disable` takes, so from the moment `disable` returns no scan
+writes a day file until `enable` runs. An `enable` that returns before that save lets the scan save
+what it read. `coverage` reads the last N days (1 by default, at most 30).
 `threads` works while the day map is
 disabled; it refuses a state directory that does not exist, and creates the digest key on first use. `enable` saves the machine's zone name (`local_zone()` in `src/schedules/tick.py`), or the
 one given with `--timezone`; when the machine has no zone name, it asks for `--timezone`. Windows
