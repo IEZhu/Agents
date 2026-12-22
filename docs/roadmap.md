@@ -352,7 +352,7 @@ Native packages, the daemon on Windows and Linux, scheduled flows, instruction s
 Every open issue that is not a close report is placed above. What the map leaves out, and why:
 
 - The 28 open close reports. Each records finished work and waits for the owner's yes, so the map never counts one as unplaced.
-- Priorities that have no issue yet, so no wave can hold them: processes, the teams of workers chosen per task type and size, which the owner named the first priority on 2026-12-09, and the cloud coordinator, third in the order of 2026-12-08, which starts with a design document. Each enters the map at the re-plan after its issues are filed, and the decision below asks where.
+- Priorities that have no issue yet, so no wave can hold them: processes, the teams of workers chosen per task type and size, which the owner named the first priority on 2026-12-09, and the cloud coordinator, third in the order of 2026-12-08, which starts with a design document. Each enters the map at the re-plan after its issues are filed; the decision below places processes at W3, ahead of search.
 - Nothing is pushed out of the horizon, but W6 to W9 start between September 2027 and June 2029 at the planned rate. That is a statement about capacity, not about worth: the waves before them fill the measured capacity. A user asking, a platform deadline, a trust boundary changing or a dependency closing would bring a theme forward at the next re-plan.
 
 ## Why this map may fail
@@ -366,6 +366,8 @@ Every open issue that is not a close report is placed above. What the map leaves
 ## The decision this map asks for
 
 It is a decision about order, not about closing a backlog.
+
+**Decided on 2026-12-22:** the owner chose the recommended order. W2 stays with the watch service and the round cap, and processes enter at W3, ahead of search, at the re-plan after their issues are filed.
 
 **Recommended: W2 stays with the watch service and the round cap, and processes enter at W3, ahead of search, once their issues are filed.** Processes were named the first priority on 2026-12-09, but none of their issues exists yet, so no wave can hold them, while the watch service and the round cap are filed and were ordered first on 2026-12-08. They also come first by dependency: a process multiplies pull requests, and the review cycle these two fix is the cost every pull request already pays.
 
