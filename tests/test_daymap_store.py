@@ -1143,26 +1143,42 @@ def test_a_day_too_large_to_write_never_stops_the_later_days_from_being_saved(tm
     assert f"day {DAY}: " in output.out and f"error: day {yesterday}: not saved" in output.err
 
 
-def test_a_day_is_saved_only_while_open_repo_remove_can_still_rewrite_it(tmp_path, monkeypatch, capsys):
+#: An 8-character name, whose digest takes 13 bytes more, and a 28-character one, whose digest takes 7 fewer.
+SHORT, LONGER = "h.io/o/n", "github.com/owner/longer-name"
+
+
+@pytest.mark.parametrize("workspace, pr", [(SHORT, None), (None, SHORT), (SHORT, LONGER)],
+                         ids=["workspace", "pull-request", "beside-a-longer-name"])
+def test_a_day_is_saved_only_while_open_repo_remove_can_still_rewrite_it(tmp_path, monkeypatch, capsys,
+                                                                           workspace, pr):
     """A short open name takes less room than its digest, so a day that only just fits the size the day
     map reads back could not be rewritten without the name: the scan does not write it. With that room
-    left it writes the day, and open-repo remove rewrites it to exactly that size."""
-    short = "h.io/o/n"
-    state, config = enabled(tmp_path / "state", short), tmp_path / "config"
-    write(config, "-work-a", sid(1), rows(sid(1)))
-    git = lambda folder: short  # noqa: E731 - the workspace is the only open place
+    left it writes the day, and open-repo remove rewrites it to exactly that size. The room counts the
+    open place of a pull request as it counts the workspace's, and a longer name beside the short one,
+    which its digest would shorten, takes nothing off the room the short one needs when it is removed
+    alone."""
+    state, config = enabled(tmp_path / "state", *(name for name in (workspace, pr) if name)), tmp_path / "config"
+    lines = rows(sid(1))
+    if pr:
+        host, name = pr.split("/", 1)
+        link = next(row for row in lines if row["type"] == "pr-link")
+        link.update(prRepository=name, prUrl=f"https://{host}/{name}/pull/7")
+    write(config, "-work-a", sid(1), lines)
+    git = lambda folder: workspace  # noqa: E731 - None leaves the workspace private
     path = state / "daymap" / "days" / f"{DAY}.json"
-    run(state, config, git=git)
+    record = run(state, config, git=git)[0]["records"][0]
+    opened = [place["class"] == "open" for place in (record["workspace"], *record["prs"])]
+    assert opened == [bool(workspace), bool(pr)]
     size = len(path.read_bytes())
     path.unlink()
-    grown = len(json.dumps(records.private_place(b"k", short))) - len(json.dumps({"class": "open", "repo": short}))
+    grown = len(json.dumps(records.private_place(b"k", SHORT))) - len(json.dumps({"class": "open", "repo": SHORT}))
     assert grown > 0
     monkeypatch.setattr(store, "MAX_DAY_BYTES", size + grown - 1)
     left = run(state, config, git=git)
     assert left == [] and left.refused == [DAY] and not path.exists()
     monkeypatch.setattr(store, "MAX_DAY_BYTES", size + grown)
     assert [f["day"] for f in run(state, config, git=git)] == [str(DAY)] and len(path.read_bytes()) == size
-    assert cli.main(["--state", str(state), "open-repo", "remove", short]) == 0
+    assert cli.main(["--state", str(state), "open-repo", "remove", SHORT]) == 0
     assert "rewritten: 1" in capsys.readouterr().out and len(path.read_bytes()) == size + grown
     assert "h.io" not in path.read_text(encoding="utf-8")
 
