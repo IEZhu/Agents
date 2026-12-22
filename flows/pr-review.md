@@ -835,7 +835,9 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   `--exempt c<first>@c<newest>`: its first comment as the command prints it,
   and the newest comment the owner saw in it. It stays exempt only while no
   comment newer than that one waits for an answer, so a later finding blocks
-  it again; name it in the report. The helper reads only GitHub: on
+  it again; name it in the report. Only the owner moves `@c<newest>` to a
+  later comment, after reading it: when an exemption lapses, answer what waits
+  or ask the owner to decide again. The helper reads only GitHub: on
   GitLab, list the merge request's discussions through the platform's
   supported actions after the last bot reply, and go on only when none is
   unresolved and no resolved one ends with a note that is not yours. A

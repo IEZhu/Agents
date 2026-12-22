@@ -510,6 +510,24 @@ def test_check_complete_blocks_an_exempt_thread_again_on_a_later_comment(monkeyp
         capsys.readouterr().out)
 
 
+def test_check_complete_in_autodev_mode_leaves_a_lapsed_exemption_to_the_owner(monkeypatch, capsys, fake_gh):
+    """#987 review: the owner exempted a thread item 6 leaves to them when its newest comment was c81, and
+    c82 came later. The hint used to offer `--exempt c81@c82`, which covers a comment the owner has not
+    seen and passes when rerun; it now names the lapse and leaves the newest comment to the owner."""
+    monkeypatch.setitem(globals(), "THREADS", [
+        thread("T_lapsed", 8, owner(81, "Please rename x."), comment(82, BOT, "A new finding: y breaks."))])
+    assert check(monkeypatch, "--mode", "autodev", "--exempt", "c81@c81") == pr_threads.BLOCKED
+    out = capsys.readouterr().out
+    assert out == ("#7 head aaaaaaa: the thread check fails: 1 of 1 thread blocks\n"
+                   "  BLOCKS src/x.py:8 c81: unresolved, and c82 by coderabbitai waits for an answer; the exemption "
+                   "covers only the comments up to c81; item 6 leaves it to the owner, who resolves it once the "
+                   "agent's marked reply follows its newest comment, or decides again whether it blocks, since the "
+                   "exemption lapsed (--exempt c81@c<newest the owner saw>)\n")
+    # The placeholder names no exemption, so the hint cannot be passed back as it stands.
+    assert check(monkeypatch, "--mode", "autodev", "--exempt", "c81@c<newest the owner saw>") == 2
+    assert "names no exemption" in capsys.readouterr().err
+
+
 def refusing(monkeypatch, failure):
     """``gh`` that answers ``failure`` for the thread listing."""
     answer_recorded = pr_threads.gh

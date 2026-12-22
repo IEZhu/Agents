@@ -334,6 +334,9 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
                  "`--exempt c<first>@c<newest>`: its first comment as the command prints it, and the newest "
                  "comment the owner saw in it. It stays exempt only while no comment newer than that one waits "
                  "for an answer, so a later finding blocks it again",
+                 # A lapsed exemption's hint offered a newer comment that passed when rerun (#987 review).
+                 "Only the owner moves `@c<newest>` to a later comment, after reading it: when an exemption "
+                 "lapses, answer what waits or ask the owner to decide again.",
                  "on GitLab", "A `no-merge` run makes the same check"):
         assert term in merge, term
     autodev = review[review.index("## Autodev mode"):]

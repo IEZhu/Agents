@@ -234,9 +234,13 @@ def check(repo: str, number: int, me: str, mode: str = DEFAULT, exempt: dict[int
     for verdict in decision.blocking:
         hint = ""
         if mode == AUTODEV and owners_decision(by_id[verdict.thread], me, author):
+            # A lapsed exemption names the newest comment the owner saw; only the owner names a later one, so
+            # the hint offers no value that would pass when rerun, only a placeholder for it.
+            exempt_it = ("decides again whether it blocks, since the exemption lapsed "
+                         f"(--exempt c{verdict.comment}@c<newest the owner saw>)" if verdict.comment in exempt
+                         else f"exempts it (--exempt {exemption(by_id[verdict.thread])})")
             hint = (f"; item 6 leaves it to the owner, who resolves it once the agent's marked reply "
-                    f"follows its newest comment, or exempts it "
-                    f"(--exempt {exemption(by_id[verdict.thread])})")
+                    f"follows its newest comment, or {exempt_it}")
         print(f"  BLOCKS {verdict.path}:{verdict.line} c{verdict.comment}: {verdict.reason}{hint}")
     for verdict in decision.exempt:
         print(f"  EXEMPT {verdict.path}:{verdict.line} c{verdict.comment}@c{exempt[verdict.comment]}: "
