@@ -346,13 +346,16 @@ SESSION_WRITES = {
 
 @pytest.mark.parametrize("stage", [None, "select", "implement"])
 def test_only_the_submit_stage_session_writes(tmp_path, credentials, stage):
-    """The implement session gets gh.read and gh.threads only: every session write refuses outside
-    the submit stage, is logged with the stage, and nothing is written to GitHub."""
+    """The implement session gets the reads only, gh.read, gh.threads and gh.check_complete: every
+    session write refuses outside the submit stage, is logged with the stage, and nothing is written
+    to GitHub."""
     found, registry, api = make(tmp_path, credentials, pr=501, stage=stage)
     for request_type, args in SESSION_WRITES.items():
         refused(ask(registry, request_type, args), "only the submit stage does")
     assert ask(registry, "gh.read", {"endpoint": "issue", "number": ISSUE})["ok"]
     assert ask(registry, "gh.threads")["ok"]
+    assert ask(registry, "gh.check_complete") == {"ok": True, "result": {"passed": True, "blocking": [],
+                                                                         "for_owner": []}}
     assert api.writes() == []
     entries = [entry for entry in logged(tmp_path) if entry["phase"] == "refused"]
     assert [entry["op"] for entry in entries] == [name.removeprefix("gh.") for name in SESSION_WRITES]
