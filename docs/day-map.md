@@ -21,7 +21,8 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
 - A transcript is read line by line. A line that does not parse (a torn last line, bytes that are not
   UTF-8, nesting deeper than the parser allows) is skipped. A row of an unknown type adds to no
   counter, and a row of a known type contributes whatever of it has the expected form: an unusable
-  part (a `content` that is not a list, a `usage` without a count) adds nothing of its own. An
+  part (a `content` that is not a list, a `usage` without a count, or one whose output count is above
+  10^9, `MAX_OUTPUT_TOKENS`, which no response has) adds nothing of its own. An
   `assistant` row without a `message` object, or whose `message.id` is not a string, still makes the
   session active in the day but counts as no response, so its tokens and model are not counted. The
   format is internal to Claude Code, so a missing or changed row leaves a field empty and never drops

@@ -37,6 +37,9 @@ GET_SESSION_SUFFIX = "ccd_session_mgmt__get_session"
 STARTED_VIA = ("launch", "fork", "subprocess")
 ENTRYPOINTS = {"claude-desktop": "desktop", "cli": "cli"}
 MAX_LINE_BYTES = 8 << 20
+#: Far more output tokens than any one response has: a larger count is malformed and counts as missing,
+#: so no sum of counts comes near the 4300 digits that ``str`` and ``json.dumps`` refuse to write.
+MAX_OUTPUT_TOKENS = 10**9
 EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
 # The explicit port of a URL-form remote, which ``normalize_origin`` drops: any decimal digits, as it
 # reads them, so that ``origin_identity`` sees every port it dropped.
@@ -151,6 +154,15 @@ def _human_user(row) -> bool:
     if "turnOrigin" in row:
         return row["turnOrigin"] == "human"
     return _origin(row).get("kind") == "human"
+
+
+def _output_tokens(message) -> int | None:
+    """``usage.output_tokens`` of a response when it is a count from 0 to ``MAX_OUTPUT_TOKENS``, else None."""
+    usage = message.get("usage")
+    tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
+    if isinstance(tokens, int) and not isinstance(tokens, bool) and 0 <= tokens <= MAX_OUTPUT_TOKENS:
+        return tokens
+    return None
 
 
 def _peer(origin: dict) -> str | None:
@@ -380,9 +392,7 @@ class Reader:
         message_id = message.get("id")
         if not isinstance(message_id, str):
             return
-        usage = message.get("usage")
-        tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
-        tokens = tokens if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0 else 0
+        tokens = _output_tokens(message) or 0  # a missing or implausible count: the response, no tokens
         state.responses[message_id] = max(state.responses.get(message_id, 0), tokens)
         state.models.add(records.model_name(message.get("model")))
 
@@ -464,9 +474,8 @@ class Reader:
                 if _kind(row) != "assistant" or moment is None or not start <= moment < end:
                     continue
                 message = row["message"]
-                usage = message.get("usage")
-                tokens = usage.get("output_tokens") if isinstance(usage, dict) else None
-                if isinstance(message.get("id"), str) and isinstance(tokens, int) and not isinstance(tokens, bool) and tokens >= 0:
+                tokens = _output_tokens(message)
+                if isinstance(message.get("id"), str) and tokens is not None:
                     key = message["id"]  # the same subagent file in two project directories counts once
                     state.subagent_tokens[key] = max(state.subagent_tokens.get(key, 0), tokens)
             except ODD:

@@ -651,6 +651,28 @@ def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, 
     assert result.skipped_files == skipped and result.threads[0]["out_tokens"] == 120
 
 
+def test_an_implausible_output_count_counts_as_missing(tmp_path):
+    """A count of thousands of digits is malformed: it adds nothing, in the session's rows and a
+    subagent's alike, and the response still counts. Summed, such counts would pass 4300 digits, which
+    ``str`` and ``json.dumps`` refuse, and abort the export (#1008)."""
+    huge, t = int("9" * 4300), "2026-12-08T10:00:00Z"  # the most digits json.loads converts
+    s, quiet = sid(96), sid(97)
+    write(tmp_path, "p", s, [_user(s, sid(961), t, turnOrigin="human"), _assistant(s, sid(962), t, "m-1", huge),
+                             _assistant(s, sid(963), t, "m-2", huge), _assistant(s, sid(964), t, "m-3", 11)])
+    sub = tmp_path / "projects" / "p" / s / "subagents" / "agent-a1.jsonl"
+    sub.parent.mkdir(parents=True)
+    sub.write_text("".join(json.dumps(_assistant(s, sid(965 + i), t, f"m-sub-{i}", n)) + "\n"
+                           for i, n in enumerate((huge, 13))))
+    dated(sub)
+    write(tmp_path, "p", quiet, [_assistant(quiet, sid(971), t, "m-q1", huge),
+                                 _assistant(quiet, sid(972), t, "m-q2", 5)])
+    result = read(tmp_path)
+    record = result.threads[0]
+    assert (record["responses"], record["out_tokens"]) == (3, 11 + 13)
+    assert result.counted["scheduled"] == {"threads": 1, "out_tokens": 5}
+    assert json.loads(json.dumps(result.to_json()))["threads"][0]["out_tokens"] == 24
+
+
 def test_a_response_whose_content_is_not_a_list_still_counts(tmp_path):
     s = sid(70)
     reply = _assistant(s, sid(702), "2026-12-08T10:01:00Z", "m-odd", 33)
