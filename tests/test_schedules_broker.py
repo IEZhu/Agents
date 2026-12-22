@@ -741,6 +741,29 @@ def test_check_complete_decides_with_the_shared_rule(tmp_path, credentials, monk
         ("PRRT_bot", [11])]
 
 
+@pytest.mark.parametrize("body, expected", [
+    (MARKER, True), (f"{MARKER}\nFixed.", True), (f"{MARKER}\r\nFixed.", True), (f" {MARKER}\nFixed.", False),
+    (f"{MARKER}Fixed.", False), ("Fixed.", False), (None, False)])
+def test_the_agents_comment_is_marked_by_the_helpers_rule(body, expected):
+    """#987: the broker reads the marker by `thread_check.marked`, the rule `scripts/dev/pr_threads.py`
+    reads it by, so a line ending of the web editor (CRLF) or a marker alone counts in both."""
+    from src.schedules import thread_check
+
+    assert thread_check.marked(body) is expected
+    assert broker_module._agents(note(1, OWNER, body)) is expected
+    assert broker_module._agents(note(1, STRANGER, body)) is False
+    assert broker_module.MARKER == thread_check.MARKER
+
+
+def test_a_marked_answer_with_crlf_line_endings_answers_and_names_the_agents_thread(tmp_path, credentials):
+    threads = [checked("PRRT_bot", note(11, CODERABBIT), note(12, OWNER, f"{MARKER}\r\nFixed in abc1234.")),
+               checked("PRRT_agent", note(21, OWNER, f"{MARKER}\r\nWhy x?"), note(22, OWNER, f"{MARKER}\r\nDone."))]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    assert ask(registry, "gh.check_complete")["result"] == {"passed": True, "blocking": [], "for_owner": []}
+    assert {item["id"]: item["resolvable"] for item in ask(registry, "gh.threads")["result"]["threads"]} == {
+        "PRRT_bot": True, "PRRT_agent": True}
+
+
 class EndlessPages(FakeGitHub):
     def __call__(self, method, url, headers, body):
         status, answer_headers, answer = super().__call__(method, url, headers, body)

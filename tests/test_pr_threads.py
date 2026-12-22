@@ -213,11 +213,17 @@ def test_show_refuses_resolve_mine_in_autodev_mode(fake_gh):
     ("<!-- autodev -->\r\nFixed.", True),
     ("Fixed. <!-- autodev -->", False),
     (" <!-- autodev -->\nFixed.", False),
+    ("<!-- autodev -->Fixed.", False),
     ("<!-- autodev:state {} -->", False),
     (None, False),
+    (7, False),
 ])
 def test_marker_is_the_first_line(body, expected):
-    assert pr_threads.marked(body) is expected
+    """#987: one rule reads the marker, `thread_check.marked`, which the broker shares
+    (tests/test_schedules_broker.py); the helper's autodev answer is the account's marked comment."""
+    assert thread_check.marked(body) is expected
+    assert pr_threads.answered({"author": {"login": ME}, "body": body}, ME, pr_threads.AUTODEV) is expected
+    assert not hasattr(pr_threads, "marked")
 
 
 @pytest.mark.parametrize("author, expected", [

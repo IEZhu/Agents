@@ -110,7 +110,7 @@ from .socket_service import (
     check_directory,
 )
 
-MARKER = "<!-- autodev -->"
+MARKER = thread_check.MARKER  # read back by `thread_check.marked`, the rule the thread helper shares
 SELECTION_MARKER = "<!-- autodev:selection -->"
 BLOCKED_LABEL = "autodev:blocked"
 RISK_LABEL = "autodev:risk"
@@ -1502,10 +1502,11 @@ def _trusted(comment: Mapping) -> bool:
 
 
 def _agents(comment: Mapping) -> bool:
-    """A GraphQL comment of the agent: the owner account's, starting with the marker line."""
+    """A GraphQL comment of the agent: the owner account's, starting with the marker line by the rule
+    the thread helper reads it with (`thread_check.marked`)."""
     author = _author(comment)
     return (author.get("__typename") == "User" and author.get("databaseId") == OWNER_ID
-            and str(comment.get("body") or "").startswith(MARKER + "\n"))
+            and thread_check.marked(comment.get("body")))
 
 
 def register(registry: Registry, broker: Broker) -> Broker:

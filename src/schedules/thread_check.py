@@ -13,16 +13,25 @@ by its first comment, whose database ID is the one in the thread's ``#discussion
 
 Who "we" are, and which threads and comments count, is the caller's to say: the helper passes
 every thread with its first and last comment, the broker only the threads a runner session may
-resolve, with the comments it has to answer (design 5.2). Nothing here reads GitHub, so a caller
-that cannot list the threads whole fails the check itself. Only the standard library is imported:
-the helper needs nothing but ``gh`` and this checkout.
+resolve, with the comments it has to answer (design 5.2). In autodev mode both tell the agent's
+comments by one rule, `marked`. Nothing here reads GitHub, so a caller that cannot list the
+threads whole fails the check itself. Only the standard library is imported: the helper needs
+nothing but ``gh`` and this checkout.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Callable, Collection, Iterable, Mapping
 
+MARKER = "<!-- autodev -->"  # the first line of every self-development comment (design 5.5)
+
 Ours = Callable[[Mapping], bool]
+
+
+def marked(body: object) -> bool:
+    """Whether a comment body starts with the agent marker line: the marker alone, or followed by a
+    line break, LF or CRLF."""
+    return isinstance(body, str) and (body == MARKER or body.startswith((MARKER + "\n", MARKER + "\r\n")))
 
 
 @dataclass(frozen=True)

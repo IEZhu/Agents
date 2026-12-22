@@ -19,8 +19,9 @@ when only unresolved threads are read. Its comment id names the reply to open.
 
 In `autodev` mode the owner and self-development share one account (docs/autodev-plan.md
 5.1), so the login cannot tell them apart: a thread counts as answered only when its last
-comment starts with the agent marker line and comes from that account or from the pull
-request's author, the account a cloud run opens its pull requests and writes its replies from.
+comment starts with the agent marker line (`thread_check.marked`, the rule the broker reads it
+by) and comes from that account or from the pull request's author, the account a cloud run
+opens its pull requests and writes its replies from.
 The same rule picks the resolved threads listed as LAST WORD NOT YOURS, so the owner's unmarked
 reply on a resolved thread is listed too (#987). The owner's reviews on the head are printed
 even when `gh` is logged in as the owner, and `--resolve-mine` is refused. Each thread
@@ -43,7 +44,6 @@ import subprocess
 import sys
 
 DEFAULT, AUTODEV = "default", "autodev"
-MARKER = "<!-- autodev -->"  # the first line of every self-development comment (design 5.5)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BLOCKED, UNCHECKED = 1, 2  # exit codes of --check-complete besides 0, the pass
 # A thread named by its first comment: as the check prints it, its number, or its review link.
@@ -94,12 +94,6 @@ def login(node: dict | None) -> str:
     return ((node or {}).get("author") or {}).get("login") or "ghost"
 
 
-def marked(body: str | None) -> bool:
-    """Whether a comment starts with the agent marker line, as the broker writes it."""
-    body = body or ""
-    return body == MARKER or body.startswith((MARKER + "\n", MARKER + "\r\n"))
-
-
 def _on_path() -> None:
     """Make this checkout's `src` importable whichever repository the helper is run from."""
     if str(REPO_ROOT) not in sys.path:
@@ -141,7 +135,7 @@ def answered(last: dict, me: str, mode: str, agent: str | None = None) -> bool:
     marked comment of ``agent``, the pull request's author, counts too: a cloud run writes from its own account."""
     if mode != AUTODEV:
         return login(last) == me
-    return marked(last.get("body")) and login(last) in {me, agent}
+    return thread_check().marked(last.get("body")) and login(last) in {me, agent}
 
 
 def review_bodies(repo: str, number: int, head: str, me: str, mode: str = DEFAULT) -> list[dict]:
