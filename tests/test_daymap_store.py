@@ -1156,3 +1156,32 @@ def test_a_scan_disabled_and_enabled_again_while_it_reads_saves_what_it_read(tmp
     guide = " ".join((Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8").split())
     assert "saves nothing if the day map is still disabled when it saves" in guide
     assert "no day file is written once `disable` has returned" not in guide
+
+
+def test_a_repository_removed_and_added_back_while_a_scan_reads_is_named_in_its_save(tmp_path, monkeypatch,
+                                                                                    capsys):
+    """The save follows the open list it reads under its lock: a repository removed, which rewrites the
+    saved day, and added back while a scan reads the transcripts is named in the records that scan saves,
+    as the guide says."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    git = lambda folder: REPO  # noqa: E731
+    run(state, config, git=git)
+    real, pending = store._locked, [True]
+
+    @contextmanager
+    def removed_and_added_then_lock(state_dir):
+        if pending:
+            pending.clear()
+            assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+            assert cli.main(["--state", str(state), "open-repo", "add", REPO]) == 0
+        with real(state_dir) as folder:
+            yield folder
+
+    monkeypatch.setattr(store, "_locked", removed_and_added_then_lock)
+    record = run(state, config, git=git, hour=13)[-1]["records"][0]
+    assert "rewritten: 1" in capsys.readouterr().out and record["workspace"] == {"class": "open", "repo": REPO}
+    guide = " ".join((Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8").split())
+    assert ("a scan that was already reading the transcripts when the repository was removed and added back "
+            "names it in the records it saves") in guide
+    assert "`open-repo add` affects later scans only" not in guide
