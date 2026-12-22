@@ -1144,12 +1144,24 @@ class Broker:
         for _ in range(MAX_THREAD_PAGES):
             self._time_left(op, request)
             data = self._graphql(document, {"owner": owner, "name": name, "number": self.run.pr, "after": after})
-            threads = (((data.get("repository") or {}).get("pullRequest") or {}).get("reviewThreads") or {})
-            found.extend(node for node in threads.get("nodes") or [] if isinstance(node, dict) and node.get("id"))
-            page = threads.get("pageInfo") or {}
+            # GitHub can answer without errors and still leave out the PR (a nullable field) or its
+            # connection: that is a listing the broker did not read, never an empty one, so it refuses
+            # instead of letting check_complete pass on threads it never saw.
+            repository = data.get("repository") if isinstance(data, dict) else None
+            pull = repository.get("pullRequest") if isinstance(repository, dict) else None
+            threads = pull.get("reviewThreads") if isinstance(pull, dict) else None
+            nodes = threads.get("nodes") if isinstance(threads, dict) else None
+            page = threads.get("pageInfo") if isinstance(threads, dict) else None
+            if not isinstance(nodes, list) or not isinstance(page, dict):
+                raise BrokerRefused(f"{op}: GitHub's answer holds no review threads of PR #{self.run.pr}")
+            if not all(isinstance(node, dict) and node.get("id") for node in nodes):
+                raise BrokerRefused(f"{op}: a review thread of PR #{self.run.pr} came back without its ID")
+            found.extend(nodes)
             if not page.get("hasNextPage"):
                 return found
             after = page.get("endCursor")
+            if not after:
+                raise BrokerRefused(f"{op}: GitHub gave a next page of review threads without its cursor")
         raise BrokerRefused(f"{op}: more than {MAX_THREAD_PAGES} pages")
 
     def check_complete(self, args: dict, request: RequestContext) -> dict:
@@ -1168,10 +1180,13 @@ class Broker:
                    if item.startswith("comment:")}
         gating, owner, firsts = [], [], {}
         for thread in self._threads(request, CHECK_QUERY, "check_complete"):
-            comments = thread.get("comments") if isinstance(thread.get("comments"), dict) else {}
-            if (comments.get("pageInfo") or {}).get("hasNextPage"):
+            comments = thread.get("comments")
+            if (not isinstance(comments, dict) or not isinstance(comments.get("nodes"), list)
+                    or not isinstance(comments.get("pageInfo"), dict)):
+                raise BrokerRefused("check_complete: a review thread came back without its comments")
+            if comments["pageInfo"].get("hasNextPage"):
                 raise BrokerRefused(f"check_complete: a thread has more than {MAX_THREAD_COMMENTS} comments")
-            nodes = [node for node in comments.get("nodes") or [] if isinstance(node, dict)]
+            nodes = [node for node in comments["nodes"] if isinstance(node, dict)]
             answerable = [node for node in nodes if _trusted(node) or _agents(node)]
             first = nodes[0].get("databaseId") if nodes else None
             # The owner resolves a thread it started, so only a trusted reply that waits makes it gate.

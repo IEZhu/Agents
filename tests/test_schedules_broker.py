@@ -835,6 +835,52 @@ def test_check_complete_refuses_a_listing_it_cannot_read_whole(tmp_path, credent
     assert api.writes() == []
 
 
+class Rewritten(FakeGitHub):
+    """A GitHub that answers the thread query without errors but with ``change`` applied to its data."""
+
+    def __init__(self, threads, change):
+        super().__init__(threads)
+        self.change = change
+
+    def __call__(self, method, url, headers, body):
+        status, answer_headers, answer = super().__call__(method, url, headers, body)
+        if url.endswith("/graphql"):
+            data = json.loads(answer)
+            self.change(data["data"])
+            answer = json.dumps(data).encode()
+        return status, answer_headers, answer
+
+
+def _connection(data):
+    return data["repository"]["pullRequest"]["reviewThreads"]
+
+
+@pytest.mark.parametrize("change, error", [
+    (lambda data: data["repository"].update(pullRequest=None), "holds no review threads of PR #501"),
+    (lambda data: data["repository"]["pullRequest"].pop("reviewThreads"), "holds no review threads of PR #501"),
+    (lambda data: _connection(data).pop("pageInfo"), "holds no review threads of PR #501"),
+    (lambda data: _connection(data)["nodes"][0].pop("id"), "a review thread of PR #501 came back without its ID"),
+    (lambda data: _connection(data).update(pageInfo={"hasNextPage": True, "endCursor": None}),
+     "a next page of review threads without its cursor"),
+    (lambda data: _connection(data)["nodes"][0].pop("comments"), "a review thread came back without its comments"),
+])
+def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, credentials, change, error):
+    """#1021 review: GitHub declares ``Repository.pullRequest`` nullable, so an answer without errors
+    can still hold no PR, no thread connection, a thread without its ID or a page without its cursor.
+    That is a listing the broker did not read, and a completion check on it would pass on threads it
+    never saw; it refuses instead, as ``scripts/dev/pr_threads.py`` refuses a null PR."""
+    api = Rewritten([checked("PRRT_bot", note(11, CODERABBIT))], change)
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), error)
+    assert api.writes() == []
+
+
+def test_check_complete_passes_on_a_pull_request_with_no_threads(tmp_path, credentials):
+    """A connection GitHub returns whole with no threads in it is read, so the check passes."""
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub([]))
+    assert ask(registry, "gh.check_complete")["result"] == {"passed": True, "blocking": [], "for_owner": []}
+
+
 def test_check_complete_needs_this_runs_pr(setup):
     _, registry, api = setup
     refused(ask(registry, "gh.check_complete"), "check_complete: this run has no PR")
