@@ -40,9 +40,10 @@ call is known to raise, because a hook or permission rule always asks for it or
 the tool always asks, or a question through a host tool whose answer returns
 within the turn, such as Claude Code's `AskUserQuestion`. The model cannot rename
 the chat while it waits inside the call, and in the Claude desktop app no hook
-can, so the model sets `needs_user` just before the call, in an earlier message or
-ahead of it in the same one, and sets `working` again as soon as the call
-returns, approved or refused. A call that only might ask, such as one an
+can, so the model sets `needs_user` just before the call, in the message
+immediately before the call, with no other call in between, or earlier in the
+same message, and sets `working` again as soon as the call returns, approved or
+refused. A call that only might ask, such as one an
 automatic permission mode may approve, keeps `working`: a `needs_user` title over
 a prompt that never appeared would call the user for nothing. The model also
 skips the marker where a rename itself asks the user for approval, as the desktop

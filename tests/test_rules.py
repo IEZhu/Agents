@@ -133,6 +133,9 @@ def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
                    "a permission prompt the call is known to raise",
                    "a question through a host tool whose answer returns within the turn",
                    "set 🙋 just before the call",
+                   # Bounded: a marker set several calls earlier would call the user too soon.
+                   "in the message immediately before the call, with no other call in between, "
+                   "or earlier in the same message",
                    "set 🔄 again as soon as it returns, approved or refused",
                    "If the user stops the turn while the call waits, the next turn replaces that 🙋 "
                    "with 🛑 unless its request resumes work",
