@@ -21,7 +21,6 @@ from datetime import datetime, timedelta, timezone
 import errno
 import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import re
@@ -38,12 +37,16 @@ LOCK_NAME = ".models.json.lock"
 SCHEMA_VERSION = 1
 MAX_BYTES = 64 * 1024
 MAX_ENTRIES = 64
-# Small enough that a file with every role's largest valid record and this many of the largest
-# valid retirements still fits in MAX_BYTES (tests/test_model_roles.py computes it).
+# Small enough that a file with every role's largest valid record, its rates at most MAX_RATE, and
+# this many of the largest valid retirements still fits in MAX_BYTES (tests/test_model_roles.py
+# computes it).
 MAX_RETIREMENTS = 64
 FRESH_FOR = timedelta(days=30)
 MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last; a ninth rollback is refused
 PRICE_UNIT = "usd_per_1m_tokens"
+# The highest rate a price states, far above any tariff: it keeps a valid rate as the writer writes
+# it within 23 characters (a float's repr), which the size bound of MAX_RETIREMENTS counts on.
+MAX_RATE = 1_000_000
 # The reason a rollback gives the model it rolled back: a later check keeps it a candidate.
 ROLLED_BACK = "rolled back; applying it again needs the owner's decision"
 # The check date of a built-in model that a record holds while no check ever confirmed it, after
@@ -594,21 +597,15 @@ def price(value) -> Price:
 
 
 def _rate(number) -> float:
-    """One rate of a price as a float: a finite number at least 0, else ``ValueError``.
+    """One rate of a price as a float: a number from 0 to ``MAX_RATE``, else ``ValueError``.
 
-    The reader and the writer share it. An integer too large for a float, which JSON may hold
-    (10**309), is no such number: converting it raises ``OverflowError``, never a ``ValueError``,
-    so it is turned into the same refusal here instead of escaping the read or the write.
+    The reader and the writer share it. The bounds are compared before the conversion: an integer
+    compares exactly, so one too large for a float, which JSON may hold (10**309), is refused here
+    instead of raising ``OverflowError``, and NaN fails both comparisons.
     """
-    if isinstance(number, bool) or not isinstance(number, (int, float)):
-        raise ValueError("a price is a finite number at least 0")
-    try:
-        value = float(number)
-    except OverflowError:
-        raise ValueError("a price is a finite number at least 0") from None
-    if not math.isfinite(value) or value < 0:
-        raise ValueError("a price is a finite number at least 0")
-    return value
+    if isinstance(number, bool) or not isinstance(number, (int, float)) or not 0 <= number <= MAX_RATE:
+        raise ValueError(f"a price is a finite number at least 0 and at most {MAX_RATE} USD per 1M tokens")
+    return float(number)
 
 
 def retired(snapshot: Snapshot, provider: str, channel: str, now: datetime | None = None) -> dict[str, str]:

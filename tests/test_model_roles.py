@@ -252,6 +252,24 @@ def test_an_oversized_integer_price_is_an_invalid_price_not_an_abort(root, liter
     assert roles.update(root, whole, base=roles.load(root), now=NOW).status == "written"
 
 
+def test_a_rate_above_a_million_dollars_is_an_invalid_price(root):
+    """A rate is at most MAX_RATE, a million dollars per million tokens, so a valid rate is never
+    spelled longer than the size bound allows (test_a_file_at_every_bound_still_fits): a 309-digit
+    integer, finite as a float, is refused by the reader and the writer alike."""
+    stated = {"input": 10 ** 308, "output": 1, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
+    write(root, document({JUDGE: entry(price=stated)}))
+    problem = roles.load(root).problems.get(JUDGE)
+    assert problem is not None and "at most 1000000 USD per 1M tokens" in problem, problem
+    (root / roles.FILE_NAME).unlink()
+    for bad in (roles.Price(2.0, roles.MAX_RATE + 1), roles.Price(1e7, 10.0), roles.Price(2.0, 10.0, cache_read=1e300)):
+        refused = roles.update(root, judge_check(prices={"gpt-6.2-sol": PRICE, NEW_SOL: bad}), base=roles.load(root),
+                               now=NOW)
+        assert refused.status == "not_written" and "at most 1000000" in refused.message, refused.message
+    assert not (root / roles.FILE_NAME).exists()
+    for good in (0, roles.MAX_RATE, float(roles.MAX_RATE), LONGEST_RATE):
+        assert roles._rate(good) == good
+
+
 def test_unknown_roles_and_unreadable_retirements_are_reported_where_they_bind(root):
     write(root, document({"openai.direct.chat": entry(), RESPONDER: entry(model="gpt-6-luna",
                                                                            profile="openai_responder_none")},
@@ -1020,6 +1038,12 @@ def test_the_writer_never_writes_a_file_the_reader_would_refuse(tmp_path):
     assert sorted(path.name for path in root.iterdir()) == [roles.LOCK_NAME, roles.FILE_NAME]
 
 
+# The longest text a rate _rate accepts takes in the file as the writer writes it, the repr of a float
+# (an integer up to MAX_RATE has 7 digits): at most 17 significant digits, so a rate below 1e-4, in
+# exponent form with three exponent digits, takes 23 characters, more than any in fixed-point form.
+LONGEST_RATE = 2.2250738585072014e-308
+
+
 def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
     """The largest record of ``key`` the reader accepts: every field at its longest."""
     spec, (provider, channel) = roles.ROLES[key], roles.provider_channel(key)
@@ -1031,8 +1055,8 @@ def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
     source = "https://" + max(roles.DOC_HOSTS[provider], key=len) + "/" + "a" * 250
     return {"model": model(0), "profile": profile, "scope": "A" * 64, "checked_at": stamp, "source": source,
             "candidate": {"model": model(1), "reason": "\U0001F600" * 240}, "available_at": stamp,
-            "price": {"input": 1.7976931348623157e308, "output": 1.7976931348623157e308, "unit": roles.PRICE_UNIT,
-                      "checked_at": stamp, **{rate: 1.7976931348623157e308 for rate in roles.CACHE_RATES}},
+            "price": {"input": LONGEST_RATE, "output": LONGEST_RATE, "unit": roles.PRICE_UNIT,
+                      "checked_at": stamp, **{rate: LONGEST_RATE for rate in roles.CACHE_RATES}},
             "previous": {"model": model(2), "profile": profile, "checked_at": stamp, "source": source},
             "rolled_back": [model(10 + number) for number in range(roles.MAX_ROLLED_BACK)],
             "approval": {"approved_by": "\U0001F600" * (roles.APPROVER_BYTES // 4),
@@ -1042,6 +1066,8 @@ def _largest_record(key: str, stamp: str = "2026-12-15T12:00:00Z") -> dict:
 def test_a_file_at_every_bound_still_fits(root):
     """Every role's largest valid record and MAX_RETIREMENTS of the largest valid retirements fit in
     MAX_BYTES, so the bound on retirements never lets a valid file outgrow the reader."""
+    assert roles._rate(LONGEST_RATE) == LONGEST_RATE and len(json.dumps(LONGEST_RATE)) == 23
+    assert max(len(json.dumps(rate)) for rate in (roles.MAX_RATE, float(roles.MAX_RATE), 0.00012345678901234567)) < 23
     channels = sorted(roles.CHANNEL_IDS)
     retirements: dict = {}
     for number in range(roles.MAX_RETIREMENTS):
