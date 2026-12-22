@@ -348,6 +348,11 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
             "run's completion check (item 10), where such a thread blocks until it is resolved (by the owner, "
             "unless item 6 lets the agent resolve it) with the agent's marked reply as its newest comment, or "
             "the owner exempts it with `--exempt`.") in sources
+    # The helper tells the agent by account, not by the gh login (#987 review), so a cloud run on a pull
+    # request another account opened sees its own marked replies as unanswered.
+    assert ("A marked reply counts as the agent's only from the owner account or the pull request's author: "
+            "when a cloud run writing from an account of its own continues a pull request another account "
+            "opened, its replies do not count, and the owner or an interactive run answers those threads.") in sources
     limit = autodev[autodev.index("8. **The bot-round limit**"):autodev.index("9. **No waiting")]
     assert "once item 10's thread check passes, the result is `review_status: complete_with_followups`" in limit
     completion = autodev[autodev.index("10. **Never merge"):autodev.index("**The result**")]
