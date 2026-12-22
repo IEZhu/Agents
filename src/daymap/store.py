@@ -395,7 +395,8 @@ def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
     never opened or followed, together with the copies whose temporary file of a killed write could
     not be deleted (``_remove_leftovers``), since any of them may still name the repository; and
     whether ``repo``, the repository removed, is on the open list again, added back since its
-    removal, so the saved days still name it."""
+    removal, so the saved days still name it. A day whose file was deleted after the listing names
+    nothing any more and is passed over."""
     rewritten, refused = 0, []
     with _locked(state) as folder:
         open_repositories = _load_unlocked(state).open_repositories
@@ -407,6 +408,8 @@ def forget_repository(state: Path, key: bytes, repo: str) -> tuple:
                 continue
             try:
                 value = _read(days / f"{day.isoformat()}.json")
+                if value is None:
+                    continue
                 changed = {**value, "records": [_privatized(r, open_repositories, key) for r in value["records"]]}
                 if changed != value:
                     _write(days, changed)

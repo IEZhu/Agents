@@ -398,6 +398,33 @@ def test_a_day_named_with_other_case_is_listed_where_the_days_own_name_opens_it(
     assert ("owner/name" in variant.read_text(encoding="utf-8")) == (opened is None)
 
 
+def test_open_repo_remove_passes_over_a_day_deleted_after_the_listing(tmp_path, monkeypatch, capsys):
+    """#950: a day file another program deletes after the listing names nothing any more; the later
+    days are still rewritten and the temporary files still swept."""
+    state, config = enabled(tmp_path / "state", REPO), tmp_path / "config"
+    earlier = DAY - timedelta(days=1)
+    path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{earlier}T09") + rows(sid(1), at=f"{DAY}T09", uuid_prefix="c1c1c1c1"))
+    modified = noon(DAY).timestamp()
+    os.utime(path, (modified, modified))
+    run(state, config, earlier, git=lambda folder: REPO)
+    run(state, config, git=lambda folder: REPO)
+    days = state / "daymap" / "days"
+    leftover = days / f".{DAY}.jsonab12cd"
+    leftover.write_text(REPO, encoding="utf-8")
+    real_named = store._named
+
+    def named(folder):
+        listed = real_named(folder)
+        (folder / f"{earlier}.json").unlink(missing_ok=True)
+        return listed
+
+    monkeypatch.setattr(store, "_named", named)
+    assert cli.main(["--state", str(state), "open-repo", "remove", REPO]) == 0
+    assert "rewritten: 1" in capsys.readouterr().out
+    assert "owner/name" not in (days / f"{DAY}.json").read_text(encoding="utf-8")
+    assert sorted(p.name for p in days.iterdir()) == [f"{DAY}.json"]
+
+
 def test_a_scan_still_reading_when_the_day_map_is_disabled_saves_nothing(tmp_path, monkeypatch):
     """``disable`` returns just before the save takes the lock: the setting is read under it."""
     state, config = enabled(tmp_path / "state"), tmp_path / "config"
