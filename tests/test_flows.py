@@ -1,9 +1,13 @@
 """Installed workflow discovery, confinement and fresh instruction delivery."""
 import hashlib
+from pathlib import Path
 
 import pytest
+import yaml
 
 from src.flows import FlowCatalog, FlowError, execution_bundle
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -145,6 +149,16 @@ def test_pr_review_looks_for_concurrent_sessions_without_requiring_the_coordinat
                    "A roster holding only `cancelled` or `suspect` participants proves nothing either",
                    "check the client's own list of live sessions in the same project as a second signal"):
         assert phrase in review, phrase
+
+
+def test_coderabbit_reviews_a_pull_request_by_itself_only_when_it_opens():
+    """Every push started a CodeRabbit review, and 117 of them in seven days left one review an hour."""
+    config = yaml.safe_load((REPO_ROOT / ".coderabbit.yaml").read_text(encoding="utf-8"))
+    auto_review = config["reviews"]["auto_review"]
+    assert auto_review["auto_incremental_review"] is False
+    # The base list and the merge with the web settings stay as they were.
+    assert auto_review["base_branches"] == ["^dev$"]
+    assert config["inheritance"] is True
 
 
 def test_pr_review_claims_a_reviewer_allowance_before_a_push():
