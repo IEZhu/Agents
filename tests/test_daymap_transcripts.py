@@ -334,6 +334,46 @@ def test_open_repo_names_a_clone_url_with_its_port_as_the_reader_does(tmp_path, 
     assert settings_module.load(state).open_repositories == ("host.example/owner/name", "host.example:2222/owner/name")
 
 
+@pytest.mark.parametrize("repo", ["https://host.example:99999/owner/name.git", "host.example:99999/owner/name",
+                                  "host.example:65536/owner/name", "host.example:08443/owner/name"])
+def test_open_repo_refuses_a_port_the_reader_never_names(tmp_path, capsys, repo):
+    """A port above 65535 names no repository, as in the reader; one written with a leading zero is
+    never how the reader writes it, so it could only list a name no thread ever has (#1008)."""
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "add", repo]) == 2
+    assert "give the repository as host/owner/name" in capsys.readouterr().err
+    assert settings_module.load(state) == Settings()
+
+
+@pytest.mark.parametrize("port, identity", [
+    ("8443", "host.example:8443/owner/name"),
+    ("08443", "host.example:8443/owner/name"),
+    ("0", "host.example:0/owner/name"),
+    ("65535", "host.example:65535/owner/name"),
+    ("65536", None),
+    ("99999", None),
+    ("٨٤٤٣", None),  # Arabic-Indic digits, which normalize_origin drops as a port
+    ("0" * 4300 + "1", None),  # more digits than int() converts
+])
+def test_a_remote_and_a_pull_request_url_agree_on_a_port(tmp_path, port, identity):
+    """An ``origin`` remote and a pull request's URL with the same port name the same repository, or
+    both name none: such a folder keeps its private digest and such a pull request is left out (#1008)."""
+    from src.daymap.transcripts import origin_identity
+    s, t = sid(91), "2026-12-08T10:00:00Z"
+    remote = f"https://host.example:{port}/owner/name.git"
+    write(tmp_path, "p", s, [_user(s, sid(911), t, turnOrigin="human", cwd="/work/ported"),
+                             {"type": "pr-link", "sessionId": s, "timestamp": t, "prNumber": 1,
+                              "prRepository": "owner/name", "prUrl": f"https://host.example:{port}/owner/name/pull/1"}])
+    assert origin_identity(remote) == identity
+    listed = Settings(timezone="UTC", open_repositories=(identity,) if identity else ())
+    record = read(tmp_path, listed, git=lambda folder: origin_identity(remote)).threads[0]
+    if identity is None:
+        assert (record["workspace"], record["prs"]) == ({"class": "private", "digest": digest("/work/ported")}, [])
+    else:
+        assert record["workspace"] == {"class": "open", "repo": identity}
+        assert record["prs"] == [{"class": "open", "repo": identity, "number": 1}]
+
+
 def test_the_guide_states_what_is_read_kept_and_never_kept():
     guide = (Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8")
     for heading in ("## What is read", "## What is kept", "## What is never kept"):

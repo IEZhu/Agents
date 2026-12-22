@@ -67,7 +67,9 @@ field, never the value.
 
 A repository is named `host/owner/name` after its `origin` remote or a linked pull request's URL, with
 an explicit port kept (`host:8443/owner/name`), so a repository on another port of a listed host
-is never shown under the listed name.
+is never shown under the listed name. A port that Python's `urlsplit` refuses (digits that are not
+ASCII, or a number above 65535) names no repository in either: such a folder keeps its private
+digest, and such a pull request is left out. A name carries its port without leading zeros.
 
 A private digest is an HMAC-SHA256, cut to 16 hexadecimal characters, of the repository's origin or,
 without one, of the folder, keyed with a random key in `<state dir>/daymap/key`. The same repository
@@ -122,7 +124,8 @@ use another.
 `host:port/owner/name` or as its clone URL. A clone URL is named as the reader names an `origin`
 remote (`origin_identity` in `src/daymap/transcripts.py`), with an explicit port kept:
 `https://host.example:8443/owner/name.git` is `host.example:8443/owner/name`, and adding or removing
-it leaves `host.example/owner/name` as it is.
+it leaves `host.example/owner/name` as it is. A port that names no repository, or one written with a
+leading zero in `host:port/owner/name`, is refused.
 
 ## Verification
 

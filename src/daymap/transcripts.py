@@ -38,8 +38,9 @@ STARTED_VIA = ("launch", "fork", "subprocess")
 ENTRYPOINTS = {"claude-desktop": "desktop", "cli": "cli"}
 MAX_LINE_BYTES = 8 << 20
 EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
-# The explicit port of a URL-form remote, which ``normalize_origin`` drops.
-REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:([0-9]+)/", re.I)
+# The explicit port of a URL-form remote, which ``normalize_origin`` drops: any decimal digits, as it
+# reads them, so that ``origin_identity`` sees every port it dropped.
+REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:(\d+)/", re.I)
 ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OverflowError,
        UnicodeError)
 
@@ -548,11 +549,20 @@ def origin_identity(url: str) -> str | None:
 
     Two repositories that differ only by port must not share an identity, or one would be shown under
     the other's open name. ``normalize_origin`` itself drops the port, because repository flow
-    directories are named after what it returns."""
+    directories are named after what it returns. A port that ``urlsplit`` refuses in a pull request's
+    URL (``_pr``) names no repository here either: digits that are not ASCII, more digits than ``int``
+    converts, or a number above ``records.MAX_PORT``."""
     from src.user_flows import normalize_origin
     origin = normalize_origin(url)
     port = REMOTE_PORT.match(url.strip())
     if origin is None or port is None:
         return origin
+    digits = port.group(1)
+    try:
+        number = int(digits) if digits.isascii() else None
+    except ValueError:  # more digits than int() converts
+        number = None
+    if number is None or number > records.MAX_PORT:
+        return None
     host, _, path = origin.partition("/")
-    return f"{host}:{int(port.group(1))}/{path}"
+    return f"{host}:{number}/{path}"
