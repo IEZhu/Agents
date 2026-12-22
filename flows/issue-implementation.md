@@ -65,8 +65,9 @@ what it describes, run its **Done when** check, commit with its
 `Work-map-node: <id>` trailer, push the branch, and only then record it as
 `done` in the state, with its commits and check, before the next node. While
 the branch has an open pull request, push the nodes together in
-[Open the pull request](#5-open-the-pull-request) instead, because each push
-starts the bots' reviews, and record them `done` after that push. A trusted
+[Open the pull request](#5-open-the-pull-request) instead, because each pushed
+head is a new review round, whether the bots review a push by themselves or are
+asked for it, and record them `done` after that push. A trusted
 plan written before work maps, with numbered **Steps** and no **Work map**
 table, is implemented step by step as before, without trailers and without a
 `map`; the outcome says that it had no map. On a continued branch, the node

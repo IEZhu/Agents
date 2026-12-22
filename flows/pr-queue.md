@@ -380,9 +380,11 @@ costs coverage while it lasts:
 
 - An automated reviewer configured per base branch stops reviewing the stacked
   items. In this repository `.coderabbit.yaml` lists `^dev$` under
-  `reviews.auto_review.base_branches`, so a request based on a feature branch is
-  not reviewed automatically; it needs one explicit `@coderabbitai review` per
-  head, against the hourly allowance
+  `reviews.auto_review.base_branches`, so a request based on a feature branch
+  gets no review by itself, not even when it opens; since the same file turns
+  off reviews of later pushes for requests into `dev` too, what stacking costs
+  is that opening review, and every head it needs reviewed takes one explicit
+  `@coderabbitai review`, against the hourly allowance
   ([pr-review](pr-review.md#quota-rate-limits-and-errors)).
 - A workflow whose `pull_request` trigger filters base branches does not run.
 - A base change does not fire `pull_request` for the types the workflows listen

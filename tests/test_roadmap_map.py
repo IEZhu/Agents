@@ -739,6 +739,15 @@ READINESS_FAILURES = {
         total_count=2, check_runs=[run for run in runs["check_runs"] if run["name"] != "CodeRabbit"]), "CodeRabbit"),
     "CodeRabbit skipped": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(conclusion="skipped"),
                            "CodeRabbit"),
+    # CodeRabbit's own runs as it concluded them on this repository's heads on 2026-12-22: only a finished
+    # review concludes success.
+    "CodeRabbit paused": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
+        conclusion="skipped", output={"title": "Review paused"}), "CodeRabbit"),
+    "CodeRabbit skipped for its base branch": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
+        conclusion="skipped", output={"title": "Review skipped: reviews are disabled for this base branch"}),
+                                               "CodeRabbit"),
+    "CodeRabbit rate limited": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
+        conclusion="neutral", output={"title": "Review rate limited"}), "CodeRabbit"),
     "CodeRabbit from another app": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
         app={"slug": "github-actions"}), "CodeRabbit"),
     "Copilot on an older head": (lambda runs, reviews, comments: reviews[0].update(commit_id=SHA841), "Copilot"),
@@ -765,6 +774,18 @@ def test_a_pull_request_whose_head_is_not_ready_is_not_ready_to_merge(case):
     assert 840 not in [item["number"] for item in data["owner"]["ready"]] and not pull["ready"] and reason in pull["why"]
     is_ready, why = rm.merge_ready(SHA840, runs, reviews, comments)
     assert not is_ready and reason in why
+
+
+def test_a_head_coderabbit_paused_passes_the_checks_yet_has_no_review():
+    # A paused or skipped CodeRabbit run concludes skipped, which the check rule counts as green; only the
+    # bot rule, which wants success, keeps such a head from being ready.
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    runs, reviews, comments = source["check_runs"][SHA840], source["reviews"]["840"], source["review_comments"]["840"]
+    _run(runs, "CodeRabbit").update(conclusion="skipped", output={"title": "Review paused"})
+    assert rm.ci_summary(runs)["state"] == "green"
+    assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": False, "copilot": True}
+    assert rm.merge_ready(SHA840, runs, reviews, comments) == (
+        False, "CodeRabbit's check run did not succeed on its head")
 
 
 def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_not():

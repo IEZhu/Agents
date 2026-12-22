@@ -352,6 +352,20 @@ def test_pr_review_states_the_owners_merge_rule():
     assert "A `no-merge` run skips this check" not in review
 
 
+def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
+    """The issue flows, the queue and the playbook said that a push started the bots' reviews."""
+    catalog = FlowCatalog()
+    texts = {name: " ".join(catalog.load(name).content.split())
+             for name in ("issue-agent", "issue-implementation", "pr-queue")}
+    texts["playbook"] = " ".join((REPO_ROOT / "docs" / "session-playbook.md").read_text(encoding="utf-8").split())
+    for name in ("issue-agent", "issue-implementation"):
+        assert "because each pushed head is a new review round" in texts[name], name
+        assert "each push starts the bots' reviews" not in texts[name], name
+    assert "what stacking costs is that opening review" in texts["pr-queue"]
+    assert "A later push starts no CodeRabbit review" in texts["playbook"]
+    assert "CodeRabbit normally reviews later pushes" not in texts["playbook"]
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())

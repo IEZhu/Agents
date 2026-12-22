@@ -111,12 +111,17 @@ without long dashes or judgments about findings.
 Review the diff yourself before the bots, and every fix before pushing it.
 CodeRabbit and Copilot start the first review automatically in the expected GitHub
 setup. Confirm that they started. Handle each round's findings together and push
-the fixes once. CodeRabbit normally reviews later pushes; re-request Copilot
-explicitly after each push of fixes while it is available, at the Lite review
-effort: a review at Balanced (GitHub's default since 2026-09-28) stops further
-requests until the owner switches it. From the third round, fix in the PR only
-blocker, major, security, data-corrupting and production-code findings and
-regressions of the PR's own fixes, and move the rest to the PR's Follow-ups
+the fixes once. A later push starts no CodeRabbit review: after that push, the
+session holding CodeRabbit's allowance claim asks for one with a single
+`@coderabbitai review` comment, never `@coderabbitai full review`, and a round
+CodeRabbit cannot take now gets the local independent review instead
+([obtain reviews](../flows/pr-review.md#3-obtain-reviews-for-the-current-head)).
+Re-request Copilot explicitly after each push of fixes while it is available, at
+the Lite review effort: a review at Balanced (GitHub's default since
+2026-09-28) stops further requests until the owner switches it. From the third
+round, fix in the PR only blocker, major, security, data-corrupting and
+production-code findings and regressions of the PR's own fixes, and move the
+rest to the PR's Follow-ups
 ([converging](../flows/pr-review.md#keep-the-cycle-converging)).
 When a bot reports a quota limit, rate limit or error,
 follow the flow's [quota rules](../flows/pr-review.md#quota-rate-limits-and-errors):
