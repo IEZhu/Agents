@@ -184,9 +184,12 @@ says so for that day, and the next scan reads it with the stored bounds.
   `settings.json` whose temporary copy of a killed write it could not delete, and then exits with 1; when
   another command added the repository back before the days were rewritten, it says so and exits
   with 1, since the days still name it. Every save also replaces a repository that is no longer on
-  the open list, read again under the lock. `open-repo add` affects only what saves write after it,
-  since a digest cannot be reversed: a scan that was already reading the transcripts when the
-  repository was removed and added back names it in the records it saves. A removal that was
+  the open list, read again under the lock. `open-repo add` affects the scans that start reading the
+  transcripts after it: the reader names a repository only when it is on the open list the scan
+  started with, and a digest cannot be reversed, so a scan already reading when the repository is
+  added saves it as a digest. The exception: a scan that was already reading the transcripts when the
+  repository was removed and added back names it in the records it saves, since it started with the
+  repository listed and its save finds it listed again. A removal that was
   interrupted after the open list changed leaves days that
   still name the repository: run `open-repo remove` again, which rewrites the saved days although the
   repository is no longer listed. A version from before saved days does not rewrite them: after

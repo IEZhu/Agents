@@ -1232,3 +1232,29 @@ def test_a_repository_removed_and_added_back_while_a_scan_reads_is_named_in_its_
     assert ("a scan that was already reading the transcripts when the repository was removed and added back "
             "names it in the records it saves") in guide
     assert "`open-repo add` affects later scans only" not in guide
+
+
+def test_a_repository_added_while_a_scan_reads_is_saved_by_that_scan_as_a_digest(tmp_path, monkeypatch):
+    """The reader names a repository only when it is on the open list the scan started with, and a save
+    never turns a digest back into a name: a repository added while a scan reads the transcripts is
+    saved by that scan as a digest and named by the next scan, which starts reading after the add, as
+    the guide says."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    write(config, "-work-a", sid(1), rows(sid(1)))
+    git = lambda folder: REPO  # noqa: E731
+    real, pending = store._locked, [True]
+
+    @contextmanager
+    def added_then_lock(state_dir):
+        if pending:
+            pending.clear()
+            assert cli.main(["--state", str(state), "open-repo", "add", REPO]) == 0
+        with real(state_dir) as folder:
+            yield folder
+
+    monkeypatch.setattr(store, "_locked", added_then_lock)
+    assert run(state, config, git=git)[-1]["records"][0]["workspace"]["class"] == "private"
+    assert run(state, config, git=git, hour=13)[-1]["records"][0]["workspace"] == {"class": "open", "repo": REPO}
+    guide = " ".join((Path(__file__).parents[1] / "docs" / "day-map.md").read_text(encoding="utf-8").split())
+    assert "`open-repo add` affects the scans that start reading the transcripts after it" in guide
+    assert "`open-repo add` affects only what saves write after it" not in guide
