@@ -111,7 +111,9 @@ python -m src.daymap disable
 python -m src.daymap open-repo add|remove|list [repository]
 ```
 
-Each takes `--state <dir>` before the command, as in `python -m src.daymap --state <dir> threads`.
+Each takes `--state <dir>` before the command, as in `python -m src.daymap --state <dir> threads`. A
+state directory that cannot be resolved (a symbolic link loop, or `~` without a home directory) is an
+error that does not name it.
 `threads` works while the day map is
 disabled; it refuses a state directory that does not exist and a `--day` whose start or end cannot be
 represented (9999-12-31, or 0001-01-01 in a zone east of UTC). It creates the digest key on first use,

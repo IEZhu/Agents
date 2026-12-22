@@ -18,10 +18,13 @@ from .settings import SettingsError
 
 
 def _state(argument) -> Path:
-    if argument is not None:
-        return Path(argument).expanduser().resolve()
-    from src.daemon.state import state_dir
-    return Path(state_dir())
+    try:
+        if argument is not None:
+            return Path(argument).expanduser().resolve()
+        from src.daemon.state import state_dir
+        return Path(state_dir())
+    except RuntimeError:  # pathlib's symlink loop (Python 3.11, 3.12) or "~" without a home; it names the path
+        raise SettingsError("the state directory cannot be resolved: a link loop or no home directory") from None
 
 
 def _note_write(state: Path) -> None:
@@ -112,8 +115,8 @@ def main(argv=None) -> int:
         repo_actions.add_parser(action).add_argument("repo")
     repo_actions.add_parser("list")
     arguments = parser.parse_args(argv)
-    state = _state(arguments.state)
     try:
+        state = _state(arguments.state)
         if arguments.command == "threads":
             return _threads(state, arguments)
         if arguments.command == "status":

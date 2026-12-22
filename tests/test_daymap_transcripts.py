@@ -558,6 +558,21 @@ def test_threads_notes_the_state_directory_whenever_it_writes_the_key(tmp_path, 
     assert len(settings_module.digest_key(state)) == 32
 
 
+def test_a_state_directory_in_a_symlink_loop_is_an_error_without_its_path(tmp_path, monkeypatch, capsys):
+    """Resolving a state directory through a symlink loop raises RuntimeError naming the path on Python
+    3.11 and 3.12; the command reports it among its own errors, without the path (#1008)."""
+    loop = tmp_path / f"loop-{PLANT}"
+    try:
+        loop.symlink_to(loop)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    assert cli.main(["--state", str(loop / "state"), "threads", "--day", "2026-12-08"]) == 2
+    monkeypatch.setenv("AGENTS_SERVICE_DIR", str(loop / "state"))
+    assert cli.main(["threads", "--day", "2026-12-08"]) == 2
+    errors = capsys.readouterr().err
+    assert errors.count("error: ") == 2 and PLANT not in errors
+
+
 def test_day_of_agrees_with_bounds_when_a_clock_change_skips_the_start_hour():
     troll = Settings(timezone="Antarctica/Troll", day_start_hour=2)
     jump = datetime(2026, 3, 29, 1, 30, tzinfo=timezone.utc)  # local 03:30: the clock went from 01:00 to 03:00
