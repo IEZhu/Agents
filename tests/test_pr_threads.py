@@ -474,7 +474,8 @@ def test_check_complete_in_autodev_mode_needs_the_marker_and_names_the_owners_th
     # Item 6 lets the agent resolve only an allowlisted bot's thread or its own: a User with a bot's
     # login started this one, so the owner decides it.
     assert ("  BLOCKS src/x.py:5 c51: unresolved, and c51 by coderabbitai waits for an answer; item 6 leaves "
-            "it to the owner, who resolves it or says it does not block (--exempt c51@c51)\n") in out
+            "it to the owner, who resolves it once the agent's marked reply follows its newest comment, "
+            "or exempts it (--exempt c51@c51)\n") in out
     assert out.count("item 6") == 1
     assert [args[3] for args in fake_gh if args[:2] == ("api", "graphql")] == [f"query={pr_threads.AUTODEV_QUERY}"]
 

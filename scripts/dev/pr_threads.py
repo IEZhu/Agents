@@ -234,7 +234,8 @@ def check(repo: str, number: int, me: str, mode: str = DEFAULT, exempt: dict[int
     for verdict in decision.blocking:
         hint = ""
         if mode == AUTODEV and owners_decision(by_id[verdict.thread], me, author):
-            hint = (f"; item 6 leaves it to the owner, who resolves it or says it does not block "
+            hint = (f"; item 6 leaves it to the owner, who resolves it once the agent's marked reply "
+                    f"follows its newest comment, or exempts it "
                     f"(--exempt {exemption(by_id[verdict.thread])})")
         print(f"  BLOCKS {verdict.path}:{verdict.line} c{verdict.comment}: {verdict.reason}{hint}")
     for verdict in decision.exempt:
