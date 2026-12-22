@@ -305,6 +305,11 @@ def test_full_ab_refuses_an_unpinned_openrouter_pool(monkeypatch):
     # The other outcome after any separator, a word or a comma included
     ("VERDICT: PASS or FAIL", "invalid"),
     ("VERDICT: PASS, FAIL", "invalid"),
+    # The accepted trade-off: the other outcome after a separator counts even where it begins the
+    # grader's own words, so such a reply is invalid and asked again, never read as either verdict
+    ("VERDICT: FAIL, PASS conditions not met", "invalid"),
+    ("VERDICT: FAIL - PASS conditions not met", "invalid"),
+    ("VERDICT: PASS - fail-safe handling present", "invalid"),
     # One formatted verdict stays valid, underscores for emphasis and a later slash in its own words
     ("**Verdict**: **PASS**", "PASS"),
     ("**Verdict:** _FAIL_", "FAIL"),
