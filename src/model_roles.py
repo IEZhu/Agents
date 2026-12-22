@@ -42,7 +42,7 @@ MAX_ENTRIES = 64
 # valid retirements still fits in MAX_BYTES (tests/test_model_roles.py computes it).
 MAX_RETIREMENTS = 64
 FRESH_FOR = timedelta(days=30)
-MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last
+MAX_ROLLED_BACK = 8  # per record: the models a rollback holds back, newest last; a ninth rollback is refused
 PRICE_UNIT = "usd_per_1m_tokens"
 # The reason a rollback gives the model it rolled back: a later check keeps it a candidate.
 ROLLED_BACK = "rolled back; applying it again needs the owner's decision"
@@ -838,7 +838,9 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
     The previous model is the record's ``previous``, or the built-in model when the record replaced
     it; a retired one is refused. The rolled-back model joins the record's ``rolled_back`` and stays
     its candidate: no later check applies it again without the owner's decision
-    (``Check.approved``), however many checks follow and whatever candidate they record.
+    (``Check.approved``), however many checks follow and whatever candidate they record. A record
+    keeps at most ``MAX_ROLLED_BACK`` such holds, and a rollback that would need one more is refused
+    rather than releasing one.
     """
     spec = _role(role)
     now = _now(now)
@@ -858,11 +860,20 @@ def rollback(root: Path | str, role: str, *, scope: str, base: Snapshot, now: da
             return Outcome("not_written", f"{previous['model']} was retired on {gone[previous['model']]}: "
                                           f"{role} cannot roll back to it")
         held = [model for model in record.get("rolled_back") or [] if model != record["model"]]
+        if len(held) >= MAX_ROLLED_BACK:
+            # Only the owner's decision ends a hold: a full list is never shortened to make room.
+            return Outcome("not_written", f"{role} already holds {MAX_ROLLED_BACK} rolled-back models "
+                                          f"({', '.join(held)}), the most a record keeps, and rolling back "
+                                          f"{record['model']} would release one of them without the owner's "
+                                          "decision, so nothing was written. The owner frees a place by applying "
+                                          "a held model again (update with approved=True) or by removing it "
+                                          f"from rolled_back in {FILE_NAME} by hand; meanwhile an explicit "
+                                          f"model replaces {record['model']}")
         document["entries"][role] = {
             "model": previous["model"], "profile": previous["profile"], "scope": scope,
             "checked_at": previous["checked_at"], "source": previous["source"],
             "candidate": {"model": record["model"], "reason": ROLLED_BACK}, "available_at": None,
-            "price": None, "previous": None, "rolled_back": [*held, record["model"]][-MAX_ROLLED_BACK:]}
+            "price": None, "previous": None, "rolled_back": [*held, record["model"]]}
         return f"{role} rolled back from {record['model']} to {previous['model']}"
     return _write(root, base, role, change)
 

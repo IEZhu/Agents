@@ -51,7 +51,7 @@ catalog.
 | `available_at` | when availability for `scope` was last confirmed, apart from the documentation date |
 | `price` | the confirmed price of a paid role, with its unit and date: `input` and `output`, and `cache_read` (cached input) and `cache_creation` (cache writes) where the documentation states them |
 | `previous` | the model, profile, date and source the record replaced, for a rollback |
-| `rolled_back` | absent, or up to 8 models a rollback took the role off: no check applies them again without the owner |
+| `rolled_back` | absent, or up to 8 models a rollback took the role off: no check applies them again without the owner, and a rollback that would need a ninth is refused |
 | `approval` | absent, or the owner's decision that applied the model: `approved_by` (who decided, at most 80 bytes), `decision` (their words, quoted, at most 400 bytes) and `approved_at`; autodev `status` and its run report show it |
 
 `retirements` are kept per provider, channel and exact ID: replacing A with B never lifts A's
@@ -304,7 +304,10 @@ A role goes back to its previous allowed model with
 target is refused. The rolled-back model joins the record's `rolled_back` and waits as its
 candidate: no later check applies it again, however many follow and whatever other candidate
 they record, until the owner decides (`approved=True` with the owner's words), which ends that
-hold.
+hold. A record keeps at most 8 such holds and never drops one to make room: a rollback that
+would need a ninth answers `not_written`, and the owner frees a place by applying a held model
+again or by removing it from `rolled_back` by hand, while an explicit model replaces the one in
+use.
 
 ## Known limits
 

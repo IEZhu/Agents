@@ -649,6 +649,33 @@ def test_a_rollback_holds_over_later_checks_and_other_candidates_until_the_owner
     assert f"now runs {NEW_SOL}" in decided.message and "rolled_back" not in roles.load(root).entries[JUDGE]
 
 
+def test_a_rollback_never_releases_a_hold_to_make_room(root):
+    """A record holds at most MAX_ROLLED_BACK rolled-back models. A rollback that would push the oldest
+    hold out is refused and the file stays as it was, so no rolled-back model comes back without the
+    owner's decision, however many are held; the refusal says how the owner frees a place."""
+    models = [f"gpt-6.{3 + number}-sol" for number in range(roles.MAX_ROLLED_BACK + 1)]
+    for model in models[:-1]:
+        applied = roles.update(root, judge_check(model=model, prices={"gpt-6.2-sol": PRICE, model: PRICE}),
+                               base=roles.load(root), now=NOW)
+        assert applied.status == "written" and judge(root).model == model, applied.message
+        back = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+        assert back.status == "written" and judge(root).model == "gpt-6.2-sol"
+    assert roles.load(root).entries[JUDGE]["rolled_back"] == models[:-1]
+    last = models[-1]
+    roles.update(root, judge_check(model=last, prices={"gpt-6.2-sol": PRICE, last: PRICE}), base=roles.load(root),
+                 now=NOW)
+    data = (root / roles.FILE_NAME).read_bytes()
+    refused = roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)
+    assert refused.status == "not_written", refused.message
+    assert f"already holds {roles.MAX_ROLLED_BACK} rolled-back models" in refused.message
+    assert "approved=True" in refused.message and "by hand" in refused.message
+    assert (root / roles.FILE_NAME).read_bytes() == data and judge(root).model == last
+    # The oldest hold still binds: a check of that model waits for the owner whatever runs.
+    oldest = roles.update(root, judge_check(model=models[0], prices={last: PRICE, models[0]: PRICE}),
+                          base=roles.load(root), now=NOW)
+    assert "rolled back earlier" in oldest.message and judge(root).model == last
+
+
 def test_a_scheduled_retirement_binds_from_its_date(root):
     retires = NOW + timedelta(days=30)
     roles.retire(root, "openai", "direct", "gpt-4o", retires_at=retires, source=OPENAI_DOCS + "gpt-4o",
