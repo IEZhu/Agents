@@ -145,8 +145,10 @@ says so for that day, and the next scan reads it with the stored bounds.
   a deleted transcript loses nothing. A record saved with an open repository keeps it while the
   repository is still on the open list and the scan finds none, as when its folder can no longer be
   read. The counts and `unreadable` are the last scan's. A scan that read the transcripts before the
-  saved file's last scan, as when two scans overlap, only adds the threads the file lacks; `scanned`
-  keeps whole seconds, so a scan that started in the same second as the saved one counts as older.
+  saved file's last scan, as when two scans overlap, only adds the threads the file lacks: one that
+  scan found active is added with its record, also where the earlier day's file, saved meanwhile,
+  would now carry it; `scanned` keeps whole seconds, so a scan that started in the same second as
+  the saved one counts as older.
 - **Carried threads.** A day's file also holds every record of the newest earlier day file whose
   status is not `closed` and whose `last` is at most 7 days before the day's start, with `first`
   null, the day's counters at zero and `last` unchanged. Such a record takes the status that its

@@ -226,10 +226,12 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
     the transcript carries by the day's end. A record saved with an open repository keeps it while
     the repository is still open and the scan finds none, as when the folder can no longer be read.
     A scan that read the transcripts before the saved file's last scan (two scans that overlap) only
-    adds the threads the file lacks, so it never replaces newer records, counts or ``scanned``. The
+    adds the threads the file lacks, so it never replaces newer records, counts or ``scanned``; a
+    thread the file lacks takes the scan's record also where it is now carried from ``previous``. The
     file keeps whole seconds, so a scan that started in the same second as its last one counts as
     older: which of the two read later cannot be told, and the next scan replaces both."""
     stale = old is not None and moment(old["scanned"]) >= scanned.replace(microsecond=0)
+    held = {record["thread"] for record in old["records"]} if stale else set()
     by_thread: dict = {}
     if previous is not None:
         horizon = start - timedelta(days=CARRY_DAYS)
@@ -244,7 +246,7 @@ def merge(day: date, start: datetime, end: datetime, old: dict | None, previous:
             by_thread[thread] = {**record, "status": status, "status_at": status_at}
     for record in result.threads:
         prior = by_thread.get(record["thread"])
-        if stale and prior is not None:
+        if record["thread"] in held:  # the file's own record is newer; a carry made above is not
             continue
         if (prior is not None and prior["workspace"] is not None and prior["workspace"]["class"] == "open"
                 and prior["workspace"]["repo"] in open_repositories

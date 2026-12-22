@@ -860,3 +860,27 @@ def test_the_earlier_days_window_starts_where_the_first_days_file_does(tmp_path)
     assert files[0]["day"] == str(earlier) and files[0]["scanned"] == f"{DAY}T13:00:00Z"
     assert [f["day"] for f in files] == [str(earlier + timedelta(days=n)) for n in range(store.CARRY_DAYS + 2)]
     assert files[-1]["start"] == f"{DAY}T04:00:00Z"
+
+
+def test_an_older_scan_keeps_a_threads_activity_over_a_carry_made_in_the_same_save(tmp_path):
+    """#950: a scan older than the day's last one leaves alone only the threads the day's file holds; a
+    thread the file lacks, which the earlier day saved meanwhile now carries, takes the older scan's record."""
+    state = enabled(tmp_path / "state")
+    yesterday = DAY - timedelta(days=1)
+    counted = {"headless": {"threads": 0, "out_tokens": 0}, "scheduled": {"threads": 0, "out_tokens": 0}}
+    bounds = settings_module.load(state).bounds
+
+    def active(day: date, n: int = 1) -> dict:
+        return {"thread": "claude:" + sid(n), "app": None, "entry": "cli", "prompted": True, "status": "working",
+                "status_at": None, "workspace": None, "prs": [], "started_by": None, "continues": None,
+                "first": f"{day}T09:00:00Z", "last": f"{day}T10:00:00Z", "prompts": 1, "responses": 1,
+                "out_tokens": 5, "models": [], "messages_from": {}}
+
+    held = active(DAY, 2)
+    store.save(state, [Result(DAY, [held], counted)], [(DAY, *bounds(DAY))], noon(DAY, 13), b"k" * 32)
+    store.save(state, [Result(yesterday, [active(yesterday)], counted)], [(yesterday, *bounds(yesterday))],
+               noon(DAY, 13), b"k" * 32)  # the earlier day, saved after the day as a backfill saves it
+    older = store.save(state, [Result(DAY, [active(DAY), {**held, "prompts": 99}], counted)], [(DAY, *bounds(DAY))],
+                       noon(DAY), b"k" * 32)[-1]
+    assert older["records"] == [active(DAY), held]
+    assert older["scanned"] == f"{DAY}T13:00:00Z"
