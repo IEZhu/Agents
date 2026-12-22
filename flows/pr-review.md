@@ -1277,7 +1277,15 @@ covered (item 1). Merging, closing and deleting stay with the owner
     that concluded `skipped` for a reason a request does not change, or an
     explicitly unavailable CodeRabbit, ends `review_status: blocked` with that
     reason, for the owner's decision, never `complete` or
-    `complete_with_followups`. A job that no runner picked up is re-run by an
+    `complete_with_followups`. The second review of the owner's merge rule
+    gates the same way: when neither a completed Copilot review nor an
+    accepted [code-review-pass](code-review-pass.md) attempt whose
+    `client_applied` in `{state_copy}/worker-log.json` is a client of another
+    family than the stages that wrote the change covers the final head, itself
+    or as step 5 lets a review of an earlier head count, the run ends
+    `review_status: blocked` with that missing review as the reason, for the
+    owner, never `complete` or `complete_with_followups`. A job that no runner
+    picked up is re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
     session cannot re-run it, so it names the run, the job and `run-now --mode
     resume --pr N` and ends `review_status: blocked` with that reason, for the

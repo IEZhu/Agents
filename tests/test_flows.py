@@ -484,6 +484,21 @@ def test_pr_review_blocks_a_final_head_no_request_can_bring_a_coderabbit_review_
             "reason, for the owner's decision, never `complete` or `complete_with_followups`.") in autodev
 
 
+def test_pr_review_autodev_blocks_a_final_head_no_second_review_covers():
+    """Autodev checked only CodeRabbit's half of the owner's rule: with no Copilot review of the opening head and
+    every code-review-pass attempt fallen back to the family that wrote the change, the run still ended complete
+    and its result named no missing review."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    # A quota response is a Copilot review object too, so only a completed one counts, as step 5 says.
+    assert ("The second review of the owner's merge rule gates the same way: when neither a completed Copilot "
+            "review nor an accepted [code-review-pass](code-review-pass.md) attempt whose `client_applied` in "
+            "`{state_copy}/worker-log.json` is a client of another family than the stages that wrote the change "
+            "covers the final head, itself or as step 5 lets a review of an earlier head count, the run ends "
+            "`review_status: blocked` with that missing review as the reason, for the owner, never `complete` or "
+            "`complete_with_followups`.") in autodev
+
+
 def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
     """The issue flows, the queue and the playbook said that a push started the bots' reviews."""
     catalog = FlowCatalog()
