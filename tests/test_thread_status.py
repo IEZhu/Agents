@@ -160,8 +160,8 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
     output = runtime.hook_output(event(event_name, conversation_id=SESSION), client)
     context = (output["additional_context"] if client == "cursor"
                else output["hookSpecificOutput"]["additionalContext"])
-    exception = ("One exception to this and to setting the status last below: "
-                 "just before a call that stops the turn to wait for the user")
+    exception = ("One exception to the final-handoff rule above and to setting the status last "
+                 "below: just before a call that stops the turn to wait for the user")
     for phrase in (exception,
                    "a permission prompt that a hook, permission rule or tool always raises for it",
                    "or a host question tool whose answer returns within the turn",
@@ -172,8 +172,11 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
                    "If the user stops the turn while that call waits, the next turn replaces that "
                    "needs_user with stopped unless its request resumes work"):
         assert phrase in context
-    # The exception also covers setting the status last, so it has to stand above that sentence.
+    # The exception also covers setting the status last, so it has to stand above that sentence,
+    # and it names the final-handoff rule as the one above it.
     assert context.index(exception) < context.index("Set needs_user, review or ready_to_close last")
+    assert (context.index("Use needs_user, review or ready_to_close only at the final handoff")
+            < context.index(exception))
 
 
 def _reference() -> str:
