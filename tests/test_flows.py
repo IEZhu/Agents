@@ -209,12 +209,11 @@ def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
                    # The request spends CodeRabbit's allowance now, not the push.
                    "CodeRabbit's allowance is spent by the one `@coderabbitai review` that follows a "
                    "round's push, not by the push",
-                   "acquire its key right before that request",
                    # The passes that still start by themselves.
                    "CodeRabbit's opening review when this flow opens the pull request or marks a draft ready, "
                    "and the pass of a push to a head without that setting",
-                   "Acquire those keys before the opening or the push, hold them as item 5 holds a claim "
-                   "taken before a push, and publish the pass it starts as consumed (item 6).",
+                   "hold each key whose pass is still to come as item 5 holds a claim taken before a push, "
+                   "and publish the pass it starts as consumed (item 6).",
                    "A pass that starts by itself, on the opening of a pull request or on a push to a head "
                    "without the setting, cannot be held back once it is triggered, so claim the allowance "
                    "before that",
@@ -225,9 +224,6 @@ def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
                    "under the claim taken before it (item 1) rather than a claim taken after the fact",
                    "A request the reviewer accepted is published as consumed (item 6) before its claim is "
                    "released.",
-                   "Only for a head without it, or for another reviewer that runs on every push, claim that "
-                   "reviewer's allowance right before the push",
-                   "ask for the round's reviews under one `acquire` made then for every reviewer you ask",
                    # The branch update of step 1 still claims when its push starts a pass.
                    "When the pull request is already open and this push starts a reviewer's automatic pass, "
                    "as it does for CodeRabbit only on a head whose `.coderabbit.yaml` leaves its reviews of "
@@ -248,6 +244,39 @@ def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
     for gone in ("A push to the head of an open pull request spends the allowance of every reviewer",
                  "because the push starts their automatic passes",
                  "Make the request under the claim taken before the push in item 4"):
+        assert gone not in review, gone
+
+
+def test_pr_review_makes_one_acquire_per_round():
+    """A head without the setting claimed CodeRabbit before the push, then a second acquire for Copilot
+    met the coordinator's claim_conflict, which src/cooperation/service.py raises while a claim is held."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("because a claim set is all-or-none and the coordinator refuses a second `acquire` with "
+                   "`claim_conflict` while this session holds any claim",
+                   "When such a pass starts, make the round's `acquire` before the opening or the push, naming "
+                   "the reviewers whose pass it starts and every reviewer the round then asks",
+                   "and send those requests under it",
+                   "Only when no reviewer runs on the push does the `acquire` wait until after it, right before "
+                   "the round's requests",
+                   # A refusal takes nothing, so the round goes on with one new acquire.
+                   "A refused `acquire` takes no claim at all, so continuing means one new `acquire` of the "
+                   "other reviewers' keys without that one.",
+                   # Copilot's key in the push's acquire waits for its request, not for a pass.
+                   "waits for no pass: it is released once that request is settled",
+                   # Step 4 item 4 and item 7, and step 1 item 3, say the same.
+                   "make the round's one `acquire` right before the push, naming that reviewer and every "
+                   "reviewer item 7 will ask",
+                   "When it starts none, acquire nothing before the push.",
+                   "That is the `acquire` of item 4 when the push started a reviewer's pass; only when it "
+                   "started none, make it now, naming every reviewer you ask.",
+                   "make one `acquire` naming that reviewer and every reviewer item 4 will then ask for the "
+                   "new head",
+                   "Claim its allowance first, in the round's one `acquire`,"):
+        assert phrase in review, phrase
+    for gone in ("acquire its key right before that request",
+                 "ask for the round's reviews under one `acquire` made then for every reviewer you ask",
+                 "claim that reviewer's allowance right before the push",
+                 "Acquire those keys before the opening or the push, hold them as item 5 holds"):
         assert gone not in review, gone
 
 

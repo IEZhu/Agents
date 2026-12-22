@@ -144,9 +144,11 @@ target branch can make a reviewed head unmergeable while the bots are working.
    on a head whose `.coderabbit.yaml` leaves its reviews of later pushes on
    ([step 3](#3-obtain-reviews-for-the-current-head)), first register the
    reviewer allowance keys if this session has not yet (the registration later
-   in this step names them) and acquire them as
+   in this step names them) and make one `acquire` naming that reviewer and
+   every reviewer item 4 will then ask for the new head, as
    [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
-   describes. Then push to the source repository's remote
+   describes: while this session holds a claim, the coordinator refuses a
+   second `acquire`. Then push to the source repository's remote
    that step 1 verified, naming the destination and the lease explicitly:
    `git push <source remote> --force-with-lease=refs/heads/<branch>:<last seen head> HEAD:refs/heads/<branch>`
    after a rebase, or the same push without the lease after a merge. Never rely
@@ -341,7 +343,8 @@ afterwards.
 After each push of fixes, once the remote head updates, **explicitly
 re-request Copilot review when the integration is available and Copilot is not
 paused** under [Quota, rate limits and errors](#quota-rate-limits-and-errors),
-using the current platform's supported action. Claim its allowance first, as
+using the current platform's supported action. Claim its allowance first, in
+the round's one `acquire`, as
 [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
 describes: the budget is the account's, and other sessions are spending it. Do not assume a push requests it
 again. Confirm that a review was queued for the current head. If an earlier
@@ -512,21 +515,29 @@ Register those keys in the scope passed to `cooperation_register`, then:
 
 1. **Acquire before an explicit request or re-request, and before a pass that
    starts by itself.** One `acquire` names every reviewer this round will ask,
-   because a claim set is all-or-none. CodeRabbit's allowance is spent by the
-   one `@coderabbitai review` that follows a round's push, not by the push,
-   since `.coderabbit.yaml` turns its reviews of later pushes off
-   ([step 3](#3-obtain-reviews-for-the-current-head)): acquire its key right
-   before that request. A pass that starts by itself spends its reviewer's
-   allowance just as a request does: CodeRabbit's opening review when this flow
-   opens the pull request or marks a draft ready, and the pass of a push to a
-   head without that setting, or of another reviewer that reviews its base
-   branch on every push, wherever this flow pushes: updating the branch in
+   because a claim set is all-or-none and the coordinator refuses a second
+   `acquire` with `claim_conflict` while this session holds any claim. A round
+   therefore takes its claims in one `acquire`, made before the first thing in
+   it that spends an allowance. CodeRabbit's allowance is spent by the one
+   `@coderabbitai review` that follows a round's push, not by the push, since
+   `.coderabbit.yaml` turns its reviews of later pushes off
+   ([step 3](#3-obtain-reviews-for-the-current-head)). A pass that starts by
+   itself spends its reviewer's allowance just as a request does: CodeRabbit's
+   opening review when this flow opens the pull request or marks a draft ready,
+   and the pass of a push to a head without that setting, or of another
+   reviewer that reviews its base branch on every push, wherever this flow
+   pushes: updating the branch in
    [step 1](#keep-the-branch-current-and-git-healthy) or pushing a round's fixes
-   in [step 4](#4-resolve-findings-and-repeat). Acquire those keys before the
-   opening or the push, hold them as item 5 holds a claim taken before a push,
-   and publish the pass it starts as consumed (item 6). Nothing else in this
-   flow needs the claim: reading check runs, waiting for a review already
-   running and resolving findings spend no allowance.
+   in [step 4](#4-resolve-findings-and-repeat). When such a pass starts, make
+   the round's `acquire` before the opening or the push, naming the reviewers
+   whose pass it starts and every reviewer the round then asks
+   ([step 4](#4-resolve-findings-and-repeat), item 7), and send those requests
+   under it; hold each key whose pass is still to come as item 5 holds a claim
+   taken before a push, and publish the pass it starts as consumed (item 6).
+   Only when no reviewer runs on the push does the `acquire` wait until after
+   it, right before the round's requests, the `@coderabbitai review` among
+   them. Nothing else in this flow needs the claim: reading check runs, waiting
+   for a review already running and resolving findings spend no allowance.
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
    key from a `cooperation_read` with `quota_keys` naming it, which returns
@@ -552,8 +563,10 @@ Register those keys in the scope passed to `cooperation_register`, then:
    `next_free_at`. Record both, read any published observation from the
    participants with a `cooperation_read` whose `quota_keys` name the key,
    continue with the other reviewers, and treat that reviewer as unavailable
-   for this round if the recorded time has not passed. Do not wait on another
-   session's claim in a loop.
+   for this round if the recorded time has not passed. A refused `acquire`
+   takes no claim at all, so continuing means one new `acquire` of the other
+   reviewers' keys without that one. Do not wait on another session's claim in
+   a loop.
 4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
    excluding other sessions once its `checkpoint_due` has passed and 120
    seconds have passed since the holder's last call that refreshed its
@@ -602,7 +615,10 @@ Register those keys in the scope passed to `cooperation_register`, then:
    the lease, by branch protection or otherwise, starts no pass of its own, so
    the session releases that claim. When the outcome is unclear, for example
    because the command ended without an answer, it keeps the claim until the
-   outcome is established.
+   outcome is established. A key that the same `acquire` took for a reviewer
+   the round asks, as Copilot is asked once the head is pushed, waits for no
+   pass: it is released once that request is settled, as above, or with the
+   other keys when the push was rejected.
    Never hold the allowance across a wait for findings to be fixed. A pause
    goes into `checkpoint.external_quota` as a `paused`
    observation with its next free time, the verbatim evidence and whether the
@@ -773,10 +789,14 @@ pushed head the bots review is a new round.
    [Keep the branch current](#keep-the-branch-current-and-git-healthy) before
    pushing, so that one push carries the round's fixes and any branch update.
    That push starts no CodeRabbit pass on a head that carries the setting of
-   [step 3](#3-obtain-reviews-for-the-current-head). Only for a head without it,
-   or for another reviewer that runs on every push, claim that reviewer's
-   allowance right before the push
-   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
+   [step 3](#3-obtain-reviews-for-the-current-head). When it starts a
+   reviewer's pass, as it does for CodeRabbit on a head without the setting
+   and for another reviewer that runs on every push, make the round's one
+   `acquire` right before the push, naming that reviewer and every reviewer
+   item 7 will ask
+   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)):
+   the coordinator refuses a second `acquire` while this session holds a
+   claim. When it starts none, acquire nothing before the push.
    Confirm the remote head matches the pushed commit. Do not count an
    older review or an earlier passing check as verification of the new head.
    If CI intentionally skips a check by changed-file filters, verify that its
@@ -795,12 +815,14 @@ pushed head the bots review is a new round.
    review body without a thread,
    respond in the platform's corresponding discussion, identifying the finding.
    Do not mark unresolved human approval requirements as satisfied by a reply.
-7. Once the remote head matches the push, ask for the round's reviews under one
-   `acquire` made then for every reviewer you ask, and release each claim when
-   the round ends
-   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)):
-   post one `@coderabbitai review` comment when CodeRabbit is not paused and no
-   run of this head is going or has completed a review, and re-request Copilot
+7. Once the remote head matches the push, ask for the round's reviews under
+   the round's one `acquire`, and release each claim when the round ends
+   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
+   That is the `acquire` of item 4 when the push started a reviewer's pass;
+   only when it started none, make it now, naming every reviewer you ask.
+   Under it, post one `@coderabbitai review` comment when CodeRabbit is not
+   paused and no run of this head is going or has completed a review, and
+   re-request Copilot
    when the integration is available and Copilot is not paused, using the
    current platform's supported action. A reviewer whose key another session
    holds, or whose pause is ahead, is not asked this round, and for CodeRabbit
