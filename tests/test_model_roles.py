@@ -252,6 +252,28 @@ def test_an_oversized_integer_price_is_an_invalid_price_not_an_abort(root, liter
     assert roles.update(root, whole, base=roles.load(root), now=NOW).status == "written"
 
 
+@pytest.mark.parametrize("digits,status", [(640, "written"), (641, "not_written")])
+def test_an_integer_of_640_digits_is_written_back_and_one_of_641_keeps_the_file(root, digits, status):
+    """The reader converts an integer of up to 640 digits, as many as every Python process converts,
+    and the writer writes it back as it stood; it reads one of 641 as the infinity it spells, which the
+    writer cannot write back, so a write beside it answers not_written and the file keeps the literal."""
+    literal = "9" * digits
+    huge = {"input": "HUGE", "output": 1, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
+    data = write(root, json.dumps(document({JUDGE: entry(price=huge)})).replace('"HUGE"', literal))
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and "a price is a finite number at least 0" in snapshot.problems[JUDGE]
+    neighbour = roles.Check(role=RESPONDER, scope="project-a", model="gpt-6-luna", source=OPENAI_DOCS + "gpt-6-luna",
+                            available=True, modes=frozenset({"generation", "picker"}))
+    outcome = roles.update(root, neighbour, base=snapshot, now=NOW)
+    assert outcome.status == status, outcome.message
+    after = roles.load(root)
+    assert after.problems[JUDGE] == snapshot.problems[JUDGE]
+    if status == "written":
+        assert after.document["entries"][JUDGE]["price"]["input"] == int(literal) and RESPONDER in after.entries
+    else:
+        assert "Infinity is not a JSON number" in outcome.message and (root / roles.FILE_NAME).read_bytes() == data
+
+
 def test_a_rate_above_a_million_dollars_is_an_invalid_price(root):
     """A rate is at most MAX_RATE, a million dollars per million tokens, so a valid rate is never
     spelled longer than the size bound allows (test_a_file_at_every_bound_still_fits): a 309-digit
