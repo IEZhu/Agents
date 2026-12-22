@@ -315,8 +315,9 @@ cut before it reached the target and not updated since, still gets a pass on
 every push; read the file in the commit about to be pushed
 (`git show <head>:.coderabbit.yaml`) to know which applies.
 
-CodeRabbit is asked at most once per round, and once more after a pause that
-answered the request has passed while the head still has no review. A round
+CodeRabbit is asked at most once per round, and once more after each pause
+that answered one of its requests has passed, while the head still has no
+review. A round
 whose request cannot go out, because another session holds CodeRabbit's key or
 a pause is ahead, or whose request was answered with a pause, does not wait
 for CodeRabbit: the local independent review covers that round. It is a fresh

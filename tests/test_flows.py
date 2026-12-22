@@ -181,9 +181,10 @@ def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
                    "Updating the branch from a target that carries the file does not by itself bring a "
                    "review of the new head",
                    # A round CodeRabbit cannot review now does not wait for it. The rate-limit row,
-                   # the pause rules and autodev item 5 ask once more after a pause, and so does this.
-                   "CodeRabbit is asked at most once per round, and once more after a pause that answered the "
-                   "request has passed while the head still has no review.",
+                   # the pause rules and autodev item 5 ask once more after every pause, so this does
+                   # too: two paused requests in one round must not leave the head unaskable.
+                   "CodeRabbit is asked at most once per round, and once more after each pause that answered "
+                   "one of its requests has passed, while the head still has no review.",
                    "the local independent review covers that round",
                    "it does not stand in for CodeRabbit's review of the final head, which a merge still needs",
                    # Step 4 asks after the round's one push.
@@ -199,7 +200,8 @@ def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
         assert phrase in review, phrase
     for gone in ("CodeRabbit normally reviews subsequent pushes automatically",
                  "A push inside an open window is reviewed without any request.",
-                 "is reviewed automatically after its next push"):
+                 "is reviewed automatically after its next push",
+                 "once more after a pause that answered the request has passed"):
         assert gone not in review, gone
 
 
