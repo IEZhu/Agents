@@ -360,10 +360,18 @@ def _validate(document) -> tuple[dict, dict, dict]:
             continue
         for channel, models in channels.items():
             try:
-                retired.update(_retirements(provider, channel, models))
+                found, errors = _retirements(provider, channel, models)
             except ValueError as error:
                 _unusable(problems, f"{provider}.{channel}.",
                           f"the retirements of {provider}.{channel} are unusable: {error}")
+                continue
+            # A damaged retirement never hides its valid siblings: they still forbid their models,
+            # while the channel's constraints are incomplete and its automatic choices stop.
+            retired.update(found)
+            if errors:
+                _unusable(problems, f"{provider}.{channel}.",
+                          f"the retirements of {provider}.{channel} are incomplete, {len(errors)} of "
+                          f"{len(errors) + len(found)} unusable: {errors[0]}")
     if len(retired) > MAX_RETIREMENTS:
         raise ValueError(f"more than {MAX_RETIREMENTS} retirements")
     return usable, problems, retired
@@ -440,20 +448,28 @@ def approval_text(approved_by, decision) -> tuple[str, str]:
     return found[0], found[1]
 
 
-def _retirements(provider, channel, models) -> dict:
+def _retirements(provider, channel, models) -> tuple[dict, list[str]]:
+    """The valid retirements of one provider channel, and why each of the others is unusable.
+
+    ``ValueError`` when the channel itself cannot be read: no code reads it, or it is no mapping.
+    """
     if (provider, channel) not in CHANNEL_IDS:
         raise ValueError("no code reads this provider channel")
     if not isinstance(models, dict):
         raise ValueError("it must map model IDs to retirements")
-    found = {}
+    found, errors = {}, []
     for model, value in models.items():
-        model_id(model, provider, channel)
-        _fields(value, {"retires_at", "source", "checked_at"}, {"retires_at", "source", "checked_at"})
-        parse_time(value["retires_at"])
-        parse_time(value["checked_at"])
-        _source(value["source"], provider)
+        try:
+            model_id(model, provider, channel)
+            _fields(value, {"retires_at", "source", "checked_at"}, {"retires_at", "source", "checked_at"})
+            parse_time(value["retires_at"])
+            parse_time(value["checked_at"])
+            _source(value["source"], provider)
+        except ValueError as error:
+            errors.append(f"the retirement of {model[:80]!r}: {error}")
+            continue
         found[(provider, channel, model)] = value
-    return found
+    return found, errors
 
 
 def provider_channel(role: str) -> tuple[str, str]:

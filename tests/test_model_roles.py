@@ -232,6 +232,27 @@ def test_unknown_roles_and_unreadable_retirements_are_reported_where_they_bind(r
     assert roles.choose(DELEGATE, scope="codex", root=root, now=NOW).model == "gpt-6.2-sol"  # another channel
 
 
+def test_a_damaged_retirement_keeps_the_valid_ones_of_its_channel(root):
+    """One malformed retirement beside an effective one: the channel is incomplete, so its automatic
+    choices stop, but the valid retirement still forbids its model to an explicit choice, as in a fresh
+    process with nothing retired locally, and an unrelated explicit model runs with the warning."""
+    effective = {"retires_at": roles.stamp(NOW - timedelta(days=1)), "source": OPENAI_DOCS + "gpt-4o",
+                 "checked_at": roles.stamp(NOW)}
+    write(root, document({}, {"openai": {"direct": {"gpt-4o": effective, "gpt-4.1": {"retires_at": "soon"},
+                                                    "gpt-4.5": "retired"}}}))
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and ("openai", "direct", "gpt-4o") in snapshot.retirements
+    problem = roles.retirements_problem(snapshot, "openai", "direct")
+    assert problem.startswith("the retirements of openai.direct are incomplete") and "2 of 3" in problem, problem
+    with pytest.raises(roles.RoleError, match="gpt-4o was retired"):
+        judge(root, explicit="gpt-4o")
+    unrelated = judge(root, explicit="gpt-6.1-sol")
+    assert unrelated.model == "gpt-6.1-sol" and unrelated.note.startswith("retirements unchecked: the retirements")
+    with pytest.raises(roles.RoleError, match="incomplete"):
+        judge(root)  # the automatic choice stops on the incomplete channel
+    assert roles.choose(DELEGATE, scope="codex", root=root, now=NOW).model == "gpt-6.2-sol"  # another channel
+
+
 # --- trusted roots ---------------------------------------------------------------------------------
 
 def test_the_state_directory_is_the_installation_s_and_refuses_a_relative_override(tmp_path, monkeypatch, home):
