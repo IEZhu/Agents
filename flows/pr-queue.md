@@ -80,8 +80,8 @@ pr-review still checks the owner's merge rule of
 [pr-review step 5](pr-review.md#5-merge-when-ready), a CodeRabbit review of the
 final head and one second independent review, before it reports an item as
 ready, because the owner merges what this queue calls ready. An item counts as
-ready only with both reviews, or the report names the missing review as that
-item's remaining blocker. Never present an item as ready with neither.
+ready only with both reviews; otherwise it is not ready, and the report names
+the missing review as its remaining blocker.
 
 ## 1. Order the queue and record why
 

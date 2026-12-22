@@ -752,8 +752,10 @@ def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
             "merge no other item's branch into it",
             "a queue run carries `no-merge` into every item it\nstarts",
             "Carrying `no-merge` takes none of those conditions away.",
-            "An item counts as ready only with both reviews",
-            "Never present an item\nas ready with neither.",
+            # A named missing review is a blocker, never a second way to count as ready, so the whole
+            # sentence is pinned past its last word.
+            "An item counts as ready only with both reviews; otherwise it is not ready, and the report names "
+            "the missing review as its remaining blocker.",
             "Being next in a queue is not consent to merge an item,",
             "the merges are the owner's to make",
             # Corrections from the first review round of this flow, each of which a
@@ -834,6 +836,9 @@ def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
             "orgs/<owner>/actions/runner-groups/<id>/runners",
             "a self-hosted runner is in reach exactly when it\n   sits in a group that covers the destination"):
         assert " ".join(phrase.split()) in queue, phrase
+    for gone in ("or the report names the missing review as that item's remaining blocker",
+                 "as ready with neither"):
+        assert gone not in queue, gone
     review = " ".join(catalog.load("pr-review").content.split())
     assert "run [pr-queue](pr-queue.md) instead" in review
 
