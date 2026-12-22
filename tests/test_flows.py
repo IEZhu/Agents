@@ -340,7 +340,10 @@ def test_pr_review_runs_the_thread_check_command_before_ready_and_both_completio
                  "`{gh_cmd} check_complete", "`pr_threads.py N --check-complete --mode autodev`", "`for_owner`",
                  "ends `review_status: blocked` with the check's reason"):
         assert term in completion, term
-    assert "`{gh_cmd} check_complete" in autodev[:autodev.index("1. **Every push")]  # the operations table
+    table = autodev[:autodev.index("1. **Every push")]  # the operations table
+    assert "`{gh_cmd} check_complete" in table
+    # A result that names no finding still makes the check: the broker takes an empty `findings`.
+    assert "an empty or absent `findings` is fine when the result names no finding" in table
     # The conditions live in the code now, not in sentences of the flow.
     for condition in ("lists no unresolved thread and no resolved thread whose last comment is not yours",
                       "a thread's last comment is not the check", "newer than the round's answer"):

@@ -909,7 +909,7 @@ credentials; it reaches GitHub only with `{gh_cmd}`
 | Comment on the run's issue or pull request | `{gh_cmd} comment '{"number": <N>, "body": "<!-- autodev -->\n..."}'` |
 | Add the `autodev` label | `{gh_cmd} label '{"number": <PR>, "label": "autodev", "action": "add"}'` |
 | List and resolve review threads | `{gh_cmd} threads`, `{gh_cmd} resolve_thread '{"thread_id": "<id>"}'` |
-| Make the thread check before a completion status (item 10) | `{gh_cmd} check_complete '{"findings": "comment:<id>,review:<id>"}'` |
+| Make the thread check before a completion status (item 10) | `{gh_cmd} check_complete '{"findings": "comment:<id>,review:<id>"}'`; an empty or absent `findings` is fine when the result names no finding |
 | Read | `{gh_cmd} read '{"endpoint": "<name>", "number": <N>}'` for `issue`, `issue_comments`, `issue_events`, `pull`, `pull_reviews`, `pull_comments`, `pull_files` and `pull_commits`; `commit_status` and `check_runs` take `"sha"`. A list comes one page per read: name `"page": 1`, then 2, 3 and so on until `next_page` is false (a read without `"page"` gets GitHub's smaller default page, which page 2 would not continue) |
 
 The broker pushes only the run's branch and only a head that a validated

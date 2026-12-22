@@ -780,6 +780,7 @@ def test_check_complete_refuses_an_api_call_that_could_outlast_the_deadline(tmp_
     ({"findings": "comment:1;comment:2"}, "contains characters"),
     ({"findings": "thread:1"}, "contains characters"),
     ({"findings": "comment:1,"}, "contains characters"),
+    ({"findings": ","}, "contains characters"),
     ({"findings": ",".join(["comment:1"] * 201)}, "contains characters"),
     ({"findings": ["comment:1"]}, "must be str"),
     ({"query": "mutation { x }"}, "unknown argument: 'query'"),
@@ -788,6 +789,17 @@ def test_check_complete_takes_only_finding_ids(setup, args, error):
     _, registry, api = setup
     refused(ask(registry, "gh.check_complete", args), error)
     assert api.calls == []
+
+
+def test_check_complete_takes_an_empty_or_absent_findings_list(tmp_path, credentials):
+    """A result that names no finding sends an empty `findings`, or none: the check still runs, on the
+    threads alone, rather than refusing the argument and leaving the run blocked."""
+    api = FakeGitHub([checked("PRRT_bot", note(11, CODERABBIT))])
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    empty, absent = ask(registry, "gh.check_complete", {"findings": ""}), ask(registry, "gh.check_complete")
+    assert empty == absent == {"ok": True, "result": {"passed": False, "blocking": [
+        {"thread": "PRRT_bot", "path": "src/x.py", "line": 1, "comment": 11,
+         "reason": "resolved, but c11 by coderabbitai waits for an answer"}], "for_owner": []}}
 
 
 def test_check_complete_is_a_read_in_dry_run_too(tmp_path, credentials):

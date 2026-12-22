@@ -160,8 +160,8 @@ _ACTION = re.compile(r"add|remove")
 _THREAD_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _FINDING_ID = re.compile(r"(?:review|comment):[0-9]{1,20}")
 # The ``findings`` of `Broker.check_complete`: the result's finding IDs, comma-separated (the socket
-# takes no list), at most as many as a state comment holds.
-_FINDINGS = re.compile(rf"{_FINDING_ID.pattern}(?:,{_FINDING_ID.pattern}){{0,{MAX_STATE_FINDINGS - 1}}}")
+# takes no list), at most as many as a state comment holds, and empty when the result names none.
+_FINDINGS = re.compile(rf"(?:{_FINDING_ID.pattern}(?:,{_FINDING_ID.pattern}){{0,{MAX_STATE_FINDINGS - 1}}})?")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 # GitHub's closing keywords followed by a reference: #N, GH-N, OWNER/REPO#N or an issue/PR URL.
 # The keyword may follow any non-alphanumeric character, also ``_`` of Markdown emphasis.
