@@ -322,6 +322,36 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
         assert phrase in review, phrase
 
 
+def test_pr_review_states_the_owners_merge_rule():
+    """The cycle could end, and the pull request merge, with no bot review of the final head."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("## 5. Merge when ready")
+    merge = review[start:review.index("## 6. Report the outcome", start)]
+    for phrase in ("**The owner's merge rule: no merge without a CodeRabbit review of the final head and one "
+                   "second independent review.**",
+                   "CodeRabbit's review is its `CodeRabbit` check run on that head concluded `success`",
+                   # A skipped or paused run is a run of a kind, never a review.
+                   "Only that is a review: a check run that concluded otherwise, such as a skipped or paused "
+                   "one on the head, is not.",
+                   "`Review paused`, `Review skipped` and `No files to review` concluded `skipped`",
+                   "The second review is Copilot's completed review, or a contract-validated review by a model "
+                   "of another family than the one that wrote the change, recorded with its `contract_revision` "
+                   "and the `result_sha256` that `validate_subagent_result` returned",
+                   "one of an earlier head still counts when every later commit only fixes review findings or "
+                   "brings in the target branch unchanged",
+                   "While either review is missing, do not merge: report which one, and its earliest next "
+                   "attempt. A `no-merge` run makes the same check",
+                   "on a model of another family when it is the second review"):
+        assert phrase in merge, phrase
+    # A cycle that ends without CodeRabbit no longer leads to a merge.
+    for phrase in ("A cycle that ends without CodeRabbit's review of the final head does not meet the "
+                   "[merge conditions](#5-merge-when-ready)",
+                   "They still need CodeRabbit's review of the final head and a second independent review, so "
+                   "such a pull request waits for those rather than merging."):
+        assert phrase in review, phrase
+    assert "A `no-merge` run skips this check" not in review
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
@@ -468,7 +498,8 @@ def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
             # pr-review's own rules are not relaxed by the queue.
             "merge no other item's branch into it",
             "a queue run carries `no-merge` into every item it\nstarts",
-            "Carrying `no-merge` moves one of those conditions onto this flow.",
+            "Carrying `no-merge` takes none of those conditions away.",
+            "An item counts as ready only with both reviews",
             "Never present an item\nas ready with neither.",
             "Being next in a queue is not consent to merge an item,",
             "the merges are the owner's to make",

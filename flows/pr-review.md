@@ -428,8 +428,9 @@ Use bounded waits with backoff and keep the user informed of meaningful changes.
 A wait timeout alone does not establish quota exhaustion or unavailability.
 Inspect failed requests and bot status before retrying. If every bot is
 unavailable, handle all existing findings and continue to the
-[merge conditions](#5-merge-when-ready), whose item on changes no bot reviewed
-says which of them need an independent review. Unavailability is not approval.
+[merge conditions](#5-merge-when-ready). They still need CodeRabbit's review of
+the final head and a second independent review, so such a pull request waits
+for those rather than merging. Unavailability is not approval.
 
 ### Quota, rate limits and errors
 
@@ -822,6 +823,9 @@ earlier finding has been handled: fixed, declined with a reason, or moved to the
 PR's Follow-ups. It also ends when no bot can review because each is explicitly
 unavailable or out of quota, after existing findings are handled.
 If one bot is unavailable, continue with every bot that can still review.
+A cycle that ends without CodeRabbit's review of the final head does not meet
+the [merge conditions](#5-merge-when-ready): report the pull request as waiting
+for that review, with CodeRabbit's next attempt time.
 
 ### Keep the cycle converging
 
@@ -892,13 +896,43 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required approvals are satisfied and no conflicts or other merge blockers
   remain.
 - The title and description reflect the final diff, and merge is authorized.
-- When the bots are paused or unavailable, the changes since the newest head
-  that a bot fully reviewed have had an independent review if they touch code,
-  tests or configuration. Leave out what came in unchanged from the target
-  branch, and after a rebase compare the commits with `git range-diff`. A fresh
-  subagent reviews that diff without this session's reasoning. First call `get_subagent_context` for `code_reviewer` with `result_type="review"`, a read-only scope and explicit review criteria; require `status: prepared` and start the fresh native worker with the receipt's `launch` text. Require `validate_subagent_result` to return `valid: true` for the unchanged output (`result_ref`, or `result` when no file holds it) and the receipt's `contract_revision` before using the review, then assess its evidence under the [delegation contract](README.md#delegated-workers). Its findings are handled as in step 4; fixes for them get the session's own review, not another subagent round. The session's own review of its fixes
-  does not replace this one. Without preparation, native spawning or successful validation, do not merge: report the missing independent review, those changes and the earliest next bot attempt. A `no-merge` run skips this check
-  and reports the changes no bot reviewed.
+- **The owner's merge rule: no merge without a CodeRabbit review of the final
+  head and one second independent review.** CodeRabbit's review is its
+  `CodeRabbit` check run on that head concluded `success`, read under
+  [Verify completion evidence](#verify-completion-evidence), with its findings
+  handled. Only that is a review: a check run that concluded otherwise, such as
+  a skipped or paused one on the head, is not. Measured on 80 pull request heads
+  of this repository on 2026-12-22, every run that concluded `success` was a
+  finished review, while `Review paused`, `Review skipped` and
+  `No files to review` concluded `skipped`, `Review rate limited` `neutral` and
+  `Review cancelled` `cancelled`. The second review is Copilot's completed
+  review, or a contract-validated review by a model of another family than the
+  one that wrote the change, recorded with its `contract_revision` and the
+  `result_sha256` that `validate_subagent_result` returned, in the working
+  record and the final report. It covers the final head as well; one of an
+  earlier head still counts when every later commit only fixes review findings
+  or brings in the target branch unchanged, because CodeRabbit's review of the
+  final head covers those commits. While either review is missing, do not
+  merge: report which one, and its earliest next attempt. A `no-merge` run
+  makes the same check before it reports the pull request as ready to merge.
+- A contract-validated review, whether it is the second review or the local
+  independent review of [step 3](#3-obtain-reviews-for-the-current-head), is a
+  fresh subagent that reviews, without this session's reasoning, the pull
+  request's changes for the second review or the round's changes for the local
+  one. Leave out what came in unchanged from the target branch, and after a
+  rebase compare the commits with `git range-diff`. First call
+  `get_subagent_context` for `code_reviewer` with `result_type="review"`, a
+  read-only scope and explicit review criteria; require `status: prepared` and
+  start the fresh worker as the receipt says, on a model of another family when
+  it is the second review. Require `validate_subagent_result` to return
+  `valid: true` for the unchanged output (`result_ref`, or `result` when no file
+  holds it) and the receipt's `contract_revision` before using the review, then
+  assess its evidence under the [delegation contract](README.md#delegated-workers).
+  Its findings are handled as in step 4; fixes for them get the session's own
+  review, not another subagent round. The session's own review of its fixes
+  does not replace this one. Without preparation, spawning or successful
+  validation there is no such review: report it as missing, with the changes it
+  would have covered.
 
 Merge using the project's permitted merge method; for Agents-Core, a release PR
 (`dev` → `main`) is merged with a merge commit, never a squash or a rebase
@@ -918,8 +952,11 @@ Reply in the language of the original invocation. Include:
 - Every declined finding and its reason, and the findings moved to Follow-ups,
   with the follow-up issue when one was opened.
 - Tests and required checks, their results, and any validation limitations.
+- The final head's CodeRabbit review and its second independent review, with
+  the `contract_revision` and `result_sha256` of a contract-validated one, or
+  which of them is missing.
 - Any unavailable bots, quota failures, or a Copilot review effort other than Lite,
-  and the changes that no bot reviewed, with the review that covered them.
+  and the rounds that the local independent review covered instead of CodeRabbit.
 
 For `review-only` or `no-merge`, report that merge was intentionally omitted.
 Distinguish verified approval, completed review without findings, and unavailable

@@ -122,11 +122,14 @@ When a bot reports a quota limit, rate limit or error,
 follow the flow's [quota rules](../flows/pr-review.md#quota-rate-limits-and-errors):
 record the evidence and the next attempt time, pause that bot instead of
 re-requesting it on every push, and continue with the available bots. Use the
-flow's current-head review, validation, and merge conditions before finishing;
-changes that no bot reviewed need an independent review before a merge when they
-touch code, tests or configuration. Keep the branch current with the target before
-each review request and the final report; resolve conflicts keeping both sides'
-intent, and after a rebase push to the verified source remote with an explicit
+flow's current-head review, validation, and merge conditions before finishing:
+no merge without a CodeRabbit review of the final head and one second
+independent review, Copilot's or a contract-validated one by a model of another
+family ([merge when ready](../flows/pr-review.md#5-merge-when-ready)); a
+`CodeRabbit` check concluded skipped or paused on the head is not a review. Keep
+the branch current with the target before each review request and the final
+report; resolve conflicts keeping both sides' intent, and after a rebase push
+to the verified source remote with an explicit
 `--force-with-lease=refs/heads/<branch>:<last seen head>`, never relying on the
 default remote or upstream ([keep the branch current](../flows/pr-review.md#keep-the-branch-current-and-git-healthy)).
 
