@@ -797,11 +797,45 @@ def test_a_backfill_that_creates_the_earlier_day_keeps_a_status_the_day_set(tmp_
     before, yesterday = DAY - timedelta(days=2), DAY - timedelta(days=1)
     path = write(config, "-work-a", sid(1), rows(sid(1), at=f"{before}T09")
                  + [titled(sid(1), "🙋 text", f"{before}T10:00:00.000Z")])
-    run(state, config, yesterday, days=2)  # the day before is saved after its end, so it is not read again
-    (state / "daymap" / "days" / f"{yesterday}.json").unlink()
+    run(state, config, days=3, hour=5)  # both earlier days are saved after their end, so neither is read again
     write(config, "-work-a", sid(1), [late])
     assert [r["status"] for r in run(state, config, hour=6)[-1]["records"]] == [status]
+    # Removed only now: a scan saves an earlier day that has no file while the day before it can feed the carry.
+    (state / "daymap" / "days" / f"{yesterday}.json").unlink()
     path.unlink()
     files = run(state, config, days=2, hour=7)
     assert [f["day"] for f in files] == [str(yesterday), str(DAY)]
     assert files[0]["records"][0]["status"] == "needs_user" and [r["status"] for r in files[1]["records"]] == [status]
+
+
+#: ``(title set on a day no scan saved, its row has a time, status carried into the day)``: a timed title
+#: row alone, or an untimed one after the skipped day's own rows, which takes their time (#950).
+SKIPPED = [("🙋 text", True, "needs_user"), ("✅ text", True, None), ("🙋 text", False, "needs_user"),
+           ("✅ text", False, None)]
+
+
+@pytest.mark.parametrize("title, timed, status", SKIPPED)
+def test_a_status_set_on_a_day_no_scan_saved_reaches_the_carry(tmp_path, title, timed, status):
+    """#950: while the newest earlier saved day can feed the carry, a scan also saves the days after it
+    that no scan saved, so a thread that ended waiting or closed on such a day is not carried as working."""
+    state, config = enabled(tmp_path / "state"), tmp_path / "config"
+    saved_day, skipped = DAY - timedelta(days=3), DAY - timedelta(days=2)
+    lines = rows(sid(1), at=f"{saved_day}T09")
+    lines[5]["customTitle"] = "🔄 text"
+    path = write(config, "-work-a", sid(1), lines)
+    stamp = noon(saved_day, 10).timestamp()
+    os.utime(path, (stamp, stamp))
+    assert run(state, config, saved_day)[-1]["records"][0]["status"] == "working"
+    if timed:
+        write(config, "-work-a", sid(1), [titled(sid(1), title, f"{skipped}T10:00:00.000Z")])
+    else:
+        worked = rows(sid(1), at=f"{skipped}T09", uuid_prefix="b1b1b1b1")
+        worked[5]["customTitle"] = title  # its row has no time and takes the time of the row before it
+        write(config, "-work-a", sid(1), worked)
+    stamp = noon(skipped, 10).timestamp() + 1800
+    os.utime(path, (stamp, stamp))  # modified before the next day starts: only a read of the skipped day lists it
+    files = run(state, config)
+    expected = [(status, f"{skipped}T10:00:00Z" if timed else f"{skipped}T09:03:00Z", None,
+                 f"{saved_day if timed else skipped}T09:04:00Z")] if status else []
+    assert [(r["status"], r["status_at"], r["first"], r["last"]) for r in files[-1]["records"]] == expected
+    assert [f["day"] for f in files] == [str(DAY - timedelta(days=n)) for n in (3, 2, 1, 0)]

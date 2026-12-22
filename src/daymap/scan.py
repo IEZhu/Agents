@@ -43,8 +43,10 @@ def _spans(current, days, saved: dict) -> list:
 
 def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs=None, git=None,
          link_check=is_link) -> list:
-    """Scan the last ``days`` days, today included, and save them; returns the saved day files
-    (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other bounds)."""
+    """Scan the last ``days`` days, today included, and save them, with the days between them and the
+    newest earlier saved day that no scan saved while that day can feed the carry; returns the saved
+    day files (``store.Saved``, whose ``left`` holds the days another scan saved meanwhile with other
+    bounds)."""
     now = now or datetime.now(timezone.utc)
     current = settings_module.load(state)
     if not current.enabled:
@@ -52,13 +54,16 @@ def scan(state: Path, days: int = 1, now: datetime | None = None, *, config_dirs
     wanted = _days(current, now, days)
     previous = store.newest_before(state, wanted[0])
     start = current.bounds(wanted[0])[0]
-    if (previous is not None
-            and (store.moment(previous["scanned"]) < store.bounds(previous)[1] or previous["unreadable"])
-            and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS)):
-        # Its last scan ended before the day did, or could not read a file of it, and it can still
-        # feed the carry: read it again first, so its records and the status carried from it include
-        # the rest of that day. An older day is never rewritten, since its transcripts may already be gone.
-        wanted.insert(0, date.fromisoformat(previous["day"]))
+    if previous is not None and store.bounds(previous)[1] >= start - timedelta(days=store.CARRY_DAYS):
+        # It can still feed the carry. Save the days after it that no scan saved, so each day carries
+        # from the day before it and a title set on a skipped day reaches the carry; and when its last
+        # scan ended before the day did, or could not read a file of it, read it again first, so its
+        # records and the status carried from it include the rest of that day. An older day is never
+        # rewritten or filled in, since its transcripts may already be gone.
+        earlier = date.fromisoformat(previous["day"])
+        skipped = [earlier + timedelta(days=offset) for offset in range(1, (wanted[0] - earlier).days)]
+        again = store.moment(previous["scanned"]) < store.bounds(previous)[1] or previous["unreadable"]
+        wanted[:0] = ([earlier] if again else []) + skipped
     spans = _spans(current, wanted, store.load_days(state, wanted))
     key = settings_module.digest_key(state)
     results = Reader(current, _config_dirs(state, config_dirs), key, git=git,

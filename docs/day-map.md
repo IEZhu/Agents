@@ -115,8 +115,8 @@ last scan could not read. `store.validate_day` refuses any other key or value, e
 `records.validate` before a file is written, and a file that does not validate is refused, never
 overwritten. An earlier day's file that only feeds the carry and cannot be read or opened (another
 program holds it, for example) is left as it is and carries nothing, so it never stops a later day
-from being saved; a day the scan saves itself, a backfill's earlier days or the previous day read
-again, must be readable, or the scan stops with an error. A day
+from being saved; a day the scan saves itself, a backfill's earlier days, a skipped day it fills in
+or the previous day read again, must be readable, or the scan stops with an error. A day
 that has a file keeps the bounds stored in it when the time zone or the day's start hour changes
 later; when another scan saves the day with other bounds while this one reads the transcripts, as
 when the time zone changed between the two, this scan leaves the day as it is, prints a line that
@@ -129,11 +129,13 @@ says so for that day, and the next scan reads it with the stored bounds.
   daily scans, apart from `scanned`. A file that could not be read counts in `unreadable` for each
   day it would have been listed on.
   Transcripts are read without a lock; the day map's `file_lock` is held only to read, merge and
-  replace the day files. When the newest earlier day's last scan ended before that day did, or could
-  not read a file of it (`unreadable` above 0), and the day ended at most 7 days before the scan's
-  first day, `scan` reads that day again first, so its records and the status carried from it
-  include what happened between that scan and the day's end; an older day is not rewritten, since
-  its transcripts may be gone. What stays unreadable without a modification time, such as a project
+  replace the day files. When the newest earlier day file ended at most 7 days before the scan's
+  first day, `scan` also saves every day between the two, which no scan saved, so each day carries
+  from the day before it; and when that earlier day's last scan ended before the day did, or could
+  not read a file of it (`unreadable` above 0), `scan` reads that day again first, so its records
+  and the status carried from it include what happened between that scan and the day's end. An
+  older day is neither rewritten nor filled in, since its transcripts may be gone. What stays
+  unreadable without a modification time, such as a project
   folder that cannot be listed, counts in every day, so every scan reads the previous day again, and
   that day takes its counts and found records from each such scan, until it is readable or the day
   leaves that window; a transcript that cannot be opened counts only in the days up to its last
@@ -149,6 +151,9 @@ says so for that day, and the next scan reads it with the stored bounds.
   null, the day's counters at zero and `last` unchanged. Such a record takes the status that its
   transcript's title carries by the day's end, none when the title lost its prefix, so a thread that
   became `needs_user` overnight shows it the next morning; a thread active in the day replaces it.
+  Since a scan saves the days it would otherwise skip (above), a title set on a day that no scan
+  had saved reaches the carry through that day's file: a thread that turned `needs_user` then is
+  carried as such, and one closed then is no longer carried.
   A carried record already in the file keeps what it holds when the earlier day's file changes
   later, as a re-read or a backfill of that day changes it, so a status the day set stays once no
   scan reads its transcript; the carried status follows only the day's own titles.
