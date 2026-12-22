@@ -924,7 +924,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
                           "the record was not updated")
         message = f"{check.role} checked without a change of model: {in_use}"
     else:
-        held = _held(spec, record, check, in_use, in_use_profile, profile)
+        held = _held(spec, record, check, in_use, in_use_profile, profile, gone)
         if held:
             candidate = {"model": check.model, "reason": "; ".join(held)[:240]}
             message = f"{check.role} keeps {in_use}; {check.model} waits as the candidate: {candidate['reason']}"
@@ -959,7 +959,7 @@ def _decide(spec: Role, record: dict | None, check: Check, gone: Mapping[str, st
 
 
 def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_profile: str,
-          profile: str) -> list[str]:
+          profile: str, gone: Mapping[str, str]) -> list[str]:
     """Why ``check.model`` cannot replace the model in use without the owner; empty when it can."""
     held = []
     if check.explicit:
@@ -977,13 +977,34 @@ def _held(spec: Role, record: dict | None, check: Check, in_use: str, in_use_pro
         if record and check.model in (record.get("rolled_back") or ()):
             held.append("rolled back earlier, so only the owner's decision applies it again")
         if spec.paid:
-            current = check.prices.get(in_use) or (price(record["price"]) if record and record.get("price") else None)
+            running = _running(spec, record, gone)
+            current = None if running is None else _price_of(running, record, check)
             offered = check.prices.get(check.model)
-            if current is None or offered is None:
+            if running is None:
+                held.append("price unconfirmed (no model of the role runs)")
+            elif current is None or offered is None:
                 held.append("price unconfirmed")
             elif offered.rises_over(current):
                 held.append("price rises")
     return held + _unverified(spec, check, profile)
+
+
+def _running(spec: Role, record: dict | None, gone: Mapping[str, str]) -> str | None:
+    """The model ``choose`` runs for the record's scope: the record's while it is not retired, else the
+    built-in model while that is not, else none. A paid update is priced against this model: the
+    consumer no longer pays for a retired record's."""
+    if record is not None and record["model"] not in gone:
+        return record["model"]
+    return None if spec.builtin in gone else spec.builtin
+
+
+def _price_of(model: str, record: dict | None, check: Check) -> Price | None:
+    """The known price of ``model``: the check's reading, else the price its record states for it."""
+    if (found := check.prices.get(model)) is not None:
+        return found
+    if record is not None and record["model"] == model and record.get("price"):
+        return price(record["price"])
+    return None
 
 
 def _unverified(spec: Role, check: Check, profile: str) -> list[str]:

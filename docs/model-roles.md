@@ -206,7 +206,10 @@ the [OCR server's guide](../src/mcp_servers/document_ocr/README.md#model) and th
   data, never commands, and no project content goes to the provider.
 - A successful check moves `checked_at` even when the ID stays. The model changes automatically
   only inside the role's stable series and profile, for a stable, available, not more expensive
-  model verified in every mode of its profile, and never over an explicit choice. A model of
+  model verified in every mode of its profile, and never over an explicit choice. Its price is
+  compared with the model the consumer runs: the built-in one once the record's model is
+  retired, so a retired record's price is never the baseline, and with no model left to run
+  the owner decides. A model of
   unknown compatibility, price or access, another generation or a preview waits as the
   `candidate` with its reason. After the owner decides, `approved=True` applies it through data
   alone when the consumer already implements its profile. It needs the owner's decision as

@@ -483,6 +483,35 @@ def test_a_change_the_rules_do_not_allow_waits_as_the_candidate(root, change, re
     assert choice.model == "gpt-6.2-sol" and f"candidate {check.model}" in choice.note  # never executed
 
 
+def test_a_paid_update_is_priced_against_the_model_the_consumer_runs(root):
+    """A record whose model is retired no longer runs: choose falls back to the built-in model, so an
+    update is priced against that model, never against the retired record. Without the built-in's
+    price, or with no model left to run, the newer model waits for the owner."""
+    dear, offered = roles.Price(5.0, 20.0), roles.Price(4.0, 15.0)
+    gone = {"retires_at": roles.stamp(NOW - timedelta(days=1)), "source": OPENAI_DOCS + "gpt-6.3-sol",
+            "checked_at": roles.stamp(NOW)}
+    stored = {"input": 5.0, "output": 20.0, "unit": roles.PRICE_UNIT, "checked_at": roles.stamp(NOW)}
+    write(root, document({JUDGE: entry(model="gpt-6.3-sol", price=stored)},
+                         {"openai": {"direct": {"gpt-6.3-sol": gone}}}))
+    assert judge(root).model == "gpt-6.2-sol"  # the consumer runs the built-in model, at 2 and 10
+    every = {"gpt-6.3-sol": dear, "gpt-6.2-sol": PRICE, "gpt-6.4-sol": offered}
+    held = roles.update(root, judge_check(model="gpt-6.4-sol", prices=every), base=roles.load(root), now=NOW)
+    assert held.status == "written" and "price rises" in held.message, held.message
+    assert judge(root).model == "gpt-6.2-sol"
+    unknown = roles.update(root, judge_check(model="gpt-6.4-sol", prices={"gpt-6.3-sol": dear, "gpt-6.4-sol": offered}),
+                           base=roles.load(root), now=NOW)
+    assert "price unconfirmed" in unknown.message and judge(root).model == "gpt-6.2-sol"
+    roles.retire(root, "openai", "direct", "gpt-6.2-sol", retires_at=NOW - timedelta(hours=1),
+                 source=OPENAI_DOCS + "gpt-6.2-sol", base=roles.load(root), now=NOW)
+    nothing = roles.update(root, judge_check(model="gpt-6.4-sol", prices=every), base=roles.load(root), now=NOW)
+    assert "price unconfirmed" in nothing.message and "no model of the role runs" in nothing.message
+    with pytest.raises(roles.RoleError, match="built-in gpt-6.2-sol"):
+        judge(root)  # nothing runs until the owner decides
+    decided = roles.update(root, judge_check(model="gpt-6.4-sol", prices=every, **OWNER), base=roles.load(root),
+                           now=NOW)
+    assert decided.status == "written" and judge(root).model == "gpt-6.4-sol"
+
+
 def test_the_owner_s_decision_applies_a_held_candidate_through_data_alone(root):
     roles.update(root, judge_check(model="gpt-7-sol"), base=roles.load(root), now=NOW)
     approved = judge_check(model="gpt-7-sol", prices={}, **OWNER)
