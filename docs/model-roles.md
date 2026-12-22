@@ -69,7 +69,10 @@ reason, while explicit choices, unmanaged roles and the main chat keep working. 
 or retirement stops only the roles it concerns. An integer of more than 640 digits, longer than
 Python always converts, reads as the infinity it spells, as `1e400` does: only its record is
 unusable, and since the writer cannot write an infinity back, every write answers `not_written`
-until the owner repairs that record by hand. A damaged retirement leaves its channel
+until the owner repairs that record by hand. An escape of half a surrogate pair, such as
+`\ud800`, reads as a character UTF-8 cannot store: the file stays usable, and a write that keeps
+the escape answers `not_written`, naming it and the record or retirements that hold it, until
+the owner replaces or removes it by hand. A damaged retirement leaves its channel
 incomplete, which stops that channel's automatic choices, while the valid retirements beside it
 still forbid their models to an explicit choice. The error names the route its consumer really
 has ([Recovery](#recovery)).

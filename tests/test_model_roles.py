@@ -1112,6 +1112,28 @@ def test_the_writer_never_writes_a_file_the_reader_would_refuse(tmp_path):
     assert sorted(path.name for path in root.iterdir()) == [roles.LOCK_NAME, roles.FILE_NAME]
 
 
+def test_a_stray_surrogate_escape_answers_not_written_instead_of_raising(root):
+    """JSON reads an escape of half a surrogate pair, such as \\ud800, as a character UTF-8 cannot store.
+    The reader accepts it in a candidate's reason and every role stays usable, but no write can store
+    the file again: update, retire and rollback answer not_written, naming the escape, the record that
+    holds it and the hand repair in ASCII alone, instead of raising, and the file stays as it was."""
+    responder = entry(model="gpt-6-luna", profile="openai_responder_none",
+                      candidate={"model": "gpt-6.1-luna", "reason": "STRAY"})
+    text = json.dumps(document({JUDGE: entry(model="gpt-6.3-sol"), RESPONDER: responder}))
+    data = write(root, text.replace("STRAY", "waits \\ud800 here"))
+    snapshot = roles.load(root)
+    assert snapshot.state == "read" and not snapshot.problems, snapshot.problems
+    assert judge(root).model == "gpt-6.3-sol"
+    for outcome in (roles.update(root, judge_check(model="gpt-6.3-sol"), base=roles.load(root), now=NOW),
+                    roles.retire(root, "openai", "direct", "gpt-4o", retires_at=NOW + timedelta(days=30),
+                                 source=OPENAI_DOCS + "gpt-4o", base=roles.load(root), now=NOW),
+                    roles.rollback(root, JUDGE, scope="project-a", base=roles.load(root), now=NOW)):
+        assert outcome.status == "not_written", outcome.message
+        assert f"holds the escape \\ud800 in the record of {RESPONDER}" in outcome.message, outcome.message
+        assert "by hand" in outcome.message and outcome.message.isascii()
+    assert (root / roles.FILE_NAME).read_bytes() == data
+
+
 # The longest text a rate _rate accepts takes in the file as the writer writes it, the repr of a float
 # (an integer up to MAX_RATE has 7 digits): at most 17 significant digits, so a rate below 1e-4, in
 # exponent form with three exponent digits, takes 23 characters, more than any in fixed-point form.

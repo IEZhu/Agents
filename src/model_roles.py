@@ -1175,7 +1175,10 @@ def _write(root: Path | str | None, base: Snapshot, role: str | None,
                 result += " (another writer changed this role during the check; decided again against its record)"
             # The reader's own size and validation decide before the old file is replaced, and exactly
             # the checked bytes are written: never a file the reader would call damaged.
-            data = _text(document).encode("utf-8")
+            try:
+                data = _text(document).encode("utf-8")
+            except UnicodeEncodeError as error:
+                return Outcome("not_written", _stray_escape(error, document))
             if refusal := _refusal(data, current):
                 return Outcome("not_written", f"the reader would refuse the new {FILE_NAME} ({refusal}): the old "
                                               "file is kept and nothing was written")
@@ -1211,6 +1214,28 @@ def _after_failure(root: Path, old: dict | None, new: dict, error: Exception, ro
 def _text(document: dict) -> str:
     """The file's text for ``document``: indented JSON, which the writer stores as UTF-8."""
     return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
+
+
+def _stray_escape(error: UnicodeEncodeError, document: dict) -> str:
+    """Why ``document`` cannot be stored, as ``_text`` failed to encode it, and the owner's hand repair.
+
+    JSON reads an escape such as ``\\ud800``, half of a surrogate pair, as a character of its own,
+    which the reader accepts in free text but UTF-8 cannot store. The writer adds no such text, so
+    the escape stands in the file, and no write that keeps it can store the file until the owner
+    repairs it. The message spells the escape and the record or retirements that hold it in ASCII,
+    so it prints wherever the outcome is shown.
+    """
+    stray = error.object[error.start:error.end]
+
+    def spelled(text: str) -> str:
+        return text.encode("ascii", "backslashreplace").decode("ascii")
+    holder = next((f" in the {'record' if part == 'entries' else 'retirements'} of {spelled(key)}"
+                   for part in document if part in ("entries", "retirements")
+                   for key, value in document[part].items() if stray in json.dumps({key: value}, ensure_ascii=False)),
+                  "")
+    return (f"{FILE_NAME} holds the escape {spelled(stray)}{holder}, half of a surrogate pair, which JSON reads "
+            "but UTF-8 cannot store, so the file cannot be written back: the old file is kept and nothing was "
+            f"written. Replace or remove that escape in {FILE_NAME} by hand")
 
 
 def _refusal(data: bytes, current: Snapshot) -> str | None:
