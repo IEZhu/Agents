@@ -136,7 +136,9 @@ def test_thread_status_marks_a_wait_for_the_user_inside_the_turn():
                    "set 🔄 again as soon as it returns, approved or refused",
                    "If the user stops the turn while the call waits, the next turn replaces that 🙋 "
                    "with 🛑 unless its request resumes work",
-                   "Never set 🙋 for a call that only might ask"):
+                   "Never set 🙋 for a call that only might ask",
+                   "nor where a rename itself asks the user for approval",
+                   "there the two renames would turn the call's one prompt into three"):
         assert phrase in text
 
 
@@ -151,7 +153,9 @@ def test_thread_status_rule_and_hook_policy_exempt_the_same_calls():
              "One exception to this and to setting the status last below:"),
             ("a question through a host tool whose answer returns within the turn",
              "a host question tool whose answer returns within the turn"),
-            ("Never set 🙋 for a call that only might ask", "never for a call that only might ask")):
+            ("Never set 🙋 for a call that only might ask", "never for a call that only might ask"),
+            ("nor where a rename itself asks the user for approval",
+             "nor where a rename itself asks the user for approval")):
         assert in_rule in text
         assert in_policy in STATUS_GUIDANCE
 

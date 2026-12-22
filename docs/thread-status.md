@@ -44,7 +44,10 @@ can, so the model sets `needs_user` just before the call, in an earlier message 
 ahead of it in the same one, and sets `working` again as soon as the call
 returns, approved or refused. A call that only might ask, such as one an
 automatic permission mode may approve, keeps `working`: a `needs_user` title over
-a prompt that never appeared would call the user for nothing. If the user stops
+a prompt that never appeared would call the user for nothing. The model also
+skips the marker where a rename itself asks the user for approval, as the desktop
+app may for a title the user set manually (see [Client support](#client-support)):
+its two renames would turn the call's one prompt into three. If the user stops
 the turn while the call waits, the call never returns and the title keeps
 `needs_user`; the prompt hook preserves it, so the next turn replaces it with
 `stopped` unless its request resumes work. In the desktop Code tab the interrupt

@@ -167,6 +167,8 @@ def test_all_clients_mark_a_wait_for_the_user_inside_the_turn(client, event_name
                    "or a host question tool whose answer returns within the turn",
                    "set needs_user, and set working again as soon as it returns, approved or refused",
                    "never for a call that only might ask",
+                   # Each marker is two renames, so a rename that asks would add two prompts.
+                   "nor where a rename itself asks the user for approval",
                    "If the user stops the turn while that call waits, the next turn replaces that "
                    "needs_user with stopped unless its request resumes work"):
         assert phrase in context
