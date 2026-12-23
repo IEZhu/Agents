@@ -873,12 +873,15 @@ def _require_open(workmap: WorkMap, node: dict, contract_revision: str) -> None:
 
 @dataclass
 class History:
-    """A map file as the web view reads it (``WorkmapStore.fold_file``); empty when it holds no map."""
+    """A map file as the views read it (``WorkmapStore.fold_file``); empty when it holds no map."""
 
     workmap: WorkMap | None = None
     steps: dict[str, list[dict]] = field(default_factory=dict)
     touched: list[str] = field(default_factory=list)
     verdicts: dict[tuple[str, str], dict] = field(default_factory=dict)
+    # Per node, each invalid submission in order as (its contract, its codes): a step dates a change
+    # of status, and an invalid submission below the limit changes none.
+    invalid: dict[str, list[tuple[str, tuple[str, ...]]]] = field(default_factory=dict)
 
 
 class WorkmapStore:
@@ -1009,7 +1012,8 @@ class WorkmapStore:
 
     def fold_file(self, name: str) -> History:
         """One map file folded for the views: the map, each node's committed changes of status or
-        level, the nodes its last commit touched and the verdicts of each verifier's current attempt.
+        level, the nodes its last commit touched, the verdicts of each verifier's current attempt and
+        each node's invalid submissions.
 
         A change is {rev, at, op, by, status, level}: the revision and time of the event that made
         it and the node's status and level right after that event, even when the same commit
@@ -1020,6 +1024,7 @@ class WorkmapStore:
         attempts and date the current one; the same package issued again under the contract the
         node already runs is no new attempt and no step. A verdict counts while its verifier still
         runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
+        An invalid submission is (contract revision, codes), every one the fold applied, in order.
         A file whose map is another task's is folded all the same; ``history`` refuses it.
         """
         if not MAP_FILE.fullmatch(name):
@@ -1057,6 +1062,9 @@ class WorkmapStore:
                 node = workmap.nodes.get(event.get("id")) if isinstance(event.get("id"), str) else None
                 if node is None:
                     continue
+                if event.get("op") == "invalid":  # checked when it applied: a contract, and codes if any
+                    history.invalid.setdefault(node["id"], []).append(
+                        (event["contract_revision"], tuple(event.get("codes", ()))))
                 status, level = states.get(id(event), (node["status"], node["level"]))
                 steps = history.steps.setdefault(node["id"], [])
                 if event.get("op") == "prepared":

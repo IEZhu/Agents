@@ -74,6 +74,7 @@ from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as
                                view as claim_view)
 from src.workmap import binding as workmap_binding
 from src.workmap import view as workmap_text
+from src.workmap import stalls as workmap_stalls
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
 from src.decisions import validation as decisions_validation
@@ -2942,7 +2943,8 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
         maps, total = store.list_maps()
         return {"status": "ok", "mode": "list", "total": total,
                 "view": workmap_text.render_list(maps, total=total)}
-    current = store.load(task_id)
+    history = store.history(task_id)  # one read for the map and for what its events say of each node
+    current = history.workmap
     if current is None:
         raise WorkmapError("unknown_map", f"no work map for task {task_id}")
     if detail is not None:
@@ -2969,7 +2971,8 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
         if value is not None and (isinstance(value, bool) or not isinstance(value, int)):
             raise WorkmapError("invalid_request", f"{name} is an integer")
     return {"status": "ok", "mode": "map", "revision": current.revision,
-            "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since)}
+            "view": workmap_text.render_map(current, budget=budget or workmap_text.DEFAULT_BUDGET, since=since,
+                                            stalls=workmap_stalls.signals(history, store.clock()))}
 
 
 @protocol_tool("workmap_view", meta=WORKMAP_VIEW_META)
@@ -2987,8 +2990,9 @@ async def workmap_view(
     - No task_id: the workspace's maps, one line each, the most recently changed first, as
       many as fit 3000 characters, then how many more there are; total counts them all.
     - task_id: the map within budget characters, one line per node in dependency order,
-      [status level] id: title (after ...) — summary, then the ready nodes and those that
-      need the parent. Summaries go first when the budget runs short.
+      [status level] id: title (after ...) — summary, then the ready nodes, those that
+      need the parent and those that loop or stall. Summaries go first when the budget
+      runs short.
     - since: only the nodes changed after that revision; read the map this way after each
       worker's one-line hand-back.
     - node: that node's record: relations, references, check and finding counts.

@@ -10,6 +10,8 @@ MAX_BUDGET = 8_000
 NODE_BUDGET = 2_000
 QUESTION_MAX = 300
 LIST_MAX = 10
+STALLS = "loops and stalls"
+STALL_MAX = 200  # characters of one node's line under that heading
 ATTENTION = ("needs_attention", "disputed")
 MORE = "more nodes: read them with since or node"
 MORE_MAPS = "more maps: name a task_id to read one"
@@ -33,13 +35,45 @@ def _listing(label: str, ids: list[str], room: int) -> str:
     return f"{label}: {len(ids)} more"
 
 
-def _footer(ready: list[str], attention: list[str], room: int) -> list[str]:
+def _footer(ready: list[str], attention: list[str], room: int,
+            stalls: dict[str, list[str]] | None = None) -> list[str]:
     """The ready and needs-attention lines within ``room`` characters, newline included:
-    each list gets half, and what one leaves the other may use."""
+    each list gets half, and what one leaves the other may use.
+
+    A node that loops or stalls needs the parent too: the attention list names it after the
+    others, and the lines under the two lists say why. Those lines take their room out of
+    the same ``room`` first, a third of it at most.
+    """
     room -= 1
+    block = _stall_lines(stalls, room // 3)
+    room -= sum(len(line) + 1 for line in block)
+    named = set(attention)
+    attention = attention + [node_id for node_id in stalls or () if node_id not in named]
     first = _listing("ready", ready, room // 2)
     second = _listing("needs attention", attention, room - len(first))
-    return [_listing("ready", ready, room - len(second)), second]
+    return [_listing("ready", ready, room - len(second)), second] + block
+
+
+def _stall_lines(stalls: dict[str, list[str]] | None, room: int) -> list[str]:
+    """What ``stalls.signals`` found, for the parent to act on: a heading that counts the nodes,
+    then one line per node with its reasons, as many as fit in ``room`` characters with their
+    newlines, and how many more there are. Nothing for a map without any, whose view is then
+    what it was."""
+    if not stalls:
+        return []
+    heading = f"{STALLS}: {len(stalls)} node{'' if len(stalls) == 1 else 's'}"
+    entries = [_cut(f"- {node_id}: {'; '.join(reasons)}", STALL_MAX) for node_id, reasons in stalls.items()]
+    kept: list[str] = []
+    used = len(heading) + 1
+    for index, entry in enumerate(entries):
+        rest = len(entries) - index - 1
+        note = len(f"- and {rest} more") + 1 if rest else 0
+        if used + len(entry) + 1 + note > room:
+            break
+        kept.append(entry)
+        used += len(entry) + 1
+    rest = len(entries) - len(kept)
+    return [heading] + kept + ([f"- and {rest} more"] if rest and kept else [])
 
 
 def needs_attention(node: dict) -> bool:
@@ -92,13 +126,16 @@ def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> s
     return line
 
 
-def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | None = None) -> str:
+def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | None = None,
+               stalls: dict[str, list[str]] | None = None) -> str:
     """One line per node in dependency order, then what is ready and what needs the parent.
 
     Summaries go first when the budget runs short, then the last nodes. The ready and
     attention lists name at most ten nodes each, fewer when the budget leaves no room for
     them beside the header, and count the rest ("and N more"), so the whole text stays
-    within the budget.
+    within the budget. ``stalls`` are the nodes that loop or stall with their reasons
+    (``stalls.signals``): the attention list names them too, their reasons come last, under
+    the two lists, and like the lists they cover the whole map, also under ``since``.
     """
     budget = max(MIN_BUDGET, min(budget, MAX_BUDGET))
     edges = EdgeIndex(workmap)
@@ -110,7 +147,7 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     # Room for the two lists beside the header and the longest note on nodes left out.
     room = budget - len("\n".join(header + [f"… {len(nodes)} {MORE}"])) - 1
     footer = _footer([node["id"] for node in everything if is_ready(workmap, node, edges)],
-                     [node["id"] for node in everything if needs_attention(node)], room)
+                     [node["id"] for node in everything if needs_attention(node)], room, stalls)
     lines: list[str] = []
     for summary in (True, False):
         lines = [_line(workmap, node, edges, summary=summary) for node in nodes]

@@ -1,0 +1,409 @@
+"""Loops and stalls in the work-map view: each signal at its threshold, and the block that lists them."""
+import hashlib
+import json
+
+import pytest
+
+import src.server as server
+from src.engine import config as engine_config
+from src.workmap import stalls
+from src.workmap.store import INVALID_LIMIT, WorkmapStore
+from src.workmap.view import render_map
+
+TASK = "task-1"
+START = 1_764_000_000.0
+FAILED_OUTCOME = {"status": "needs_attention", "level": "V0", "summary": "Stopped half-way",
+                  "checks": {"passed": 0, "failed": 1, "not_run": 0}, "findings": None, "limitations": 0}
+VALID_OUTCOME = {"status": "validated", "level": "V2", "summary": "Done",
+                 "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0}
+
+
+class Clock:
+    """The store's clock, set by the test: every event is stamped with its current reading."""
+
+    def __init__(self) -> None:
+        self.now = START
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def store(tmp_path, clock):
+    store = WorkmapStore(tmp_path, clock=clock)
+    store.apply(TASK, [{"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship the feature"},
+                       {"op": "add_node", "id": "a", "title": "Write it"},
+                       {"op": "add_node", "id": "b", "title": "Map the code"}])
+    return store
+
+
+def digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def contract(attempt: int, node: str = "a") -> str:
+    """A contract revision of its own for each attempt of each node."""
+    return digest(f"{node}:{attempt}")
+
+
+def prepare(store, attempt: int, node: str = "a", **fields) -> str:
+    revision = contract(attempt, node)
+    store.record_prepared(TASK, node, contract_revision=revision, attempt_id=str(attempt), complexity=None, **fields)
+    return revision
+
+
+def submit(store, attempt: int, outcome: dict, node: str = "a") -> str:
+    """Record the attempt's result under a text of its own; returns that text's hash."""
+    text = f"result of {node} attempt {attempt}"
+    store.record_result(TASK, node, contract_revision=contract(attempt, node), attempt_id=str(attempt),
+                        text=text, sha256=digest(text), outcome=outcome, handback="line")
+    return digest(text)
+
+
+def found(store, clock) -> dict:
+    return stalls.signals(store.history(TASK), clock())
+
+
+def block(store, clock, **options) -> list[str]:
+    """The view's lines from the loops-and-stalls heading on; empty when the view has none."""
+    lines = render_map(store.load(TASK), stalls=found(store, clock), **options).splitlines()
+    heads = [index for index, line in enumerate(lines) if line.startswith("loops and stalls")]
+    return lines[heads[0]:] if heads else []
+
+
+def test_the_same_invalid_codes_are_one_entry_at_the_threshold_and_none_below(store, clock):
+    revision = prepare(store, 1)
+    for _ in range(stalls.SAME_CODES - 1):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=["separator_required", "schema"])
+    assert found(store, clock) == {} and block(store, clock) == []
+    # The same codes in another order, one of them twice: still the same error.
+    store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema", "separator_required", "schema"])
+    reason = f"the same invalid codes {stalls.SAME_CODES} times in a row (schema, separator_required)"
+    assert found(store, clock) == {"a": [reason]}
+    assert render_map(store.load(TASK), stalls=found(store, clock)).splitlines()[-4:] == [
+        "ready: b", "needs attention: a", "loops and stalls: 1 node", f"- a: {reason}"]
+
+
+def test_other_codes_start_the_count_again(store, clock):
+    revision = prepare(store, 1)
+    for codes in (["schema"], ["schema"], ["string_too_long"], ["schema"], ["schema"]):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=codes)
+        assert found(store, clock) == {}
+    # The fifth invalid submission sent the node to needs_attention; a later one still counts.
+    assert INVALID_LIMIT == 5 and store.load(TASK).nodes["a"]["status"] == "needs_attention"
+    store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema"])
+    assert found(store, clock) == {"a": ["the same invalid codes 3 times in a row (schema)"]}
+
+
+def test_invalid_submissions_without_codes_are_no_repeat(store, clock):
+    revision = prepare(store, 1)
+    for _ in range(stalls.SAME_CODES + 1):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=[])
+    assert found(store, clock) == {}
+
+
+def test_a_result_or_a_new_attempt_ends_the_repeated_codes(store, clock):
+    revision = prepare(store, 1)
+    for _ in range(stalls.SAME_CODES):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema"])
+    assert list(found(store, clock)) == ["a"]
+    submit(store, 1, FAILED_OUTCOME)  # a valid result at last: the format error is behind it
+    assert found(store, clock) == {}
+    revision = prepare(store, 2)
+    store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema"])
+    assert found(store, clock) == {}  # the new attempt's own count, not the node's
+
+
+def test_a_long_list_of_codes_names_three_and_counts_the_rest(store, clock):
+    revision = prepare(store, 1)
+    codes = [f"code_{index}" for index in range(5)]
+    for _ in range(stalls.SAME_CODES):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=codes)
+    assert found(store, clock) == {"a": [
+        f"the same invalid codes {stalls.SAME_CODES} times in a row (code_0, code_1, code_2 and 2 more)"]}
+
+
+def test_failed_attempts_in_a_row_are_one_entry_at_the_threshold_and_none_below(store, clock):
+    for attempt in range(1, stalls.FAILED_ATTEMPTS):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    prepare(store, stalls.FAILED_ATTEMPTS)  # prepared, needs_attention, prepared, needs_attention, prepared
+    assert found(store, clock) == {}
+    submit(store, stalls.FAILED_ATTEMPTS, FAILED_OUTCOME)  # the sixth alternation
+    reason = f"{stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed"
+    assert found(store, clock) == {"a": [reason]}
+    assert block(store, clock) == ["loops and stalls: 1 node", f"- a: {reason}"]
+    # A planned node is still in the loop, and so is the attempt that follows.
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])
+    assert found(store, clock) == {"a": [reason]}
+    prepare(store, stalls.FAILED_ATTEMPTS + 1)
+    assert found(store, clock) == {"a": [reason]}
+
+
+def test_an_attempt_set_aside_before_it_failed_ends_the_run(store, clock):
+    for attempt in (1, 2):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    prepare(store, 3)  # never answered: prepared again without an outcome
+    prepare(store, 4)
+    submit(store, 4, FAILED_OUTCOME)
+    assert found(store, clock) == {}
+
+
+def test_an_attempt_that_ended_settled_ends_the_run(store, clock):
+    for attempt in (1, 2):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    prepare(store, 3)
+    submit(store, 3, VALID_OUTCOME)
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])  # the parent wants it again
+    prepare(store, 4)
+    submit(store, 4, FAILED_OUTCOME)
+    assert found(store, clock) == {}
+
+
+def test_a_disputed_result_is_a_failed_attempt_too(store, clock):
+    store.apply(TASK, [{"op": "add_node", "id": f"check-{attempt}", "title": "Check it"}
+                       for attempt in range(1, stalls.FAILED_ATTEMPTS + 1)]
+                + [{"op": "add_edge", "from": f"check-{attempt}", "to": "a", "type": "verifies"}
+                   for attempt in range(1, stalls.FAILED_ATTEMPTS + 1)])
+    for attempt in range(1, stalls.FAILED_ATTEMPTS + 1):
+        assert found(store, clock) == {}
+        prepare(store, attempt)
+        held = submit(store, attempt, VALID_OUTCOME)
+        prepare(store, 1, f"check-{attempt}", inputs={"a": held})
+        submit(store, 1, {**VALID_OUTCOME, "findings": {"high": 1}}, f"check-{attempt}")
+        assert store.load(TASK).nodes["a"]["status"] == "disputed"
+    assert found(store, clock) == {"a": [
+        f"{stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed"]}
+
+
+def verified_by(store, verifiers: int, findings: dict) -> None:
+    """Node ``a`` validated once, then judged by that many verifiers with those findings."""
+    store.apply(TASK, [{"op": "add_node", "id": f"check-{index}", "title": "Check it"} for index in range(verifiers)]
+                + [{"op": "add_edge", "from": f"check-{index}", "to": "a", "type": "verifies"}
+                   for index in range(verifiers)])
+    prepare(store, 1)
+    held = submit(store, 1, VALID_OUTCOME)
+    for index in range(verifiers):
+        prepare(store, 1, f"check-{index}", inputs={"a": held})
+        submit(store, 1, {**VALID_OUTCOME, "findings": findings}, f"check-{index}")
+
+
+@pytest.mark.parametrize("findings, status, word", [({"high": 1}, "disputed", "disputed"),
+                                                    ({}, "verified", "verified")])
+def test_the_same_verdict_on_one_result_is_one_entry_at_the_threshold(store, clock, findings, status, word):
+    verified_by(store, stalls.SAME_VERDICTS, findings)
+    assert store.load(TASK).nodes["a"]["status"] == status
+    reason = f"{stalls.SAME_VERDICTS} verifiers {word} the same result"
+    assert found(store, clock) == {"a": [reason]}
+    assert block(store, clock) == ["loops and stalls: 1 node", f"- a: {reason}"]
+
+
+def test_fewer_verdicts_than_the_threshold_are_no_entry(store, clock):
+    verified_by(store, stalls.SAME_VERDICTS - 1, {"high": 1})
+    assert store.load(TASK).nodes["a"]["status"] == "disputed" and found(store, clock) == {}
+
+
+def test_verdicts_that_differ_are_no_entry(store, clock):
+    verified_by(store, stalls.SAME_VERDICTS - 1, {"high": 1})
+    store.apply(TASK, [{"op": "add_node", "id": "check-last", "title": "Check it"},
+                       {"op": "add_edge", "from": "check-last", "to": "a", "type": "verifies"}])
+    prepare(store, 1, "check-last", inputs={"a": store.load(TASK).nodes["a"]["refs"]["result_sha256"]})
+    submit(store, 1, {**VALID_OUTCOME, "findings": {}}, "check-last")  # the fourth verdict, a clean one
+    assert len(store.history(TASK).verdicts) == stalls.SAME_VERDICTS and found(store, clock) == {}
+
+
+def test_a_new_result_leaves_the_old_verdicts_behind(store, clock):
+    verified_by(store, stalls.SAME_VERDICTS, {"high": 1})
+    assert list(found(store, clock)) == ["a"]
+    prepare(store, 2)  # a disputed node takes a new attempt
+    assert found(store, clock) == {}
+    submit(store, 2, VALID_OUTCOME)
+    assert found(store, clock) == {}
+
+
+def test_a_prepared_node_is_one_entry_once_it_is_older_than_the_threshold(store, clock):
+    prepare(store, 1)
+    clock.now = START + stalls.PREPARED_SECONDS - 1
+    assert found(store, clock) == {} and block(store, clock) == []
+    clock.now = START + stalls.PREPARED_SECONDS
+    assert found(store, clock) == {"a": ["prepared 1h 0m ago"]}
+    assert block(store, clock) == ["loops and stalls: 1 node", "- a: prepared 1h 0m ago"]
+    clock.now = START + 2 * 86400 + 3 * 3600 + 59 * 60
+    assert found(store, clock) == {"a": ["prepared 2d 3h ago"]}
+
+
+def test_the_age_is_the_current_attempts_and_an_invalid_submission_does_not_restart_it(store, clock):
+    prepare(store, 1)
+    clock.now = START + stalls.PREPARED_SECONDS - 60
+    store.record_invalid(TASK, "a", contract_revision=contract(1), codes=["schema"])  # no change of status
+    clock.now = START + stalls.PREPARED_SECONDS + 5 * 60
+    assert found(store, clock) == {"a": ["prepared 1h 5m ago"]}
+    prepare(store, 2)  # a new attempt, stamped now
+    assert found(store, clock) == {}
+    clock.now += stalls.PREPARED_SECONDS
+    assert found(store, clock) == {"a": ["prepared 1h 0m ago"]}
+
+
+def test_a_clock_behind_the_log_shows_no_age(store, clock):
+    prepare(store, 1)
+    clock.now = START - 86400  # the reader's clock is a day behind the writer's
+    assert found(store, clock) == {}
+
+
+def test_a_node_that_stopped_being_prepared_shows_no_age(store, clock):
+    prepare(store, 1)
+    prepare(store, 1, "b")
+    clock.now = START + 2 * stalls.PREPARED_SECONDS
+    submit(store, 1, VALID_OUTCOME)
+    store.apply(TASK, [{"op": "update_node", "id": "b", "status": "blocked", "reason": "waiting for the owner"}])
+    assert found(store, clock) == {}
+
+
+def test_several_reasons_share_one_entry(store, clock):
+    for attempt in range(1, stalls.FAILED_ATTEMPTS + 1):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    revision = prepare(store, stalls.FAILED_ATTEMPTS + 1)
+    for _ in range(stalls.SAME_CODES):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema"])
+    clock.now = START + 90 * 60
+    assert block(store, clock) == [
+        "loops and stalls: 1 node",
+        f"- a: {stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed; "
+        f"the same invalid codes {stalls.SAME_CODES} times in a row (schema); prepared 1h 30m ago"]
+
+
+def test_a_closed_map_and_a_node_the_parent_set_aside_show_nothing(store, clock):
+    for node in ("a", "b"):
+        for attempt in range(1, stalls.FAILED_ATTEMPTS + 1):
+            prepare(store, attempt, node)
+            submit(store, attempt, FAILED_OUTCOME, node)
+    assert list(found(store, clock)) == ["a", "b"]
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "superseded", "reason": "replaced"}])
+    assert list(found(store, clock)) == ["b"]
+    store.apply(TASK, [{"op": "close"}])
+    assert found(store, clock) == {}
+
+
+def test_a_map_without_signals_renders_as_it_did(store, clock):
+    prepare(store, 1)
+    current = store.load(TASK)
+    assert found(store, clock) == {}
+    assert render_map(current, stalls={}) == render_map(current, stalls=None) == render_map(current)
+    assert "loops and stalls" not in render_map(current)
+
+
+def stalled(tmp_path, clock, count: int) -> WorkmapStore:
+    """A map whose ``count`` nodes were all prepared long ago, under the longest ids and task id."""
+    store = WorkmapStore(tmp_path, clock=clock)
+    ids = [f"{index:03d}-" + "n" * 36 for index in range(count)]
+    store.apply("t" * 128, [{"op": "add_node", "id": node_id, "title": "T"} for node_id in ids])
+    for node_id in ids:
+        store.record_prepared("t" * 128, node_id, contract_revision=digest(node_id), attempt_id="1", complexity=None)
+    clock.now = START + 3 * 86400
+    return store
+
+
+@pytest.mark.parametrize("budget", [500, 700, 1000, 3000, 8000])
+def test_the_block_stays_within_the_budget_and_counts_what_it_leaves_out(tmp_path, clock, budget):
+    store = stalled(tmp_path, clock, 40)
+    history = store.history("t" * 128)
+    signals = stalls.signals(history, clock())
+    assert len(signals) == 40
+    for since in (None, 1):
+        text = render_map(history.workmap, budget=budget, since=since, stalls=signals)
+        assert len(text) <= budget
+        lines = text.splitlines()
+        head = lines.index("loops and stalls: 40 nodes")
+        assert lines[head - 1].startswith("needs attention: ") and lines[head - 2].startswith("ready: ")
+        entries = [line for line in lines[head + 1:] if not line.startswith("- and ")]
+        assert entries == [f"- {node_id}: prepared 3d 0h ago" for node_id in list(signals)[:len(entries)]]
+        rest = 40 - len(entries)
+        assert lines[head + 1 + len(entries):] == ([f"- and {rest} more"] if entries and rest else [])
+    assert (budget >= 700) == bool(entries)  # the smallest budget has room for the count alone
+
+
+def test_the_block_never_takes_more_than_a_third_of_the_lists_room(tmp_path, clock):
+    store = stalled(tmp_path, clock, 40)
+    history = store.history("t" * 128)
+    text = render_map(history.workmap, budget=3000, stalls=stalls.signals(history, clock()))
+    lines = text.splitlines()
+    head = lines.index("loops and stalls: 40 nodes")
+    assert len("\n".join(lines[head:])) < 1000
+    assert lines[1].startswith("[prepared V0] 000-")  # the node lines keep the rest
+
+
+def test_a_long_entry_is_cut_to_one_line(store, clock):
+    revision = prepare(store, 1)
+    codes = ["c" * 80, "d" * 80, "e" * 80]
+    for _ in range(stalls.SAME_CODES):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=codes)
+    entry = block(store, clock)[1]
+    assert len(entry) == 200 and entry.endswith("…") and entry.startswith("- a: the same invalid codes 3 times")
+
+
+def test_the_history_keeps_every_applied_invalid_submission_in_order(store):
+    first = prepare(store, 1)
+    store.record_invalid(TASK, "a", contract_revision=first, codes=["schema", "schema"])
+    store.record_invalid(TASK, "a", contract_revision=first, codes=[])
+    submit(store, 1, FAILED_OUTCOME)
+    second = prepare(store, 2)
+    store.record_invalid(TASK, "a", contract_revision=second, codes=["string_too_long"])
+    history = store.history(TASK)
+    assert history.invalid == {"a": [(first, ("schema", "schema")), (first, ()), (second, ("string_too_long",))]}
+
+
+def test_an_invalid_submission_of_a_skipped_commit_is_not_counted(store, tmp_path):
+    revision = prepare(store, 1)
+    store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema"])
+    log = next((tmp_path / "data" / "workmap").glob("*.jsonl"))
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    last = events[-1]["rev"]
+    # A line the writers never commit: codes that are not a list. The fold skips its commit.
+    damaged = {**events[-1], "rev": last + 1, "commit": last + 1, "codes": "schema"}
+    with log.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(damaged) + "\n")
+    history = store.history(TASK)
+    assert history.workmap.revision == last and history.invalid == {"a": [(revision, ("schema",))]}
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    yield tmp_path
+    engine_config._reset_client_repo_root_cache()
+
+
+def test_the_view_takes_ages_from_the_stores_clock(store, clock):
+    prepare(store, 1)
+    clock.now = START + 2 * 3600 + 5 * 60
+    read = server._workmap_read(store, TASK, None, None, None, None)
+    assert read["mode"] == "map" and read["revision"] == store.load(TASK).revision
+    assert read["view"].splitlines()[-2:] == ["loops and stalls: 1 node", "- a: prepared 2h 5m ago"]
+    # Under since the block still covers the whole map, like the two lists.
+    delta = server._workmap_read(store, TASK, None, read["revision"], None, None)
+    assert "changed after revision" in delta["view"] and delta["view"].splitlines()[-1] == "- a: prepared 2h 5m ago"
+    # The node record and the list are as they were.
+    assert "loops and stalls" not in server._workmap_read(store, TASK, "a", None, None, None)["view"]
+    assert "loops and stalls" not in server._workmap_read(store, None, None, None, None, None)["view"]
+
+
+@pytest.mark.asyncio
+async def test_the_tool_lists_a_node_prepared_long_ago(served):
+    past = WorkmapStore(served, clock=lambda: 1_600_000_000.0)  # the autumn of 2020
+    past.apply(TASK, [{"op": "add_node", "id": "a", "title": "Write it"}])
+    past.record_prepared(TASK, "a", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    viewed = json.loads(await server.workmap_view(task_id=TASK))
+    heading, entry = viewed["view"].splitlines()[-2:]
+    assert heading == "loops and stalls: 1 node"
+    assert entry.startswith("- a: prepared ") and entry.endswith(" ago") and "d " in entry
+    assert json.loads(await server.workmap_view(task_id="missing"))["code"] == "unknown_map"

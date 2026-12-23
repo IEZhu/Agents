@@ -142,7 +142,8 @@ dependant and does not change on its own. The parent has three ways out: a verif
 `routine` or `load_bearing` one, or a `critical` one with the user's V4), or a new attempt. A `validated` node is not preparable, so a new
 attempt starts by setting it back with `workmap_update` to `planned`, which the map takes
 from `validated`; the node keeps its old level and result until the new package is
-prepared.
+prepared. The list also names every node that loops or stalls, whatever its status
+([Loops and stalls](#loops-and-stalls)).
 
 ### Storage
 
@@ -195,6 +196,10 @@ never the raw event log.
 - With `since`, a revision: only the nodes changed after it, under a second header line
   `changed after revision <since>: <k> of <n> nodes`. The parent re-reads the map this
   way after each hand-back instead of paying for the whole view again.
+- Under the two lists of a map that has a node looping or stalled:
+  `loops and stalls: <n> nodes`, then one line per node, `- <id>: <reason>; <reason>`, and
+  `- and <n> more` for those the budget leaves out
+  ([Loops and stalls](#loops-and-stalls)).
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
   summary, reason, relations, references (`contract_revision`, `attempt_id`, the pinned
@@ -339,6 +344,50 @@ as `hand-back: full`.
 - This does not change when the parent may add a verifier: the description of
   `get_subagent_context` still limits a re-checking worker to a check the user asked for
   or a risk that warrants one, and `risk` is where the parent states that risk.
+
+### Loops and stalls
+
+A `prepared` node says nothing about its worker, and a node can go round the same failure
+for as long as the parent keeps preparing it: the one limit the store enforces is the
+fifth invalid submission of an attempt. Every event carries the time it was written, so
+`workmap_view` derives four signals from the history each time it renders a map (#898).
+Nothing is stored for them, and a map written before they existed shows them too.
+
+| Signal, as the view words it | Fires when | Threshold |
+|---|---|---|
+| `<n> attempts in a row ended in needs_attention or disputed` | The node's last attempts each ended in `needs_attention` or `disputed`, and the node is `planned`, `prepared`, `needs_attention` or `disputed`. An attempt ends in the last of `needs_attention`, `disputed`, `validated`, `verified` and `accepted` the node took before it was prepared again. One that ended settled, or was prepared again before it took any of them, ends the run; the attempt still running neither counts nor ends it | 3 attempts, which is six alternations between `prepared` and the failed outcome |
+| `the same invalid codes <n> times in a row (<codes>)` | The last invalid submissions of the node's current attempt carry the same set of validation codes, in any order, and no result followed them; the node is `prepared` or `needs_attention`. The first three codes are named and the rest counted | 3 submissions |
+| `<n> verifiers disputed the same result`, or `verified` | That many verifiers, each in the attempt that gave its verdict, gave the same verdict on the result the node still holds; the node is `validated`, `verified` or `disputed` | 4 verdicts |
+| `prepared <age> ago` | The node is `prepared` and its current attempt was prepared that long ago, by the time of its `prepared` event against the server's clock; an invalid submission does not restart it. The age shows its two largest units (`1h 5m`, `2d 3h`) | 1 hour |
+
+A node with a signal is named in `needs attention:` after the nodes that list already
+holds, and the view ends with the block:
+
+```text
+needs attention: fix-701
+loops and stalls: 1 node
+- fix-701: 3 attempts in a row ended in needs_attention or disputed; prepared 2h 5m ago
+```
+
+The block counts against the budget: it takes at most a third of the room the two lists
+have, one line of at most 200 characters per node in the order the nodes were created,
+then `- and <n> more`. A budget too small for a single line leaves the heading with its
+count, and a larger `budget` shows the lines. Like the two lists, the block covers the
+whole map, also under `since`. A closed map shows none, and neither does a node the
+parent accepted or set aside.
+
+Three limits hold:
+
+- **Age, not liveness.** The map holds no lease and no heartbeat, so `prepared 2h 5m ago`
+  dates the package, and a worker may still be at work on it.
+- **A duplicate leaves no trace.** An identical result submitted again under its contract
+  is answered `duplicate: true` and writes no event, so the history cannot count it. What
+  it does hold of one result coming back is the verdicts given on it, which is what the
+  third signal counts.
+- **The thresholds are starting values.** None was measured on Agents-Core maps; they
+  are the constants of `src/workmap/stalls.py`.
+
+The node record, the list of maps and the Work map tab do not show the signals.
 
 ### The parent's loop
 
@@ -676,7 +725,8 @@ this version returns.
   torn last line, refused links, size cap, concurrent writers, reserved statuses, cycle
   refusal, `revision_conflict`, `already_submitted`, the submission limit.
 - **View.** Budget and truncation order, dependency order, derived `ready` and `stale`,
-  `since` deltas.
+  `since` deltas, and each loop or stall signal at its threshold and below it, with ages
+  under an injected clock.
 - **Binding.** Preparation with `workmap_node` and `workmap_inputs`; a valid submission by
   a fake worker moves the node and makes its dependant ready; the verifier path to
   `verified` and to `disputed`; the `result_ref` fallback.
