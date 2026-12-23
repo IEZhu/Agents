@@ -480,6 +480,31 @@ def test_a_copy_of_a_row_not_in_the_day_does_not_hide_one_in_the_day(tmp_path, o
     assert (record["prompted"], record["prompts"], record["responses"]) == (True, 1, 1)
 
 
+def test_the_workspace_and_entry_come_from_the_copy_that_counts_in_either_order(tmp_path):
+    """Copies of a row without a timestamp take the times of the rows before them, here one before the
+    day and one in it. The copy in the day counts, and its time is also the time of the row's folder and
+    entry point, so another row timed between the two copies is the thread's first one with a folder,
+    whichever project directory is read first (#1008)."""
+    s, t = sid(98), "2026-12-08T10:00:00Z"
+    prompt = _user(s, sid(981), t, entry="cli", turnOrigin="human", cwd="/work/copied")
+    del prompt["timestamp"]
+
+    def mark(at):  # a row that gives the next one its time and is no activity of its own
+        return {"type": "mystery", "sessionId": s, "timestamp": at}
+
+    between = {**mark("2026-12-08T03:00:00Z"), "uuid": sid(982), "entrypoint": "claude-desktop", "cwd": "/work/between"}
+    for before_first in (True, False):
+        config = tmp_path / str(before_first)
+        early, late = ("a", "z") if before_first else ("z", "a")
+        write(config, early, s, [mark("2026-12-08T01:00:00Z"), prompt])  # this copy takes 01:00, before the day
+        write(config, "m", s, [between])
+        write(config, late, s, [mark(t), prompt])  # this one takes 10:00, in the day
+        record = read(config).threads[0]
+        assert (record["prompts"], record["first"], record["last"]) == (1, t, t), before_first
+        assert record["workspace"] == {"class": "private", "digest": digest("/work/between")}, before_first
+        assert record["entry"] == "desktop", before_first
+
+
 def test_the_workspace_comes_from_the_folder_origin(tmp_path):
     write(tmp_path, "p", SID, ROWS)
     listed = Settings(timezone="UTC", open_repositories=("github.com/owner/name",))

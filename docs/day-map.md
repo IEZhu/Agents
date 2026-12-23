@@ -35,7 +35,10 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
   old `sessionId`, and a compaction summary carries `turnOrigin: "human"`. The same session in two
   project directories is one thread, and a row's `uuid` counts once. A copy of a row with no time at
   all, or with a time before the day (see below), does not keep a copy whose time is in the day, in
-  another directory, from counting in the day, whichever directory is read first.
+  another directory, from counting in the day, whichever directory is read first. The row's `cwd` and
+  `entrypoint` count at the time of the copy applied (one in the day over one before it, and that over
+  one with no time), so the thread's `workspace` and `entry` do not depend on that order either; of
+  two copies alike in this, such as two in the day with different times, the one read first applies.
 - A row without a `timestamp`, or with one that does not parse into a UTC time between the years 1000
   and 9999, takes the time of the nearest earlier row that has one, and has no time at all when no
   earlier row of its file has one.

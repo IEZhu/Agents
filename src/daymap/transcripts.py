@@ -61,8 +61,8 @@ class _Session:
     models: set = field(default_factory=set)
     messages_from: dict = field(default_factory=dict)
     entrypoints: list = field(default_factory=list)
-    first_entry: tuple | None = None  # (time, entrypoint) of the earliest own row that has one
-    first_cwd: tuple | None = None  # (time, folder) of the earliest own row that has one
+    entries: dict = field(default_factory=dict)  # row -> (time, entrypoint) of the copy applied (``_earliest``)
+    cwds: dict = field(default_factory=dict)  # row -> (time, folder) of the copy applied
     status: str | None = None
     status_at: datetime | None = None
     title_key: datetime | None = None
@@ -170,6 +170,23 @@ def _peer(origin: dict) -> str | None:
     if origin.get("kind") != "peer" or "handback" in origin:
         return None
     return records.app_id(origin.get("from"))
+
+
+def _keep(found: dict, key, order: datetime, value) -> None:
+    """``value`` at ``order`` as what row ``key`` gives, in place of what an earlier copy gave; None gives nothing."""
+    if value is None:
+        found.pop(key, None)
+    else:
+        found[key] = (order, value)
+
+
+def _earliest(found: dict):
+    """The value of the earliest time among ``_keep``'s, the row found first among equal times, or None."""
+    best = None
+    for order, value in found.values():
+        if best is None or order < best[0]:
+            best = (order, value)
+    return None if best is None else best[1]
 
 
 class Reader:
@@ -315,21 +332,22 @@ class Reader:
         if isinstance(uuid, str):
             # A row counts once, but a later copy that ranks higher applies it again, as if it were the copy
             # read: 2 with a time in the day, 1 with a time before it, 0 with no time at all. So the row
-            # counts in the day whichever project directory is read first.
+            # counts in the day whichever project directory is read first, and its folder and entry point
+            # count with that copy's time, which replaces the time an earlier copy gave them.
             rank = 2 if in_day else 0 if moment is None else 1
             applied = state.uuids.get(uuid)
             if applied is not None and applied >= rank:
                 return
             state.uuids[uuid] = rank
+        key = uuid if isinstance(uuid, str) else object()  # a row without a uuid is never applied again
         kind = _kind(row)
         order = moment or EARLIEST
         entry = row.get("entrypoint")
         if isinstance(entry, str):
             state.entrypoints.append(entry)
-            if state.first_entry is None or order < state.first_entry[0]:
-                state.first_entry = (order, entry)
-        if isinstance(row.get("cwd"), str) and row["cwd"] and (state.first_cwd is None or order < state.first_cwd[0]):
-            state.first_cwd = (order, row["cwd"])
+        _keep(state.entries, key, order, entry if isinstance(entry, str) else None)
+        cwd = row.get("cwd")
+        _keep(state.cwds, key, order, cwd if isinstance(cwd, str) and cwd else None)
         if in_day:
             state.day_times.append(moment)
         if kind == "user":
@@ -512,11 +530,11 @@ class Reader:
         return {
             "thread": records.thread_id(session_id),
             "app": self._app(state),
-            "entry": ENTRYPOINTS.get(state.first_entry[1], "other") if state.first_entry else "other",
+            "entry": ENTRYPOINTS.get(_earliest(state.entries), "other"),
             "prompted": state.prompted,
             "status": state.status,
             "status_at": records.time_text(state.status_at) if state.status is not None and state.status_at else None,
-            "workspace": self._workspace(state.first_cwd[1] if state.first_cwd else None),
+            "workspace": self._workspace(_earliest(state.cwds)),
             "prs": prs,
             "started_by": state.started_by,
             "continues": state.continues,
