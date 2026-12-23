@@ -37,14 +37,25 @@ how far FAIL counts move by chance, and "answers changed" says nothing.
 `--out-dir` holds the run's state. A manifest pins the model, grader,
 temperature, dataset, each arm's resolved commit and a hash of the harness code
 (HARNESS_FILES); a rerun with different settings, or after any edit to that
-code, is refused, while new arms may be added to an existing run.
+code, is refused, while new arms may be added to an existing run. It also pins
+how each role is called (`calls`: provider, channel, model, profile, reasoning
+effort, the picker's and the grader's budgets and price): a changed effort,
+budget or price under the same model is refused, a newer check date alone is not.
+
+Every answer and grade is recorded as valid or invalid. A rerun repeats only
+what is missing or invalid: an invalid answer is asked again, a sampled one with
+the seed of the attempt after those recorded, an invalid grade is graded again
+and keeps its valid answer. A case enters a comparison only when
+every required sample is decided in both arms; otherwise the comparison reports
+insufficient data. spend.jsonl records every answer the run received, so costs
+are counted once across reruns.
 """
 from __future__ import annotations
 
 import argparse
 import asyncio
 from collections import Counter
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
@@ -54,7 +65,6 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -62,6 +72,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from evals.scripts import compare_rules as cr  # noqa: E402
+from evals.runners._providers import GENERATION, GRADER, PICKER, Call, InvalidAnswer, resume_seed  # noqa: E402
 
 BUILDER = Path(__file__).resolve().parent / "_prompt_builder.py"
 # Code from this checkout, not the arms' revisions, that builds prompts, picks
@@ -198,6 +209,24 @@ def read_manifest(path: Path) -> dict[str, Any] | None:
     return manifest
 
 
+# What a check updates without changing a single request or price: a newer check date, where
+# the model came from, a note and the label of a price.
+_VOLATILE_CALL_FACTS = ("checked_at", "source", "note")
+
+
+def comparable_calls(calls: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The role facts a resumed run must share with the records already made."""
+    if calls is None:
+        return None
+    kept = {}
+    for role, facts in calls.items():
+        facts = {key: value for key, value in facts.items() if key not in _VOLATILE_CALL_FACTS}
+        if isinstance(facts.get("price"), dict):
+            facts["price"] = {key: value for key, value in facts["price"].items() if key != "basis"}
+        kept[role] = facts
+    return kept
+
+
 def sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -228,15 +257,17 @@ def check_manifest(path: Path, current: dict[str, Any]) -> None:
         # settings, builder config and harness code of such a run cannot be
         # established, so it is not resumed.
         if ("request_settings" not in old and current.get("request_settings") is not None) or any(
-                key not in old and key in current for key in ("builder_config", "harness_sha256")):
+                key not in old and key in current for key in ("builder_config", "harness_sha256", "calls")):
             raise SystemExit(f"{path.parent} was run before its settings were fully recorded; use a new --out-dir")
         for key in ("mode", "provider", "routing", "model", "judge_model", "temperature", "samples",
                     "max_tokens", "embedding_model", "request_settings", "builder_config", "harness_sha256",
-                    "dataset_sha256", "agents_sha256"):
+                    "dataset_sha256", "agents_sha256", "calls"):
             if key == "embedding_model" and key not in old:
                 continue
             default = MAX_TOKENS if key == "max_tokens" else None
             before, now = old.get(key, default), current.get(key, default)
+            if key == "calls":
+                before, now = comparable_calls(before), comparable_calls(now)
             if before != now:
                 raise SystemExit(f"{path.parent} was run with {key}={before!r}, now {now!r}; use a new --out-dir")
         old_arms = {a["label"]: a for a in old["arms"]}
@@ -334,7 +365,14 @@ async def build_prompts(root: Path, dataset: Path, agents: Path, out: Path, arm:
     return built["prompts"]
 
 
-async def pick_agents(cases, provider, client, model, catalog_path: Path, out: Path) -> dict[str, str]:
+async def pick_agents(cases, provider, client, model, catalog_path: Path, out: Path, *,
+                      call: Call | None = None) -> dict[str, str]:
+    """One agent per case, picked by the answer model from the catalog of the first arm.
+
+    The picker belongs to this run: its catalog and cache end with it, and no module of the
+    process is patched. A case whose pick stays unusable after its retries gets no agent, never
+    universal_agent, so run() refuses the incomplete map and the next run picks again.
+    """
     agents = read_json(out)
     if agents is not None:
         # A map resumed from disk reaches missing_agents(), which needs an object.
@@ -344,10 +382,13 @@ async def pick_agents(cases, provider, client, model, catalog_path: Path, out: P
         return agents
     from evals.runners import run_mcp_vs_vanilla as rmv
     catalog = read_json(catalog_path)
-    rmv._get_router = lambda: SimpleNamespace(get_agent_catalog=lambda: catalog)
+    picker = rmv.AgentPicker(provider, client, model, catalog, call=call or Call(PICKER))
     agents = {}
     for case in cases:
-        agents[case["id"]] = await rmv._llm_pick_agent(provider, client, model, case["query"])
+        try:
+            agents[case["id"]] = await picker.pick(case["query"])
+        except rmv._answer_failures() as error:
+            log(f"no agent for {case['id']}: {rmv._reason(error)}")
     write_json_atomic(out, agents)
     log(f"agents: {dict(Counter(agents.values()))}")
     return agents
@@ -407,21 +448,53 @@ async def bounded(jobs, limit: int) -> None:
             task.cancel()
 
 
-async def answer_all(cases, arms, prompts, provider, client, model, samples: int, path: Path,
-                     concurrency: int = 1, max_tokens: int = MAX_TOKENS) -> None:
-    done = {(r["arm"], r["id"], r["sample"]): r for r in read_jsonl(path)}
+def valid_answers(records: list[dict[str, Any]]) -> dict[tuple[str, str, int], dict[str, Any]]:
+    """The usable answer of each (arm, id, sample): the latest valid record, if any.
 
-    def record(arm, cid, i, answer, reused):
-        rec = {"arm": arm.label, "id": cid, "sample": i, "answer": answer, "reused_from": reused}
+    A record without a status predates them and was always an answer; an invalid record (an
+    answer refused, empty or cut off before any text) is asked again by the next run.
+    """
+    found = {}
+    for r in records:
+        if r.get("status", "valid") == "valid" and isinstance(r.get("answer"), str):
+            found[(r["arm"], r["id"], r["sample"])] = r
+    return found
+
+
+def answer_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+async def answer_all(cases, arms, prompts, provider, client, model, samples: int, path: Path,
+                     concurrency: int = 1, max_tokens: int = MAX_TOKENS, *, call: Call | None = None) -> None:
+    records = read_jsonl(path)
+    done = valid_answers(records)
+    # Each invalid record is one attempt an earlier run made for its sample: the next one is asked
+    # with the seed of the attempt after them.
+    tried = Counter((r["arm"], r["id"], r["sample"]) for r in records if r.get("status") == "invalid")
+    call = call or Call(GENERATION)
+
+    def record(arm, cid, i, answer, reused, *, status="valid", reason=None):
+        rec = {"arm": arm.label, "id": cid, "sample": i, "answer": answer, "reused_from": reused, "status": status}
+        if reason is not None:
+            rec["reason"] = reason
         append_jsonl(path, rec)
-        done[(arm.label, cid, i)] = rec
+        if status == "valid":
+            done[(arm.label, cid, i)] = rec
 
     def answer(arm, case, i, prompt):
         async def job():
             # The seed follows the persisted identity, so a resumed run regenerates
-            # a missing sample with its own seed, not a finished sample's.
-            text = (await provider.complete(client, model, case["query"], prompt, max_tokens,
-                                            seed_key=f"{arm.label}:{case['id']}:{i}"))[0]
+            # a missing sample with its own seed, not a finished sample's, and an
+            # answer recorded invalid with the seed of its next attempt.
+            seed_key = f"{arm.label}:{case['id']}:{i}"
+            resume_seed(seed_key, tried[(arm.label, case["id"], i)])
+            try:
+                text = (await provider.complete(client, model, case["query"], prompt, max_tokens,
+                                                call=replace(call, label=arm.label), seed_key=seed_key))[0]
+            except InvalidAnswer as error:
+                record(arm, case["id"], i, None, None, status="invalid", reason=str(error))
+                return
             record(arm, case["id"], i, text, None)
         return job
 
@@ -436,7 +509,7 @@ async def answer_all(cases, arms, prompts, provider, client, model, samples: int
             for i in range(samples):
                 if (arm.label, cid, i) in done:
                     continue
-                # Identical prompt already answered in an earlier arm: reuse it.
+                # Identical prompt already answered in an earlier arm: reuse its valid answer.
                 twin = next((a for a in arms[:arms.index(arm)]
                              if arm.implants != "none" and prompts[a.label][cid]["system_prompt"] == prompt
                              and (a.label, cid, i) in done), None)
@@ -448,60 +521,111 @@ async def answer_all(cases, arms, prompts, provider, client, model, samples: int
         log(f"answered {arm.label}")
 
 
+def valid_grades(records: list[dict[str, Any]],
+                 answers: dict[tuple[str, str, int], dict[str, Any]]) -> dict[tuple[str, str, int], dict[str, Any]]:
+    """The grade of each current valid answer: the latest PASS or FAIL record made for its text.
+
+    An invalid grade is not a grading done, and a grade made for another answer text never
+    stands for this one. A grade record without the answer's hash predates them and stands for
+    the answer recorded with it.
+    """
+    found = {}
+    for g in records:
+        key = (g["arm"], g["id"], g["sample"])
+        current = answers.get(key)
+        if current is None or g.get("verdict") not in ("PASS", "FAIL"):
+            continue
+        if g.get("answer_sha256", answer_sha256(current["answer"])) == answer_sha256(current["answer"]):
+            found[key] = g
+    return found
+
+
 async def grade_all(cases, answers_path: Path, grades_path: Path, provider, client, judge_model,
-                    concurrency: int = 1) -> None:
+                    concurrency: int = 1, *, call: Call | None = None) -> None:
     by_id = {c["id"]: c for c in cases}
-    done = {(r["arm"], r["id"], r["sample"]) for r in read_jsonl(grades_path)}
+    answers = valid_answers(read_jsonl(answers_path))
+    done = valid_grades(read_jsonl(grades_path), answers)
+    call = call or Call(GRADER)
 
     def grade(record):
         async def job():
             det, verdict, why = await cr.grade_sample(provider, client, judge_model, by_id[record["id"]],
-                                                      record["answer"])
+                                                      record["answer"], call=call)
             append_jsonl(grades_path, {"arm": record["arm"], "id": record["id"], "sample": record["sample"],
-                                       "deterministic": det, "verdict": verdict, "reason": why})
+                                       "deterministic": det, "verdict": verdict, "reason": why,
+                                       "answer_sha256": answer_sha256(record["answer"])})
         return job
 
-    await bounded([grade(r) for r in read_jsonl(answers_path) if (r["arm"], r["id"], r["sample"]) not in done],
-                  concurrency)
+    await bounded([grade(r) for key, r in answers.items() if key not in done], concurrency)
 
 
-def arm_results(arms, grades: list[dict[str, Any]]) -> dict[str, cr.ArmResult]:
+def arm_results(arms, grades: list[dict[str, Any]], *, cases: list[dict[str, Any]], samples: int,
+                answers: list[dict[str, Any]]) -> dict[str, cr.ArmResult]:
+    """Each arm's decided and incomplete cases, from the grades of its current valid answers."""
+    current = valid_answers(answers)
+    graded = valid_grades(grades, current)
+    invalid_answers = {(r["arm"], r["id"], r["sample"]): r.get("reason", "invalid answer")
+                       for r in answers if r.get("status") == "invalid"}
+    invalid_grades = {(g["arm"], g["id"], g["sample"]): g.get("reason", "invalid grade")
+                      for g in grades if g.get("verdict") == "invalid"}
     results = {arm.label: cr.ArmResult(label=arm.label) for arm in arms}
-    for g in sorted(grades, key=lambda g: (g["arm"], g["id"], g["sample"])):
-        res = results.get(g["arm"])
-        if res is None:
-            continue
-        failed = cr.case_fails(g["deterministic"], g["verdict"])
-        res.per_case[g["id"]] = res.per_case.get(g["id"], False) or failed
-        if failed and g["id"] not in res.reasons:
-            res.reasons[g["id"]] = g["reason"]
+    for arm in arms:
+        for case in cases:
+            row: list[tuple[str, str] | None] = []
+            for i in range(samples):
+                key = (arm.label, case["id"], i)
+                if key in graded:
+                    row.append((graded[key]["verdict"], graded[key]["reason"]))
+                elif key not in current and key in invalid_answers:
+                    row.append(("invalid", f"answer: {invalid_answers[key]}"))
+                elif key in current and key in invalid_grades:
+                    row.append(("invalid", f"grade: {invalid_grades[key]}"))
+                else:
+                    row.append(None)
+            results[arm.label].decide(case["id"], row)
     return results
+
+
+def compared(cases, base: cr.ArmResult, other: cr.ArmResult) -> list[str]:
+    """Ids of the cases decided in both arms: the equal full sets a comparison may use."""
+    return [c["id"] for c in cases if c["id"] in base.per_case and c["id"] in other.per_case]
 
 
 # --------------------------------------------------------------------------- #
 # Reports
 # --------------------------------------------------------------------------- #
 def implant_table(cases, arms, prompts, answers, results) -> str:
-    """One row per arm against `none`: how often and how the answers moved."""
+    """One row per arm against `none`: how often and how the answers moved.
+
+    FAIL counts and the McNemar test use the cases decided in both the arm and `none`; when some
+    are not, the test reads "insufficient data" with the coverage instead of a p-value.
+    """
     ids = [c["id"] for c in cases]
     cats = sorted({c["category"] for c in cases})
-    first = {(r["arm"], r["id"]): r["answer"] for r in answers if r["sample"] == 0}
-    none = results["none"].per_case
+    first = {(arm, cid): r["answer"] for (arm, cid, sample), r in valid_answers(answers).items() if sample == 0}
+    none = results["none"]
     head = ("| arm | prompt +chars | answers changed | " + " | ".join(f"{c} FAIL" for c in cats)
             + " | fixed / broken vs none (p) | hedge markers | asks for input | mean chars |")
     lines = [head, "|" + "---|" * (7 + len(cats))]
     for arm in arms:
         added = sum(len(prompts[arm.label][i]["system_prompt"]) - len(prompts["none"][i]["system_prompt"]) for i in ids) / len(ids)
-        texts = [first.get((arm.label, i), "") for i in ids]
+        texts = [first.get((arm.label, i)) or "" for i in ids]
         changed = sum(first.get((arm.label, i)) != first.get(("none", i)) for i in ids)
         per = results[arm.label].per_case
-        fails = [f"{sum(per.get(c['id'], False) for c in cases if c['category'] == cat)}"
-                 f"/{sum(c['category'] == cat for c in cases)}" for cat in cats]
-        test = mcnemar(none, per, ids)
+        paired = compared(cases, none, results[arm.label])
+        fails = []
+        for cat in cats:
+            in_cat = [c["id"] for c in cases if c["category"] == cat]
+            used = [cid for cid in in_cat if cid in paired]
+            fails.append(f"{sum(per[cid] for cid in used)}/{len(used)}"
+                         + ("" if len(used) == len(in_cat) else f" of {len(in_cat)}"))
+        test = mcnemar(none.per_case, per, paired)
+        versus = (f"{test['fixed']} / {test['broken']} ({test['p_exact']})" if len(paired) == len(ids)
+                  else f"insufficient data ({len(paired)}/{len(ids)} cases)")
         hedges = sum(bool(cr._HEDGE_MARKERS.search(t)) for t in texts)
         asks = sum(bool(cr._REFUSAL.search(t)) for t in texts)
         lines.append(f"| {arm.label} | {added:+.0f} | {changed}/{len(ids)} | " + " | ".join(fails)
-                     + f" | {test['fixed']} / {test['broken']} ({test['p_exact']}) | {hedges} | {asks}"
+                     + f" | {versus} | {hedges} | {asks}"
                      f" | {sum(map(len, texts)) / len(ids):.0f} |")
     return "\n".join(lines) + "\n"
 
@@ -509,28 +633,40 @@ def implant_table(cases, arms, prompts, answers, results) -> str:
 def write_reports(mode, cases, arms, prompts, answers, results, cfg, out: Path) -> dict[str, Any]:
     ids = [c["id"] for c in cases]
     base = arms[0]
-    summary = {"mode": mode, **cfg, "arms": [asdict(a) for a in arms], "fails": {}, "vs_first": {}}
+    summary = {"mode": mode, **cfg, "arms": [asdict(a) for a in arms], "fails": {}, "vs_first": {}, "coverage": {}}
     for arm in arms:
-        summary["fails"][arm.label] = sorted(i for i, f in results[arm.label].per_case.items() if f)
+        res = results[arm.label]
+        summary["fails"][arm.label] = sorted(i for i, f in res.per_case.items() if f)
+        summary["coverage"][arm.label] = {"cases": len(ids), "decided": len(res.per_case), "incomplete": res.incomplete}
         if arm is not base:
-            summary["vs_first"][arm.label] = mcnemar(results[base.label].per_case, results[arm.label].per_case, ids)
+            paired = compared(cases, results[base.label], res)
+            test = mcnemar(results[base.label].per_case, res.per_case, paired)
+            summary["vs_first"][arm.label] = {**test, "compared": len(paired),
+                                              "insufficient_data": len(paired) < len(ids)}
     parts = [f"# prompt_ab {mode}", "",
              f"- dataset: `{cfg['dataset']}` ({len(cases)} cases); model `{cfg['model']}`, grader `{cfg['judge_model']}`",
              f"- samples per case: {cfg['samples']} (a case fails if any sample fails); "
              f"temperature {cfg['temperature']}"]
     if cfg.get("routing"):
         parts.append(f"- provider `{cfg['provider']}`, routing `{json.dumps(cfg['routing'])}`")
+    for arm in arms:
+        res = results[arm.label]
+        if res.incomplete:
+            parts.append(f"- `{arm.label}`: {len(res.per_case)} of {len(ids)} cases decided; left out: "
+                         + "; ".join(f"{cid} ({why})" for cid, why in sorted(res.incomplete.items())))
     parts.append("")
     if mode == "implants":
         parts += ["Every arm against `none`. The noise floors repeat `none`: `none_repeat` in the same "
                   "order, `none_reversed` last and in reverse order, so the server's prompt cache holds "
                   "different neighbours. An implant's effect is what exceeds both floors.", "",
                   implant_table(cases, arms, prompts, answers, results)]
+    pair_cfg = {key: value for key, value in cfg.items() if key not in ("models", "costs")}
     for arm in arms[1:] if mode == "revisions" else []:
         report = cr.render_report(cases, results[base.label], results[arm.label],
-                                  {**cfg, "candidate": f"{arm.label} vs {base.label}",
+                                  {**pair_cfg, "candidate": f"{arm.label} vs {base.label}",
                                    "samples_per_case": cfg["samples"]})
         parts += [f"## {arm.label} vs {base.label}", "", report.split("\n", 2)[2]]
+    parts += cr.render_run_facts(cfg)
     (out / "report.md").write_text("\n".join(parts), encoding="utf-8")
     write_json_atomic(out / "summary.json", summary)
     return summary
@@ -541,8 +677,10 @@ def write_reports(mode, cases, arms, prompts, answers, results, cfg, out: Path) 
 # --------------------------------------------------------------------------- #
 async def run(args) -> int:
     from evals.runners._providers import (
-        get_provider, judge_env_default, missing_credentials, openrouter_routing, request_settings,
+        Ledger, ModelChoiceError, cost_rows, get_provider, judge_model_env, missing_credentials, openrouter_routing,
+        request_settings, resolve_model,
     )
+    from src import model_roles
 
     # The builder runs with its cwd in a worktree, so every path it gets is absolute.
     out: Path = args.out_dir.expanduser().resolve()
@@ -561,8 +699,17 @@ async def run(args) -> int:
         # One model on one laptop answers one request at a time, and the noise
         # floors rely on a fixed request order.
         raise SystemExit("--concurrency > 1 is for hosted providers; a local server runs one request at a time")
-    model = args.model or provider.default_model
-    judge = args.judge_model or judge_env_default("JUDGE_MODEL", provider.name) or provider.default_judge_model
+    # The installation's models.json is located before anything could read a project .env and
+    # is only read; --model and --judge-model stay explicit choices. The grader sends no tool, so a
+    # model that rejects forced tool use may grade.
+    snapshot = model_roles.load(model_roles.standalone_root())
+    try:
+        answering = resolve_model(provider, "responder", args.model, snapshot=snapshot, purposes=(GENERATION, PICKER))
+        grading = resolve_model(provider, "judge", args.judge_model or judge_model_env(provider.name),
+                                snapshot=snapshot, purposes=(GRADER,))
+    except (model_roles.RoleError, ModelChoiceError) as error:
+        raise SystemExit(str(error)) from None
+    model, judge = answering.model, grading.model
     temperature_env = TEMPERATURE_ENV.get(provider.name)
     temperature = os.environ.get(temperature_env, "0") if temperature_env else "provider default"
     greedy = temperature == "default" or (temperature_env is not None and float(temperature) == 0)
@@ -579,6 +726,8 @@ async def run(args) -> int:
     arms = ([parse_arm(s) for s in args.arm] if args.mode == "revisions"
             else implant_arms(args.rev, [n for n in args.implants.split(",") if n]))
     client = provider.make_async_client()
+    # Every answer the run receives, kept across reruns: a resumed run adds to it and repeats none.
+    ledger = Ledger(out / "spend.jsonl")
     log(f"mode={args.mode} provider={provider.name} model={model} grader={judge} cases={len(cases)} "
         f"arms={[a.label for a in arms]}" + (f" routing={routing}" if routing else ""))
 
@@ -610,6 +759,9 @@ async def run(args) -> int:
             "dataset_sha256": sha256_file(dataset),
             # A generated agent map is pinned too, once it exists (see below).
             "agents_sha256": agents_pin(out, agents_file),
+            # How each role is called: the picker and the answers are the responder, the grader
+            # the judge. A changed effort, budget or price under the same model is not resumed.
+            "calls": {"responder": answering.facts(), "judge": grading.facts()},
             "arms": [{**asdict(a), "sha": shas[a.label]} for a in arms]})
         first = trees.get(shas[arms[0].label])
         catalog = out / "catalog.json"
@@ -617,7 +769,8 @@ async def run(args) -> int:
             free_answer_model()
             await run_builder(["--catalog-out", str(catalog)], first, builder_env({}))
         agents_path = agents_file or out / "agents.json"
-        agents = await pick_agents(cases, provider, client, model, catalog, agents_path)
+        agents = await pick_agents(cases, provider, client, model, catalog, agents_path,
+                                   call=answering.call(PICKER, ledger=ledger))
         # Checked before the pin, so an incomplete map is never recorded as the run's.
         if missing := missing_agents(cases, agents):
             if agents_file is None and read_manifest(out / "manifest.json").get("agents_sha256") is None:
@@ -637,13 +790,19 @@ async def run(args) -> int:
 
     answers_path, grades_path = out / "answers.jsonl", out / "grades.jsonl"
     await answer_all(cases, arms, prompts, provider, client, model, args.samples, answers_path, args.concurrency,
-                     args.max_tokens)
-    await grade_all(cases, answers_path, grades_path, provider, client, judge, args.concurrency)
+                     args.max_tokens, call=answering.call(GENERATION, ledger=ledger))
+    await grade_all(cases, answers_path, grades_path, provider, client, judge, args.concurrency,
+                    call=grading.call(GRADER, ledger=ledger))
     answers = read_jsonl(answers_path)
-    results = arm_results(arms, read_jsonl(grades_path))
+    results = arm_results(arms, read_jsonl(grades_path), cases=cases, samples=args.samples, answers=answers)
+    spent = Ledger.read(out / "spend.jsonl")
     cfg = {"dataset": str(dataset.relative_to(REPO_ROOT)) if dataset.is_relative_to(REPO_ROOT) else str(dataset),
            "provider": provider.name, "routing": routing, "model": model, "judge_model": judge,
-           "samples": args.samples, "temperature": temperature}
+           "samples": args.samples, "temperature": temperature,
+           "models": {"responder": answering.facts(), "grader": grading.facts()},
+           "costs": cost_rows(spent, [("agent picks", PICKER, None, answering.pricing),
+                                      ("answers", GENERATION, None, answering.pricing),
+                                      ("grades", GRADER, None, grading.pricing)])}
     summary = write_reports(args.mode, cases, arms, prompts, answers, results, cfg, out)
     print((out / "report.md").read_text(encoding="utf-8"))
     log(f"done: {out / 'report.md'}; fails per arm: { {k: len(v) for k, v in summary['fails'].items()} }")

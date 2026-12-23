@@ -41,9 +41,9 @@ failed, and 2 for wrong arguments.
 | `run autodev [--mode M] [--pr N] [--run-id ID]` | One run of the sequence ([autodev-sequence.md](autodev-sequence.md)) in mode `dry-run`, `run` or `resume`. `tick` and `run-now` start it under supervision. |
 | `autodev install [--python PATH]` / `uninstall` | Installs or removes the scheduler LaunchAgent. Both are idempotent. |
 | `autodev enable --mode dry-run\|run [--accept-shared-account]` / `disable` | Turns the schedule on or off in `autodev.json`. `--mode run` refuses without `--accept-shared-account` (`acceptance_required`, with the risks), while a condition of `ready` other than the acceptance is missing (`not_ready`, with the list) and when a tripwire fired while it checked (`tripped_during_enable`); then it records your acceptance and turns run mode on ([automatic mode](#automatic-mode)). `disable` and `--mode dry-run` withdraw the acceptance. The [settings page](#settings-page) has the same switch. |
-| `autodev status` | The configuration, the scheduler job, the run lease, the next slot, the tick state, the five latest runs and `automatic` (`on`, the acceptance and whether it is current, the `ready` command and its last recorded result; `status` reads nothing from GitHub). |
+| `autodev status` | The configuration, the review's Codex model as a run would choose it now (`models`: what `autodev.json` holds, the model and its source, why the choice stopped, and for an explicit ID the hint to follow the verified role), the scheduler job, the run lease, the next slot, the tick state, the five latest runs and `automatic` (`on`, the acceptance and whether it is current, the `ready` command and its last recorded result; `status` reads nothing from GitHub). |
 | `autodev run-now [--mode dry-run\|run\|resume] [--pr N]` | One supervised run now; `resume` needs `--pr`. A real run checks its preconditions first and ends `refused` with the missing items. |
-| `autodev ready` | Checks every condition of the [automatic mode](#automatic-mode) and names each missing one; exit code 0 only when all pass. It reads GitHub and the stored records; it never starts a probe. It records its outcome in `schedules/ready.json` for the settings page. |
+| `autodev ready` | Checks every condition of the [automatic mode](#automatic-mode) and names each missing one; exit code 0 only when all pass. It reads GitHub and the stored records; it never starts a probe. It records its outcome in `schedules/ready.json` for the settings page, with the digest of the stages it judged, and shows the models its launch copy chose (`models`). |
 | `probe [--mode M] [--kind K] --confirm-live-probe` | The owner's live check of the session sandbox: one probe session of kind `implement`, `submit` or `select` with exactly a run's argv, settings and environment (a real model turn, so it refuses without the flag). See [autodev-sandbox.md](autodev-sandbox.md#command). |
 | `codex-probe [--kind worker\|stage] --confirm-live-probe` | The owner's live check of Codex: the outer profile, the model-free probes, the nested-sandbox check and the decision between Codex and the Claude worker; a stage check also runs the probe plan through `codex exec` (a model turn) when those pass. See [autodev-codex.md](autodev-codex.md#command). |
 | `worker-probe --confirm-live-probe` | The owner's live check of the Claude worker (#345): one worker turn built as a review's, in a review's layout under the run directory, with a `Read` in its tree and one in its materials that must succeed and one outside both that must be denied (a model turn, so it refuses without the flag). See [autodev-workers.md](autodev-workers.md#current-limits). |
@@ -92,18 +92,29 @@ and `disable`, the functions behind the CLI commands above.
   empty `HOME`) and keeps for ten minutes. Saving a Claude fallback for a Codex profile is
   allowed: a Codex stage or step that cannot run uses it. A client object left empty falls back
   to its defaults after the save, as `load` merges the defaults in: the run reads a stage's Codex
-  settings from it, so the page shows the values the run would use.
+  settings from it, so the page shows the values the run would use, and the save's answer
+  already shows them. A key the request leaves out, down to a client's model or effort, keeps
+  its value. The review's Codex model is shown as `autodev.json` holds it, the policy reference
+  `policy:openai.codex.review` by default or an explicit ID, which the page keeps as written;
+  under it the page shows the model a run would choose now and its source, why that choice
+  stopped, or for an explicit ID how to follow the verified role
+  ([autodev guide](autodev.md#codex-optional)). A reference is refused in any other model field.
 - **Codex as a stage client (Q14):** shown as unavailable, with the reason in words (every reason
   the probes store has a text), until the stored stage availability says available
   (`codex_probes.configured_stage_availability`, which the run sequence asks too: the codex
-  version and the launch shape the configuration makes must match, and the check must be at most
-  7 days old). `implement` and `submit` commit, which a Codex stage cannot, so Codex stays
-  unavailable for them. A Codex delegated step is decided before every step
-  ([autodev-codex.md](autodev-codex.md)).
+  version and the launch shape the configuration's launch copy makes must match, and the check
+  must be at most 7 days old). A stage without a Codex block of its own is checked with the
+  review's settings, so a newly chosen review model reads as `shape_changed` even though
+  `autodev.json` and its revision did not change. `implement` and `submit` commit, which a Codex
+  stage cannot, so Codex stays unavailable for them. A Codex delegated step is decided before
+  every step ([autodev-codex.md](autodev-codex.md)).
 - **Switch and status:** **Turn on** enables the chosen mode. The daemon reads no credential:
   neither the broker's token (no keychain call) nor the deploy key, and nothing from GitHub for
   the automatic mode. It shows the last `autodev ready` the CLI recorded (`schedules/ready.json`,
-  with its time) and offers `run` only while that result passed at most 15 minutes ago and your
+  with its time) and offers `run` only while that result passed at most 15 minutes ago for the
+  stages a run would start now (the digest `ready` recorded: each stage's client, model and
+  effort in the launch copy, and Codex's availability; any change asks for another `autodev
+  ready`, while a new check date of a verified role or a role no stage uses does not) and your
   acceptance is current (`automatic.page_problems`); otherwise it lists **run (not ready)** and
   what is missing. `disable` and `enable --mode dry-run` withdraw the acceptance, so the first
   acceptance, and the one after every turn-off, is the CLI's (`enable --mode run
@@ -118,7 +129,8 @@ and `disable`, the functions behind the CLI commands above.
 
 Every save goes through `config.validate` (the same checks as `load`, `enable` and the runner)
 and then the capability table (`check_effort` for every client's effort and the review's `effort_followup`,
-`check_model`, whose warnings do not block) and the agent list, before `config.save` writes the
+`check_model` on the launch copy, where the review's reference is the chosen model, whose
+warnings do not block; a stopped choice is a warning too) and the agent list, before `config.save` writes the
 file atomically into the private `schedules/` directory. A refusal lists every problem and leaves
 the file as it was. A configuration that changed since the page read it (the CLI, an editor) is
 not overwritten (409 `config_changed`), and a file that does not validate is shown with its
@@ -144,7 +156,7 @@ routes, unless `flows-ui --auto off` is set
 can turn it on with the acceptance flag within 15 minutes of a passing `autodev ready` while the
 acceptance is current, as it could run the CLI. It cannot make the daemon read a credential.
 
-A successful Save returns the settings and revision of the exact configuration it wrote, even if another writer changes the file before its response is built. Edits made while Save is pending stay in the form unsaved and require another Save. The form keeps those edits with the first save's returned revision, so an intervening change to the settings covered by that revision still refuses the next save with 409 `config_changed`.
+A successful Save returns the settings and revision of the exact configuration it wrote, as `config.load` will read it back (`config.canonical`: a client object the save removed shows the default again), even if another writer changes the file before its response is built; a second Save with that revision is therefore accepted when nothing else changed, an emptied inactive client included, while a real change elsewhere is still refused with 409 `config_changed`. Edits made while Save is pending stay in the form unsaved and require another Save. The form keeps those edits with the first save's returned revision, so an intervening change to the settings covered by that revision still refuses the next save with 409 `config_changed`.
 
 The API is `GET /ui/api/autodev`, `PUT /ui/api/autodev` with `{expected_revision, settings}`,
 `POST /ui/api/autodev/enable` with `{mode, accept_shared_account}` (409 `acceptance_required`,
@@ -204,8 +216,9 @@ Phase 1b of the plan (#350, [plan 5.7](autodev-plan.md#57-modes-probes-and-enabl
   edit of `autodev.json` back to run mode does not revive it.
 
 `ready` reads GitHub and the stored state only; it starts no probe session and no model turn. It
-records its outcome (when, whether it passed, what was missing) in `schedules/ready.json` for
-the [settings page](#settings-page), which reads no credential itself.
+records its outcome (when, whether it passed, what was missing, the digest of the stages it
+judged) in `schedules/ready.json` for the [settings page](#settings-page), which reads no
+credential itself.
 
 `autodev enable --mode run --accept-shared-account` reads the tripwire count, then checks every
 condition other than the acceptance and refuses while one is missing; under the writers' lock it
@@ -423,7 +436,7 @@ All files live in the service state directory `<state_dir>` from `src.daemon.sta
 | `schedules/tools.json` | The absolute paths of `claude`, `codex`, `gh` and `git` resolved at `install`. |
 | `schedules/claude-config/`, `schedules/decoys.json`, `schedules/tripwire.json` | The sessions' `CLAUDE_CONFIG_DIR`, the decoy registry and the last tripwire with its `cause` (`tripwire` or `probe`, #350) ([autodev-sandbox.md](autodev-sandbox.md#files)). |
 | `schedules/acceptance.json` | Your acceptance of the residual risks for the [automatic mode](#automatic-mode): `version` (2), `accepted` (UTC), `rows`, `risk_list_sha256`, the risks' text, `source` (`cli` or `page`), `tripwire_count`, and `revoked` with `revoked_by` once `disable` or `enable --mode dry-run` withdrew it. |
-| `schedules/ready.json` | The last `autodev ready`: `checked` (UTC), `ready` and `missing`; the [settings page](#settings-page) shows it and offers run mode on a passing one at most 15 minutes old. |
+| `schedules/ready.json` | The last `autodev ready`: `checked` (UTC), `ready`, `missing` and `effective` (the digest of the stages it judged, `automatic.effective_digest`); the [settings page](#settings-page) shows it and offers run mode on a passing one at most 15 minutes old whose digest is that of the stages a run would start now. |
 | `schedules/codex-availability.json` | Whether Codex is available as a stage client. A Codex process's `HOME`, `CODEX_HOME` and `TMPDIR` are per run, inside the run's temporary root ([autodev-codex.md](autodev-codex.md#files)). |
 | `schedules/scheduler.log` | The scheduler's standard error. |
 | `~/Library/LaunchAgents/local.agents-core.<id>.scheduler.plist` | The scheduler job, with an explicit `PATH`, `PYTHONPATH` and `AGENTS_SERVICE_DIR`. The daemon's own agents are never touched. |

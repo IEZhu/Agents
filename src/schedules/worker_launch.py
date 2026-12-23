@@ -22,6 +22,9 @@ CLI is never acceptance.
   (``Decision.fallback``), the Claude worker runs and the result says ``client_requested``,
   ``client_applied`` and ``fallback_reason``; when it aborts (``Decision.abort``, a deny probe got
   through) neither client runs and the result carries ``aborted``: the caller fails the step.
+  A step whose Codex model could not be chosen for the run (``unavailable``: a damaged
+  ``models.json``, a retired model; `config.for_launch`) falls back the same way, with
+  ``model_unavailable`` and before any check, never with another model.
   ``Decision.known`` (the API key) reaches the caller in every outcome;
   `codex_probes.record_decision` adds the decision to the run record.
 
@@ -320,12 +323,15 @@ class Launcher:
 
     def run(self, *, client: str, step: str, context: str, schema: Mapping, tree: Path, materials: Path,
             attempt_dir: Path, model: str | None, effort: str | None, fallback: Mapping[str, str],
-            timeout: float = DEFAULT_TIMEOUT) -> LaunchResult:
+            timeout: float = DEFAULT_TIMEOUT, unavailable: str | None = None) -> LaunchResult:
         """One attempt. ``client`` is the delegate's (``claude`` or ``codex``); ``fallback`` is the
-        Claude model and effort for a Codex step that falls back."""
+        Claude model and effort for a Codex step that falls back. ``unavailable`` says why the
+        step's Codex model could not be chosen for this run (`config.ModelChoice.error`): such a
+        step runs the Claude worker with ``model_unavailable`` and starts no Codex check."""
         private_dir(attempt_dir)
         if client == CODEX:
-            result = self._codex(step, context, schema, tree, materials, attempt_dir, model, effort, timeout)
+            result = self._model_unavailable(step, effort, unavailable) if unavailable else \
+                self._codex(step, context, schema, tree, materials, attempt_dir, model, effort, timeout)
             if result.client_applied == CODEX or result.aborted:
                 return result  # an abort runs neither client: the caller fails the step
             fallen = self._claude(context, schema, tree, materials, attempt_dir, fallback.get("model"),
@@ -406,6 +412,14 @@ class Launcher:
         return (data or b"").decode("utf-8", "replace"), more, code, ended
 
     # --- Codex ----------------------------------------------------------------------------------
+
+    def _model_unavailable(self, step: str, effort: str | None, detail: str) -> LaunchResult:
+        """The fallback of a step whose Codex model could not be chosen: the decision is recorded
+        like every other one (`codex_probes.record_decision`), and no Codex process or probe runs."""
+        decision = codex_probes.unavailable_model(detail)
+        codex_probes.record_decision(self.run_id, self.state_dir, step, decision, self.decoys,
+                                     known=[secret.value for secret in self.known])
+        return LaunchResult(CODEX, decision.client_applied, decision.reason, decision.detail, model=None, effort=effort)
 
     def _codex(self, step: str, context: str, schema: Mapping, tree: Path, materials: Path, attempt_dir: Path,
                model: str | None, effort: str | None, timeout: float) -> LaunchResult:

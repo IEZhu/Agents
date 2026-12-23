@@ -46,13 +46,35 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from src import model_roles  # noqa: E402
 from src.utils.prompt_loader import get_agent_metadata  # noqa: E402
 
 # Reuse the canonical lazy loader from fetch.py — keeps the missing-deps
 # error message in one place so the two callers can't drift.
 from evals.scripts.fetch import DATASETS, DatasetSpec, _require_load_dataset, sha256_short  # noqa: E402
 
-LABELER_MODEL = "claude-opus-4-8"
+# The labeler is the role anthropic.direct.eval.labeler of src/model_roles.py. It forces its tool
+# (tool_choice tool), which Claude Opus 4.8 accepts and Claude Sonnet 5.5 and Opus 5.5 reject with
+# 400 (platform.claude.com, "Forcing tool use", read 2026-12-15), so it keeps its working model.
+LABELER_ROLE = "anthropic.direct.eval.labeler"
+LABELER_MODEL = model_roles.ROLES[LABELER_ROLE].builtin
+
+
+def labeler_model(root: Path | None) -> str:
+    """The model that labels a run, chosen once at its start.
+
+    An Anthropic client names no non-secret scope, so a verified record of the role stays a
+    candidate and the built-in model labels (`model_roles.choose`); a retired model stops the
+    run with RoleError instead of a silent substitute. Through a gateway (ANTHROPIC_BASE_URL)
+    models.json does not apply. A model that rejects forced tool use is refused before any request.
+    """
+    from evals.runners._providers import provider_channel, rejects_forced_tool_use
+
+    model = (model_roles.choose(LABELER_ROLE, scope=None, root=root, route="the labeler takes no explicit model").model
+             if provider_channel("anthropic") == "direct" else LABELER_MODEL)
+    if rejects_forced_tool_use(model):
+        raise model_roles.RoleError(f"{model} rejects forced tool use, which the labeler needs")
+    return model
 
 # Per-source sample allocation. Total = 110.
 DEFAULT_ALLOC: dict[str, int] = {
@@ -251,10 +273,15 @@ def build_label_tool(agent_names: list[str], skill_ids: list[str]) -> dict[str, 
     }
 
 
-def call_labeler(client, system_prompt: str, tool: dict[str, Any], query: str) -> dict[str, Any]:
-    """Single labeling API call. Uses prompt caching on system + tool."""
+def call_labeler(client, system_prompt: str, tool: dict[str, Any], query: str, *,
+                 model: str = LABELER_MODEL) -> dict[str, Any]:
+    """Single labeling API call. Uses prompt caching on system + tool.
+
+    No sampling parameter is sent: API version 2026-10-21 rejects temperature, top_p and
+    top_k at any value, and Claude 4.7 and later reject a non-default one on earlier versions.
+    """
     response = client.messages.create(
-        model=LABELER_MODEL,
+        model=model,
         max_tokens=512,
         system=[
             {"type": "text", "text": system_prompt, "cache_control": {"type": "ephemeral"}},
@@ -274,7 +301,7 @@ def call_labeler(client, system_prompt: str, tool: dict[str, Any], query: str) -
 # --------------------------------------------------------------------------- #
 
 
-def make_record(sample: Sample, label: dict[str, Any]) -> dict[str, Any]:
+def make_record(sample: Sample, label: dict[str, Any], *, model: str = LABELER_MODEL) -> dict[str, Any]:
     sample_id = f"{sample.source_key}-{sample.source_idx:05d}"
     today = dt.date.today().isoformat()
     return {
@@ -292,7 +319,7 @@ def make_record(sample: Sample, label: dict[str, Any]) -> dict[str, Any]:
         "expected_skills": label.get("expected_skills") or [],
         "expected_implants": [],
         "context_hash": None,
-        "labeled_by": f"{LABELER_MODEL}@{today}",
+        "labeled_by": f"{model}@{today}",
         "label_confidence": label["confidence"],
         "human_reviewed": False,
         "notes": label["reasoning"],
@@ -387,6 +414,13 @@ def cmd_preview(args: argparse.Namespace) -> int:
 
 
 def cmd_label(args: argparse.Namespace) -> int:
+    # The installation's models.json is located first and only read.
+    root = model_roles.standalone_root()
+    try:
+        model = labeler_model(root)
+    except model_roles.RoleError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 2
     api_key = os.getenv("ANTHROPIC_API_KEY")
     if not api_key or api_key.startswith("sk-ant-...") or len(api_key) < 30:
         print("ERROR: ANTHROPIC_API_KEY missing or placeholder.", file=sys.stderr)
@@ -407,16 +441,16 @@ def cmd_label(args: argparse.Namespace) -> int:
     tool = build_label_tool(agent_names, skill_ids)
     client = Anthropic(api_key=api_key)
 
-    print(f"labeling {len(samples)} samples via {LABELER_MODEL}...")
+    print(f"labeling {len(samples)} samples via {model}...")
     records: list[dict[str, Any]] = []
     started = time.time()
     for i, sample in enumerate(samples, 1):
         try:
-            label = call_labeler(client, sys_prompt, tool, sample.query)
+            label = call_labeler(client, sys_prompt, tool, sample.query, model=model)
         except Exception as exc:
             print(f"  [{i}/{len(samples)}] {sample.source_key}#{sample.source_idx} FAIL: {exc!r}", file=sys.stderr)
             continue
-        rec = make_record(sample, label)
+        rec = make_record(sample, label, model=model)
         records.append(rec)
         elapsed = time.time() - started
         print(

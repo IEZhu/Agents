@@ -18,6 +18,7 @@ src/daemon/state.py
 src/executables.py
 src/file_lock.py
 src/model_migration.py
+src/model_roles.py
 src/runtime_paths.py
 src/schemas/__init__.py
 src/schemas/artifacts.py

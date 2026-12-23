@@ -8,14 +8,17 @@
 #
 # Functions exposed (all start with _bench_):
 #   _bench_load_env             — load .env (sources it, exports all KEY=VAL)
+#     AGENTS_SERVICE_DIR keeps the value it had before, so .env cannot move models.json
 #   _bench_resolve_python       — find Python (.venv / venv / pyenv)
 #   _bench_local_proxy_url      — print the local proxy origin (scheme://host:port) derived from *_BASE_URL, empty if none
 #   _bench_print_endpoints      — echo current OPENAI_BASE_URL, ANTHROPIC_BASE_URL, JUDGE
 #   _bench_probe_endpoint       — TCP probe the local proxy when a base_url points there
 #   _bench_check_extras <mods…> — verify Python modules are importable
+#   _bench_required_sdk_modules <arm> [judge]: the SDK modules the providers need
 #   _bench_check_model <id> <hint> — verify model is present at /v1/models
-#   _bench_check_judge_model    — same for the JUDGE_MODEL env var
-#   _bench_warn_if_gemini_judge — soft-warn if JUDGE_MODEL is a Gemini alias
+#   _bench_check_judge_model [provider model]: the same for the judge (default: JUDGE_PROVIDER/JUDGE_MODEL)
+#   _bench_preflight <hint> <runner args...>: ask the runner which models a run will use, then check them
+#   _bench_warn_if_gemini_judge: soft-warn if the judge the preflight resolved is a Gemini alias
 #   _bench_run <label> <args…>  — invoke the Python runner with args
 #   _bench_open_report <path> <orig args…> — auto-open HTML unless --dry-run
 
@@ -25,10 +28,18 @@
 
 _bench_load_env() {
     if [ -f "$REPO_ROOT/.env" ]; then
+        # The runner finds the installation's models.json from AGENTS_SERVICE_DIR before any
+        # project .env could redirect it (docs/model-roles.md), so the .env never changes it here.
+        local service_dir_set="${AGENTS_SERVICE_DIR+set}" service_dir="${AGENTS_SERVICE_DIR-}"
         set -a
         # shellcheck disable=SC1091
         . "$REPO_ROOT/.env"
         set +a
+        if [ -n "$service_dir_set" ]; then
+            export AGENTS_SERVICE_DIR="$service_dir"
+        else
+            unset AGENTS_SERVICE_DIR
+        fi
     fi
 }
 
@@ -85,10 +96,13 @@ _bench_match_local_origin() {
 _bench_local_proxy_url_for() {
     # Provider-specific lookup. Reads the matching `*_BASE_URL` from .env so
     # split-proxy setups (e.g. OpenAI on one local port, Anthropic on another)
-    # do not collapse onto whichever was listed first.
+    # do not collapse onto whichever was listed first. A local or OpenRouter run
+    # never goes through those proxies: its endpoint is LOCAL_LLM_BASE_URL or
+    # OpenRouter itself, so nothing is checked here.
     case "${1:-}" in
         openai)    _bench_match_local_origin "${OPENAI_BASE_URL:-}" ;;
         anthropic) _bench_match_local_origin "${ANTHROPIC_BASE_URL:-}" ;;
+        local|openrouter) ;;
         *)         _bench_local_proxy_url ;;
     esac
 }
@@ -176,17 +190,30 @@ _bench_check_extras() {
     echo -e "${DIM}→ eval extras: ok${NC}"
 }
 
+_bench_sdk_module() {
+    # The SDK module a provider's client imports: local servers and OpenRouter
+    # speak the OpenAI API through the `openai` package.
+    case "${1:-}" in
+        anthropic) echo "anthropic" ;;
+        openai|local|openrouter) echo "openai" ;;
+        *) echo "${1:-}" ;;
+    esac
+}
+
 _bench_required_sdk_modules() {
-    # Echo provider SDK module names required for THIS run, given the arm
-    # provider as $1. Includes the judge provider (from env JUDGE_PROVIDER,
-    # falling back to the arm) when it differs. The provider name maps 1:1
-    # to the SDK module name (`openai`, `anthropic`). No duplicates.
+    # Echo the SDK modules required for THIS run, given the arm provider as $1
+    # and the judge provider as $2 (default: JUDGE_PROVIDER, then the arm).
+    # A run's real choice comes from the runner (`preflight_choice`), which
+    # scripts/eval.sh passes here. No duplicates.
     local arm="${1:-}"
     [ -z "$arm" ] && return 0
-    echo "$arm"
-    local judge="${JUDGE_PROVIDER:-$arm}"
-    if [ -n "$judge" ] && [ "$judge" != "$arm" ]; then
-        echo "$judge"
+    local judge="${2:-${JUDGE_PROVIDER:-$arm}}"
+    local arm_module judge_module
+    arm_module="$(_bench_sdk_module "$arm")"
+    judge_module="$(_bench_sdk_module "$judge")"
+    echo "$arm_module"
+    if [ -n "$judge_module" ] && [ "$judge_module" != "$arm_module" ]; then
+        echo "$judge_module"
     fi
 }
 
@@ -239,17 +266,21 @@ _bench_check_model() {
 }
 
 _bench_check_judge_model() {
-    # Read JUDGE_MODEL from env. If unset, runner uses provider default — skip check.
+    # With arguments, check the judge the runner will really use: `$1` its
+    # provider, `$2` its model (scripts/eval.sh asks the runner for them). Without
+    # them, check JUDGE_PROVIDER / JUDGE_MODEL from the environment.
+    local judge_provider="${1:-${JUDGE_PROVIDER:-}}"
+    local JUDGE_MODEL="${2:-${JUDGE_MODEL:-}}"
     if [ -z "${JUDGE_MODEL:-}" ]; then
         echo -e "${DIM}→ JUDGE_MODEL not set in .env — runner will use arm provider's default judge${NC}"
         return 0
     fi
-    # JUDGE_PROVIDER (from .env) tells us which *_BASE_URL the judge uses;
-    # this matters when arm and judge live on different local proxies.
-    # Falls back to the first-local-match helper if JUDGE_PROVIDER is unset.
+    # The judge provider tells us which *_BASE_URL the judge uses; this matters
+    # when arm and judge live on different local proxies. Falls back to the
+    # first-local-match helper if no judge provider is known.
     local origin
-    if [ -n "${JUDGE_PROVIDER:-}" ]; then
-        origin="$(_bench_local_proxy_url_for "$JUDGE_PROVIDER")"
+    if [ -n "$judge_provider" ]; then
+        origin="$(_bench_local_proxy_url_for "$judge_provider")"
     else
         origin="$(_bench_local_proxy_url)"
     fi
@@ -270,10 +301,40 @@ _bench_check_judge_model() {
     echo -e "${DIM}→ Endpoint: '$JUDGE_MODEL' available (judge)${NC}"
 }
 
+_bench_preflight() {
+    # Ask the runner which providers and models a run with these arguments will use (its
+    # `preflight_choice`: both flag spellings, JUDGE_PROVIDER owning JUDGE_MODEL, models.json),
+    # then check those: the SDK modules, and both models at a local proxy. scripts/eval.sh passes
+    # the user's arguments; a bench_*.sh wrapper passes its defaults, then the user's, exactly as it
+    # runs the bench. `$1` names what to connect in the proxy when the arm model is missing there
+    # (empty: the model itself). It reads only; no request is sent. Sets BENCH_PROVIDER,
+    # BENCH_MODEL, BENCH_JUDGE_PROVIDER and BENCH_JUDGE_MODEL, left empty when the runner gives no
+    # choice (--help, an unknown flag or a refused model, which the run itself then explains).
+    local hint="${1:-}"
+    shift || true
+    BENCH_PROVIDER="" BENCH_MODEL="" BENCH_JUDGE_PROVIDER="" BENCH_JUDGE_MODEL=""
+    local choice
+    choice="$("$PYTHON_BIN" -c 'import sys
+from evals.runners.run_mcp_vs_vanilla import preflight_choice
+print(" ".join(preflight_choice(sys.argv[1:])))' "$@" 2>/dev/null)" || choice=""
+    if [ -z "$choice" ]; then
+        _bench_check_extras datasets jinja2
+        return 0
+    fi
+    read -r BENCH_PROVIDER BENCH_MODEL BENCH_JUDGE_PROVIDER BENCH_JUDGE_MODEL <<< "$choice"
+    echo -e "${DIM}→ runner's choice: arms ${BENCH_PROVIDER}/${BENCH_MODEL} · judge ${BENCH_JUDGE_PROVIDER}/${BENCH_JUDGE_MODEL}${NC}"
+    # shellcheck disable=SC2046
+    _bench_check_extras datasets jinja2 $(_bench_required_sdk_modules "$BENCH_PROVIDER" "$BENCH_JUDGE_PROVIDER")
+    # Through a local proxy, both models must be registered there.
+    _bench_check_model "$BENCH_MODEL" "${hint:-$BENCH_MODEL}" "$BENCH_PROVIDER"
+    _bench_check_judge_model "$BENCH_JUDGE_PROVIDER" "$BENCH_JUDGE_MODEL"
+}
+
 _bench_warn_if_gemini_judge() {
-    if [[ "${JUDGE_MODEL:-}" == gemini-* ]]; then
-        echo -e "${YELLOW}⚠  JUDGE_MODEL='$JUDGE_MODEL' — Gemini-as-judge is unreliable via OpenAI-compat layers (malformed function call / schema ignored).${NC}"
-        echo -e "   ${YELLOW}Recommended: set ${BLUE}JUDGE_PROVIDER=anthropic${YELLOW} and ${BLUE}JUDGE_MODEL=claude-sonnet-4-6${YELLOW} (or any non-Gemini) in .env.${NC}"
+    # Reads the judge _bench_preflight resolved, which is the one the run uses.
+    if [[ "${BENCH_JUDGE_MODEL:-}" == gemini-* ]]; then
+        echo -e "${YELLOW}⚠  The judge is '$BENCH_JUDGE_MODEL': Gemini-as-judge is unreliable via OpenAI-compat layers (malformed function call / schema ignored).${NC}"
+        echo -e "   ${YELLOW}Recommended: set ${BLUE}JUDGE_PROVIDER=anthropic${YELLOW} and ${BLUE}JUDGE_MODEL=claude-sonnet-4-6${YELLOW} (or any non-Gemini) in .env, or pass --judge-model.${NC}"
     fi
 }
 

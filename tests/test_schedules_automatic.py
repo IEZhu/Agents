@@ -654,28 +654,114 @@ def test_an_acceptance_of_another_version_is_stale_even_with_the_current_tripwir
     automatic.write_json(automatic.acceptance_path(ctx.directory), {**stored, "version": 1})
     assert automatic.acceptance_problems(ctx.directory, NOW) != []
 
+def effective_now(ctx) -> str:
+    """The digest of the stages a run would start now, as the page's ``enable`` computes it."""
+    return runner.effective(ctx, autodev_config.load(ctx.directory))
+
+
 def test_ready_records_its_outcome_for_the_settings_page(ctx):
     code, result = call(ctx, "autodev", "ready")
     assert code == 1 and result["recorded"] == utc(NOW)
-    assert automatic.read_ready(ctx.directory) == {"version": 1, "checked": utc(NOW), "ready": False,
-                                                   "missing": result["missing"]}
+    effective = effective_now(ctx)
+    assert result["effective"] == effective
+    assert automatic.read_ready(ctx.directory) == {"version": 2, "checked": utc(NOW), "ready": False,
+                                                   "missing": result["missing"], "effective": effective}
     assert stat.S_IMODE(automatic.ready_path(ctx.directory).stat().st_mode) == 0o600
-    assert automatic.page_problems(ctx.directory, NOW)[:2] == [
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective)[:2] == [
         "the last `python -m src.schedules autodev ready` (2026-10-13T23:20:00+00:00) did not pass", result["missing"][0]]
     ready_now(ctx)
     assert call(ctx, "autodev", "ready")[0] == 0
-    assert automatic.page_problems(ctx.directory, NOW) == []
-    assert automatic.page_problems(ctx.directory, NOW + timedelta(minutes=15)) == []
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective) == []
+    assert automatic.page_problems(ctx.directory, NOW + timedelta(minutes=15), effective=effective) == []
     old = ["the last passing `python -m src.schedules autodev ready` (2026-10-13T23:20:00+00:00) is not from the last "
            "15 minutes; run it again"]
-    assert automatic.page_problems(ctx.directory, NOW + timedelta(minutes=16)) == old
-    assert automatic.page_problems(ctx.directory, NOW - timedelta(minutes=1)) == old  # from the future
+    assert automatic.page_problems(ctx.directory, NOW + timedelta(minutes=16), effective=effective) == old
+    assert automatic.page_problems(ctx.directory, NOW - timedelta(minutes=1), effective=effective) == old  # future
     decoys.trip(ctx.directory, "a decoy read", now=NOW)
-    assert automatic.page_problems(ctx.directory, NOW)[0].startswith(
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective)[0].startswith(
         f"{automatic.ACCEPTANCE_ITEM}: a tripwire turned the schedule off after it")
     automatic.ready_path(ctx.directory).unlink()
-    assert automatic.page_problems(ctx.directory, NOW)[0] == ("`python -m src.schedules autodev ready` has no "
-                                                             "recorded result; run it in a terminal")
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective)[0] == (
+        "`python -m src.schedules autodev ready` has no recorded result; run it in a terminal")
+
+
+OTHER_STAGES = ("the last passing `python -m src.schedules autodev ready` (2026-10-13T23:20:00+00:00) checked other "
+                "stages than a run would start now (a client, model or effort, or Codex's availability changed since); "
+                "run it again")
+OLDER_RUNNER = ("the last passing `python -m src.schedules autodev ready` (2026-10-13T23:20:00+00:00) was recorded by "
+                "an older runner, which did not record the stages it checked; run it again")
+
+
+def verified(ctx, role, model, *, scope="autodev-codex-api-key", when=None):
+    """A record written by the trusted writer, as the lead agent does after its documentation check."""
+    from src import model_roles
+    modes = {"openai.codex.review": {"first", "followup"}, "openai.direct.eval.judge": {"pairwise", "grader"}}[role]
+    check = model_roles.Check(role=role, scope=scope, model=model, available=True, modes=frozenset(modes),
+                              source=f"https://developers.openai.com/api/docs/models/{model}", approved=True,
+                              approved_by="the owner", decision=f"Run {role} on {model}.")
+    outcome = model_roles.update(ctx.directory, check, base=model_roles.load(ctx.directory), now=when)
+    assert outcome.status == "written", outcome.message
+
+
+def test_a_changed_stage_never_reuses_a_recent_ready_and_a_role_no_stage_uses_never_stales_it(ctx):
+    """Readiness is bound to the stages a run would start (their launch copy), even within 15 minutes:
+    a stage's model, effort or client and Codex's availability change it; a new check date of a
+    verified role, or an update of a role no stage uses (the review's included), do not."""
+    settings = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": "keychain:autodev-codex-api-key"}}
+    autodev_config.save(settings, ctx.directory)
+    verified(ctx, "openai.codex.review", "gpt-6.3-sol", when=NOW - timedelta(days=2))
+    ready_now(ctx)
+    assert call(ctx, "autodev", "ready")[0] == 0
+    effective = effective_now(ctx)
+    assert automatic.read_ready(ctx.directory)["effective"] == effective
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective) == []
+    # The review's role checked again (same model, new date), another role, and the review's role moving
+    # from A to B: no stage uses them, so the stages a run would start are the same.
+    verified(ctx, "openai.codex.review", "gpt-6.3-sol", when=NOW - timedelta(hours=1))
+    verified(ctx, "openai.direct.eval.judge", "gpt-6.3-sol", scope="example-project")
+    verified(ctx, "openai.codex.review", "gpt-6.4-sol")
+    assert effective_now(ctx) == effective
+    assert runner.enable(ctx, "run", accept_shared_account=True, source="page")[0] == 0
+    # A stage's effort changed five minutes after a passing ready: run mode is not offered again.
+    runner.disable(ctx)
+    accept(ctx)
+    changed = autodev_config.load(ctx.directory)
+    changed["stages"]["select"]["claude"]["effort"] = "medium"
+    autodev_config.save(changed, ctx.directory)
+    assert effective_now(ctx) != effective
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == [OTHER_STAGES]
+    code, result = runner.enable(ctx, "run", accept_shared_account=True, source="page")
+    assert code == 1 and result["error"] == "not_ready" and result["missing"] == [OTHER_STAGES]
+    assert call(ctx, "autodev", "ready")[0] == 0  # the owner checks again: it holds once more
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == []
+    # A record of an older runner names no digest: it does not count, and says so in its own words.
+    automatic.write_json(automatic.ready_path(ctx.directory), {"version": 1, "checked": utc(NOW), "ready": True,
+                                                               "missing": []})
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == [OLDER_RUNNER]
+
+
+def test_an_explicit_codex_select_keeps_its_readiness_while_the_review_role_moves(ctx):
+    """An independently explicit select: its own full block, its own model; the review's role moving
+    from A to B changes nothing it runs. Codex's availability flipping does."""
+    settings = {**copy.deepcopy(autodev_config.DEFAULTS), "codex": {"login": "keychain:autodev-codex-api-key"}}
+    settings["stages"]["select"] = {"client": "codex", "codex": {"model": "gpt-6.2-sol", "effort": "high"}}
+    autodev_config.save(settings, ctx.directory)
+    record_every_probe(ctx, kinds=("implement", "submit"))
+    accept(ctx)
+    ctx.world["codex"]["select"] = {"available": True, "reason": None, "checked": "2026-10-13T10:00:00+00:00"}
+    verified(ctx, "openai.codex.review", "gpt-6.3-sol")
+    code, result = call(ctx, "autodev", "ready")
+    assert code == 0 and result["codex"]["select"]["client"] == "codex"
+    assert result["models"]["delegates.code-review-pass.codex.model"]["model"] == "gpt-6.3-sol"
+    effective = effective_now(ctx)
+    stages_now = automatic.effective_stages(autodev_config.for_launch(autodev_config.load(ctx.directory),
+                                                                      ctx.directory)[0], {"select": True})
+    assert stages_now["select"] == {"requested": "codex", "client": "codex", "model": "gpt-6.2-sol", "effort": "high"}
+    verified(ctx, "openai.codex.review", "gpt-6.4-sol")
+    assert effective_now(ctx) == effective
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == []
+    ctx.world["codex"]["select"] = {"available": False, "reason": "version_changed", "checked": "x"}
+    assert automatic.page_problems(ctx.directory, NOW, effective=effective_now(ctx)) == [OTHER_STAGES]
 
 
 def test_the_page_source_enables_run_mode_from_stored_state_only(ctx):

@@ -49,6 +49,19 @@ Claude side is [autodev-sandbox.md](autodev-sandbox.md) (#343), whose helpers th
   ([worker profiles](autodev-workers.md#profiles-and-model-tiers)). A worker attempt records
   `client_requested` and `client_applied` inside its `client` object; those names differ from
   a stage record's `requested_client` and `client`.
+- **The review's model comes from a launch copy.** `delegates.code-review-pass.codex.model` is
+  `policy:openai.codex.review` by default, the role of the installation's
+  [verified model roles](model-roles.md); an explicit ID there stays as written. The run,
+  `codex-probe`, `ready` and the settings page each resolve it once in a copy of the
+  configuration made for the launch (`config.for_launch`), before `check_model`, `decide` and
+  `launch_shape`, so the argv, the launch shape a probe stores and the one a reader computes name
+  the same model; the shared argv builder accepts plain model names only and never a reference.
+  A stage without a Codex block of its own is checked with the review's settings, the chosen
+  model included, so a newer role model is another shape (`shape_changed`) until the stage check
+  runs again; a stage that runs with Codex needs its own full block and its explicit ID wins. A
+  model update certifies no codex version: `VERIFIED_VERSIONS` stays 0.162.1. The runner passes
+  the chosen model as it is, also to an older codex whose own list may not hold it, and never
+  substitutes another one; whether such a codex or the project then runs it is not verified.
 - **The live check is the owner's.** `python -m src.schedules codex-probe --confirm-live-probe`
   runs the real checks. Nothing in the tests starts the real `codex` or a model turn; the profile
   tests apply the generated profile with the real `/usr/bin/sandbox-exec` to files, a shell-script
@@ -377,7 +390,10 @@ hosts, `check_launch` passing again and the
 `REASONS`: `platform_unsupported`, `codex_missing`, `codex_version_unverified`,
 `codex_home_unclean`, `login_missing`, `profile_broken`, `nested_sandbox_unavailable`,
 `probe_failed`, `venv_unusable`, `git_unusable`, `workspace_write_network_open`,
-`stage_probe_failed`. The abort reason (`ABORT_REASONS`) is `deny_probe_succeeded`, never a
+`stage_probe_failed` and `model_unavailable` (the review's model could not be chosen for the run:
+a damaged `models.json` or a retired model; the worker launcher records it with the reason and
+starts no check, `codex-probe` refuses, and a stage check that takes the review's settings reads
+as unavailable). The abort reason (`ABORT_REASONS`) is `deny_probe_succeeded`, never a
 fallback. `read_availability` adds `not_checked`, `version_changed`, `shape_changed` and `stale`
 for a stored stage check that no longer applies (a stored abort reads as unavailable with
 `deny_probe_succeeded`).

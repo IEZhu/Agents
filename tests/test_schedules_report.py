@@ -115,6 +115,40 @@ def test_the_report_has_requested_and_applied_execution_per_stage_and_step(run_d
     assert SECRET_TITLE not in json.dumps(built)  # security findings appear as counts only
 
 
+def test_the_report_names_the_review_models_reference_source_and_a_stopped_choice(tmp_path):
+    """The review's Codex model as the run chose it: the reference it was requested by, the model and
+    its source beside the applied client and model; a stopped choice names its error and no model."""
+    directory = records.run_dir(RUN_ID, tmp_path)
+    work = directory / workers.WORK_DIR
+    chosen = {"client": "codex", "model": "gpt-6.3-sol", "effort": "high",
+              "fallback": {"model": "opus", "effort": "high"}, "reference": "policy:openai.codex.review",
+              "source": "models.json", "note": "checked 31 days ago"}
+    stopped = {**chosen, "model": None, "source": None, "error": "models.json is damaged: x", "note": None}
+    write_json(work / "review-1" / "attempt-1.json", attempt("review-1", 1, "accepted", requested=chosen,
+                                                               applied="codex", model="gpt-6.3-sol", effort="high"))
+    write_json(work / "review-2" / "attempt-1.json", attempt("review-2", 1, "accepted", requested=stopped,
+                                                               applied="claude", model="opus", effort="medium",
+                                                               fallback="model_unavailable"))
+    write_json(directory / workers.STATE_NAME, {"run_id": RUN_ID, "tasks": [
+        {"handle": "review-1", "kind": "review", "status": "accepted", "head": SHA, "attempts": [{}]},
+        {"handle": "review-2", "kind": "review", "status": "accepted", "head": SHA, "attempts": [{}]}]})
+    models = {"delegates.code-review-pass.codex.model": {"requested": "policy:openai.codex.review",
+                                                         "model": "gpt-6.3-sol", "source": "models.json"}}
+    built = report.build_report(record(models=models), None, directory)
+    first, second = built["steps"]
+    assert first["execution"] == {
+        "requested": {"client": "codex", "model": "gpt-6.3-sol", "effort": "high", "method": "delegate",
+                      "reference": "policy:openai.codex.review", "source": "models.json"},
+        "applied": {"client": "codex", "model": "gpt-6.3-sol", "effort": "high", "method": "delegate",
+                    "fallback_reason": None}}
+    assert second["execution"]["requested"] == {"client": "codex", "model": None, "effort": "high",
+                                                "method": "delegate", "reference": "policy:openai.codex.review",
+                                                "error": "models.json is damaged: x"}
+    assert second["execution"]["applied"]["fallback_reason"] == "model_unavailable"
+    assert built["models"] == models
+    assert report.build_report(record(), None, directory)["models"] == {}
+
+
 def test_the_report_without_a_run_directory_or_stages(tmp_path):
     built = report.build_report({"run_id": RUN_ID, "mode": "dry-run", "status": "completed",
                                  "selection": "not started"})

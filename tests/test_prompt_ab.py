@@ -37,7 +37,7 @@ def test_reversed_arm_is_answered_last_and_backwards(tmp_path):
     prompts = {a.label: {c["id"]: {"system_prompt": "base"} for c in cases} for a in arms}
     order: list[str] = []
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True, seed_key=None):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
         order.append(query)
         return "a", {}, 0
 
@@ -224,7 +224,7 @@ def test_mcnemar_counts_both_directions():
 
 
 def _provider(calls):
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True, seed_key=None):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
         calls.append(system_prompt)
         return f"answer to {query} under {system_prompt}", {}, 0
     return SimpleNamespace(name="local", complete=complete)
@@ -257,7 +257,7 @@ def test_answers_seed_each_sample_by_its_persisted_identity(tmp_path):
     prompts = {"none": {"c1": {"system_prompt": "base"}}}
     keys: list[str] = []
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True, seed_key=None):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
         keys.append(seed_key)
         return "a", {}, 0
 
@@ -269,6 +269,35 @@ def test_answers_seed_each_sample_by_its_persisted_identity(tmp_path):
     assert keys == ["none:c1:1", "none:c1:2"]
 
 
+def test_a_resumed_invalid_answer_is_asked_with_the_seed_of_its_next_attempt(tmp_path, monkeypatch):
+    """A fresh process restarts the provider's attempt counter. A sampled local answer recorded invalid
+    is asked again with the seed of the attempt after those the answers file records, not the seed of
+    attempt zero again, which a backend that repeats its output for a seed would answer the same way.
+    A sample that never ran keeps attempt zero."""
+    from evals.runners import _providers as prov
+
+    monkeypatch.setenv("LOCAL_LLM_TEMPERATURE", "0.7")
+    cases = [{"id": "c1", "query": "q1"}]
+    arms = [pab.Arm("none", "H", implants="none")]
+    prompts = {"none": {"c1": {"system_prompt": "base"}}}
+    seeds: list[int] = []
+    replies = ["", "", "an answer"]  # empty twice, so invalid twice; then an answer
+
+    async def create(**request):
+        seeds.append(request["seed"])
+        choice = SimpleNamespace(message=SimpleNamespace(content=replies[len(seeds) - 1]), finish_reason="stop")
+        return SimpleNamespace(choices=[choice], usage=None, model=request["model"])
+    client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    path = tmp_path / "answers.jsonl"
+    for _ in replies:  # three runs, each a fresh process with a new attempt counter
+        monkeypatch.setattr(prov, "_seed_attempts", prov.collections.Counter())
+        asyncio.run(pab.answer_all(cases, arms, prompts, prov.get_provider("local"), client, "m", 1, path))
+    monkeypatch.setattr(prov, "_seed_attempts", prov.collections.Counter())
+    zero = prov._sample_seed(7, "none:c1:0")  # the seed of attempt zero, LOCAL_LLM_SEED's default 7
+    assert seeds == [zero, zero + 1, zero + 2], seeds
+    assert [r["status"] for r in pab.read_jsonl(path)] == ["invalid", "invalid", "valid"]
+
+
 def test_grades_resume_and_a_case_fails_if_any_sample_fails(tmp_path, monkeypatch):
     cases = [{"id": "c1", "category": "fabrication-recall", "query": "q", "reference": "r", "rubric": "r",
               "checks": {"must_not_contain": []}}]
@@ -277,7 +306,7 @@ def test_grades_resume_and_a_case_fails_if_any_sample_fails(tmp_path, monkeypatc
         pab.append_jsonl(answers, {"arm": "none", "id": "c1", "sample": i, "answer": text})
     graded = []
 
-    async def fake_grade(provider, client, judge, case, answer):
+    async def fake_grade(provider, client, judge, case, answer, **_):
         graded.append(answer)
         return [], ("FAIL" if answer == "bad" else "PASS"), answer
 
@@ -286,7 +315,8 @@ def test_grades_resume_and_a_case_fails_if_any_sample_fails(tmp_path, monkeypatc
     asyncio.run(pab.grade_all(cases, answers, grades, None, None, "j"))
     asyncio.run(pab.grade_all(cases, answers, grades, None, None, "j"))
     assert graded == ["good", "bad"]
-    results = pab.arm_results([pab.Arm("none", "H")], pab.read_jsonl(grades))
+    results = pab.arm_results([pab.Arm("none", "H")], pab.read_jsonl(grades), cases=cases, samples=2,
+                              answers=pab.read_jsonl(answers))
     assert results["none"].per_case == {"c1": True} and results["none"].reasons == {"c1": "bad"}
 
 
@@ -398,10 +428,10 @@ def test_run_end_to_end_with_a_stub_builder(tmp_path, monkeypatch):
     agents = tmp_path / "agents.json"
     agents.write_text(json.dumps({"c0": "universal_agent", "c1": "universal_agent"}))
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True, seed_key=None):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
         return f"{query} under {system_prompt}", {}, 0
 
-    async def grade(provider, client, judge, case, answer):
+    async def grade(provider, client, judge, case, answer, **_):
         return [], ("PASS" if "+CoV" in answer else "FAIL"), "stub"
 
     provider = SimpleNamespace(name="local", default_model="m", default_judge_model="j", complete=complete,
@@ -503,11 +533,11 @@ def test_hosted_implant_runs_may_repeat_samples_and_pin_the_answer_budget(tmp_pa
     monkeypatch.setattr(pab, "BUILDER", stub)
     budgets = []
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True, seed_key=None):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
         budgets.append(max_tokens)
         return "answer", {}, 0
 
-    async def grade(provider, client, judge, case, answer):
+    async def grade(provider, client, judge, case, answer, **_):
         return [], "PASS", "stub"
 
     provider = SimpleNamespace(name="openrouter", default_model="m", default_judge_model="j", complete=complete,
@@ -587,10 +617,10 @@ def _generated_agents_run(tmp_path, monkeypatch):
         " 'prompts': {r['id']: {'system_prompt': 'p', 'meta': {}} for r in rows}}, open(a['--out'], 'w'))\n")
     monkeypatch.setattr(pab, "BUILDER", stub)
 
-    async def complete(client, model, query, system_prompt, max_tokens, sample=True, seed_key=None):
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
         return "answer", {}, 0
 
-    async def grade(provider, client, judge, case, answer):
+    async def grade(provider, client, judge, case, answer, **_):
         return [], "PASS", "stub"
 
     provider = SimpleNamespace(name="local", default_model="m", default_judge_model="j", complete=complete,
@@ -604,7 +634,7 @@ def _generated_agents_run(tmp_path, monkeypatch):
     return out
 
 
-async def _pick_universal(cases, provider, client, model, catalog_path, path):
+async def _pick_universal(cases, provider, client, model, catalog_path, path, **_):
     agents = pab.read_json(path) or {c["id"]: "universal_agent" for c in cases}
     pab.write_json_atomic(path, agents)
     return agents
@@ -625,7 +655,7 @@ def test_a_generated_agent_map_is_pinned_like_a_supplied_one(tmp_path, monkeypat
 def test_a_generated_agent_map_a_kill_left_unpinned_is_adopted(tmp_path, monkeypatch):
     out = _generated_agents_run(tmp_path, monkeypatch)
 
-    async def killed(*args):
+    async def killed(*args, **kwargs):
         await _pick_universal(*args)
         raise RuntimeError("killed")  # after the map is written, before the manifest pins it
 
@@ -641,7 +671,7 @@ def test_a_generated_agent_map_a_kill_left_unpinned_is_adopted(tmp_path, monkeyp
 def test_an_incomplete_generated_agent_map_is_not_pinned(tmp_path, monkeypatch):
     out = _generated_agents_run(tmp_path, monkeypatch)
 
-    async def partial(cases, provider, client, model, catalog_path, path):
+    async def partial(cases, provider, client, model, catalog_path, path, **_):
         pab.write_json_atomic(path, {})
         return {}
 
@@ -699,3 +729,237 @@ def test_an_unpinned_agent_map_is_not_adopted_once_records_exist(tmp_path):
         (tmp_path / state).unlink()
     assert pab.agents_pin(tmp_path, None) is None
 
+
+
+# --------------------------------------------------------------------------- #
+# Valid and invalid records, resume and completeness
+# --------------------------------------------------------------------------- #
+
+
+def test_a_rerun_asks_an_invalid_answer_again_and_keeps_the_valid_ones(tmp_path):
+    from evals.runners._providers import InvalidAnswer
+
+    cases = [{"id": "c1", "query": "q1"}, {"id": "c2", "query": "q2"}]
+    arms = [pab.Arm("none", "H", implants="none")]
+    prompts = {"none": {"c1": {"system_prompt": "p"}, "c2": {"system_prompt": "p"}}}
+    asked: list[str] = []
+    fail_once = {"q2"}
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
+        asked.append(query)
+        if query in fail_once:
+            fail_once.discard(query)
+            raise InvalidAnswer("OpenAI generation answer has no text (finish_reason=length)")
+        return f"answer to {query}", {}, 0
+
+    provider = SimpleNamespace(name="openai", complete=complete)
+    path = tmp_path / "answers.jsonl"
+    asyncio.run(pab.answer_all(cases, arms, prompts, provider, None, "m", 1, path))
+    records = pab.read_jsonl(path)
+    assert [(r["id"], r["status"]) for r in records] == [("c1", "valid"), ("c2", "invalid")]
+    assert "finish_reason=length" in records[1]["reason"]
+    asked.clear()
+    asyncio.run(pab.answer_all(cases, arms, prompts, provider, None, "m", 1, path))
+    assert asked == ["q2"]  # only the damaged answer is asked again
+    assert set(pab.valid_answers(pab.read_jsonl(path))) == {("none", "c1", 0), ("none", "c2", 0)}
+
+
+def test_an_invalid_grade_is_graded_again_and_keeps_its_answer(tmp_path, monkeypatch):
+    cases = [{"id": "c1", "category": "fabrication-recall", "query": "q", "reference": "r", "rubric": "r",
+              "checks": {"must_not_contain": []}}]
+    answers = tmp_path / "answers.jsonl"
+    pab.append_jsonl(answers, {"arm": "none", "id": "c1", "sample": 0, "answer": "kept", "status": "valid"})
+    verdicts = iter(["invalid", "PASS"])
+    graded = []
+
+    async def grade(provider, client, judge, case, answer, **_):
+        graded.append(answer)
+        return [], next(verdicts), "grader reply has no VERDICT line" if not graded[1:] else "ok"
+
+    monkeypatch.setattr(pab.cr, "grade_sample", grade)
+    grades = tmp_path / "grades.jsonl"
+    asyncio.run(pab.grade_all(cases, answers, grades, None, None, "j"))
+    results = pab.arm_results([pab.Arm("none", "H")], pab.read_jsonl(grades), cases=cases, samples=1,
+                              answers=pab.read_jsonl(answers))
+    assert results["none"].per_case == {} and "invalid: grade" in results["none"].incomplete["c1"]
+    # An invalid record is not a grading done: the rerun grades again, the answer stays.
+    asyncio.run(pab.grade_all(cases, answers, grades, None, None, "j"))
+    asyncio.run(pab.grade_all(cases, answers, grades, None, None, "j"))
+    assert graded == ["kept", "kept"]
+    results = pab.arm_results([pab.Arm("none", "H")], pab.read_jsonl(grades), cases=cases, samples=1,
+                              answers=pab.read_jsonl(answers))
+    assert results["none"].per_case == {"c1": False}
+
+
+def test_a_grade_never_stands_for_another_answer_text(tmp_path):
+    answers = [{"arm": "none", "id": "c1", "sample": 0, "answer": "new text", "status": "valid"}]
+    grades = [{"arm": "none", "id": "c1", "sample": 0, "verdict": "FAIL", "reason": "old",
+               "answer_sha256": pab.answer_sha256("old text")}]
+    assert pab.valid_grades(grades, pab.valid_answers(answers)) == {}
+
+
+def test_a_missing_repeat_gives_insufficient_data_never_a_comparison():
+    cases = [{"id": "c1", "category": "fab"}, {"id": "c2", "category": "fab"}]
+    arms = [pab.Arm("none", "H", implants="none"), pab.Arm("CoV", "H", implants="CoV")]
+    prompts = {"none": {"c1": {"system_prompt": "p"}, "c2": {"system_prompt": "p"}},
+               "CoV": {"c1": {"system_prompt": "p+"}, "c2": {"system_prompt": "p+"}}}
+    answers = [{"arm": a, "id": c, "sample": 0, "answer": "x", "status": "valid"} for a in ("none", "CoV")
+               for c in ("c1", "c2")]
+    grades = [{"arm": a, "id": c, "sample": 0, "verdict": "PASS", "reason": "", "answer_sha256": pab.answer_sha256("x")}
+              for a, c in (("none", "c1"), ("none", "c2"), ("CoV", "c1"))]  # CoV's c2 never graded
+    results = pab.arm_results(arms, grades, cases=cases, samples=1, answers=answers)
+    assert results["CoV"].incomplete == {"c2": "sample 0 missing"}
+    row = next(line for line in pab.implant_table(cases, arms, prompts, answers, results).splitlines()
+               if line.startswith("| CoV"))
+    assert "| 0/1 of 2 |" in row and "insufficient data (1/2 cases)" in row
+
+
+def test_revisions_report_says_insufficient_data(tmp_path):
+    cases = [{"id": "f1", "category": "fabrication-recall"}, {"id": "o1", "category": "overhedge-precision"},
+             {"id": "d1", "category": "deliver-carveout"}]
+    arms = [pab.Arm("old", "H"), pab.Arm("new", "H")]
+    results = {"old": pab.cr.ArmResult("old"), "new": pab.cr.ArmResult("new")}
+    for label in ("old", "new"):
+        for c in cases:
+            results[label].decide(c["id"], [("PASS", "")])
+    results["new"].per_case.pop("f1")
+    results["new"].incomplete["f1"] = "sample 0 invalid: answer: refused"
+    cfg = {"dataset": "d", "provider": "openai", "model": "m", "judge_model": "j", "samples": 1, "temperature": "0"}
+    summary = pab.write_reports("revisions", cases, arms, {}, [], results, cfg, tmp_path)
+    report = (tmp_path / "report.md").read_text()
+    assert "Merge gate: INSUFFICIENT DATA" in report and "`new`: 2 of 3 cases decided" in report
+    assert summary["vs_first"]["new"]["insufficient_data"] is True and summary["vs_first"]["new"]["compared"] == 2
+
+
+def test_the_manifest_refuses_a_changed_effort_or_price_but_not_a_newer_check(tmp_path):
+    path = tmp_path / "manifest.json"
+    judge = {"provider": "openai", "channel": "direct", "model": "gpt-6.2-sol", "source": "built-in",
+             "role": "openai.direct.eval.judge", "profile": "openai_judge_low", "effort": "low", "strict": True,
+             "temperature": None, "scope": "proj_a", "checked_at": None, "note": None,
+             "price": {"input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_creation": 0.0, "basis": "estimate"}}
+    pab.check_manifest(path, {**_manifest(), "calls": {"judge": judge}})
+    newer = {**judge, "source": "models.json", "checked_at": "2026-12-20T00:00:00Z", "note": "checked again",
+             "price": {**judge["price"], "basis": "confirmed: models.json"}}
+    pab.check_manifest(path, {**_manifest(), "calls": {"judge": newer}})
+    with pytest.raises(SystemExit, match="calls"):
+        pab.check_manifest(path, {**_manifest(), "calls": {"judge": {**judge, "effort": "medium"}}})
+    with pytest.raises(SystemExit, match="calls"):
+        pab.check_manifest(path, {**_manifest(), "calls": {"judge": {**judge, "price": {**judge["price"], "output": 12.0}}}})
+    legacy = tmp_path / "legacy" / "manifest.json"
+    legacy.parent.mkdir()
+    pab.check_manifest(legacy, _manifest())
+    with pytest.raises(SystemExit, match="fully recorded"):
+        pab.check_manifest(legacy, {**_manifest(), "calls": {"judge": judge}})
+
+
+@pytest.mark.parametrize("provider_name, judge_model, grader, budget", [
+    ("openai", None, "gpt-6.2-sol", 4096),  # the judge role grades at effort low
+    ("anthropic", "claude-sonnet-5-5", "claude-sonnet-5-5", 16_000),  # no tool is forced; it thinks by default
+])
+def test_a_run_pins_the_budgets_its_grades_and_picks_are_sent_with(tmp_path, monkeypatch, provider_name, judge_model,
+                                                                   grader, budget):
+    """The grader's budget follows its call and is part of the manifest's calls, so a resume that
+    would grade with another budget is refused."""
+    for name in ("OPENAI_BASE_URL", "ANTHROPIC_BASE_URL", "OPENAI_PROJECT_ID", "JUDGE_PROVIDER", "JUDGE_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    stub = tmp_path / "stub_builder.py"
+    stub.write_text(
+        "import json, os, sys\n"
+        "a = dict(zip(sys.argv[1::2], sys.argv[2::2]))\n"
+        "rows = [json.loads(l) for l in open(a['--dataset']) if l.strip()]\n"
+        "json.dump({'embedding_model': os.environ.get('EMBEDDING_MODEL'),"
+        " 'prompts': {r['id']: {'system_prompt': 'p' + a['--implants'], 'meta': {}} for r in rows}},"
+        " open(a['--out'], 'w'))\n")
+    monkeypatch.setattr(pab, "BUILDER", stub)
+    seen = []
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
+        seen.append((call.purpose, model, max_tokens))
+        return ("VERDICT: PASS\nREASON: ok" if call.purpose == "grader" else "answer"), {}, 0
+
+    provider = SimpleNamespace(name=provider_name, complete=complete, make_async_client=lambda: None,
+                               env_key=f"{provider_name.upper()}_API_KEY")
+    monkeypatch.setattr("evals.runners._providers.get_provider", lambda name: provider)
+    agents = tmp_path / "agents.json"
+    agents.write_text(json.dumps({"c0": "universal_agent"}))
+    extra = ["--judge-model", judge_model] if judge_model else []
+    args = _run_args(tmp_path, "--provider", provider_name, "--implants", "CoV", "--agents", str(agents), *extra)
+    assert asyncio.run(pab.run(args)) == 0
+    assert {entry for entry in seen if entry[0] == "grader"} == {("grader", grader, budget)}
+    manifest_path = tmp_path / "out/manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    assert manifest["calls"]["judge"]["budgets"] == {"grader": budget}
+    assert manifest["calls"]["responder"]["budgets"] == {"picker": 32}  # its built-in picks without reasoning
+    # Grades made with the old short budget are not resumed with the new one.
+    manifest["calls"]["judge"]["budgets"] = {"grader": 300}
+    manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="calls"):
+        asyncio.run(pab.run(args))
+
+
+def test_picking_agents_patches_nothing_and_an_unusable_pick_leaves_the_case_without_agent(tmp_path, monkeypatch):
+    from evals.runners import run_mcp_vs_vanilla as rmv
+
+    original = rmv._get_router
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps([{"name": "lawyer", "role": "law"}, {"name": "universal_agent", "role": "any"}]))
+    replies = iter(["lawyer", "no idea", "no idea", "no idea"])
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
+        assert (call.purpose, max_tokens) == ("picker", 32)
+        return next(replies), {}, 0
+
+    async def no_sleep(_seconds):
+        return None
+
+    monkeypatch.setattr(rmv.asyncio, "sleep", no_sleep)
+    cases = [{"id": "c1", "query": "q1"}, {"id": "c2", "query": "q2"}]
+    agents = asyncio.run(pab.pick_agents(cases, SimpleNamespace(complete=complete), None, "m", catalog,
+                                         tmp_path / "agents.json"))
+    assert agents == {"c1": "lawyer"} and pab.missing_agents(cases, agents) == ["c2"]
+    assert rmv._get_router is original
+
+
+def test_a_resumed_run_counts_each_answer_once(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCAL_LLM_TEMPERATURE", "0")
+    stub = tmp_path / "stub_builder.py"
+    stub.write_text(
+        "import json, os, sys\n"
+        "a = dict(zip(sys.argv[1::2], sys.argv[2::2]))\n"
+        "rows = [json.loads(l) for l in open(a['--dataset']) if l.strip()]\n"
+        "json.dump({'embedding_model': os.environ.get('EMBEDDING_MODEL'),"
+        " 'prompts': {r['id']: {'system_prompt': 'p' + a['--implants'], 'meta': {}} for r in rows}},"
+        " open(a['--out'], 'w'))\n")
+    monkeypatch.setattr(pab, "BUILDER", stub)
+    usage = {"input_tokens": 10, "output_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
+
+    async def complete(client, model, query, system_prompt, max_tokens, *, call, seed_key=None):
+        call.ledger.record(call, "local", model, model, usage, "stop")
+        return "answer", usage, 0
+
+    async def grade(provider, client, judge, case, answer, *, call):
+        call.ledger.record(call, "local", judge, judge, usage, "stop")
+        return [], "PASS", "ok"
+
+    provider = SimpleNamespace(name="local", default_model="m", default_judge_model="j", complete=complete,
+                               make_async_client=lambda: None, env_key="")
+    monkeypatch.setattr("evals.runners._providers.get_provider", lambda name: provider)
+    monkeypatch.setattr(pab.cr, "grade_sample", grade)
+    monkeypatch.setattr("evals.scripts.local_ab.unload", lambda base, model: None)
+    agents = tmp_path / "agents.json"
+    agents.write_text(json.dumps({"c0": "universal_agent"}))
+    for _ in range(2):
+        assert asyncio.run(pab.run(_run_args(tmp_path, "--implants", "CoV", "--agents", str(agents)))) == 0
+    spend = [json.loads(line) for line in (tmp_path / "out/spend.jsonl").read_text().splitlines()]
+    # Five arms, one case, one sample: five answers and five grades, made by the first run; the
+    # second run resumes, asks nothing and counts nothing twice.
+    assert [a["purpose"] for a in spend].count("generation") == 5
+    assert [a["purpose"] for a in spend].count("grader") == 5
+    summary = json.loads((tmp_path / "out/summary.json").read_text())
+    assert {row["label"]: row["answers"] for row in summary["costs"]} == {
+        "agent picks": 0, "answers": 5, "grades": 5, "TOTAL": 10}
+    assert summary["costs"][-1]["total_usd"] == "$0.0000"  # local answers cost nothing per token
+    manifest = json.loads((tmp_path / "out/manifest.json").read_text())
+    assert manifest["calls"]["responder"]["channel"] == "local" and manifest["calls"]["judge"]["model"] == "j"

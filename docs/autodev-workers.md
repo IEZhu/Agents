@@ -182,7 +182,7 @@ The defaults in `src/schedules/config.py` and `workers.py` are:
 
 | Step | Requested client and model | Effort | Claude fallback |
 |---|---|---|---|
-| First code review | Codex, `gpt-6.1-sol` | `high` | `opus`, `high` |
+| First code review | Codex, `policy:openai.codex.review` (the role's built-in `gpt-6.2-sol` until a verified record applies) | `high` | `opus`, `high` |
 | Later review and verification | Same configured client and model | `effort_followup`, default `medium` | `opus`, `medium` |
 | Pre-mortem | Claude, `opus` | `high` | Used only if its profile requests Codex |
 
@@ -191,6 +191,16 @@ An explicit `claude` object on a Codex delegate replaces the fallback model and 
 effort keeps the first effort. Every new attempt uses this same profile policy, with a default
 timeout of 30 minutes per attempt (`budget.timeout_minutes` on the delegate overrides it);
 the enclosing stage and run timeouts still apply.
+
+The review's Codex model `policy:openai.codex.review` is chosen once per run, when the run
+sequence starts (`config.for_launch`, from the role `openai.codex.review` of the installation's
+[verified model roles](model-roles.md)), and every review and verification attempt of the run
+passes that model (`WorkerService.review_model`). An explicit ID in its place is kept as written.
+Each attempt record's `requested` keeps the reference, the chosen model and its source beside
+the applied client and model, and the run record's `models` keeps the run's choice. A choice that
+stopped (a damaged `models.json`, a retired model) starts no Codex check: the attempt runs the
+Claude worker with `fallback_reason: model_unavailable` and the reason, recorded in `clients`
+like every other Codex decision ([autodev guide](autodev.md#codex-optional)).
 
 ## Materials
 

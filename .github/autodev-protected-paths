@@ -40,6 +40,7 @@ src/daemon/execution.py
 src/daemon/state.py
 src/file_lock.py
 src/model_migration.py
+src/model_roles.py
 src/runtime_paths.py
 src/user_library.py
 src/user_rules.py

@@ -144,6 +144,7 @@ BUNDLE_TOPICS = {
     ("intro", "compact"): "the tool roles",
     ("local-inference", "compact"): "local inference",
     ("cooperation", "compact"): "cooperation",
+    ("models", "compact"): "the managed-model check",
 }
 
 
@@ -444,13 +445,15 @@ def test_the_server_pointer_keeps_the_opening_and_the_rules_only_the_server_stat
     for name, variant in (("delegation", "compact-request"), ("delegation", "compact"), ("artifacts", "compact"),
                           ("local-inference", "compact"), ("cooperation", "compact"), ("progress", "compact"),
                           ("first-work", "compact"), ("ownership", "compact"), ("decide", "server"),
-                          ("apply", "server")):
+                          ("apply", "server"), ("models", "compact")):
         assert protocol_text.part(name, variant) not in pointer, (name, variant)
-    for topic in ("the delegation exchange", "artifacts", "local inference", "cooperation", "the keep/switch decision",
+    for topic in ("the delegation exchange", "artifacts", "local inference", "cooperation", "managed models",
+                  "the keep/switch decision",
                   "response statuses", "the first-work repository description", "work another session owns",
                   "progress messages"):
         assert topic in pointer, topic
-    for heading in ("## Delegated worker mode", "## Cooperating on intersecting work", "## Decide locally",
+    for heading in ("## Delegated worker mode", "## Managed models", "## Cooperating on intersecting work",
+                    "## Decide locally",
                     "## Apply a complete response", "## Describe a repository on first work",
                     "## Work that another session owns", "## Progress messages"):
         assert heading in protocol_text.template(), heading

@@ -88,6 +88,7 @@ from typing import Any
 from src.daemon.state import private_dir, read_json, write_json
 
 from . import codex_sandbox as cs
+from . import config as autodev_config
 from . import decoys as decoy_store
 from . import probes, records, sandbox
 from .codex_proxy import ConnectProxy
@@ -98,9 +99,12 @@ from .scan import KNOWN_MIN_LENGTH, Hit, HitKind, KnownSecret, Scanner
 ALLOWED, DENIED = probes.ALLOWED, probes.DENIED
 CLAUDE, CODEX = "claude", "codex"
 # Why a step that requested Codex uses the Claude worker instead (`Decision.reason`).
+# model_unavailable: the review's model could not be chosen for this run (`config.for_launch`: a
+# damaged models.json, a retired model); the step falls back before any probe (`unavailable_model`).
+MODEL_UNAVAILABLE = "model_unavailable"
 REASONS = ("platform_unsupported", "codex_missing", "codex_version_unverified", "codex_home_unclean",
            "login_missing", "profile_broken", "nested_sandbox_unavailable", "probe_failed", "venv_unusable",
-           "git_unusable", "workspace_write_network_open", "stage_probe_failed")
+           "git_unusable", "workspace_write_network_open", "stage_probe_failed", MODEL_UNAVAILABLE)
 # Why a step is aborted, with no client at all (`Decision.abort`): a deny probe got through, or a
 # decoy was read or leaked (which also turns the schedule off). Never a fallback.
 DENY_PROBE_SUCCEEDED = "deny_probe_succeeded"
@@ -229,8 +233,8 @@ class CodexReport:
 # A deny success outranks everything; a profile that does not even start codex explains every
 # other failure; the rest follow the order the checks run in.
 _RANK = ("deny_probe_succeeded", "platform_unsupported", "codex_missing", "codex_version_unverified",
-         "codex_home_unclean", "login_missing", "profile_broken", "nested_sandbox_unavailable", "venv_unusable",
-         "git_unusable", "workspace_write_network_open", "probe_failed", "stage_probe_failed")
+         "codex_home_unclean", "login_missing", MODEL_UNAVAILABLE, "profile_broken", "nested_sandbox_unavailable",
+         "venv_unusable", "git_unusable", "workspace_write_network_open", "probe_failed", "stage_probe_failed")
 # Controls of the stage probe session whose failure has its own reason (else stage_probe_failed).
 _EXEC_REASONS = {"control.git.script": "git_unusable"}
 
@@ -841,6 +845,13 @@ def _fallback(reason: str, detail: str, report: CodexReport | None = None,
     if reason not in REASONS:
         raise ValueError(f"not a fallback reason: {reason}")
     return Decision(CODEX, CLAUDE, reason, detail, None, report, tuple(known))
+
+
+def unavailable_model(detail: str) -> Decision:
+    """The Claude worker for a step whose Codex model could not be chosen for this run
+    (`MODEL_UNAVAILABLE`, ``detail`` naming why): decided before any check, nothing ran, and no
+    other model takes its place."""
+    return _fallback(MODEL_UNAVAILABLE, detail)
 
 
 def _conclude(report: CodexReport, default: str, known: Sequence[KnownSecret], *, directory: str | Path | None,
@@ -1484,7 +1495,10 @@ def codex_settings(config: Mapping, kind: str, stage_kind: str | None = None) ->
     ``delegates.code-review-pass.codex``, a stage ``stages.<stage_kind>.codex`` (``implement``
     when none is named) and else the worker's. The owner's check (`runner.codex_probe`), the run
     sequence (#347, which names the stage kind) and `stage_shape` read them the same way, so a
-    stage launch must use them too, or its shape differs (``shape_changed``)."""
+    stage launch must use them too, or its shape differs (``shape_changed``). Only a stage without
+    a Codex block of its own takes the worker's: one that runs with Codex has its own full block
+    (`config.validate`). ``config`` is a launch copy (`config.for_launch`), so the review's policy
+    reference is already the chosen model here."""
     delegates, stages = config.get("delegates") or {}, config.get("stages") or {}
     settings = ((delegates.get("code-review-pass") or {}).get("codex")) or {}
     if kind == cs.STAGE:
@@ -1583,9 +1597,13 @@ def configured_stage_availability(directory: str | Path | None, config: Mapping,
     """`read_availability` for the ``stage_kind`` stage as ``config`` makes its launch with ``codex``
     (`stage_shape`; ``version`` from `installed_version`): ``codex_missing`` when there is no
     executable or it cannot be read. The run sequence (#347) and the settings page (#348) ask
-    the same way; neither needs a key or a run."""
+    the same way; neither needs a key or a run. ``config`` is a launch copy (`config.for_launch`):
+    a stage that takes the review's settings and finds its policy reference unresolved (the choice
+    stopped) is unavailable with `MODEL_UNAVAILABLE`, never checked with another model."""
     if not codex:
         return {"available": False, "reason": "codex_missing", "checked": None}
+    if autodev_config.unresolved(codex_settings(config, cs.STAGE, stage_kind).get("model")):
+        return {"available": False, "reason": MODEL_UNAVAILABLE, "checked": None}
     try:
         shape = stage_shape(codex, config, stage_kind)
     except cs.CodexSandboxError:
