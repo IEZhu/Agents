@@ -940,10 +940,13 @@ def test_a_registration_whose_capability_was_cleared_is_named_ended(h):
     assert h.service.register(parse_register({**again, "attempt_id": "1"}), h.identity)["error"] == "scope_denied"
     fresh = h.service.register(parse_register({**again, "attempt_id": "2"}), h.identity)
     assert fresh["status"] == "ok"
-    # The parent sends the child's registration again under its fresh attempt and keeps its own capability.
+    # The parent sends the child's registration again under its fresh attempt; the ended one stays ended.
     registered = h.service.register(parse_register({**child, "parent_id": fresh["participant_id"],
                                                     "parent_capability": fresh["capability"]}), h.identity)
-    assert registered["status"] == "ok" and registered["capability"] != fresh["capability"]
+    assert registered["status"] == "ok"
+    roster = {p["participant_id"]: p for p in h.read()["participants"]}
+    assert roster[registered["participant_id"]]["parent_id"] == fresh["participant_id"]
+    assert _void(h.apply(unused, {"kind": "heartbeat"}, capability=unused["capability"]), "ENDED_REGISTRATION")
 
 
 def test_a_mailbox_call_and_a_child_registration_name_a_void_registration(h):

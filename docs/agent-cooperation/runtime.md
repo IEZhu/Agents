@@ -76,8 +76,13 @@ state directory, an earlier clone of the checkout or a journal since reset,
 and a registration that ended, are void with their capability, generation and
 revision: register again, an ended registration under a fresh `attempt_id`
 since its task attempt stays bound, and use only the new answer's values. A
+child never registers itself: it reports the refusal to its parent, which
+registers again first when its own identifiers are void and then registers
+the child, under a fresh `attempt_id` when the child's registration ended. A
 wrong capability of a participant the journal holds keeps the bare
-`unauthorized_actor`. Child registration additionally
+`unauthorized_actor` while its registration has not ended; an ended one
+answers `ENDED_REGISTRATION` whatever capability is sent, since no verifier
+is left to compare. Child registration additionally
 uses the parent's ID/capability, the same `root_task_id` and the child's original
 prepared `contract_revision`; it must remain inside the parent's scope. An
 already-bound task/attempt cannot be registered again. If its one-time capability

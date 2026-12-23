@@ -35,7 +35,8 @@ UNKNOWN_REPOSITORY = (
     "returned for that checkout, never owner/name, with that checkout as workspace. One returned by another "
     "coordinator, by this one on another state directory, or before the checkout was cloned again is void here "
     "together with its participant_id, capability, generation and revision: register again and use only the "
-    "new answer's values.")
+    "new answer's values. A child does not register itself: it reports this refusal to its parent, which "
+    "registers again first and then registers the child.")
 
 
 @dataclass(frozen=True)
