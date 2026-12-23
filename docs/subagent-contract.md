@@ -95,9 +95,12 @@ package, which holds:
   text package, `result_format: "text"` (JSON contracts omit the field).
   When supplied, it also retains the complete `artifact_manifest`; model-tier
   fields are retained as `execution` when `complexity` is supplied.
+  `prepared_at` is the server's local date and UTC offset on the day of
+  preparation, as `2026-12-24 (UTC+01:00)`
+  ([the day of preparation](#the-day-of-preparation)).
 - `contract_revision`: SHA-256 of canonical JSON for the contract, including
-  its protocol/version and task/attempt IDs. This is a consistency fingerprint,
-  not authentication or a signature.
+  its protocol/version, task/attempt IDs and `prepared_at`. This is a consistency
+  fingerprint, not authentication or a signature.
 - One ready-to-forward `worker_context` containing each effective instruction
   block, the assignment and the result format once: a plain-text assignment and
   filled-in result template for `result_format="text"`, the JSON contract and
@@ -114,10 +117,37 @@ The model-facing context must clearly name the worker role, task/attempt IDs,
 the contract revision (the text form states it whole and asks the worker to check its
 result with `validate_subagent_result` before replying, or, for a package bound to a
 work-map node, to submit it with `workmap_submit`; only the JSON form also names the
-bundle revision), the complete result shape, and the rules
+bundle revision), the day of preparation, the complete result shape, and the rules
 for missing input, incomplete work and finishing. It directs the worker to use
 this package without activating a full conversation persona. Parent descriptors
 visible in inherited history are references, not the worker's activation.
+
+### The day of preparation
+
+A package told its worker no date (#869). Preparation now reads the server clock
+once (`today` in `src/engine/clock.py`) and puts the local date and UTC offset into
+the contract as `prepared_at`. The text assignment states it on the line after the
+one that names the task, the attempt and the contract, and before the `tier:` line
+of a tiered package:
+
+```text
+## Assignment
+task: review-42 · attempt: 1 · contract: <64 lowercase hex characters> · role: code_reviewer · result: review
+prepared: 2026-12-24 (UTC+01:00)
+```
+
+The line costs a text package 33 characters, its line break included; a JSON
+package carries the same value as `prepared_at` in its contract.
+`contract_revision` covers the field, so a contract
+whose date was changed or removed after preparation answers
+`contract_revision_mismatch`, and a value in another form is a schema error at
+`$.contract.prepared_at`. The date belongs to the contract and not to the reusable
+instructions: `bundle_revision` is the same on every day, while the same request
+prepared on another day has another `contract_revision`. Two preparations of one
+request still yield one contract while the server's date and UTC offset stay the
+same, which is why the field holds a date and no time. A contract prepared before
+the field existed has no `prepared_at`; it validates as before and keeps the
+revision it was stored under.
 
 Every AI delegation, including reviewers, verifiers and parallel workers, requires `get_subagent_context` and `status: prepared` before native spawning. The parent launches a fresh worker without inherited history when supported (Codex: `fork_turns="none"`) with the receipt's `launch` text and only necessary task materials (with inline delivery: the unchanged `worker_context`). It keeps the receipt's `contract_revision` (inline: the original contract) and its descriptor, and validates every returned or revised output unchanged against that contract, by reference where a file holds it ([compact exchange](#compact-exchange)). A worker must not replace the authoritative contract. `valid: true` is required before acceptance or integration, followed by independent evidence and acceptance-criteria checks.
 
@@ -142,7 +172,11 @@ anything is published; the agent profile, the request's size and the context bud
 checked after the inputs are published, so a request refused there can leave published
 input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
 once the package is assembled. The node becomes `prepared` only after the contract is
-stored.
+stored. The map keeps one contract per `attempt_id`, and the contract holds
+[the day of preparation](#the-day-of-preparation): an unchanged request reproduces the
+node's contract only while the server's date and UTC offset are those of that
+preparation. Once either has changed it has another revision and is refused with
+`attempt_reused` like any changed package, whether or not the attempt has a result.
 
 The package tells the worker to submit its result with `workmap_submit(contract_revision,
 result)` and to hand back one line, `submitted <task>/<node> <sha> <status>`; if the call
@@ -224,7 +258,8 @@ The tool is therefore no longer read-only: it writes these private files.
 
 **Plain-text format (default).** With `result_format="text"` the package carries the
 assignment as plain text (task, acceptance criteria with their IDs, context, scope,
-non-goals, pinned artifacts, the whole contract revision) and a
+non-goals, pinned artifacts, the whole contract revision,
+[the day of preparation](#the-day-of-preparation)) and a
 filled-in result template instead of the JSON contract and JSON Schema. Measured on
 `code_reviewer` in [PR #509](https://github.com/IEZhu/Agents/pull/509), the package
 shrank from 14,481 to 11,528 characters. The worker answers:

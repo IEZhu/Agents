@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from src import client_instructions
-from src.engine import config, protocol_text
+from src.engine import clock, config, protocol_text
 from src.engine.persona_bundle import ComponentSelection, build_persona_bundle
 from src.engine.router import KEYWORD_VETO_ROUTE_REQUIRED
 from pydantic import ValidationError
@@ -248,13 +248,28 @@ def error_response(error: Exception | str, request_id: str | None = None, *,
     ).to_json()
 
 
+# --- Today's date, beside the bundle and never in it (#869) -----------------------------
+
+# What every SUCCESS and NO_CHANGE says of the date. No block may carry it: bundle_revision
+# hashes the four blocks, so a date in one would change the revision every day and a refresh of
+# an unchanged bundle would never answer NO_CHANGE. The second sentence keeps it apart from the
+# first line of an answer, which is the time log_interaction returns (rule answer-timestamp).
+CLOCK_SENTENCE = ("Today is {today} by the Agents-Core server clock. For date reasoning, not the "
+                  "answer's time line.")
+
+
+def clock_sentence() -> str:
+    """The ``clock`` of an answer that applies or keeps an activation: the server's date, read now."""
+    return CLOCK_SENTENCE.format(today=clock.today())
+
+
 def unchanged(persona: PersonaDescriptor, request_id: str) -> str:
     # The instruction carries the current logging decision too, so a session whose server switched
     # it since the last SUCCESS learns it from a NO_CHANGE as well (#701 review).
     return PersonaResponse(
         status="NO_CHANGE", request_id=request_id, persona=persona,
         replaces_activation_id=persona.activation_id, footer=persona_footer(persona),
-        instruction=protocol_text.no_change_instruction(),
+        instruction=protocol_text.no_change_instruction(), clock=clock_sentence(),
     ).to_json()
 
 
@@ -727,6 +742,7 @@ async def load_persona(
             instruction_revision=instruction_revision,
             persona_block=bundle.persona_block, rules_block=bundle.rules_block,
             skills_block=bundle.skills_block, implants_block=bundle.implants_block,
+            clock=clock_sentence(),
         )
         if learn and not refresh and not force_reload and selection is None:
             # Learning failure cannot invalidate an already assembled bundle.

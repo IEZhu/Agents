@@ -4,7 +4,7 @@ import asyncio
 import json
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -110,6 +110,66 @@ async def test_refresh_compares_actual_revision_without_routing(bundle, monkeypa
     bundle.assert_awaited_once()
     lookup.assert_not_awaited()
     server.router.update_cache.assert_not_awaited()
+
+
+# The suite's fixed server date (the server_clock fixture of conftest.py), as an answer states it.
+CLOCK = ("Today is 2026-12-07 (UTC+01:00) by the Agents-Core server clock. For date reasoning, not the "
+         "answer's time line.")
+BLOCKS = ("persona_block", "rules_block", "skills_block", "implants_block")
+
+
+@pytest.mark.asyncio
+async def test_every_applied_or_kept_activation_states_todays_date(bundle, monkeypatch):
+    """#869: nothing told the model the date, so every SUCCESS and NO_CHANGE does, in ``clock``."""
+    active = descriptor(revision="b" * 64)
+    cached = RouterDecision(target_agent="lawyer", confidence=1, reasoning="cache")
+    monkeypatch.setattr(server.router, "lookup_cache", AsyncMock(return_value=cached))
+    monkeypatch.setattr(server.router, "keyword_veto", Mock(return_value=None))
+    load, refresh, route = server.get_agent_context, server.refresh_persona_context, server.route_and_load
+    answers = {
+        "first activation": ("SUCCESS", await load("lawyer", "q", protocol_version=2)),
+        "switch": ("SUCCESS", await load("lawyer", "q", protocol_version=2, current_persona=active)),
+        "restore": ("SUCCESS", await load(active.agent, "q", protocol_version=2, current_persona=active,
+                                          force_reload=True)),
+        "refresh of a changed bundle": ("SUCCESS", await refresh("q", descriptor())),
+        "routed switch": ("SUCCESS", await route("q", protocol_version=2, current_persona=active)),
+        "same agent": ("NO_CHANGE", await load(active.agent, "q", protocol_version=2, current_persona=active)),
+        "refresh of an unchanged bundle": ("NO_CHANGE", await refresh("q", active)),
+        "routed to the active agent": ("NO_CHANGE", await route("q", protocol_version=2,
+                                                                current_persona=descriptor("lawyer"))),
+    }
+    for name, (status, raw) in answers.items():
+        response = json.loads(raw)
+        assert response["status"] == status, name
+        assert response["clock"] == CLOCK, name
+
+
+@pytest.mark.asyncio
+async def test_the_date_sits_beside_the_bundle_and_never_in_it(bundle, server_clock):
+    """The four blocks are what bundle_revision hashes, so the date has a field of its own: on
+    another day and in another time zone only that field differs."""
+    first = json.loads(await server.get_agent_context("lawyer", "q", protocol_version=2))
+    server_clock(datetime(2026, 12, 8, 0, 5, tzinfo=timezone(-timedelta(hours=8))))
+    second = json.loads(await server.get_agent_context("lawyer", "q", protocol_version=2))
+    assert first["clock"] == CLOCK
+    assert second["clock"] == CLOCK.replace("2026-12-07 (UTC+01:00)", "2026-12-08 (UTC-08:00)")
+    undated = (*BLOCKS, "footer", "instruction", "instruction_revision")
+    assert {key: first[key] for key in undated} == {key: second[key] for key in undated}
+    assert {**first["persona"], "activation_id": ""} == {**second["persona"], "activation_id": ""}
+    for response, day in ((first, "2026-12-07"), (second, "2026-12-08")):
+        assert day not in json.dumps([response["persona"], *(response[key] for key in undated)])
+
+
+@pytest.mark.asyncio
+async def test_an_intermediate_or_failed_answer_states_no_date(bundle, monkeypatch):
+    """A ROUTE_REQUIRED is followed by a load in the same turn and an ERROR applied nothing."""
+    monkeypatch.setattr(server.router, "lookup_cache", AsyncMock(return_value=None))
+    routed = json.loads(await server.route_and_load("SQL?", protocol_version=2, current_persona=descriptor()))
+    bundle.side_effect = FileNotFoundError("Missing required rule")
+    failed = json.loads(await server.get_agent_context("lawyer", "Switch", protocol_version=2,
+                                                       current_persona=descriptor()))
+    assert (routed["status"], failed["status"]) == ("ROUTE_REQUIRED", "ERROR")
+    assert "clock" not in routed and "clock" not in failed
 
 
 @pytest.mark.asyncio

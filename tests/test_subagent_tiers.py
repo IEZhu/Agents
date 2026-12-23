@@ -36,7 +36,9 @@ def test_complexity_puts_the_execution_in_contract_and_package(worker_tree):
     assert package.execution.spawn.model_dump() == {
         "tool": "spawn_agent", "arguments": {"model": "gpt-6-luna", "reasoning_effort": "medium", "fork_turns": "none"}}
     assert package.execution.source == "catalog" and package.execution.requested_tier == "light"
-    assert "tier: light (low complexity)" in package.worker_context
+    # The tier closes the assignment's head, after the day of preparation (#869).
+    assert ("\nprepared: 2026-12-07 (UTC+01:00)\ntier: light (low complexity)\n\n### Task\n"
+            in package.worker_context)
     assert PreparedPackage.model_validate(package.model_dump()) == package
 
 

@@ -42,6 +42,7 @@ Agents/
 │   │   ├── router.py     # Semantic routing (cache-first)
 │   │   ├── persona.py    # Protocol 2 activation, restore, and refresh
 │   │   ├── persona_bundle.py # Fresh instruction blocks and bundle revision
+│   │   ├── clock.py      # The server's date and UTC offset, for a persona answer and a worker contract
 │   │   ├── protocol_text.py # Every protocol surface, rendered from the section files in protocol/
 │   │   ├── readiness.py  # Background retrieval startup (warming_up)
 │   │   ├── warmup_estimate.py # Typical warmup time across starts, for the warming_up hint

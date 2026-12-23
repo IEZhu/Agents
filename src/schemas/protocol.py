@@ -76,6 +76,11 @@ class PersonaResponse(BaseModel):
     # several sessions, so another session of it is told as well. Reading it is optional: it
     # carries no instruction block and nothing about the activation depends on it.
     repo_context: Optional[Dict[str, Any]] = None
+    # Today's date and the server's UTC offset in one sentence, on every SUCCESS and NO_CHANGE
+    # (#869): nothing else the server sends tells the model the date. It stays outside the four
+    # blocks, which bundle_revision hashes: a date inside one would change the revision every
+    # day, and a refresh of an unchanged bundle would never answer NO_CHANGE again.
+    clock: Optional[str] = None
 
     def to_json(self) -> str:
         # Null replacement explicitly identifies initial activation.

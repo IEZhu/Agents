@@ -242,7 +242,8 @@ version message without loading a persona.
 `SUCCESS` contains `protocol_version`, `request_id`, `persona`,
 `replaces_activation_id`, `footer`, an application `instruction` with its
 `instruction_revision`, and separate
-`persona_block`, `rules_block`, `skills_block`, `implants_block`, and, when the
+`persona_block`, `rules_block`, `skills_block`, `implants_block`, the `clock`
+sentence described below, and, when the
 headless profile resolved a cache miss itself, `alternatives` (see
 [a cache miss](#a-cache-miss)). The descriptor
 contains canonical `agent`, unique `activation_id`, full SHA-256 `bundle_revision`,
@@ -270,6 +271,20 @@ The revision reflects the issued texts, resolved imports, the component lists an
 their order, plus the agent identity and scope used by the local suitability
 assessment.
 It is neither a conversation identifier nor an authentication token.
+
+Every `SUCCESS` and every `NO_CHANGE` carries `clock`, one sentence with the
+server's local date and UTC offset: `Today is 2026-12-24 (UTC+01:00) by the
+Agents-Core server clock. For date reasoning, not the answer's time line.`
+Nothing else in an answer tells the model the date; the only time the server gave
+before was the timestamp `log_interaction` returns at the end of a turn, which is
+the time line the second sentence refers to (rule `answer-timestamp`) and which a
+session logged by a Stop hook never receives. The field stays outside the four
+blocks and the descriptor: the revision hashes the blocks, so a date inside one
+would change `bundle_revision` every day and a refresh of an unchanged bundle
+would never answer `NO_CHANGE` again. `ROUTE_REQUIRED` and `ERROR` carry no
+`clock`. `today` in `src/engine/clock.py` reads the date and `clock_sentence` in
+`src/engine/persona.py` words the field; the protocol text does not mention it,
+and no rule uses the date yet (#869).
 
 The full `instruction` (worker mode, the first-work and owning-session rules,
 delegation, artifacts, cooperation, progress messages and the final answer) comes

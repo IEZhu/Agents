@@ -103,6 +103,8 @@ async def test_first_activation_in_a_workspace_carries_the_describe_repo_result(
     assert len(report["repo_hash"]) == 32
     assert "describe_repo" in report["instruction"]
     assert "write_repo_summary" in report["instruction"]
+    # The answer is written again with the report; today's date stays in it (#869).
+    assert response["clock"].startswith("Today is 2026-12-07 (UTC+01:00) by the Agents-Core server clock.")
     # The lookup is the read-only half of describe_repo: no summary, no cache, no lock.
     assert describers == [str(workspace)]
     assert not (workspace / "CLAUDE.md").exists()
