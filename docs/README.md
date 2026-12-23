@@ -125,7 +125,7 @@ The session playbook, tests and documentation checks, the review, release and di
 |---|---|---|
 | Work in this repository | [Session playbook](session-playbook.md) | Current repository and task constraints |
 | Run tests | [Test guide](../tests/README.md) | `pyproject.toml`, `tests/conftest.py`, `scripts/run_tests.sh`, `tests/` |
-| Read the vulnerability gate and turn on debug logging | [Development reference](development.md) | `.github/workflows/vulnerability-scan.yml`, `src/utils/debug_logger.py`, `src/engine/config.py` |
+| Read the vulnerability gate and turn on debug logging | [Development reference](development.md) | `.github/workflows/vulnerability-scan.yml`, `.trivyignore.yaml`, `.github/scripts/check_scan_exceptions.py`, `src/utils/debug_logger.py`, `src/engine/config.py` |
 | Interpret the README quality badges and update their numeric documentation metric | [Quality checks](quality-checks.md) | `.github/workflows/shared-runtime.yml`, `.github/workflows/instruction-signing.yml`, `.github/workflows/documentation-quality.yml`, `.github/workflows/user-sync.yml`, `.github/workflows/vulnerability-scan.yml`, `scripts/check_docs.py`, `docs/badges/mcp-api-docs.svg` |
 | Refresh documentation for people and AI | [Repeatable workflow](../flows/documentation-refresh.md) | The sources and checks listed in that workflow |
 | Find contradictions, gaps, ambiguity, broken references and terminology drift in the instructions and documentation of the current branch | [Consistency audit flow](../flows/consistency-audit.md) | `scripts/check_docs.py` for links, and code, tests and schemas over the branch's documents, committed or not, where they disagree; a single document's claim that disagrees with code is handed to documentation refresh |

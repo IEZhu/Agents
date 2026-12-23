@@ -1791,3 +1791,27 @@ def test_powershell_background_start_is_a_task():
                "2026-10-02T09:00:05Z"),
     ])
     assert [(t["tool"], t["id"]) for t in inv["background_tasks"]] == [("PowerShell", "bg9")]
+
+
+@pytest.mark.parametrize("tracked", ["C:\\work\\repo\\doc\\a.md", "doc\\a.md"])
+def test_a_windows_file_edited_by_a_tool_is_not_listed_again_by_its_history_record(tracked):
+    """The client's file-history-delta names the same file with native separators, absolute or relative."""
+    inv = thread_inventory.inventory([
+        *[{**entry, "cwd": WIN_CWD} for entry in assistant([
+            tool("Edit", {"file_path": "C:\\work\\repo\\doc\\a.md", "old_string": "x", "new_string": "y"}, "e1")],
+            "2026-10-02T09:01:00Z", "m_e")],
+        {"type": "file-history-delta", "trackingPath": tracked, "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "C:\\work\\repo\\doc"}},
+    ])
+    assert [f["path"] for f in inv["files_written"]] == ["C:/work/repo/doc/a.md"]
+
+
+def test_a_history_record_of_a_file_in_the_root_directory_joins_its_edit_call():
+    """A parent that already ends with a separator adds no second one: //a.md is another path."""
+    inv = thread_inventory.inventory([
+        *assistant([tool("Edit", {"file_path": "/a.md", "old_string": "x", "new_string": "y"}, "e1")],
+                   "2026-10-02T09:01:00Z", "m_e"),
+        {"type": "file-history-delta", "trackingPath": "a.md", "timestamp": "2026-10-02T09:01:01Z",
+         "backup": {"realParentDir": "/"}},
+    ])
+    assert len(inv["files_written"]) == 1
