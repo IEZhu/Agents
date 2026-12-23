@@ -357,7 +357,7 @@ Nothing is stored for them, and a map written before they existed shows them too
 |---|---|---|
 | `<n> attempts in a row ended in needs_attention or disputed` | The node's last attempts each ended in `needs_attention` or `disputed`, and the node is `planned`, `prepared`, `needs_attention` or `disputed`. An attempt ends in the last of `needs_attention`, `disputed`, `validated`, `verified` and `accepted` the node took before it was prepared again. One that ended settled, or was prepared again before it took any of them, ends the run; the attempt still running neither counts nor ends it | 3 attempts, which is six alternations between `prepared` and the failed outcome |
 | `the same invalid codes <n> times in a row (<codes>)` | The last invalid submissions of the node's current attempt carry the same set of validation codes, in any order, and no result followed them; the node is `prepared` or `needs_attention`. The first three codes are named and the rest counted | 3 submissions |
-| `<n> verifiers disputed the same result`, or `verified` | That many verifiers, each in the attempt that gave its verdict, gave the same verdict on the result the node still holds; the node is `validated`, `verified` or `disputed` | 4 verdicts |
+| `the same result disputed <n> times` | The result the node holds drew that many disputing verdicts and the node is still `disputed`. Every verdict event counts, from one verifier run again on the unchanged result as from several verifiers. A clean verdict counts nothing: verifiers that find nothing are a fan-out, not a loop | 4 disputing verdicts |
 | `prepared <age> ago` | The node is `prepared` and its current attempt was prepared that long ago, by the time of its `prepared` event against the server's clock; an invalid submission does not restart it. The age shows its two largest units (`1h 5m`, `2d 3h`) | 1 hour |
 
 A node with a signal is named in `needs attention:` after the nodes that list already
@@ -382,12 +382,15 @@ Three limits hold:
   dates the package, and a worker may still be at work on it.
 - **A duplicate leaves no trace.** An identical result submitted again under its contract
   is answered `duplicate: true` and writes no event, so the history cannot count it. What
-  it does hold of one result coming back is the verdicts given on it, which is what the
-  third signal counts.
+  it does hold of one result coming back is the verdicts given on it, and the third
+  signal counts the disputing ones.
 - **The thresholds are starting values.** None was measured on Agents-Core maps; they
   are the constants of `src/workmap/stalls.py`.
 
-The node record, the list of maps and the Work map tab do not show the signals.
+The node record, the list of maps and the Work map tab do not show the signals: the
+reasons stand only in the block. An age alone is no reason for a new attempt, which
+would make the result of a worker still at work `stale_contract`: check with the host
+first whether the worker still runs.
 
 ### The parent's loop
 
@@ -409,7 +412,9 @@ description of `validate_subagent_result` states the exception for bound package
    complexity, a verifier, acceptance where it settles the node, a re-plan or the
    worker's question to the user. The store's own refusal codes (`unknown_map`,
    `unknown_node`, `key_collision`, `store_full`, `unsafe_store`) can arrive here too: the
-   parent retries `workmap_unavailable` once and reports the others.
+   parent retries `workmap_unavailable` once and reports the others. A node the list names
+   for a loop or a stall has its reasons under `loops and stalls:`, not in its record
+   ([Loops and stalls](#loops-and-stalls)).
 5. For a node that needs V3, add and launch its verifier.
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
    need (a `critical` node still needs V3 or the user's V4); record a fact

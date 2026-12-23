@@ -8,20 +8,20 @@ The signals say how old a node's state is and how often it came back, never whet
 runs: the map holds no lease and no heartbeat, so a node prepared long ago may have a worker at
 work. An identical result submitted again under its contract is answered as a duplicate and leaves
 no event, so the history cannot count it; what it does hold of a result coming back is each
-verdict a verifier's submission gave on it.
+verdict a verifier's submission gave on it, and the disputing ones are what a signal counts.
 """
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from src.workmap.store import SETTLED, VERDICT_TARGETS, History, WorkMap
+from src.workmap.store import SETTLED, History, WorkMap
 
 # An attempt's last invalid submissions carry the same validation codes this many times in a row.
 SAME_CODES = 3
 # This many attempts in a row ended in one of FAILED: six alternations between prepared and that outcome.
 FAILED_ATTEMPTS = 3
-# This many verifiers gave the same verdict on one unchanged result.
-SAME_VERDICTS = 4
+# One unchanged result was disputed this many times, by one verifier run again or by several.
+SAME_DISPUTES = 4
 # How long a node may stay prepared, in seconds.
 PREPARED_SECONDS = 60 * 60
 FAILED = ("needs_attention", "disputed")
@@ -30,11 +30,11 @@ OUTCOMES = FAILED + SETTLED
 # A node whose attempts can still loop: it takes a new package, or runs one.
 LOOPING = ("planned", "prepared") + FAILED
 CODES_SHOWN = 3
-_VERDICT_WORDS = (("found", "disputed"), ("clean", "verified"))
 
 
 def _span(seconds: float) -> str:
-    """An age as its two largest units: 2d 3h, 2h 5m, 12m."""
+    """An age as its two largest units: 2d 3h, 2h 5m, 12m. Minutes alone show only under a
+    ``PREPARED_SECONDS`` below an hour, which is a value to tune and not a fixed one."""
     minutes = int(seconds // 60)
     days, hours, minutes = minutes // 1440, minutes % 1440 // 60, minutes % 60
     if days:
@@ -61,13 +61,12 @@ def _failed_attempts(node: dict, steps: list[dict]) -> str | None:
     """
     if node["status"] not in LOOPING:
         return None
-    run, outcome, attempted = 0, None, False
+    run, outcome = 0, None
     for step in steps:
         if step["op"] == "prepared":
-            if attempted:
-                run = run + 1 if outcome in FAILED else 0
-            outcome, attempted = None, True
-        elif attempted and step["status"] in OUTCOMES:
+            run = run + 1 if outcome in FAILED else 0
+            outcome = None
+        elif step["status"] in OUTCOMES:
             outcome = step["status"]
     if outcome is not None:
         run = run + 1 if outcome in FAILED else 0
@@ -96,16 +95,20 @@ def _same_codes(workmap: WorkMap, node: dict, invalid: list[tuple[str, tuple[str
     return f"the same invalid codes {count} times in a row ({shown}{more})"
 
 
-def _same_verdicts(node: dict, verdicts: list[dict]) -> str | None:
-    """``SAME_VERDICTS`` verifiers or more gave the same verdict on the result the node holds."""
-    held = node["refs"].get("result_sha256")
-    if node["status"] not in VERDICT_TARGETS or held is None:
+def _same_disputes(node: dict, judged: list[tuple[str, str]]) -> str | None:
+    """The result a still disputed node holds was disputed ``SAME_DISPUTES`` times or more.
+
+    Every verdict event counts, so one verifier run again on the unchanged result adds to it as
+    another verifier does. A clean verdict is no repeat of a failure: four verifiers that found
+    nothing are a fan-out, not a loop.
+    """
+    if node["status"] != "disputed":
         return None
-    for verdict, word in _VERDICT_WORDS:
-        count = sum(item["verdict"] == verdict and item["result_sha256"] == held for item in verdicts)
-        if count >= SAME_VERDICTS:
-            return f"{count} verifiers {word} the same result"
-    return None
+    held = node["refs"].get("result_sha256")
+    count = sum(1 for judged_hash, status in judged if judged_hash == held and status == "disputed")
+    if count < SAME_DISPUTES:
+        return None
+    return f"the same result disputed {count} times"
 
 
 def _prepared_age(node: dict, steps: list[dict], now: float) -> str | None:
@@ -128,15 +131,12 @@ def signals(history: History, now: float) -> dict[str, list[str]]:
     workmap = history.workmap
     if workmap is None or workmap.closed:
         return {}
-    judged: dict[str, list[dict]] = {}
-    for (_, target), verdict in history.verdicts.items():
-        judged.setdefault(target, []).append(verdict)
     found: dict[str, list[str]] = {}
     for node_id, node in workmap.nodes.items():
         steps = history.steps.get(node_id, [])
         reasons = [reason for reason in (_failed_attempts(node, steps),
                                          _same_codes(workmap, node, history.invalid.get(node_id, [])),
-                                         _same_verdicts(node, judged.get(node_id, [])),
+                                         _same_disputes(node, history.judged.get(node_id, [])),
                                          _prepared_age(node, steps, now)) if reason is not None]
         if reasons:
             found[node_id] = reasons

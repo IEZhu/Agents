@@ -8,7 +8,7 @@ import src.server as server
 from src.engine import config as engine_config
 from src.workmap import stalls
 from src.workmap.store import INVALID_LIMIT, WorkmapStore
-from src.workmap.view import render_map
+from src.workmap.view import _stall_lines, render_map
 
 TASK = "task-1"
 START = 1_764_000_000.0
@@ -119,6 +119,15 @@ def test_a_result_or_a_new_attempt_ends_the_repeated_codes(store, clock):
     assert found(store, clock) == {}  # the new attempt's own count, not the node's
 
 
+def test_a_node_the_parent_blocked_shows_no_repeated_codes(store, clock):
+    revision = prepare(store, 1)
+    for _ in range(stalls.SAME_CODES):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema"])
+    assert list(found(store, clock)) == ["a"]
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "blocked", "reason": "the package is wrong"}])
+    assert found(store, clock) == {}
+
+
 def test_a_long_list_of_codes_names_three_and_counts_the_rest(store, clock):
     revision = prepare(store, 1)
     codes = [f"code_{index}" for index in range(5)]
@@ -137,7 +146,9 @@ def test_failed_attempts_in_a_row_are_one_entry_at_the_threshold_and_none_below(
     submit(store, stalls.FAILED_ATTEMPTS, FAILED_OUTCOME)  # the sixth alternation
     reason = f"{stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed"
     assert found(store, clock) == {"a": [reason]}
-    assert block(store, clock) == ["loops and stalls: 1 node", f"- a: {reason}"]
+    # The node is in the attention list by its status already: the signal does not name it again.
+    assert render_map(store.load(TASK), stalls=found(store, clock)).splitlines()[-4:] == [
+        "ready: b", "needs attention: a", "loops and stalls: 1 node", f"- a: {reason}"]
     # A planned node is still in the loop, and so is the attempt that follows.
     store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])
     assert found(store, clock) == {"a": [reason]}
@@ -167,6 +178,30 @@ def test_an_attempt_that_ended_settled_ends_the_run(store, clock):
     assert found(store, clock) == {}
 
 
+def test_a_settled_attempt_set_back_to_planned_ends_the_run(store, clock):
+    for attempt in range(1, stalls.FAILED_ATTEMPTS + 1):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    assert list(found(store, clock)) == ["a"]
+    prepare(store, stalls.FAILED_ATTEMPTS + 1)
+    submit(store, stalls.FAILED_ATTEMPTS + 1, VALID_OUTCOME)
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])  # no attempt follows yet
+    assert found(store, clock) == {}
+
+
+def test_an_attempt_that_recovered_is_no_failed_attempt(store, clock):
+    revision = prepare(store, 1)
+    for _ in range(INVALID_LIMIT):
+        store.record_invalid(TASK, "a", contract_revision=revision, codes=[])
+    assert store.load(TASK).nodes["a"]["status"] == "needs_attention"
+    submit(store, 1, VALID_OUTCOME)  # the same attempt's valid result after all: it ended validated
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])
+    for attempt in range(2, stalls.FAILED_ATTEMPTS + 1):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    assert found(store, clock) == {}
+
+
 def test_a_disputed_result_is_a_failed_attempt_too(store, clock):
     store.apply(TASK, [{"op": "add_node", "id": f"check-{attempt}", "title": "Check it"}
                        for attempt in range(1, stalls.FAILED_ATTEMPTS + 1)]
@@ -183,49 +218,86 @@ def test_a_disputed_result_is_a_failed_attempt_too(store, clock):
         f"{stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed"]}
 
 
-def verified_by(store, verifiers: int, findings: dict) -> None:
-    """Node ``a`` validated once, then judged by that many verifiers with those findings."""
-    store.apply(TASK, [{"op": "add_node", "id": f"check-{index}", "title": "Check it"} for index in range(verifiers)]
-                + [{"op": "add_edge", "from": f"check-{index}", "to": "a", "type": "verifies"}
-                   for index in range(verifiers)])
+DISPUTING, CLEAN = {"high": 1}, {}
+
+
+def judge(store, verifier: str, attempt: int, findings: dict) -> None:
+    """One verdict on the result node ``a`` holds, from that attempt of that verifier node."""
+    workmap = store.load(TASK)
+    if verifier not in workmap.nodes:
+        store.apply(TASK, [{"op": "add_node", "id": verifier, "title": "Check it"},
+                           {"op": "add_edge", "from": verifier, "to": "a", "type": "verifies"}])
+    elif workmap.nodes[verifier]["status"] != "planned":
+        store.apply(TASK, [{"op": "update_node", "id": verifier, "status": "planned"}])  # run it again
+    prepare(store, attempt, verifier, inputs={"a": workmap.nodes["a"]["refs"]["result_sha256"]})
+    submit(store, attempt, {**VALID_OUTCOME, "findings": findings}, verifier)
+
+
+def test_one_result_disputed_by_several_verifiers_is_one_entry_at_the_threshold(store, clock):
     prepare(store, 1)
-    held = submit(store, 1, VALID_OUTCOME)
-    for index in range(verifiers):
-        prepare(store, 1, f"check-{index}", inputs={"a": held})
-        submit(store, 1, {**VALID_OUTCOME, "findings": findings}, f"check-{index}")
-
-
-@pytest.mark.parametrize("findings, status, word", [({"high": 1}, "disputed", "disputed"),
-                                                    ({}, "verified", "verified")])
-def test_the_same_verdict_on_one_result_is_one_entry_at_the_threshold(store, clock, findings, status, word):
-    verified_by(store, stalls.SAME_VERDICTS, findings)
-    assert store.load(TASK).nodes["a"]["status"] == status
-    reason = f"{stalls.SAME_VERDICTS} verifiers {word} the same result"
-    assert found(store, clock) == {"a": [reason]}
-    assert block(store, clock) == ["loops and stalls: 1 node", f"- a: {reason}"]
-
-
-def test_fewer_verdicts_than_the_threshold_are_no_entry(store, clock):
-    verified_by(store, stalls.SAME_VERDICTS - 1, {"high": 1})
+    submit(store, 1, VALID_OUTCOME)
+    for index in range(stalls.SAME_DISPUTES - 1):
+        judge(store, f"check-{index}", 1, DISPUTING)
     assert store.load(TASK).nodes["a"]["status"] == "disputed" and found(store, clock) == {}
+    judge(store, "check-last", 1, DISPUTING)
+    reason = f"the same result disputed {stalls.SAME_DISPUTES} times"
+    assert found(store, clock) == {"a": [reason]}
+    assert render_map(store.load(TASK), stalls=found(store, clock)).splitlines()[-3:] == [
+        "needs attention: a", "loops and stalls: 1 node", f"- a: {reason}"]
 
 
-def test_verdicts_that_differ_are_no_entry(store, clock):
-    verified_by(store, stalls.SAME_VERDICTS - 1, {"high": 1})
-    store.apply(TASK, [{"op": "add_node", "id": "check-last", "title": "Check it"},
-                       {"op": "add_edge", "from": "check-last", "to": "a", "type": "verifies"}])
-    prepare(store, 1, "check-last", inputs={"a": store.load(TASK).nodes["a"]["refs"]["result_sha256"]})
-    submit(store, 1, {**VALID_OUTCOME, "findings": {}}, "check-last")  # the fourth verdict, a clean one
-    assert len(store.history(TASK).verdicts) == stalls.SAME_VERDICTS and found(store, clock) == {}
+def test_one_verifier_run_again_on_the_unchanged_result_counts_each_verdict(store, clock):
+    prepare(store, 1)
+    submit(store, 1, VALID_OUTCOME)
+    for attempt in range(1, stalls.SAME_DISPUTES):
+        judge(store, "check", attempt, DISPUTING)
+    assert found(store, clock) == {}
+    judge(store, "check", stalls.SAME_DISPUTES, DISPUTING)
+    history = store.history(TASK)
+    assert len(history.verdicts) == 1 and len(history.judged["a"]) == stalls.SAME_DISPUTES
+    assert found(store, clock) == {"a": [f"the same result disputed {stalls.SAME_DISPUTES} times"]}
+    # The entry stays while the verifier is prepared once more, and counts its next verdict.
+    store.apply(TASK, [{"op": "update_node", "id": "check", "status": "planned"}])
+    held = store.load(TASK).nodes["a"]["refs"]["result_sha256"]
+    prepare(store, stalls.SAME_DISPUTES + 1, "check", inputs={"a": held})
+    assert found(store, clock) == {"a": [f"the same result disputed {stalls.SAME_DISPUTES} times"]}
+    submit(store, stalls.SAME_DISPUTES + 1, {**VALID_OUTCOME, "findings": DISPUTING}, "check")
+    assert found(store, clock) == {"a": [f"the same result disputed {stalls.SAME_DISPUTES + 1} times"]}
 
 
-def test_a_new_result_leaves_the_old_verdicts_behind(store, clock):
-    verified_by(store, stalls.SAME_VERDICTS, {"high": 1})
+def test_clean_verdicts_are_no_entry_however_many(store, clock):
+    prepare(store, 1)
+    submit(store, 1, VALID_OUTCOME)
+    for index in range(stalls.SAME_DISPUTES + 1):  # a fan-out of verifiers that found nothing
+        judge(store, f"check-{index}", 1, CLEAN)
+    assert store.load(TASK).nodes["a"]["status"] == "verified" and found(store, clock) == {}
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "accepted"}])
+    assert found(store, clock) == {}
+
+
+def test_a_clean_verdict_ends_the_entry_and_the_next_dispute_brings_it_back(store, clock):
+    prepare(store, 1)
+    submit(store, 1, VALID_OUTCOME)
+    for index in range(stalls.SAME_DISPUTES):
+        judge(store, f"check-{index}", 1, DISPUTING)
+    assert list(found(store, clock)) == ["a"]
+    judge(store, "second-opinion", 1, CLEAN)  # the node is verified now: nothing is stuck
+    assert store.load(TASK).nodes["a"]["status"] == "verified" and found(store, clock) == {}
+    judge(store, "third-opinion", 1, DISPUTING)
+    assert found(store, clock) == {"a": [f"the same result disputed {stalls.SAME_DISPUTES + 1} times"]}
+
+
+def test_a_new_attempt_leaves_the_old_disputes_behind(store, clock):
+    prepare(store, 1)
+    submit(store, 1, VALID_OUTCOME)
+    for index in range(stalls.SAME_DISPUTES):
+        judge(store, f"check-{index}", 1, DISPUTING)
     assert list(found(store, clock)) == ["a"]
     prepare(store, 2)  # a disputed node takes a new attempt
     assert found(store, clock) == {}
     submit(store, 2, VALID_OUTCOME)
-    assert found(store, clock) == {}
+    judge(store, "check-new", 1, DISPUTING)  # the first dispute of the new result
+    assert store.load(TASK).nodes["a"]["status"] == "disputed" and found(store, clock) == {}
 
 
 def test_a_prepared_node_is_one_entry_once_it_is_older_than_the_threshold(store, clock):
@@ -255,6 +327,33 @@ def test_a_clock_behind_the_log_shows_no_age(store, clock):
     prepare(store, 1)
     clock.now = START - 86400  # the reader's clock is a day behind the writer's
     assert found(store, clock) == {}
+
+
+@pytest.mark.parametrize("stamp", [None, "yesterday", 5, "2025-02-30T00:00:00Z"])
+def test_a_prepared_event_without_a_usable_time_shows_no_age(store, clock, tmp_path, stamp):
+    prepare(store, 1)
+    log = next((tmp_path / "data" / "workmap").glob("*.jsonl"))
+    events = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert events[-1]["op"] == "prepared"
+    if stamp is None:
+        del events[-1]["at"]
+    else:
+        events[-1]["at"] = stamp
+    log.write_text("".join(json.dumps(event) + "\n" for event in events), encoding="utf-8")
+    clock.now = START + 86400
+    assert store.history(TASK).steps["a"][-1] == {"rev": events[-1]["rev"], "at": None, "op": "prepared",
+                                                 "by": "server", "status": "prepared", "level": "V0"}
+    assert found(store, clock) == {}
+    read = server._workmap_read(store, TASK, None, None, None, None)
+    assert read["status"] == "ok" and "[prepared V0] a: Write it" in read["view"]
+    assert "loops and stalls" not in read["view"]
+
+
+def test_a_threshold_below_an_hour_shows_minutes_alone(store, clock, monkeypatch):
+    monkeypatch.setattr(stalls, "PREPARED_SECONDS", 10 * 60)
+    prepare(store, 1)
+    clock.now = START + 12 * 60 + 59
+    assert found(store, clock) == {"a": ["prepared 12m ago"]}
 
 
 def test_a_node_that_stopped_being_prepared_shows_no_age(store, clock):
@@ -340,6 +439,21 @@ def test_the_block_never_takes_more_than_a_third_of_the_lists_room(tmp_path, clo
     assert lines[1].startswith("[prepared V0] 000-")  # the node lines keep the rest
 
 
+def test_the_block_fits_whatever_room_it_is_given(tmp_path, clock):
+    store = stalled(tmp_path, clock, 12)
+    signals = stalls.signals(store.history("t" * 128), clock())
+    heading = "loops and stalls: 12 nodes"
+    shown = set()
+    for room in range(len(heading) + 1, 900):
+        lines = _stall_lines(signals, room)
+        assert lines[0] == heading and sum(len(line) + 1 for line in lines) <= room, room
+        entries = [line for line in lines[1:] if not line.startswith("- and ")]
+        assert lines[1 + len(entries):] == ([f"- and {12 - len(entries)} more"] if 0 < len(entries) < 12 else [])
+        shown.add(len(entries))
+    assert shown == set(range(13))  # from the count alone to every node
+    assert _stall_lines(signals, 0) == [heading]  # the shortest form, whatever the room
+
+
 def test_a_long_entry_is_cut_to_one_line(store, clock):
     revision = prepare(store, 1)
     codes = ["c" * 80, "d" * 80, "e" * 80]
@@ -358,6 +472,15 @@ def test_the_history_keeps_every_applied_invalid_submission_in_order(store):
     store.record_invalid(TASK, "a", contract_revision=second, codes=["string_too_long"])
     history = store.history(TASK)
     assert history.invalid == {"a": [(first, ("schema", "schema")), (first, ()), (second, ("string_too_long",))]}
+
+
+def test_the_history_keeps_every_verdict_on_a_node_in_order(store):
+    prepare(store, 1)
+    held = submit(store, 1, VALID_OUTCOME)
+    judge(store, "check", 1, DISPUTING)
+    judge(store, "other", 1, CLEAN)
+    judge(store, "check", 2, DISPUTING)
+    assert store.history(TASK).judged == {"a": [(held, "disputed"), (held, "verified"), (held, "disputed")]}
 
 
 def test_an_invalid_submission_of_a_skipped_commit_is_not_counted(store, tmp_path):
