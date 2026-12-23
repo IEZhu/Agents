@@ -760,7 +760,9 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     # Staleness reaches only a replaced node's direct dependants, so a redo launches nothing behind one,
     # and a ballot the user leaves out is set aside so that the tally can still run.
     assert "Launch nothing that depends on a stale node, directly or through others" in flat
-    assert "set it `blocked` with the mark as its reason, remove the tally's `depends_on` edge" in flat
+    assert ("set that `vote-<role>` `blocked` with the mark as its reason whatever its result, "
+            "remove the tally's `depends_on` edge") in flat
+    assert "No later stage uses a blocked ballot, so its own checks need no mark" in flat
     assert "After the second attempt that leaves a check unrun without its mark, stop" in flat
     # Round 2 of #1037: each unrun check needs its own mark, never one shared with another check
     # or with `preserved`; replacement verifiers are bounded; a role change and the brief's
@@ -782,15 +784,15 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert ("A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with the reason, "
             "never replaced") in flat
     assert "whose node record holds a result for that attempt ran: count it" in flat
-    assert ("for the tally's check of that role's ballot or a check of that role's own `vote-<role>` node, "
-            "leaves that role out of the vote") in flat
-    assert ("the replacement merges and tally depend on and pin only the nodes of the roles that remain, "
-            "so no `depends_on` edge reaches a dropped role's node") in flat
+    assert "for the tally's check of that role's ballot, leaves that role out of the vote" in flat
+    assert ("the replacement merges and tally depend on only the nodes of the roles that remain and, "
+            "beside the brief or the timeline, pin only those, so no `depends_on` edge reaches") in flat
     assert "a role, merge or tally result whose record shows a `not run` check" in flat
     assert "marks the reports stale in the same call" in flat
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
-    assert "the log of the workers launched" in row, row
+    assert ("a Markdown report (the timeline, the voted hot spots, the parent's marks and the workers that "
+            "ran) beside the log of the workers launched") in row, row
 
 
 def test_protocol_runs_a_named_flow_before_improvising():

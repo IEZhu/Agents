@@ -133,11 +133,12 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `role-<slug>` node for each added role, replaces the node of each changed one, sets the
   node of a dropped one `superseded`, and adds or replaces the role stage nodes it
   touches. A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with
-  the reason, never replaced, and the replacement merges and tally depend on and pin only
-  the nodes of the roles that remain, so no `depends_on` edge reaches a dropped role's
-  node. Once stage 2 ran, it also replaces the brief as [Redo](#redo) says, and with
-  it every report and later stage: the brief and the reports' `roles:` lines were written
-  for the old list, and no edge ties them to a decision node, so nothing marks them stale.
+  the reason, never replaced, and the replacement merges and tally depend on only the
+  nodes of the roles that remain and, beside the brief or the timeline, pin only those, so
+  no `depends_on` edge reaches a dropped role's node. Once stage 2 ran, it also replaces
+  the brief as [Redo](#redo) says, and with it every report and later stage: the brief and
+  the reports' `roles:` lines were written for the old list, and no edge ties them to a
+  decision node, so nothing marks them stale.
   Write the changed `role-*` nodes and the brief's replacement in one `workmap_update`
   call, which applies its operations together or not at all: the replaced brief then marks
   the reports stale in the same call, and a context loss cannot leave the new list
@@ -206,9 +207,8 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `workmap_view` and `node`. When it shows a `not run` check, read the result with
   `workmap_view`, `node` and `detail="result"`, the reason being to match its unrun checks,
   and match each `not_run` check to its own mark: a `mark-<n>` that waives that check's
-  rule for that check's role, or, for the tally's check of that role's ballot or a check of
-  that role's own `vote-<role>` node, leaves that role out of the vote, and that the check
-  cites. A mark covers one check of a node, and no
+  rule for that check's role, or, for the tally's check of that role's ballot, leaves that
+  role out of the vote, and that the check cites. A mark covers one check of a node, and no
   mark covers `preserved`. An unrun check without its own mark was skipped: set the node
   back to `planned` and prepare it again with a new `attempt_id`, saying in `context` that
   every check is run or cites the mark that waives it. After the second attempt that leaves
@@ -286,12 +286,12 @@ Each stage names its goal, input, output and redo condition. A redo follows
 - **On a rejected ballot,** prepare that role's `vote-<role>` again as in stage 4, with
   the rule it broke, then `tally` again, keeping its complexity; the bound of stage 4
   applies to a ballot too. When the user leaves that role out of the vote, record it as a
-  `mark-<n>`: the tally's next attempt reports that ballot's check as `not_run`, citing
-  the mark, leaves it out of the count and settles, and the report names the role as not
-  counted. When that `vote-<role>` holds no validated result, so that the tally could
-  neither become ready nor pin it, set it `blocked` with the mark as its reason, remove the
-  tally's `depends_on` edge to it with `remove_edge`, and leave it out of the
-  tally's `workmap_inputs`.
+  `mark-<n>`, set that `vote-<role>` `blocked` with the mark as its reason whatever its
+  result, remove the tally's `depends_on` edge to it with `remove_edge`, and leave it out
+  of the tally's `workmap_inputs`: the tally's next attempt reports that ballot's check as
+  `not_run`, citing the mark, leaves it out of the count and settles, and the report names
+  the role as not counted. No later stage uses a blocked ballot, so its own checks need no
+  mark and it is never prepared again.
 - **Redo:** the timeline is replaced.
 
 ## Redo
