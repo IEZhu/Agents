@@ -1,0 +1,263 @@
+---
+persona:
+  agent: system_architect
+  skills: [skill-domain-driven-design, skill-multi-step-planning, skill-consultative-intake]
+  implants: [implant-verify-assumptions]
+---
+# Event Storming (Big Picture) on a work map
+
+Use this flow to run a Big Picture Event Storming with agents: research workers bring
+the evidence, one worker per role posts the domain events of its zone, and the parent
+facilitates. It runs on [orchestrate](orchestrate.md), and every step and rule of that
+flow holds: writing the map, launching the ready stages, reading nodes instead of
+results, handling what needs you, verifying by risk, accepting, repeating, reporting and
+closing. This file does not restate them. It says which nodes to write, what each
+package holds and what each stage hands to the next.
+
+The result is the stage results on the map and one Markdown report in the user's
+folder. There is no board and no script: the merge and tally nodes are workers that
+check their round themselves, and the flow waits for no check on the server.
+
+## Inputs
+
+- **Problem and scope**, from the user: what the storm is about and where it stops.
+- **Sources**: the repositories, ticket and chat exports and documents the storm may
+  read, as paths. Workers only read them.
+- **Output folder**: where the report goes.
+- **Roles**, when the user already has them.
+- **Parameters**, which the user can change:
+
+  | Parameter | Default |
+  |---|---|
+  | Stickies per role in the chaos round | 12–18 |
+  | Outside-systems stickies per role in the chaos round | 4–6 |
+  | Votes per role | 5, at most 2 on one hot spot |
+  | Forbidden terms of the domain rounds | The tool and system names the brief lists |
+
+- **A `task_id`** for the map, chosen as [orchestrate](orchestrate.md#inputs) says, such as
+  `event-storming-<date>-<suffix>`.
+
+A storm has at most nine roles: the tally pins the timeline and one ballot per role, and
+`get_subagent_context` pins at most ten work-map nodes (`workmap_inputs`). With more,
+ask the user which roles to merge or leave out.
+
+## The map
+
+One `stage` node per stage, and one per role in the role stages. Role slugs are
+lowercase letters, digits and hyphens, at most 20 characters, so every node ID stays
+within the map's 40.
+
+| Stage | Nodes | Agent, `result_type` | `depends_on` | `workmap_inputs` |
+|---|---|---|---|---|
+| 1 | `actors-<group>`, one per source group, at most ten | `deep_researcher`, `research` | none | none |
+| 1 | `roles`, a `decision` | none | none | none |
+| 2 | `brief` | `deep_researcher`, `research` | every `actors-*` | every `actors-*` |
+| 3 | `report-<n>`, at most nine | `deep_researcher`, `research` | `brief` | `brief` |
+| 4 | `chaos-<role>` | the role's agent, `generic` | `brief`, every `report-*` | `brief` and the reports that serve the role |
+| 4 | `merge-chaos` | `data_analyst`, `generic` | every `chaos-*` | every `chaos-*` |
+| 5 | `stories` | `deep_researcher`, `research` | `brief` | `brief` |
+| 6 | `story-<role>` | the role's agent, `generic` | `stories`, `merge-chaos` | `brief`, `stories`, `merge-chaos` |
+| 6 | `merge-stories` | `data_analyst`, `generic` | every `story-*` | every `story-*` |
+| 7 | `timeline` | `system_architect`, `generic` | `merge-chaos`, `merge-stories` | `merge-chaos`, `merge-stories` |
+| 7 | `verify-timeline`, with a `verifies` edge to `timeline` | `investigative_analyst`, `review` | none | `timeline`, `merge-chaos`, `merge-stories` |
+| 8 | `vote-<role>` | the role's agent, `generic` | `timeline` | `brief`, `timeline` |
+| 8 | `tally` | `data_analyst`, `generic` | every `vote-*` | `timeline`, every `vote-*` |
+
+Every node is `load_bearing` except `timeline`, which is `critical`: every later stage
+and the report rest on it, and a dropped sticky or a wrong merge does not show without
+reading it. So it takes the verifier, as orchestrate's step 5 says. Rate `complexity`
+`standard` for the research, role and timeline nodes and `low` for the merge and tally
+nodes, whose work is mechanical and fully specified.
+
+**Write it in two parts.** The first `workmap_update`, with `expected_revision=0`,
+holds the `goal`, the `actors-*` nodes and the `roles` decision. The rest needs the
+confirmed role list: write it after stage 1, in as many calls of at most 50 operations
+as it takes, each with the revision the previous call returned as `expected_revision`.
+
+**Decision nodes are records, not gates.** A `decision` node holds no worker result, and
+`workmap_update` accepts only a node that is already validated, verified or accepted, so
+a decision stays `planned` and the view keeps listing it as ready. Never draw a
+`depends_on` edge onto one: its dependants would never become ready. Write the decision
+into the node's `title` and `summary`, pass it in the `context` of the packages it
+concerns, and list it in the report. The gate a decision stands for is the parent's own
+step: the nodes that need the role list are written only after the user confirmed it.
+
+**Every package** carries the stage's task, the user's problem and scope, and the
+decision nodes that concern it in `context`. A role package also carries the role's
+brief in `task` and `context`. Role and research workers report their own rule checks as
+checks of their result, so a passing result reaches V2 and settles without the parent's
+acceptance.
+
+## Stages
+
+Each stage names its goal, input, output and redo condition. A redo follows
+[Redo](#redo).
+
+### 1. Actors from data
+
+- **Goal:** who actually changes, requests and holds access in the scope, by role.
+- **Input:** one `actors-<group>` node per source group (for example repositories,
+  tickets, chats, documents), with the paths of that group. When the user supplied
+  roles, the packages carry them, and the research checks them against the sources
+  instead of starting from nothing.
+- **Output:** each actor as a role, with what it changes, requests or holds access to and
+  a reference for each; for supplied roles, the ones no source shows and the actors the
+  list misses.
+- **Then:** read the `actors-*` results, the reason being the role list you propose.
+  Propose at most nine roles, each with a brief and the agent closest to it (see
+  [Rules](#rules)), and ask the user to confirm or change the list. Record the confirmed
+  list in the `roles` decision node, its summary listing the slugs and names, then write
+  the rest of the map.
+- **Redo:** a new source group, or a role list the user changes. A changed list replaces
+  `roles` with a new decision node and adds or replaces the role nodes it touches.
+
+### 2. Scope and shared context
+
+- **Goal:** one brief that every role package pins.
+- **Input:** the problem and scope, the confirmed roles, and the `actors-*` results.
+- **Output:** the problem; what is in scope and what is not; numbered facts `F1`, `F2`, …,
+  each with a reference to a source; and the tool and system names the sources use, the
+  default forbidden terms.
+- **Redo:** the user changes the problem or the scope, or a fact turns out wrong.
+
+### 3. Evidence reports
+
+- **Goal:** what the sources show about the domain, grouped so each role gets what
+  serves it.
+- **Input:** the brief, and the sources split into at most nine `report-<n>` nodes.
+- **Output:** findings, each with a reference. The result's summary starts with
+  `roles: <slugs>`, the roles the report serves, so the parent chooses each role's pins
+  from the node record without reading the report.
+- **Redo:** a source is added, or a report turns out wrong.
+
+### 4. Chaos round
+
+- **Goal:** the domain events of each role's zone, posted independently.
+- **Input:** for `chaos-<role>`, the role's brief, the brief and the reports that serve
+  the role, the sticky counts and the forbidden terms. No role sees another's stickies.
+- **Output:** stickies, each a domain event in the past tense, in domain language, marked
+  `fact` with a reference (a fact `F<n>` of the brief or an item of a pinned report) or
+  `assumption`, flagged `outside` when it happens outside any system, and without the
+  forbidden terms; the count and the `outside` count within their ranges.
+- **Merge:** `merge-chaos` pins every `chaos-*` result and returns the round: each sticky
+  with an ID `<role>-<n>`, its role, text, mark, reference and flag; the count per role;
+  and one check per role and rule, a violation being a failed check. Its summary names
+  each role with a violation and the rule it broke.
+- **On a failed check** the node needs attention. Set each named `chaos-<role>` back to
+  `planned` and prepare it again with a new `attempt_id`, the broken rule in `context`;
+  once it is validated, prepare `merge-chaos` again with a new `attempt_id`. The roles
+  without a violation keep their results. Read the merge's result only when its summary
+  does not say enough, and say why.
+- **When it passes,** accept the round's nodes.
+- **Redo:** a role's result changes, or the brief or a report a role pinned is replaced.
+
+### 5. Story mining
+
+- **Goal:** real cases from the sources.
+- **Input:** the brief and the sources. It depends only on the brief, so it runs beside
+  stages 3 and 4.
+- **Output:** stories `S1`, `S2`, …, each one case told in a few sentences, with its
+  references and the roles it involves.
+- **Redo:** a source is added, or a story turns out wrong.
+
+### 6. Chaos on stories
+
+- **Goal:** the events the stories show that the chaos round missed.
+- **Input:** for `story-<role>`, the role's brief, the brief, the stories and the merged
+  chaos round.
+- **Output:** new stickies under the rules of stage 4, each naming the story it comes from.
+  The counts of stage 4 do not apply: a story shows what it shows.
+- **Merge:** `merge-stories` checks and merges them as `merge-chaos` does, every check
+  but the counts, with IDs `<role>-s<n>`; a failed check is handled as in stage 4.
+- **Redo:** as stage 4, and when the stories or the merged chaos round are replaced.
+
+### 7. Timeline
+
+- **Goal:** one ordered timeline of the domain.
+- **Input:** both merged rounds, and the parent's marks in `context`.
+- **Output:** the phases and the pivotal events between them; every sticky in order,
+  duplicates merged into one event that lists the IDs of its source stickies; and hot
+  spots `H1`, `H2`, …, each with its problem in one line and the IDs of the stickies
+  behind it. Every sticky ID of both rounds appears exactly once.
+- **Verify:** `verify-timeline` checks that every sticky ID appears exactly once, that
+  each merged event joins real duplicates, and that every hot spot names existing
+  stickies. Without a `critical` or `high` finding the timeline is `verified`; with one
+  it is `disputed`, and you decide as orchestrate's step 5 says.
+- **Redo:** a merged round is replaced, or a new mark changes an event.
+
+### 8. Hot spot vote
+
+- **Goal:** the hot spots that hurt each role most.
+- **Input:** for `vote-<role>`, the role's brief, the brief, the timeline and the vote
+  parameters.
+- **Output:** a ballot. A role votes for the pain of its own role, not for general
+  importance or ease of fixing: exactly the configured number of votes, at most two on one
+  hot spot, existing hot spot IDs only, and one sentence per vote.
+- **Tally:** `tally` pins the timeline and every ballot, checks each ballot, rejects a
+  ballot that breaks a rule by its role's name as a failed check and leaves it out of the
+  count, and counts the votes of each hot spot with the roles that cast them. Its summary
+  names each rejected ballot.
+- **On a rejected ballot,** prepare that role's `vote-<role>` again as in stage 4, with
+  the rule it broke, then `tally` again.
+- **Redo:** the timeline is replaced.
+
+## Redo
+
+When the accepted result of a stage changes (the user corrects it, a source is added, or
+a later check shows it wrong), re-run the stages that depend on it, from the earliest
+stale one. Never prepare again a node that later stages built on:
+
+1. Add its replacement, with a new ID such as `brief-2` and the same `depends_on` edges,
+   and a `supersedes` edge from the replacement to the old node; set the old node
+   `superseded` with the reason. The view now marks every node that depends on it
+   `stale`.
+2. Replace each stale node the same way, from the earliest, its edges and pins pointing
+   at the replacements. A merge, the timeline or the tally is stale as soon as one of its
+   inputs is replaced, and is replaced whole.
+3. A node with no replaced input keeps its result.
+
+The fix of a failed merge or tally check before acceptance is not a redo: it is the new
+attempt that stage 4 describes.
+
+## Rules
+
+- **Responsibility, not tools.** A role's brief describes what the role owns, decides and
+  answers for, and which failures land on it, never the tools it uses: personas defined
+  by their tools described tools instead of events.
+  [#1003](https://github.com/IEZhu/Agents/issues/1003) draws the same lesson for persona
+  files.
+- **The parent never edits a role's result.** Its own marks, such as a reference it could
+  not confirm or a fact it downgrades to an assumption, are `decision` nodes `mark-<n>`,
+  whose summary names the sticky and the reason. They go into the `context` of the later
+  stages' packages and into the report. Reading a merged round to check a reference is a
+  reason to read a result; say it.
+- **The closest canonical agent per role,** for example `software_engineer` for a
+  developer, `devops_engineer` for CI or cloud, `security_expert` for security,
+  `engineering_manager` for a team lead and `product_manager` for product, with the role's
+  brief in `task` and `context`.
+- **Roles, not people.** Actors, stickies and the report name roles; a reference quotes no
+  more of a source than it needs.
+- **Results read by the parent:** the `actors-*` results for the role list, the timeline
+  and the tally for the report, and a merged round only for a stated reason. Everything
+  else stays on the map.
+
+## Report
+
+Write `event-storming-<task_id>.md` into the user's folder, in Markdown:
+
+1. The problem, the scope and the confirmed roles.
+2. The timeline: phases, pivotal events and events, with sticky IDs.
+3. The hot spots by votes, each with the roles that voted for it and their sentences, and
+   any rejected ballot.
+4. The parent's marks, from the `mark-*` nodes.
+5. How many workers ran and what each was for, from the map.
+6. Not covered: Process Level (as-is and to-be on the top hot spot) and Design Level
+   (aggregates, the roles' critique of them, a domain model) are later work.
+
+Then report to the user and close the map as orchestrate's step 8 says.
+
+## Done
+
+Every stage node and the verifier are settled or set aside, the report is in the user's
+folder, and the map is closed. While a stage waits for the user, such as the role list
+of stage 1, the map stays open with the pending question, as orchestrate's step 8 says.

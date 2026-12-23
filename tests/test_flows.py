@@ -637,6 +637,52 @@ def test_readme_catalog_lists_every_builtin_flow():
     assert [flow_id for flow_id in catalog.ids() if f"]({flow_id}.md)" not in table] == []
 
 
+@pytest.mark.asyncio
+async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
+    """Issue #1004: the storm uses only today's tools and agents, and its role cap follows the pin limit."""
+    import re
+
+    import src.server as server
+    from src import flow_persona
+    from src.schemas.subagent import PreparationRequest
+
+    catalog = FlowCatalog()
+    text = catalog.load("event-storming").content
+    flat = " ".join(text.split())
+    assert flow_persona.declared(text)["agent"] == "system_architect"
+
+    registered = {tool.name for tool in await server.mcp.list_tools()}
+    named = set(re.findall(r"`((?:workmap|get_subagent|validate_subagent)_[a-z_]+)`", text))
+    assert {"workmap_update", "get_subagent_context"} <= named
+    assert sorted(named - {"workmap_inputs", "workmap_node"} - registered) == []
+
+    # Every worker's agent exists and its result type is one the exchange accepts; a verifier is a review.
+    table = text.split("## The map", 1)[1].split("\n**", 1)[0]
+    rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in table.splitlines()
+            if line.startswith("| ") and not line.startswith("| Stage") and "---" not in line]
+    agents = catalog.directory.parent / "agents"
+    for stage, nodes, worker, *_ in rows:
+        names = re.findall(r"`([a-z_]+)`", worker)
+        if names:
+            agent, result_type = names if len(names) == 2 else (None, names[0])
+            assert agent is None or (agents / agent / "system_prompt.mdc").is_file(), (stage, agent)
+            assert result_type in {"generic", "review", "implementation", "research"}, (stage, result_type)
+        if "`verifies`" in nodes:
+            assert worker.endswith("`review`"), nodes
+    examples = flat.split("**The closest canonical agent per role,**", 1)[1].split("with the role's brief", 1)[0]
+    for agent in re.findall(r"`([a-z_]+)`", examples):
+        assert (agents / agent / "system_prompt.mdc").is_file(), agent
+
+    # The tally pins the timeline and one ballot per role, so the cap is one below the pin limit.
+    limit = PreparationRequest.model_json_schema()["properties"]["workmap_inputs"]["anyOf"][0]["maxItems"]
+    words = {9: "nine", 10: "ten"}
+    assert limit in words and limit - 1 in words, f"pin limit {limit}: update the flow's role cap"
+    assert f"A storm has at most {words[limit - 1]} roles" in flat
+    assert f"pins at most {words[limit]} work-map nodes (`workmap_inputs`)" in flat
+    # A decision node never settles without a worker result, so nothing may depend on it.
+    assert "Never draw a `depends_on` edge onto one" in flat
+
+
 def test_protocol_runs_a_named_flow_before_improvising():
     """A flow the user asked for by name was improvised; the protocol now names that trigger."""
     from pathlib import Path

@@ -41,10 +41,12 @@ When a flow is task material for a prepared worker, as [code-review-pass](code-r
 | [Review config rollout](review-config-rollout.md) | Install the shared CodeRabbit configuration and the review-discipline section in one repository, with its real base branches, then prove a review arrives | A pull request left for the owner, with the stacks installed and the first review's outcome |
 | [Open-source tuning](open-source-tuning.md) | Tune a skill, implant or agent, or create one, from free and legally available sources, or from a defect this installation's own run produced: probe the gap, extract only the delta, verify facts, wire it to its owners and hand probe cases to A/B eval | A tuned component with its `sources`, a probe case set and a pull request against `dev` |
 | [Orchestrate staged work](orchestrate.md) | Split a task into stages on a work map, delegate each stage to a prepared worker bound to its node, and keep only the map in the parent's context | A closed map whose nodes are validated, verified or accepted, and a report from its view |
+| [Event Storming (Big Picture)](event-storming.md) | Run a Big Picture Event Storming on a work map: actors and evidence from the user's sources, one worker per confirmed role in the chaos rounds, merge and tally workers that check each round, a verified timeline with hot spots, and a vote by each role's pain | The stage results on a closed map and a Markdown report in the user's folder: the timeline, the voted hot spots, the parent's marks and the workers that ran |
 | [Legal reference refresh](legal-reference-refresh.md) | Re-verify a jurisdiction, labour or investment skill whose freshness test came due: one research line per skill from primary sources only, a separate line instructed to refute each claim, a gap critic, then new `as_of` and `review_on` dates | Refreshed skills with a per-claim record, an explicit limits-of-verification section and a pull request against `dev` |
 
 Built-in flows declare their persona: `documentation-refresh` and
-`consistency-audit` run as `tech_writer`, `issue-plan` as `system_architect`, `issue-implementation` as
+`consistency-audit` run as `tech_writer`, `issue-plan` and `event-storming` as
+`system_architect`, `issue-implementation` as
 `software_engineer`, `pr-review` as `code_reviewer`, `thread-close` as
 `investigative_analyst`, `ab-eval` as `ai_senior_engineer`, `verifier-accuracy`
 as `data_analyst`, `autodev-select`
