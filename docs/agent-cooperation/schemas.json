@@ -1385,6 +1385,41 @@
       ],
       "type": "object"
     },
+    "Diagnostic": {
+      "additionalProperties": false,
+      "description": "One problem of a refused request: where it is and what the contract expects there.\n\n``path`` is a JSON path from the request object, ``$``; a problem with the tool's own\narguments starts with ``arguments`` instead. No field carries a value of the request.",
+      "properties": {
+        "path": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "code": {
+          "enum": [
+            "missing",
+            "unknown_field",
+            "invalid_type",
+            "not_one_of",
+            "out_of_range",
+            "invalid_format",
+            "invalid_value",
+            "malformed_request",
+            "unknown_argument"
+          ]
+        },
+        "message": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
     "ErrorResponse": {
       "additionalProperties": false,
       "properties": {
@@ -1513,6 +1548,13 @@
             "null"
           ],
           "default": null
+        },
+        "diagnostics": {
+          "items": {
+            "$ref": "#/schemas/Diagnostic"
+          },
+          "maxItems": 10,
+          "type": "array"
         }
       },
       "required": [

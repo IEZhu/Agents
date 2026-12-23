@@ -59,9 +59,56 @@ was lost, prepare/register a fresh attempt as described above.
 
 Cooperation success responses have top-level `protocol` and `status="ok"`;
 there is no `data` wrapper. Errors have `status="error"`, a string `error` code
-and `message`, with bounded revision/claim diagnostics where relevant. For
-`stale_revision` or `stale_generation`, read current state and reconcile before
-retrying. An `acquire`, `heartbeat`, `checkpoint` or
+and `message`, with bounded revision/claim diagnostics where relevant.
+
+A request refused for its shape answers `invalid_request`, or
+`unsupported_version` when `protocol` is missing or another version, and names
+what to correct in `diagnostics`. The registration above with
+`"resource_type": "path"` is answered with (the error fields that stay null are
+left out here):
+
+```json
+{
+  "protocol": "agents-core/cooperation/1",
+  "status": "error",
+  "error": "invalid_request",
+  "message": "Invalid cooperation request. $.scope[0].resource_type: Must be one of physical_file, physical_subtree, logical_intent, integration_target, shared_git, heavy_execution, external_quota.",
+  "diagnostics": [
+    {
+      "path": "$.scope[0].resource_type",
+      "code": "not_one_of",
+      "message": "Must be one of physical_file, physical_subtree, logical_intent, integration_target, shared_git, heavy_execution, external_quota."
+    }
+  ]
+}
+```
+
+- `path` is a JSON path from the request object, `$`, such as
+  `$.action.claims[0].expected_revision`; the `kind` that selects an action is
+  not a segment of it. A problem with the tool's own arguments, such as a
+  request's fields sent beside `request` instead of inside it, has a path that
+  starts with `arguments`.
+- `code` is one of `missing`, `unknown_field`, `invalid_type`, `not_one_of`,
+  `out_of_range`, `invalid_format`, `invalid_value`, `malformed_request` (the
+  request is not one bounded JSON object: malformed JSON, a duplicate key, a
+  non-finite number, more than 32 KiB or deeper than eight levels) and
+  `unknown_argument` (a tool argument other than `request` and `workspace`).
+- `message` says what the schema expects there: the allowed values, the
+  required keys of a missing object or list (`Required: an object with
+  trigger.`), or the fields the object takes for its first unknown field.
+- The parser reports every problem of a request at once, so one refusal is
+  normally enough to correct it. At most ten are listed; the top-level
+  `message` gives the first one and counts the others.
+- No diagnostic carries a value of the request, which can hold a capability or
+  a message body. The only text of the request it shows is the name of a field
+  the schema does not have, cut to 64 characters and escaped.
+
+A rule the service checks after the shape, such as a snapshot time in the
+future, also answers `invalid_request`, with its own `message` and no
+`diagnostics`.
+
+For `stale_revision` or `stale_generation`, read current state and reconcile
+before retrying. An `acquire`, `heartbeat`, `checkpoint` or
 `release` sent with the revision of the participant's own last call is not
 refused because unrelated sessions wrote since. `stale_revision` on one of
 them means an event after that revision named the caller, the child it relays

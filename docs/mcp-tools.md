@@ -132,7 +132,9 @@ are available as `agents-core://cooperation/schema` from the connected server, e
 model defined once and referenced as `#/schemas/<Name>` within that one document, and one
 model with its references alone from `agents-core://cooperation/schema/{name}`. Each tool
 lists an open output schema naming its own closed one there rather than the closure itself,
-and validates every response against its model before sending it.
+and validates every response against its model before sending it. A request refused for its
+shape names each wrong field in `diagnostics`, by JSON path and what the schema expects there
+([registration and responses](agent-cooperation/runtime.md#registration-and-responses)).
 
 | Tool | Purpose and boundary | Reference |
 |---|---|---|

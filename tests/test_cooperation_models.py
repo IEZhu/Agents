@@ -2,12 +2,15 @@
 import json
 from copy import deepcopy
 from pathlib import Path
+from typing import get_args, get_type_hints
 
 import jsonschema
 import pytest
 from pydantic import ValidationError
 
-from src.cooperation.models import (ACTION_MODELS, PROTOCOL, SCHEMA_REF_TEMPLATE,
+from src import request_diagnostics
+from src.cooperation import models, shape
+from src.cooperation.models import (ACTION_MODELS, MAX_DIAGNOSTICS, PROTOCOL, SCHEMA_REF_TEMPLATE,
                                     ApplyRequest, ApplyResponse, Artifact, ErrorResponse,
                                     EventEnvelope, InvalidRequest, ReadResponse,
                                     RegisterResponse, json_schemas,
@@ -545,3 +548,228 @@ def test_the_acknowledgement_window_covers_a_turn_gap_and_stays_bounded():
     action["terms"]["acknowledgement_timeout_seconds"] = 86401
     with pytest.raises(ValidationError):
         parse_apply(request(action))
+
+
+# What a refused shape tells its caller (#599): every case below is a mistake a session made
+# and could not diagnose from "Invalid cooperation request." alone.
+REGISTRATION = {"protocol": PROTOCOL, "checkout_path": "/checkout", "root_task_id": "root",
+                "task_id": "task", "attempt_id": "1", "scope": [RESOURCE]}
+READ = {"protocol": PROTOCOL, "repository_id": "repo"}
+RECOVER = {"kind": "recover", "service_epoch": 2, "previous_generation": 1,
+           "execution_evidence": {"kind": "stopped", "reference": "host:execution/1", "execution_id": "exec-1"},
+           "reconciliation": {"checkpoint_id": None, "inspected": True, "summary": "Dirty state reviewed"}}
+
+
+def refused(operation, value):
+    """The error response the server sends for a request that operation's parser refuses."""
+    try:
+        getattr(models, "parse_" + operation)(value)
+    except ValueError as error:
+        response = shape.refusal(operation, error)
+        # The closed response model accepts it, so the server never falls back to store_unavailable.
+        assert ErrorResponse.model_validate(response).model_dump(mode="json")["diagnostics"] == (
+            response["diagnostics"])
+        return response
+    raise AssertionError("the request was accepted")
+
+
+def problems(response):
+    return {item["path"]: item["code"] for item in response["diagnostics"]}
+
+
+def messages(response):
+    return {item["path"]: item["message"] for item in response["diagnostics"]}
+
+
+def response_lines(response):
+    return [(item["path"], item["code"], item["message"]) for item in response["diagnostics"]]
+
+
+def test_an_unknown_resource_type_names_its_path_and_the_allowed_values():
+    response = refused("register", {**REGISTRATION, "scope": [
+        {"resource_type": "path", "resource_key": "src/a.py", "access": "rw"}]})
+    assert response["error"] == "invalid_request"
+    assert problems(response) == {"$.scope[0].resource_type": "not_one_of", "$.scope[0].access": "not_one_of"}
+    told = messages(response)
+    assert told["$.scope[0].resource_type"] == (
+        "Must be one of physical_file, physical_subtree, logical_intent, integration_target, "
+        "shared_git, heavy_execution, external_quota.")
+    for value in get_args(models.ResourceType):
+        assert value in told["$.scope[0].resource_type"]
+    for value in get_args(models.Access):
+        assert value in told["$.scope[0].access"]
+    # The message alone settles the first problem and counts the rest.
+    assert response["message"] == ("Invalid cooperation request. 2 problems, all in diagnostics; the first: "
+                                   "$.scope[0].resource_type: " + told["$.scope[0].resource_type"])
+
+
+@pytest.mark.parametrize("operation,value,expected", [
+    ("apply", request({"kind": "acquire", "resources": [RESOURCE], "work_unit_id": "unit-1"}),
+     {"$.action.checkpoint": "missing"}),
+    ("apply", request({"kind": "acquire", "claims": [RESOURCE]}),
+     {"$.action.resources": "missing", "$.action.work_unit_id": "missing",
+      "$.action.checkpoint": "missing", "$.action.claims": "unknown_field"}),
+    ("apply", request({"kind": "release", "claim_ids": ["claim-1"], "checkpoint_id": "checkpoint-1"}),
+     {"$.action.claims": "missing", "$.action.reason": "missing",
+      "$.action.claim_ids": "unknown_field", "$.action.checkpoint_id": "unknown_field"}),
+    ("apply", request({"kind": "release", "claims": [{"claim_id": "claim-1", "revision": 676}], "reason": "Done"}),
+     {"$.action.claims[0].expected_revision": "missing", "$.action.claims[0].revision": "unknown_field"}),
+    ("apply", request({"kind": "release", "claims": [CLAIM]}), {"$.action.reason": "missing"}),
+    ("apply", request({"kind": "checkpoint", "checkpoint_id": "checkpoint-1", "release_ready": True,
+                       "checks": [{"name": "py_compile", "status": "pass", "detail": "clean"}]}),
+     {"$.action.checks[0].status": "not_one_of", "$.action.checks[0].detail": "unknown_field"}),
+    ("apply", request({**RECOVER, "reconciliation": {**RECOVER["reconciliation"], "inspected_note": None}}),
+     {"$.action.reconciliation.inspected_note": "unknown_field"}),
+    ("apply", request({**RECOVER, "reconciliation": {**RECOVER["reconciliation"], "claims": [CLAIM]}}),
+     {"$.action.reconciliation.claims": "unknown_field"}),
+    ("apply", request({"kind": "acquired"}), {"$.action.kind": "not_one_of"}),
+    ("apply", request({"work_unit_id": "unit-1"}), {"$.action.kind": "missing"}),
+    ("apply", {**request({}), "action": "heartbeat"}, {"$.action": "invalid_type"}),
+    ("read", {**READ, "participant_id": "p1", "capability": "private-capability"},
+     {"$.participant_id": "unknown_field", "$.capability": "unknown_field"}),
+    ("read", {**READ, "limit": 101, "offset": -1, "cursor": "1", "repository_id": "re po",
+              "task_ids": ["task"] * 51},
+     {"$.limit": "out_of_range", "$.offset": "out_of_range", "$.cursor": "invalid_type",
+      "$.repository_id": "invalid_format", "$.task_ids": "out_of_range"}),
+    ("register", {key: value for key, value in REGISTRATION.items() if key != "scope"}, {"$.scope": "missing"}),
+    ("send", {**READ, "participant_id": "p1", "capability": "private-capability"},
+     {"$.operation_id": "missing", "$.recipient_id": "missing", "$.body": "missing"}),
+])
+def test_one_refusal_names_every_wrong_field_of_a_request(operation, value, expected):
+    response = refused(operation, value)
+    assert response["error"] == "invalid_request"
+    assert problems(response) == expected
+    first = response["diagnostics"][0]
+    assert f"{first['path']}: {first['message']}" in response["message"]
+
+
+def test_the_tag_that_selects_an_action_is_not_a_path_segment():
+    """Pydantic's location reads action, acquire, checkpoint; the request has no key acquire."""
+    with pytest.raises(ValidationError) as error:
+        parse_apply(request({"kind": "acquire", "resources": [RESOURCE], "work_unit_id": "unit-1"}))
+    assert error.value.errors()[0]["loc"] == ("action", "acquire", "checkpoint")
+    # checkpoint is both an action kind and a field of two other actions.
+    assert problems(refused("apply", request({"kind": "declare_intent"}))) == {"$.action.checkpoint": "missing"}
+    assert problems(refused("apply", request({"kind": "checkpoint"}))) == {"$.action.checkpoint_id": "missing"}
+    nested = refused("apply", request({"kind": "checkpoint", "checkpoint_id": "c", "checkpoint": CHECKPOINT}))
+    assert problems(nested) == {"$.action.checkpoint": "unknown_field"}
+
+
+def test_a_missing_field_says_what_it_has_to_be():
+    told = messages(refused("apply", request({"kind": "acquire", "claims": [RESOURCE]})))
+    assert told["$.action.checkpoint"] == "Required: an object with trigger."
+    assert told["$.action.resources"] == "Required: a list of objects with resource_type, resource_key, access."
+    assert told["$.action.work_unit_id"] == "Required: a string."
+    assert told["$.action.claims"] == (
+        "Unknown field. This object takes: kind, resources, work_unit_id, checkpoint, agreement_id.")
+    release = messages(refused("apply", request({"kind": "release"})))
+    assert release["$.action.claims"] == "Required: a list of objects with claim_id, expected_revision."
+    scope = messages(refused("register", {**REGISTRATION, "scope": [{"resource_key": "src/a.py"}]}))
+    assert scope["$.scope[0].access"] == "Required: one of snapshot_read, write, integrate."
+    recover = messages(refused("apply", request({**RECOVER, "reconciliation": {"inspected": True}})))
+    assert recover["$.action.reconciliation.checkpoint_id"] == "Required: a string or null."
+    missing = messages(refused("apply", {key: value for key, value in request({}).items() if key != "action"}))
+    assert missing["$.action"].startswith("Required: an object whose kind is one of ")
+    for model in ACTION_MODELS:
+        assert get_args(model.model_fields["kind"].annotation)[0] in missing["$.action"]
+    kind = messages(refused("apply", request({"work_unit_id": "unit-1"})))
+    assert kind["$.action.kind"] == missing["$.action"].replace("an object whose kind is ", "")
+
+
+def test_unknown_fields_of_one_kind_of_object_list_its_fields_once():
+    told = messages(refused("register", {**REGISTRATION, "scope": [
+        {**RESOURCE, "mode": "write", "note": "first"}, {**RESOURCE, "mode": "write"}]}))
+    assert told == {"$.scope[0].mode": "Unknown field. This object takes: resource_type, resource_key, access.",
+                    "$.scope[0].note": "Unknown field.", "$.scope[1].mode": "Unknown field."}
+
+
+def test_validator_rules_reach_the_caller_as_diagnostics():
+    parent = refused("register", {**REGISTRATION, "parent_id": "parent"})
+    assert response_lines(parent) == [("$", "invalid_value", "Parent identity and capability must be supplied together.")]
+    blank = refused("apply", request({"kind": "cancel", "reason": "   "}))
+    assert response_lines(blank) == [("$.action.reason", "invalid_value", "Text must not be blank.")]
+    paused = refused("apply", request({"kind": "checkpoint", "checkpoint_id": "checkpoint-1", "external_quota": [
+        {"resource_key": "github.com/owner:reviewer", "kind": "paused", "evidence": "limit response",
+         "observed_at": 1.0}]}))
+    assert response_lines(paused) == [("$.action.external_quota[0]", "invalid_value",
+                                       "A paused allowance must publish its next free time and where the wait came from.")]
+
+
+def test_malformed_and_unsupported_requests_say_what_is_wrong():
+    duplicate = refused("read", '{"protocol":"agents-core/cooperation/1","repository_id":"repo","limit":1,"limit":2}')
+    assert response_lines(duplicate) == [("$", "malformed_request", "Duplicate JSON object key.")]
+    assert response_lines(refused("read", "{not json")) == [("$", "malformed_request", "Malformed JSON request.")]
+    assert response_lines(refused("read", "[1]")) == [("$", "malformed_request", "Request must be a JSON object.")]
+    for value in ({"repository_id": "repo"}, {**READ, "protocol": "agents-core/cooperation/2"}):
+        unsupported = refused("read", value)
+        assert unsupported["error"] == "unsupported_version"
+        assert response_lines(unsupported) == [("$.protocol", "not_one_of", f"Must be {PROTOCOL}.")]
+        assert unsupported["message"] == f"Unsupported cooperation protocol. $.protocol: Must be {PROTOCOL}."
+
+
+SENTINEL = "DO-NOT-ECHO-7c1f"
+
+
+@pytest.mark.parametrize("operation,value", [
+    ("register", {**REGISTRATION, "checkout_path": 7, "root_task_id": f"{SENTINEL} root", "role": "  ",
+                  "communication_mode": SENTINEL, "parent_id": SENTINEL, "parent_capability": SENTINEL * 400,
+                  "scope": [{"resource_type": SENTINEL, "resource_key": "", "access": SENTINEL, "note": SENTINEL}]}),
+    ("apply", {**request({"kind": SENTINEL, "reason": SENTINEL}), "capability": SENTINEL * 400}),
+    ("apply", {**request({"kind": "release", "claims": [{"claim_id": f"{SENTINEL}/x", "revision": SENTINEL}],
+                          "reason": SENTINEL * 400, "extra": {"nested": SENTINEL}}), "capability": [SENTINEL]}),
+    ("apply", request({"kind": "checkpoint", "checkpoint_id": "c", "external_quota": [
+        {"resource_key": SENTINEL, "kind": "paused", "evidence": SENTINEL, "observed_at": 1.0}],
+        "checks": [{"name": SENTINEL, "status": SENTINEL}]})),
+    ("send", {**READ, "participant_id": "p1", "capability": SENTINEL, "operation_id": "op",
+              "recipient_id": f"../{SENTINEL}", "body": SENTINEL * 400, "kind": SENTINEL, "expires_at": SENTINEL}),
+    ("read", {**READ, "quota_keys": [SENTINEL], "task_ids": [SENTINEL + "!"], "cursor": SENTINEL}),
+    ("read", '{"protocol":"agents-core/cooperation/1","x":{"' + SENTINEL + '":1,"' + SENTINEL + '":2}}'),
+    ("read", {**READ, "protocol": SENTINEL}),
+])
+def test_a_refusal_never_carries_a_value_of_the_request(operation, value):
+    response = refused(operation, value)
+    assert response["diagnostics"]
+    assert SENTINEL not in json.dumps(response)
+
+
+def test_an_unknown_field_name_is_shown_bounded_and_escaped():
+    """The one caller-written text a diagnostic shows is the name of a field the model lacks."""
+    hostile = 'ctl\x00\n"quote' * 400
+    response = refused("read", {**READ, "secret-extra": 1, hostile: 2, "ключ": 3})
+    paths = list(problems(response))
+    assert paths[0] == '$["secret-extra"]'
+    assert paths[2] == '$["\\u043a\\u043b\\u044e\\u0447"]'
+    assert paths[1].startswith('$["ctl\\u0000\\n\\"quote') and paths[1].endswith('..."]')
+    assert len(paths[1]) == len('$[""]') + request_diagnostics.KEY_MAX + len("...")
+    assert all(path.isascii() and path.isprintable() for path in paths)
+    assert len(json.dumps(response)) < 2000
+
+
+def test_a_refusal_is_bounded_whatever_the_request_holds():
+    wrong = {"resource_type": "path", "resource_key": "", "access": "rw", "x" * 3000: 1}
+    response = refused("register", {**REGISTRATION, "scope": [wrong] * 10})
+    assert len(response["diagnostics"]) == MAX_DIAGNOSTICS
+    assert response["message"].startswith(
+        f"Invalid cooperation request. 40 problems, the first {MAX_DIAGNOSTICS} in diagnostics; the first: ")
+    for item in response["diagnostics"]:
+        assert len(item["path"]) <= request_diagnostics.PATH_MAX
+        assert len(item["message"]) <= request_diagnostics.MESSAGE_MAX
+    # Too many diagnostics, an unlisted code, a value beside the three fields: all refused.
+    error = {"protocol": PROTOCOL, "status": "error", "error": "invalid_request", "message": "Invalid"}
+    entry = response["diagnostics"][0]
+    assert ErrorResponse.model_validate(error).diagnostics == []
+    for diagnostics in ([entry] * (MAX_DIAGNOSTICS + 1), [{**entry, "code": "other"}],
+                        [{**entry, "value": "received"}], [{**entry, "path": "$" * 257}],
+                        [{**entry, "message": ""}]):
+        with pytest.raises(ValidationError):
+            ErrorResponse.model_validate({**error, "diagnostics": diagnostics})
+
+
+def test_diagnostic_codes_and_request_models_cover_what_the_server_uses():
+    assert set(get_args(models.DiagnosticCode)) == {
+        *request_diagnostics.CODES, shape.MALFORMED_REQUEST, shape.UNKNOWN_ARGUMENT}
+    parsers = {name.removeprefix("parse_") for name in dir(models) if name.startswith("parse_")}
+    assert parsers == set(shape.REQUEST_MODELS)
+    for operation, model in shape.REQUEST_MODELS.items():
+        assert get_type_hints(getattr(models, "parse_" + operation))["return"] is model
+

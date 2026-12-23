@@ -13,6 +13,8 @@ from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, RootModel,
                       StringConstraints, TypeAdapter, model_validator)
 from pydantic.json_schema import models_json_schema
 
+from src.request_diagnostics import MESSAGE_MAX, PATH_MAX
+
 from .quota import MAX_WAIT_SECONDS, canonical_quota_key
 
 PROTOCOL = "agents-core/cooperation/1"
@@ -24,6 +26,8 @@ MAX_JSON_DEPTH = 8
 MAX_ITEMS = 50
 ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 3600
 MAX_ACKNOWLEDGEMENT_TIMEOUT_SECONDS = 86400
+# A refused request names at most this many of its problems; its message counts the rest.
+MAX_DIAGNOSTICS = 10
 
 
 def _nonblank(value: str) -> str:
@@ -598,6 +602,25 @@ ErrorCode = Literal["invalid_request", "unsupported_version", "workspace_require
                     "priority_wait", "execution_lease_required", "artifact_mismatch", "mailbox_full"]
 
 
+# The codes of src.request_diagnostics, which names a refused field, and two of this protocol:
+# a request that cannot be read as one bounded JSON object, and a tool argument beside
+# request and workspace.
+DiagnosticCode = Literal["missing", "unknown_field", "invalid_type", "not_one_of", "out_of_range",
+                         "invalid_format", "invalid_value", "malformed_request", "unknown_argument"]
+
+
+class Diagnostic(StrictModel):
+    """One problem of a refused request: where it is and what the contract expects there.
+
+    ``path`` is a JSON path from the request object, ``$``; a problem with the tool's own
+    arguments starts with ``arguments`` instead. No field carries a value of the request.
+    """
+
+    path: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=PATH_MAX)]
+    code: DiagnosticCode
+    message: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=MESSAGE_MAX)]
+
+
 class ErrorResponse(StrictModel):
     protocol: Protocol = PROTOCOL
     status: Literal["error"] = "error"
@@ -614,6 +637,8 @@ class ErrorResponse(StrictModel):
     participant_id: Identifier | None = None
     resource_key: Text | None = None
     next_free_at: Timestamp | None = None
+    # Set on a request refused for its shape, invalid_request or unsupported_version (#599).
+    diagnostics: Annotated[list[Diagnostic], Field(max_length=MAX_DIAGNOSTICS)] = Field(default_factory=list)
 
 
 class IdentityProjection(StrictModel):

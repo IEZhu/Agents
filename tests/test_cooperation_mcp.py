@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager
 import json
 from types import SimpleNamespace
 import sys
+from typing import get_args
 
 import httpx
 import jsonschema
@@ -13,13 +14,18 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Implementation
 
 import src.server as server
-from src.cooperation.models import PROTOCOL
+from src.cooperation.models import MAX_DIAGNOSTICS, PROTOCOL, ResourceType
+from src.request_diagnostics import MESSAGE_MAX, PATH_MAX
 from src.daemon.app import create_app
 from tests.test_cooperation_identity import checkouts
 from tests.test_cooperation_mailbox import RECENCY
 
 
 TOKEN = "x" * 48
+# A shape refusal names at most MAX_DIAGNOSTICS problems of bounded path and message, so its
+# size depends on that and never on the request (#599): the error object with its message,
+# then each diagnostic, JSON escaping at worst doubling a path or a message.
+REFUSAL_CEILING = 1200 + MAX_DIAGNOSTICS * (2 * (PATH_MAX + MESSAGE_MAX) + 100)
 NAMES = ("cooperation_register", "cooperation_read", "cooperation_apply",
          "cooperation_send", "cooperation_receive", "cooperation_ack",
          "cooperation_request_status", "cooperation_request_update", "cooperation_wait")
@@ -242,6 +248,15 @@ async def test_http_retains_external_access_and_single_lifecycle(checkouts, coor
             assert (await call(http, "cooperation_apply", {"request": apply, "workspace": str(external)}, identity))["status"] == "ok"
             denied = await call(http, "cooperation_register", {"request": registration(main)}, identity)
             assert denied["error"] == "scope_denied"
+            # A well-formed request for a checkout outside the grant is not a shape refusal.
+            assert denied["message"] == "Checkout is outside registered physical access."
+            assert denied["diagnostics"] == []
+            misshapen = {**registration(external), "scope": [
+                {"resource_type": "path", "resource_key": "file.py", "access": "write"}]}
+            refused = await call(http, "cooperation_register", {"request": misshapen}, identity)
+            assert refused["error"] == "invalid_request"
+            assert [(item["path"], item["code"]) for item in refused["diagnostics"]] == [
+                ("$.scope[0].resource_type", "not_one_of")]
             forged = await call(http, "cooperation_read", {"request": {**read, "repository_id": "repository_wrong"}}, identity)
             assert forged["error"] == "unauthorized_actor"
             assert len(coordinator.instances) == 1 and coordinator.instances[0].started == 1
@@ -315,7 +330,10 @@ async def test_disabled_daemon_does_not_create_authority(checkouts, coordinator,
 async def test_strict_mcp_errors_are_bounded_and_redacted(bad):
     content, structured = await server.mcp.call_tool("cooperation_read", bad)
     assert structured["error"] == "invalid_request"
-    assert len(content[0].text) < 512 and "DO_NOT_ECHO" not in content[0].text
+    assert len(content[0].text) < REFUSAL_CEILING and "DO_NOT_ECHO" not in content[0].text
+    # Each of them says which part is wrong, with a path and a code from the closed set.
+    assert 1 <= len(structured["diagnostics"]) <= 2
+    assert server.ReadResponse.model_validate(structured).root.diagnostics
 
 
 @pytest.mark.asyncio
@@ -332,8 +350,64 @@ async def test_strict_mcp_errors_are_bounded_and_redacted(bad):
 async def test_mailbox_mcp_wrappers_reject_invalid_input_without_leakage(name, bad):
     content, structured = await server.mcp.call_tool(name, bad)
     assert structured["error"] == "invalid_request"
-    assert len(content[0].text) < 512
+    assert len(content[0].text) < REFUSAL_CEILING
     assert "DO_NOT_ECHO" not in content[0].text and "PRIVATE_BODY" not in content[0].text
+    assert structured["diagnostics"]
+
+
+@pytest.mark.asyncio
+async def test_a_refused_shape_tells_the_client_which_field_and_what_is_allowed():
+    """#599: `resource_type: "path"` came back as a bare invalid_request, with no field named."""
+    bad = {**registration("/checkout"), "scope": [
+        {"resource_type": "path", "resource_key": "file.py", "access": "write"}]}
+    content, structured = await server.mcp.call_tool("cooperation_register", {"request": bad})
+    assert json.loads(content[0].text) == structured
+    assert structured["error"] == "invalid_request"
+    [problem] = structured["diagnostics"]
+    assert (problem["path"], problem["code"]) == ("$.scope[0].resource_type", "not_one_of")
+    for value in get_args(ResourceType):
+        assert value in problem["message"]
+    assert structured["message"] == f"Invalid cooperation request. $.scope[0].resource_type: {problem['message']}"
+    jsonschema.validate(structured, server.RegisterResponse.model_json_schema())
+    # The same request as raw JSON is refused the same way.
+    _, raw = await server.mcp.call_tool("cooperation_register", {"request": json.dumps(bad)})
+    assert raw == structured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", NAMES)
+async def test_fields_sent_beside_the_request_are_named_as_tool_arguments(name):
+    """A call with the request's fields as tool arguments is told where they go."""
+    flat = {"protocol": PROTOCOL, "repository_id": "repo"}
+    content, structured = await server.mcp.call_tool(name, flat)
+    assert json.loads(content[0].text) == structured
+    assert [(item["path"], item["code"]) for item in structured["diagnostics"]] == [
+        ("arguments.request", "missing"), ("arguments.protocol", "unknown_argument"),
+        ("arguments.repository_id", "unknown_argument")]
+    assert "a field of the request goes inside request" in structured["diagnostics"][1]["message"]
+    assert structured["diagnostics"][2]["message"] == "Unknown tool argument."
+    model = getattr(server, server.SCHEMA_IN_RESOURCE_TOOLS[name])
+    assert model.model_validate(structured).root.error == "invalid_request"
+    _, long_workspace = await server.mcp.call_tool(name, {"request": flat, "workspace": "w" * 4001})
+    assert [(item["path"], item["code"]) for item in long_workspace["diagnostics"]] == [
+        ("arguments.workspace", "out_of_range")]
+
+
+@pytest.mark.asyncio
+async def test_the_largest_refusal_stays_under_its_ceiling():
+    hostile = '\\"' * 200
+    wrong = {"resource_type": "path", "resource_key": "", "access": "rw", hostile: 1}
+    bad = {**registration("/checkout"), "scope": [wrong] * 12}
+    content, structured = await server.mcp.call_tool("cooperation_register", {"request": bad})
+    assert structured["error"] == "invalid_request" and len(structured["diagnostics"]) == MAX_DIAGNOSTICS
+    assert len(content[0].text) < REFUSAL_CEILING
+    many = {f"argument_{index}": hostile for index in range(40)}
+    content, structured = await server.mcp.call_tool("cooperation_register", many)
+    assert len(structured["diagnostics"]) == MAX_DIAGNOSTICS
+    assert structured["message"].startswith(
+        f"Invalid cooperation request. 41 problems, the first {MAX_DIAGNOSTICS} in diagnostics; the first: ")
+    assert len(content[0].text) < REFUSAL_CEILING
+    assert server.RegisterResponse.model_validate(structured).root.error == "invalid_request"
 
 
 @pytest.mark.parametrize("model", [server.SendResponse, server.ReceiveResponse, server.AckResponse,

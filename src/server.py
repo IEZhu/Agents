@@ -109,6 +109,7 @@ from src.schemas.subagent import (MAX_REQUEST_CHARS, PreparationError, Preparati
 from src.cooperation.models import (RegisterResponse, ReadResponse, ApplyResponse,
                                     SendResponse, ReceiveResponse, AckResponse,
                                     RequestStatusResponse, WaitResponse)
+from src.cooperation import shape as cooperation_shape
 
 READINESS_SHUTDOWN_WAIT_SECONDS = 5.0
 
@@ -276,19 +277,8 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
                     "cooperation_request_status", "cooperation_request_update", "cooperation_wait"):
             # FastMCP otherwise drops unknown wrapper keys and may coerce JSON
             # before the strict cooperation parser sees the original request.
-            try:
-                if type(arguments) is not dict or set(arguments) - {"request", "workspace"}:
-                    raise ValueError()
-                if "request" not in arguments:
-                    raise ValueError()
-                workspace = arguments.get("workspace")
-                if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-                    raise ValueError()
-                encoded = json.dumps(arguments, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
-                if len(encoded.encode("utf-8")) > 32768:
-                    raise ValueError()
-            except (ValueError, TypeError, UnicodeError, RecursionError, OverflowError):
-                response = _cooperation_error("invalid_request", "Invalid cooperation request.")
+            response = cooperation_shape.argument_refusal(arguments)
+            if response is not None:
                 return [TextContent(type="text", text=json.dumps(response))], response
             return await super().call_tool(name, arguments)
         if name not in ("get_subagent_context", "validate_subagent_result", "workmap_submit"):
@@ -747,7 +737,7 @@ def cooperation_schema() -> str:
 
 @mcp.resource("agents-core://cooperation/schema/{name}", name="cooperation-schema-model",
               title="One cooperation protocol schema", mime_type="application/json",
-              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against the whole document's 47,708. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
+              description="One named agents-core/cooperation/1 schema and everything it references, in the layout of agents-core://cooperation/schema. Read this instead of the whole document when one request or action is what you need: RegisterRequest is about 1,700 characters against about 48,500 for the whole document. The whole document remains the shorter read for the responses. No workspace or enabled coordinator is required.")
 def cooperation_schema_model(name: str) -> str:
     from src.cooperation.models import json_schema_closure
     document = json_schema_closure(name)
@@ -760,13 +750,14 @@ async def _cooperation_call(operation, request, ctx, workspace):
     from src.cooperation import models
     from src.cooperation.identity import IdentityError, resolve_identity
     from src.cooperation.store import CooperationError
+    refused = cooperation_shape.workspace_refusal(workspace)
+    if refused is not None:
+        return refused
     try:
-        if workspace is not None and (type(workspace) is not str or len(workspace) > 4000):
-            raise ValueError()
         parsed = getattr(models, "parse_" + operation)(request)
     except ValueError as error:
-        code = "unsupported_version" if getattr(error, "code", None) == "unsupported_version" else "invalid_request"
-        return _cooperation_error(code, "Invalid cooperation request.")
+        # Names each refused field and what the schema expects there, never a value (#599).
+        return cooperation_shape.refusal(operation, error)
     try:
         http_request = ctx.request_context.request if ctx is not None else None
     except (AttributeError, ValueError):
