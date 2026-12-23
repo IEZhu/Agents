@@ -696,7 +696,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         assert found, pattern
         return numbers[found.group(1)]
 
-    # Every row's pins fit the limit whatever words name them: a group counts at its cap.
+    # Every row's pins fit the limit: a pins cell names nodes only in backticks, as groups at their
+    # caps or through the one phrase below, and any other word in it fails the test.
     roles = cap(r"A storm has at most (\w+) roles")
     caps = {"chaos-*": roles, "story-*": roles, "vote-*": roles}
     for nodes in (row[1] for row in rows):
@@ -708,8 +709,10 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     def pin_count(pins):
         """The most nodes a pins cell can name: one per name, a group's cap per group."""
         names = re.findall(r"`([^`]+)`", pins)
-        assert all(name in caps for name in names if name.endswith("-*")), pins
+        assert all(name in caps for name in names if "*" in name or "<" in name), pins
         serving = caps["report-*"] if "the reports that serve the role" in pins else 0
+        rest = re.sub(r"`[^`]+`|the reports that serve the role|\b(?:none|every|and)\b|,", "", pins)
+        assert not rest.strip(), (pins, rest)
         return sum(caps.get(name, 1) for name in names) + serving
 
     for stage, nodes, worker, depends_on, pins in rows:
@@ -752,8 +755,10 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "keep them all and prepare `merge-chaos` again with a new `attempt_id`" in flat
     assert "`preserved` is never waived" in flat
     assert "A check left unrun is not a waiver." in flat
-    # Staleness reaches only a replaced node's direct dependants, so a redo launches nothing behind one.
+    # Staleness reaches only a replaced node's direct dependants, so a redo launches nothing behind one,
+    # and a ballot the user leaves out is set aside so that the tally can still run.
     assert "Launch nothing that depends on a stale node, directly or through others" in flat
+    assert "set it `blocked` with the mark as its reason, move the tally's `depends_on` edge" in flat
 
 
 def test_protocol_runs_a_named_flow_before_improvising():
