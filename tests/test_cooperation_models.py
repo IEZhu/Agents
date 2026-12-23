@@ -7,7 +7,7 @@ from typing import get_args, get_type_hints
 
 import jsonschema
 import pytest
-from pydantic import ValidationError
+from pydantic import ConfigDict, ValidationError, create_model
 
 from src import request_diagnostics
 from src.cooperation import models, shape
@@ -764,6 +764,31 @@ def test_a_refusal_is_bounded_whatever_the_request_holds():
                         [{**entry, "message": ""}]):
         with pytest.raises(ValidationError):
             ErrorResponse.model_validate({**error, "diagnostics": diagnostics})
+
+
+def test_a_path_and_a_message_are_cut_to_the_bounds_the_response_declares():
+    """No request model reaches either bound today; one that did must still fit the closed response."""
+    closed = ConfigDict(extra="forbid")
+    wide = create_model("Wide", __config__=closed,
+                        **{f"field_{index:02d}_{'x' * 20}": (int, 0) for index in range(20)})
+    with pytest.raises(ValidationError) as error:
+        wide.model_validate({"other": 1})
+    [problem], total = request_diagnostics.diagnostics(error.value, wide, 5)
+    assert total == 1 and problem["path"] == "$.other"
+    assert problem["message"].startswith("Unknown field. This object takes: field_00_")
+    assert len(problem["message"]) == request_diagnostics.MESSAGE_MAX
+    key = "k" * 60
+    deep = create_model("Level0", __config__=closed, **{key: (int, ...)})
+    value: dict = {}
+    for level in range(1, 6):
+        deep = create_model(f"Level{level}", __config__=closed, **{key: (deep, ...)})
+        value = {key: value}
+    with pytest.raises(ValidationError) as error:
+        deep.model_validate(value)
+    [problem], _ = request_diagnostics.diagnostics(error.value, deep, 5)
+    assert problem == {"path": ("$" + f".{key}" * 6)[:request_diagnostics.PATH_MAX], "code": "missing",
+                       "message": "Required: an integer."}
+    assert len(problem["path"]) == request_diagnostics.PATH_MAX
 
 
 def test_diagnostic_codes_and_request_models_cover_what_the_server_uses():

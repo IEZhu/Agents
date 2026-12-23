@@ -412,6 +412,21 @@ async def test_the_largest_refusal_stays_under_its_ceiling():
 
 
 @pytest.mark.asyncio
+async def test_arguments_are_bounded_together_and_a_direct_call_checks_its_workspace():
+    read = {"protocol": PROTOCOL, "repository_id": "repo"}
+    # Each argument is within its own bound; together they pass the 32 KiB of one request.
+    padded = json.dumps({**read, "padding": "p" * 30000})
+    _, structured = await server.mcp.call_tool("cooperation_read", {"request": padded, "workspace": "w" * 3900})
+    assert structured["diagnostics"] == [{"path": "arguments", "code": "malformed_request",
+                                          "message": "The arguments exceed 32768 UTF-8 bytes."}]
+    # The tool functions are also called without the MCP wrapper, which would have refused this.
+    direct = await server._cooperation_call("read", read, None, ["not", "text"])
+    assert direct["error"] == "invalid_request"
+    assert direct["diagnostics"] == [{"path": "arguments.workspace", "code": "invalid_type",
+                                      "message": "Must be a string."}]
+
+
+@pytest.mark.asyncio
 async def test_descriptions_name_the_values_and_fields_a_first_call_needs():
     """#599: the allowed values were only in the schema resource, so a first call guessed them."""
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
