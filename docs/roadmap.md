@@ -27,14 +27,14 @@ The first map planned at 3.6 a week and kept a quarter of each wave in reserve. 
 |---|---|---|---|---|
 | W0 | High | 2026-12-04 to 2026-12-12 | hygiene across themes | 8 |
 | W1 | High | 2026-12-07 to 2027-03-07 | Cooperation between sessions, Day map, Self-development console, Results that hold up | 28 |
-| W2 | High | 2027-03-08 to 2027-05-02 | Watches and the review round cap | 19 |
-| W3 | High | 2027-05-03 to 2027-06-13 | Search and actuality dates | 12 |
-| W4 | High | 2027-06-14 to 2027-07-25 | Instructions that fire | 13 |
-| W5 | High | 2027-07-26 to 2027-09-05 | Session lifecycle tooling | 13 |
-| W6 | Medium | 2027-09-06 to 2028-07-09 | remainders of W1 to W5 | 99 |
-| W7 | Medium | 2028-07-10 to 2029-01-28 | MCP proxy, Peer delegation (/2), Review lenses | 65 |
-| W8 | Low | 2029-01-29 to 2029-06-10 | Runtime and memory follow-ups, Evals and measurement | 42 |
-| W9 | Low | 2029-06-11 to 2030-02-10 | Autodev and flow execution, Instruction guard and hardening, Platform and distribution | 81 |
+| W2 | High | 2027-03-08 to 2027-05-09 | Watches and the review round cap | 19 |
+| W3 | High | 2027-05-10 to 2027-06-20 | Search and actuality dates | 12 |
+| W4 | High | 2027-06-21 to 2027-08-01 | Instructions that fire | 13 |
+| W5 | High | 2027-08-02 to 2027-09-12 | Session lifecycle tooling | 13 |
+| W6 | Medium | 2027-09-13 to 2028-07-16 | remainders of W1 to W5 | 99 |
+| W7 | Medium | 2028-07-17 to 2029-02-04 | MCP proxy, Peer delegation (/2), Review lenses | 65 |
+| W8 | Low | 2029-02-05 to 2029-06-17 | Runtime and memory follow-ups, Evals and measurement | 42 |
+| W9 | Low | 2029-06-18 to 2030-02-24 | Autodev and flow execution, Instruction guard and hardening, Platform and distribution | 81 |
 | | | | **Total** | **380** |
 
 ### W0 — Hygiene (level high)
@@ -80,7 +80,7 @@ Lead issues:
 
 ### W2 — Watches and the review round cap (level high)
 
-2027-03-08 to 2027-05-02, 19 issues planned, 1 carried into W6.
+2027-03-08 to 2027-05-09, 19 issues planned, 1 carried into W6.
 
 First after W0 in the owner's order of 2026-12-08: the watch service and the round cap, then search, then the cloud coordinator. Both remove a cost that every pull request pays today: a session polls for checks, reviews and the owner's merge, and the interactive review cycle has no round limit while the bot reviewers' allowance is shared; #908 records 5 to 14 bot rounds per pull request. They reach every pull request and every session that waits for one, effort L. #887 needs the hosted coordinator, which has no issue yet, so it carries into W6.
 
@@ -96,7 +96,7 @@ Lead issues:
 
 ### W3 — Search and actuality dates (level high)
 
-2027-05-03 to 2027-06-13, 12 issues planned.
+2027-05-10 to 2027-06-20, 12 issues planned.
 
 Processes enter this wave ahead of search at the re-plan after their issues are filed, as the owner decided on 2026-12-22. Search is second in the owner's order of 2026-12-08, with the eval set first (#866): a search that nobody measures cannot be tuned. It reaches every session that reads the history, shared memory or claims, effort L. The cloud coordinator, third in that order, has no issue yet; it starts with a design document and enters the map at the re-plan after it is filed.
 
@@ -110,7 +110,7 @@ Lead issues:
 
 ### W4 — Instructions that fire (level high)
 
-2027-06-14 to 2027-07-25, 13 issues planned, 18 carried into W6.
+2027-06-21 to 2027-08-01, 13 issues planned, 18 carried into W6.
 
 The rules exist but do not fire: the claims store has no trigger, and an installed flow is not consulted until the user names it aloud. Four issues filed since the snapshot join the theme: the protocol hook pack (#928), a decision kept as a dated quote (#957), what `query` holds in a turn nobody typed (#974) and one rule for the closing question (#1005).
 
@@ -126,7 +126,7 @@ Lead issues:
 
 ### W5 — Session lifecycle tooling (level high)
 
-2027-07-26 to 2027-09-05, 13 issues planned, 28 carried into W6.
+2027-08-02 to 2027-09-12, 13 issues planned, 28 carried into W6.
 
 39 of the theme's 41 issues were filed in November and December, more than in any other theme. Two of the eight added since the snapshot are already moving: #1017 is in `dev` and #1018 in review.
 
@@ -143,13 +143,13 @@ Lead issues:
 
 ### W6 — Remainders of W1 to W5 (level medium)
 
-2027-09-06 to 2028-07-09, 99 issues planned.
+2027-09-13 to 2028-07-16, 99 issues planned.
 
 What the caps of W1 to W5 could not absorb: 52 + 1 + 18 + 28, as W3 fits whole. It gets a wave of its own rather than a silent carry-over, which is how a remainder travels forever. Which issues these are is deliberately not fixed: that depends on what each wave actually closes.
 
 ### W7 — MCP proxy, peer delegation and review lenses (level medium)
 
-2028-07-10 to 2029-01-28, 65 issues planned.
+2028-07-17 to 2029-02-04, 65 issues planned.
 
 The first map's W4 and W5, still in that order, now behind its W2 and W3 and the themes placed ahead of them. The MCP proxy is the only theme here that adds a capability instead of repairing one; it needs an uninterrupted block, not the gaps between bugs. The /1 contract works, which is why /2 waits; with the review lenses it gives the owner the means to check the system itself.
 
@@ -174,7 +174,7 @@ Lead issues:
 
 ### W8 — Runtime, memory and measurement (level low)
 
-2029-01-29 to 2029-06-10, 42 issues planned.
+2029-02-05 to 2029-06-17, 42 issues planned.
 
 Runtime and memory tails plus the measurement work. The seven bug-labelled issues here move into the nearest wave's reserve as soon as they start to bite.
 
@@ -191,7 +191,7 @@ Lead issues:
 
 ### W9 — Autodev, instruction guard and platform (level low)
 
-2029-06-11 to 2030-02-10, 81 issues planned.
+2029-06-18 to 2030-02-24, 81 issues planned.
 
 The first map's W8 and W9. The pipeline's later phases (execution profiles, flow contracts, pipelines) come after the cooperation and delegation fixes, or they run on the very bugs those themes repair. Native packages, the daemon on Windows and Linux, scheduled flows and instruction signing form the largest and oldest theme: 49 of its 51 issues in this wave were filed before November and have simply not been reached yet.
 
@@ -215,7 +215,7 @@ Lead issues:
 
 ## Themes and coverage
 
-An issue's wave is its theme's wave, with one exception: the eight issues W0 names take W0 whatever their theme (#640, #620, #539, #790, #796, #666, #180, #410). The theme sections below name every number, so any open issue can be looked up here. Which issues of a theme slip past its wave's cap into W6 is deliberately not fixed: that depends on what the wave actually closes. Every open issue that is not a close report belongs to exactly one theme; on 2026-12-22 a script checked that the 378 numbers below are distinct, that all 370 such open issues are among them, and that the only other numbers are the 8 closed since the snapshot, which the map shows as done; the ten waves' planned counts also sum to 378.
+An issue's wave is its theme's wave, with one exception: the eight issues W0 names take W0 whatever their theme (#640, #620, #539, #790, #796, #666, #180, #410). The theme sections below name every number, so any open issue can be looked up here. Which issues of a theme slip past its wave's cap into W6 is deliberately not fixed: that depends on what the wave actually closes. Every open issue that is not a close report belongs to exactly one theme; on 2026-12-22 a script checked that the 380 numbers below are distinct, that all 372 such open issues are among them, and that the only other numbers are the 8 closed since the snapshot, which the map shows as done; the ten waves' planned counts also sum to 380.
 
 The epic #908 is a plan of small pull requests in seven phases rather than one deliverable, so its phases go to the themes that ship them: phase 1 to Watches and the review round cap, phase 5 to Cooperation between sessions, phase 6 to the Self-development console, and the rest, with the epic itself, to Results that hold up.
 
@@ -226,11 +226,13 @@ mapped() { sed -n '/^## Themes and coverage/,/^## What is not planned/p' docs/ro
   | grep -oE '#[0-9]+' | tr -d '#' | sort -u; }
 open_issues() { gh issue list --repo IEZhu/Agents --state open --limit 1000 --json number,labels \
   -q '.[] | select(all(.labels[]; .name != "autodev:close-report")) | .number' | sort -u; }
+sed -n '/^## Themes and coverage/,/^## What is not planned/p' docs/roadmap.md \
+  | grep -E '^#[0-9]+(, #[0-9]+)*\.$' | grep -oE '#[0-9]+' | sort | uniq -d   # listed under two themes
 comm -23 <(mapped) <(open_issues)   # placed here, no longer open
 comm -13 <(mapped) <(open_issues)   # open, not placed here
 ```
 
-On 2026-12-22 the first list holds the 8 issues closed since the snapshot and the second is empty. Run later, the first list grows with every close and the second with every new issue, which is also the signal that the map needs a fresh run rather than an edit.
+The duplicate check prints nothing. On 2026-12-22 the first list holds the 8 issues closed since the snapshot and the second is empty. The duplicate check reads only the theme lines, the lines that hold nothing but issue numbers, because the prose of this section names some numbers a second time, and it runs before any `sort -u`, which would hide a number listed twice. Run later, the first list grows with every close and the second with every new issue, which is also the signal that the map needs a fresh run rather than an edit.
 
 | Theme | Issues | Level | Wave |
 |---|---|---|---|

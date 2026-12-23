@@ -40,7 +40,7 @@ def test_the_document_gives_ten_waves_with_their_dates_and_counts():
     waves = {wave["id"]: wave for wave in roadmap["waves"]}
     assert list(waves) == [f"W{index}" for index in range(10)]
     assert (waves["W0"]["start"], waves["W0"]["end"], waves["W0"]["planned"]) == ("2026-12-04", "2026-12-12", 8)
-    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2029-06-11", "2030-02-10")
+    assert (waves["W9"]["start"], waves["W9"]["end"]) == ("2029-06-18", "2030-02-24")
     assert waves["W0"]["title"] == "Hygiene" and waves["W0"]["level"] == "High"
     assert [lead["number"] for lead in waves["W0"]["lead"]][:2] == [640, 620]
     assert waves["W1"]["carried"] == 52
