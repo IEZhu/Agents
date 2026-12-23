@@ -296,8 +296,26 @@ def test_a_start_never_cuts_the_window_of_a_work_unit(h):
     assert _state(h, holder) == ("suspect", "coordinator_restart", h.service.epoch - 1)
 
 
-def test_a_start_does_not_renew_a_window_that_an_earlier_start_left_unanswered(h):
-    """Starts that follow each other faster than the window cannot keep a silent holder live."""
+def test_each_start_opens_a_new_reconnection_window(h):
+    """A coordinator that could not be reached after one start costs nobody its window at the next."""
+    holder, idle = h.register("holder"), h.register("idle")
+    assert h.acquire(holder)["status"] == "ok"
+    held = h.read()["claims"]
+    # A start, five seconds of service in which nobody calls, ten minutes
+    # away, and a second start: the first start's deadline is long past.
+    first = _restart(h)
+    h.now += 5
+    second = _restart(h, down=600)
+    assert second > first + RECONNECT_WINDOW_SECONDS
+    h.now = second
+    for actor in (holder, idle):
+        assert h.apply(actor, {"kind": "heartbeat"})["status"] == "ok"
+        assert (actor["generation"], _state(h, actor)) == (1, ("active", None, h.service.epoch))
+    assert h.read()["claims"] == held
+
+
+def test_a_silent_holder_stays_live_until_the_window_of_the_last_start_closes(h):
+    """The documented price of a window at every start: starts closer than the window keep a silent holder live."""
     allowance = _allowance(UNKNOWN_REVIEWER)
     silent, peer = h.register("silent", scope=[allowance]), h.register("peer", scope=[allowance])
     short = {"trigger": "unit done", "max_interval_seconds": 60}
@@ -305,19 +323,19 @@ def test_a_start_does_not_renew_a_window_that_an_earlier_start_left_unanswered(h
     first = _restart(h, down=3600)
     # The peer answers every start; the holder answers none.
     assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
-    for _ in range(3):
-        h.now += 30
-        _restart(h)
+    for _ in range(5):
+        h.now += 100
+        last = _restart(h)
         assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
-    # Three more starts later the holder still has the first start's deadline, no later one.
-    assert h.now < first
-    assert _state(h, silent) == ("active", None, h.service.epoch - 4)
-    assert h.acquire(peer, allowance)["error"] == "claim_conflict"
-    h.now = first
-    assert _state(h, silent) == ("active", None, h.service.epoch - 4)
-    h.now = first + 1
-    assert _state(h, silent) == ("suspect", "coordinator_restart", h.service.epoch - 4)
-    assert _state(h, peer) == ("active", None, h.service.epoch)
+        assert h.acquire(peer, allowance)["error"] == "claim_conflict"
+    assert h.now > first + 3 * RECONNECT_WINDOW_SECONDS
+    assert _state(h, silent) == ("active", None, h.service.epoch - 6)
+    h.now = last
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    assert _state(h, silent) == ("active", None, h.service.epoch - 6)
+    # Once the starts stop, the last window closes and the allowance is free.
+    h.now = last + 1
+    assert _state(h, silent) == ("suspect", "coordinator_restart", h.service.epoch - 6)
     assert h.acquire(peer, allowance)["status"] == "ok"
 
 

@@ -144,9 +144,8 @@ def _live_until(participant, windows):
     the relaying parent's own call too: it refreshes the parent's
     ``last_seen``, and a relayed acquire's window covers the parent (#782).
     A coordinator start is the one exception to those bounds: it extends the
-    window of every active participant that the epoch before it confirmed to
-    a reconnection deadline (``CooperationService.start``), however long ago
-    that participant called.
+    window of every participant it finds active to its reconnection deadline
+    (``CooperationService.start``), however long ago that participant called.
     """
     deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
     due = windows.get(participant["participant_id"])
@@ -312,16 +311,19 @@ class CooperationService:
                 # refreshing call confirms it in this epoch (``_refresh``); if
                 # the deadline passes first, ``_reconcile`` suspects it as a
                 # start used to suspect everyone. A participant that was
-                # already suspect stays so, with its own reason. Only a
-                # participant that the epoch before this one confirmed gets a
-                # deadline: one that left an earlier start unanswered keeps
-                # that start's, so starts that follow each other faster than
-                # the window cannot keep a silent participant live.
+                # already suspect stays so, with its own reason. Every start
+                # gives the deadline anew, also to a participant that left an
+                # earlier start unanswered: the journal cannot tell one that
+                # ignored that start from one the coordinator could not be
+                # reached by in between, and holding the deadline back would
+                # suspect the second kind as a start used to. The price is
+                # that a silent participant stays live until the window of
+                # the last start closes, however many starts came before it.
                 reconnect_by = self.clock() + RECONNECT_WINDOW_SECONDS
                 for repo in db.execute("SELECT id FROM repositories").fetchall():
                     windows = self._windows(db, repo[0])
                     for participant in bodies(db, "participants", repo[0]):
-                        if participant["status"] == "active" and participant["service_epoch"] == self.epoch - 1:
+                        if participant["status"] == "active":
                             held = windows.get(participant["participant_id"], reconnect_by)
                             self._set_window(db, participant, max(held, reconnect_by))
             self.started = True
