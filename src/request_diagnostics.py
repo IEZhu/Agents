@@ -167,6 +167,33 @@ def _shape(declared: Any, root: dict[str, Any]) -> str:
     return f"{shape} or null" if shape and nullable else shape
 
 
+def required_shape(model: type[BaseModel]) -> str:
+    """A model's required fields with the required keys of their objects, as ``{a,b{c},d[{e}]}``.
+
+    For a tool description that has to name what a first call needs without quoting the schema.
+    A field the model fixes to one value, such as a union's tag, is left out.
+    """
+    root = _schema(model)
+
+    def fields(node: dict | None, depth: int) -> str:
+        if node is None or depth > 2:
+            return ""
+        if node.get("type") == "array":
+            inner = fields(_resolve(node.get("items"), root), depth)
+            return f"[{inner}]" if inner else ""
+        if node.get("type") != "object":
+            return ""
+        names = []
+        for name in node.get("required", ()):
+            child = _resolve(node.get("properties", {}).get(name), root)
+            if child is not None and "const" in child:
+                continue
+            names.append(name + fields(child, depth + 1))
+        return "{" + ",".join(names) + "}"
+
+    return fields(_resolve(root, root), 0) or "{}"
+
+
 def _sentence(text: str) -> str:
     text = text.strip() or "Invalid value"
     return text[:1].upper() + text[1:] + ("" if text.endswith(".") else ".")

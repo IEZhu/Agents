@@ -14,7 +14,8 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Implementation
 
 import src.server as server
-from src.cooperation.models import MAX_DIAGNOSTICS, PROTOCOL, ResourceType
+from src.cooperation import shape
+from src.cooperation.models import MAX_DIAGNOSTICS, PROTOCOL, Access, ResourceType
 from src.request_diagnostics import MESSAGE_MAX, PATH_MAX
 from src.daemon.app import create_app
 from tests.test_cooperation_identity import checkouts
@@ -408,6 +409,19 @@ async def test_the_largest_refusal_stays_under_its_ceiling():
         f"Invalid cooperation request. 41 problems, the first {MAX_DIAGNOSTICS} in diagnostics; the first: ")
     assert len(content[0].text) < REFUSAL_CEILING
     assert server.RegisterResponse.model_validate(structured).root.error == "invalid_request"
+
+
+@pytest.mark.asyncio
+async def test_descriptions_name_the_values_and_fields_a_first_call_needs():
+    """#599: the allowed values were only in the schema resource, so a first call guessed them."""
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    register = tools["cooperation_register"].inputSchema["properties"]["request"]["description"]
+    for value in (*get_args(ResourceType), *get_args(Access)):
+        assert value in register, value
+    assert f"scope (1..50 resources, each with {shape.RESOURCE_VALUES})" in register
+    apply = tools["cooperation_apply"].inputSchema["properties"]["request"]["description"]
+    assert f"A work unit's actions require, beside kind, {shape.WORK_UNIT_ACTIONS}; " in apply
+    assert "a claim's expected_revision is that claim's own revision, as its acquire returned it" in apply
 
 
 @pytest.mark.parametrize("model", [server.SendResponse, server.ReceiveResponse, server.AckResponse,

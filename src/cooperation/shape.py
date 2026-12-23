@@ -1,14 +1,15 @@
-"""What a caller is told about the shape of a cooperation request it got wrong (#599).
+"""What a caller is told about the shape of a cooperation request (#599).
 
-The error names each field the request got wrong and what the request model expects there,
-so it cannot drift from what the parser accepts.
+Ahead of the call, the tool descriptions name the values and fields a first request needs;
+after a refusal, the error names each field the request got wrong. Both are derived from the
+request models, so neither can drift from what the parser accepts.
 
 A refusal never carries a value of the request: see ``src.request_diagnostics``.
 """
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, get_args
 
 from pydantic import ValidationError
 
@@ -31,6 +32,14 @@ MAX_WORKSPACE_CHARS = 4000
 MALFORMED_REQUEST = "malformed_request"
 UNKNOWN_ARGUMENT = "unknown_argument"
 INVALID_REQUEST = "Invalid cooperation request."
+
+# For the tool descriptions: the values a resource takes, and what the actions of a work
+# unit, the ones every claim holder sends, require.
+RESOURCE_VALUES = (f"resource_type ({'/'.join(get_args(models.ResourceType))}), resource_key "
+                   f"and access ({'/'.join(get_args(models.Access))})")
+WORK_UNIT_ACTIONS = ", ".join(
+    f"{get_args(model.model_fields['kind'].annotation)[0]}{request_diagnostics.required_shape(model)}"
+    for model in (models.Acquire, models.Heartbeat, models.Checkpoint, models.Release))
 
 
 def _diagnostic(path: str, code: str, message: str) -> dict[str, str]:

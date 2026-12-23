@@ -1,5 +1,6 @@
 """The public parser rejects malformed input before service side effects."""
 import json
+import re
 from copy import deepcopy
 from pathlib import Path
 from typing import get_args, get_type_hints
@@ -773,3 +774,24 @@ def test_diagnostic_codes_and_request_models_cover_what_the_server_uses():
     for operation, model in shape.REQUEST_MODELS.items():
         assert get_type_hints(getattr(models, "parse_" + operation))["return"] is model
 
+
+def test_description_fragments_are_what_the_models_require():
+    assert shape.RESOURCE_VALUES == (
+        "resource_type (physical_file/physical_subtree/logical_intent/integration_target/shared_git/"
+        "heavy_execution/external_quota), resource_key and access (snapshot_read/write/integrate)")
+    assert shape.WORK_UNIT_ACTIONS == (
+        "acquire{resources[{resource_type,resource_key,access}],work_unit_id,checkpoint{trigger}}, "
+        "heartbeat{}, checkpoint{checkpoint_id}, release{claims[{claim_id,expected_revision}],reason}")
+    fixtures = {action["kind"]: action for action in action_fixtures()}
+    for model in (models.Acquire, models.Heartbeat, models.Checkpoint, models.Release):
+        kind = get_args(model.model_fields["kind"].annotation)[0]
+        shown = request_diagnostics.required_shape(model)
+        assert f"{kind}{shown}" in shape.WORK_UNIT_ACTIONS.split(", ")
+        # The top-level names, without the keys of their objects, are the model's required fields.
+        named = [name for name in re.sub(r"\[?\{[^{}]*\}\]?", "", shown[1:-1]).split(",") if name]
+        required = [name for name, field in model.model_fields.items()
+                    if field.is_required() and name != "kind"]
+        assert named == required, kind
+        for field in required:
+            without = {key: value for key, value in fixtures[kind].items() if key != field}
+            assert problems(refused("apply", request(without))) == {f"$.action.{field}": "missing"}
