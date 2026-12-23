@@ -268,6 +268,28 @@ def test_the_outcome_line_keeps_the_whole_map_within_the_smallest_budget():
             assert len(render_map(workmap, budget=budget, since=since)) <= budget, (budget, since)
 
 
+
+def test_a_since_outside_the_revisions_keeps_the_outcome_line_within_the_smallest_budget():
+    """A since past the map's revision, or below 0, selects what that end selects, and the header
+    shows that end: a since of 260 digits once pushed the view, outcome stand-in and all, past 500."""
+    task = "t" * 128
+    workmap = fold([{"op": "open", "task_id": task, "rev": 1},
+                    {"op": "add_node", "id": "x", "kind": "stage", "title": "T", "summary": "", "risk": "routine",
+                     "rev": 2},
+                    {"op": "update_node", "id": "x", "status": "blocked", "reason": "Waits for the owner",
+                     "rev": 3}])
+    full = ("outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), 0 below it on "
+            "the parent's judgement, 0 accepted by the user (V4); 0 parent decision nodes feed 0 stages; 1 set aside")
+    for since, shown, changed in ((10 ** 259, 3, 0), (3, 3, 0), (-10 ** 259, 0, 1), (0, 0, 1)):
+        text = render_map(workmap, budget=500, since=since)
+        assert len(text) <= 500, since
+        assert text.splitlines()[1] == f"changed after revision {shown}: {changed} of 1 nodes"
+        assert outcome_lines(text) == [full]
+    wide = wide_map(task, 150)
+    for since in (10 ** 259, -10 ** 259):
+        text = render_map(wide, budget=500, since=since)
+        assert len(text) <= 500 and outcome_lines(text) == [OUTCOME_UNFIT], since
+
 def test_a_node_record_shows_its_relations(store):
     text = render_node(store.load(TASK), "map-code")
     assert text.splitlines()[0] == "node map-code (stage, risk routine, needs V2) [planned V0]"

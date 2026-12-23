@@ -217,8 +217,10 @@ never the raw event log.
   `outcome: read the map with a larger budget` stands in for it, so a view without the
   line always means that nothing is accepted or set aside.
 - With `since`, a revision: only the nodes changed after it, under a second header line
-  `changed after revision <since>: <k> of <n> nodes`. The parent re-reads the map this
-  way after each hand-back instead of paying for the whole view again.
+  `changed after revision <since>: <k> of <n> nodes`. A `since` below 0 or past the map's
+  revision is held at that end, which selects the same nodes and keeps the header short
+  enough for the outcome line or its stand-in at the smallest budget. The parent re-reads
+  the map this way after each hand-back instead of paying for the whole view again.
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
   summary, reason, relations, references (`contract_revision`, `attempt_id`, the pinned

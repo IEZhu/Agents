@@ -135,12 +135,17 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     """The header, the outcome line, one line per node in dependency order, then what is ready
     and what needs the parent.
 
-    The outcome line, like the two lists, covers the whole map, also under ``since``. Summaries
+    The outcome line, like the two lists, covers the whole map, also under ``since``, which is
+    held between 0 and the map's revision, where it selects the same nodes. Summaries
     go first when the budget runs short, then the last nodes. The ready and attention lists
     name at most ten nodes each, fewer when the budget leaves no room for them beside the
     header, and count the rest ("and N more"), so the whole text stays within the budget.
     """
     budget = max(MIN_BUDGET, min(budget, MAX_BUDGET))
+    if since is not None:
+        # Every node changed at a revision from 1 to the map's, so a since outside 0 to that revision
+        # selects what the nearer end selects; held there, the header line repeating it stays short.
+        since = min(max(since, 0), workmap.revision)
     edges = EdgeIndex(workmap)
     everything = ordered(workmap, edges)
     nodes = everything if since is None else [node for node in everything if node["changed"] > since]
