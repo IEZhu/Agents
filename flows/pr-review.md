@@ -335,8 +335,17 @@ local review covers counts toward the third-round triage of
 [Keep the cycle converging](#keep-the-cycle-converging) like one a bot
 reviewed.
 
-Read the head's own check runs before asking it for anything
-(`gh api repos/OWNER/REPO/commits/<sha>/check-runs`). A pass that already
+Read the head's own check runs and commit statuses before asking it for
+anything (`gh api repos/OWNER/REPO/commits/<sha>/check-runs` and
+`gh api repos/OWNER/REPO/commits/<sha>/statuses`). CodeRabbit's run of a head
+is its `CodeRabbit` check run or its newest commit status for that head, one
+whose `creator` is CodeRabbit's account: a status in the state `pending` is a
+run still going, and a check run concluded `success` or a status in the state
+`success` is a completed review, read under
+[Verify completion evidence](#verify-completion-evidence) like any other, so
+CodeRabbit's review output has to cover that head as well. On a platform that
+gives CodeRabbit neither a check run nor a commit status, its completed review
+of that head stands for a completed run. A pass that already
 started makes a request redundant, and a redundant request spends one of the
 few reviews the hourly allowance leaves: measured here, on a branch that still
 had a pass on every push, a push at 00:09:38Z had `CodeRabbit` `in_progress` at
@@ -475,7 +484,7 @@ no "no rule, so request freely" case.
 |---|---|---|---|
 | CodeRabbit | A comment marked `rate limited by coderabbit.ai`: "Review limit reached. Next included review available in N minutes." | Rate limit with a stated wait | Pause CodeRabbit until the time the comment was last updated plus N minutes: CodeRabbit rewrites this text into its long-lived summary comment, so its creation time is too early. After that, if no review of the current head has started, request one with a PR comment `@coderabbitai review`, once. A rate-limit reply to that request starts a new pause. |
 | CodeRabbit | A reply to `@coderabbitai review`: "Action not completed" and "Review rate limited.", with the status `Review rate limited`; on a pass that started by itself, the status alone | The same rate limit; the reply states no wait | Read the wait from CodeRabbit's summary comment on the PR, which then says "Review limit reached" and "Next included review available in N minutes", and pause as in the row above. CodeRabbit can replace that block within a minute (seen in 2026-10), so read the comment when the status appears, or from its edit history; when the wait can no longer be read, pause for one hour from the status time. |
-| CodeRabbit | The status `Review skipped: reviews are disabled for this base branch` | Not a quota pause: automatic review is off for this base branch, because the `.coderabbit.yaml` of the branch under review does not list it (for example a branch cut from `dev` before the file existed) | Do not record a pause. Request one review of the current head with `@coderabbitai review` and wait for it like any other review; the request counts against the hourly allowance. Updating the branch from a target that carries the file does not by itself bring a review of the new head: read its check runs, and request one as for any other round when no run of that head is going or has completed a review. |
+| CodeRabbit | The status `Review skipped: reviews are disabled for this base branch` | Not a quota pause: automatic review is off for this base branch, because the `.coderabbit.yaml` of the branch under review does not list it (for example a branch cut from `dev` before the file existed) | Do not record a pause. Request one review of the current head with `@coderabbitai review` and wait for it like any other review; the request counts against the hourly allowance. Updating the branch from a target that carries the file does not by itself bring a review of the new head: read its check runs and commit statuses, and request one as for any other round when no run of that head is going or has completed a review. |
 | CodeRabbit | The status `Review paused`, and "Reviews paused" in its summary comment | Not a quota pause: CodeRabbit is available but stopped reviewing new pushes on its own because the branch received many commits | Do not record a pause. Request one review of the current head with `@coderabbitai review` when the head needs one, and wait for it like any other review. Do not send `@coderabbitai resume`, which restarts automatic reviews and on a head without the setting reviews every later push. |
 | Copilot | A review body "...the user who requested the review has reached their quota limit." | Account quota exhausted; no reset time is given (in 2026-09 it returned within days, not at a fixed date) | Pause Copilot. While paused, request a review at most once per 24 hours, and only when the current head still needs one. A normal review ends the pause. |
 | Copilot | "Copilot encountered an error and was unable to review this pull request." | Transient failure | Re-request once after a few minutes. After a second failure on the same head, treat Copilot as unavailable for this round. |
@@ -625,8 +634,9 @@ Register those keys in the scope passed to `cooperation_register`, then:
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,
    as the reviewer's own response shows when read as the matcher above reads
-   that reviewer (for CodeRabbit its reply to the request or its check run on
-   the head, for Copilot the review request the `requestCopilotCodeReview`
+   that reviewer (for CodeRabbit its reply to the request or its run of the
+   head as [step 3](#3-obtain-reviews-for-the-current-head) defines it, for
+   Copilot the review request the `requestCopilotCodeReview`
    mutation returns or a quota response in its review body), its automatic
    pass was observed and published as consumed, or its pause was published. A
    request the reviewer accepted is published as consumed (item 6) before its
@@ -707,11 +717,13 @@ report that, keep every rule above that does not need it — one request per hea
 that needs one, the matcher, the published next free time in the working record —
 and say in the final report that the allowance was not serialised.
 
-For CodeRabbit, read an attempt's state from its own check run on the head, and
-from nothing else. Measured on this repository on 2026-11-14, while every push
-still started a pass: a pass started whatever the allowance said, so one that
-landed in an exhausted window spent that attempt and never re-ran by itself,
-and the head then needed exactly one explicit request once the window opened.
+For CodeRabbit, read an attempt's state from its own run of the head, its check
+run or its commit status ([step 3](#3-obtain-reviews-for-the-current-head)),
+and from nothing else. Measured on this repository on 2026-11-14, while every
+push still started a pass: a pass started whatever the allowance said, so one
+that landed in an exhausted window spent that attempt and never re-ran by
+itself, and the head then needed exactly one explicit request once the window
+opened.
 The opening review, and the pass of a push to a head without the setting,
 still behave that way. A push to a head with the setting starts nothing, so
 each round's head needs its one explicit request, sent once no published pause
@@ -863,8 +875,10 @@ pushed head the bots review is a new round.
    the local independent review of
    [step 3](#3-obtain-reviews-for-the-current-head) covers the round instead.
    Request a review from a paused bot only once its recorded next attempt time
-   has passed. Read CodeRabbit's answer from its check run on the head: a
-   review going or finished, or a quota result. Wait for the available bots to
+   has passed. Read CodeRabbit's answer from its run of the head, its check run
+   or its commit status as [step 3](#3-obtain-reviews-for-the-current-head)
+   says, or on a platform that gives it neither from its reply and its review:
+   a review going or finished, or a quota result. Wait for the available bots to
    review the current head, read the new results, and repeat when there are
    actionable findings.
 
@@ -957,14 +971,20 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - The title and description reflect the final diff, and merge is authorized.
 - **The owner's merge rule: no merge without a CodeRabbit review of the final
   head and one second independent review.** CodeRabbit's review is its
-  `CodeRabbit` check run on that head concluded `success`, read under
-  [Verify completion evidence](#verify-completion-evidence), with its findings
+  `CodeRabbit` check run on that head concluded `success`, or its commit status
+  for that head in the state `success`
+  ([step 3](#3-obtain-reviews-for-the-current-head)), read under
+  [Verify completion evidence](#verify-completion-evidence), which also
+  requires its completed review output to cover that head, with its findings
   handled. Only that is a review: a check run that concluded otherwise, such as
-  a skipped or paused one on the head, is not. Measured on 80 pull request heads
-  of this repository on 2026-12-22, every run that concluded `success` was a
-  finished review, while `Review paused`, `Review skipped` and
-  `No files to review` concluded `skipped`, `Review rate limited` `neutral` and
-  `Review cancelled` `cancelled`. The second review is Copilot's completed
+  a skipped or paused one on the head, or a commit status in another state, is
+  not. Measured on 80 pull request heads of this repository on 2026-12-22,
+  every check run that concluded `success` was a finished review, while
+  `Review paused`, `Review skipped` and `No files to review` concluded
+  `skipped`, `Review rate limited` `neutral` and `Review cancelled`
+  `cancelled`. On a platform that gives CodeRabbit neither a check run nor a
+  commit status, its completed review of that head, read under the same
+  section, is the review. The second review is Copilot's completed
   review, or a contract-validated review by a model of another family than the
   one that wrote the change, recorded with its `contract_revision`, the
   `result_sha256` that `validate_subagent_result` returned, the model the
@@ -1168,27 +1188,35 @@ covered (item 1). Merging, closing and deleting stay with the owner
    without that setting, every push starts one as well. Autodev heads lack the
    setting until it reaches `main`: each branch is cut from `main`, and a run
    cannot change that file, a control path, so read the file rather than
-   assume either case. Ask on the head, not only after your own push: whenever
-   the current head has no CodeRabbit run queued, in progress or concluded
-   `success` in its check runs
-   (`{gh_cmd} read '{"endpoint": "check_runs", "sha": "<sha>"}'`), no
-   CodeRabbit pause is ahead and no earlier request counts for it, ask
-   CodeRabbit for that head once, with the exact comment
+   assume either case. A CodeRabbit run of a head is its `CodeRabbit` check run
+   (`{gh_cmd} read '{"endpoint": "check_runs", "sha": "<sha>"}'`) or its newest
+   commit status for that head, the entry of `statuses` in
+   `{gh_cmd} read '{"endpoint": "commit_status", "sha": "<sha>"}'` whose
+   `context` is CodeRabbit's: a status in the state `pending` is a run in
+   progress and one in the state `success` a run concluded `success`, which,
+   like a check run concluded `success`, is CodeRabbit's review only as
+   [Verify completion evidence](#verify-completion-evidence) reads it, with its
+   review output covering that head. Ask on the head, not only after your own
+   push: whenever the current head has no CodeRabbit run queued, in progress
+   or concluded `success`, no CodeRabbit pause is ahead and no earlier request
+   counts for it, ask CodeRabbit for that head once, with the exact comment
    `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never
    `@coderabbitai full review`. An earlier `@coderabbitai review` comment
    among the pull request's comments
    (`{gh_cmd} read '{"endpoint": "issue_comments", "number": <PR>, "page": 1}'`
    and its later pages while `next_page` is true) counts for the head only
    when it is newer than the head's arrival on the pull request, which is the
-   time of your own push of it or else the earliest `started_at` among its
-   check runs, or when CodeRabbit answered it on that head: on a head with the
-   setting, a CodeRabbit run of the head that started after the request; on a
-   head without it no run shows that, since the push's own pass starts one
-   too. A commit's own date is not its arrival: a head pushed after a request
-   for the head before it gets its own request.
+   time of your own push of it or else the earliest of the `started_at` of
+   its check runs and the `created_at` of its commit statuses, or when
+   CodeRabbit answered it on that head: on a head with the setting, a
+   CodeRabbit run of the head that started after the request (a status by its
+   `created_at`); on a head without it no run shows that, since the push's own
+   pass starts one too. A commit's own date is not its arrival: a head pushed
+   after a request for the head before it gets its own request.
    That covers a head this run pushed, one an earlier run pushed without
    asking, and one someone else pushed. On a head without the setting, read
-   its check runs for this no sooner than a few minutes after its arrival:
+   its check runs and its commit status for this no sooner than a few minutes
+   after its arrival:
    until then the push's own pass may not show yet, a request beside it would
    be redundant, and the head waits for that pass (item 9). A request that
    counts for the head but that no CodeRabbit run of the head followed within
@@ -1222,7 +1250,8 @@ covered (item 1). Merging, closing and deleting stay with the owner
 9. **No waiting inside the session.** On a head with the setting of item 5 a
    push alone gives CodeRabbit nothing to run, so the head waits for it only
    after a request that counts for that head under item 5, until a CodeRabbit
-   run of the head shows; a head without the setting also waits for the pass
+   run of the head, its check run or its commit status as item 5 reads them,
+   shows; a head without the setting also waits for the pass
    its push starts, from the push until item 5's read a few minutes later
    finds that pass or asks for one. After a second unanswered request it
    waits no more: item 5 ends the run blocked. When the current head waits

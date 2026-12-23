@@ -117,7 +117,10 @@ def test_pr_review_reads_the_merge_gating_from_more_than_one_endpoint():
                    "A registered reviewer is still not a review.",
                    "takes `reviewEffort`, whose values are `LITE`, `BALANCED`, `MAX` and `AUTO`",
                    # Two requests were spent on heads CodeRabbit had already picked up.
-                   "Read the head's own check runs before asking it for anything",
+                   # CodeRabbit can report its run as a commit status instead of a check run (#1030).
+                   "Read the head's own check runs and commit statuses before asking it for anything "
+                   "(`gh api repos/OWNER/REPO/commits/<sha>/check-runs` and "
+                   "`gh api repos/OWNER/REPO/commits/<sha>/statuses`).",
                    "What suppresses a request is a run still going or a completed review of that head",
                    "a rate-limited, paused or skipped status is a run of a kind and not a review"):
         assert phrase in review, phrase
@@ -400,12 +403,21 @@ def test_pr_review_states_the_owners_merge_rule():
     merge = review[start:review.index("## 6. Report the outcome", start)]
     for phrase in ("**The owner's merge rule: no merge without a CodeRabbit review of the final head and one "
                    "second independent review.**",
-                   # Past `success`, so a second accepted conclusion fails the pin.
-                   "CodeRabbit's review is its `CodeRabbit` check run on that head concluded `success`, read "
-                   "under [Verify completion evidence](#verify-completion-evidence), with its findings handled.",
+                   # Past `success` in both forms, so a second accepted conclusion fails the pin. A review
+                   # CodeRabbit reports as a commit status counts too, with its output covering the head (#1030).
+                   "CodeRabbit's review is its `CodeRabbit` check run on that head concluded `success`, or its "
+                   "commit status for that head in the state `success` "
+                   "([step 3](#3-obtain-reviews-for-the-current-head)), read under "
+                   "[Verify completion evidence](#verify-completion-evidence), which also requires its completed "
+                   "review output to cover that head, with its findings handled.",
                    # A skipped or paused run is a run of a kind, never a review.
                    "Only that is a review: a check run that concluded otherwise, such as a skipped or paused "
-                   "one on the head, is not.",
+                   "one on the head, or a commit status in another state, is not.",
+                   # The measurement was of check runs, so it says so.
+                   "every check run that concluded `success` was a finished review",
+                   # A platform with neither form still has CodeRabbit's completed review of the head.
+                   "On a platform that gives CodeRabbit neither a check run nor a commit status, its completed "
+                   "review of that head, read under the same section, is the review.",
                    "`Review paused`, `Review skipped` and `No files to review` concluded `skipped`",
                    "The second review is Copilot's completed review, or a contract-validated review by a model "
                    "of another family than the one that wrote the change, recorded with its `contract_revision`",
@@ -580,17 +592,16 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                    "Autodev heads lack the setting until it reaches `main`: each branch is cut from `main`, and a "
                    "run cannot change that file, a control path, so read the file rather than assume either case.",
                    # Without the setting the push's own pass comes first, so the read waits for it.
-                   "On a head without the setting, read its check runs for this no sooner than a few minutes after "
-                   "its arrival: until then the push's own pass may not show yet, a request beside it would be "
-                   "redundant, and the head waits for that pass (item 9).",
+                   "On a head without the setting, read its check runs and its commit status for this no sooner "
+                   "than a few minutes after its arrival: until then the push's own pass may not show yet, a request "
+                   "beside it would be redundant, and the head waits for that pass (item 9).",
                    # The trigger is the head, not this run's push; past `success`, so a skipped run added to
                    # the list fails the pin. A push's pass stopped by the rate limit leaves no request to hold
                    # the next one back, so the pause is in the trigger itself.
                    "Ask on the head, not only after your own push: whenever the current head has no CodeRabbit "
-                   "run queued, in progress or concluded `success` in its check runs "
-                   "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`), no CodeRabbit pause is "
-                   "ahead and no earlier request counts for it, ask CodeRabbit for that head once, with the exact "
-                   "comment `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
+                   "run queued, in progress or concluded `success`, no CodeRabbit pause is ahead and no earlier "
+                   "request counts for it, ask CodeRabbit for that head once, with the exact comment "
+                   "`@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
                    "`@coderabbitai full review`.",
                    "That covers a head this run pushed, one an earlier run pushed without asking, and one "
                    "someone else pushed.",
@@ -600,8 +611,9 @@ def test_pr_review_autodev_requests_coderabbit_after_each_push():
                    "the head still has no CodeRabbit review, although a request that pause answered counts for it.",
                    "On a head with the setting of item 5 a push alone gives CodeRabbit nothing to run, so the head "
                    "waits for it only after a request that counts for that head under item 5, until a CodeRabbit "
-                   "run of the head shows; a head without the setting also waits for the pass its push starts, "
-                   "from the push until item 5's read a few minutes later finds that pass or asks for one.",
+                   "run of the head, its check run or its commit status as item 5 reads them, shows; a head "
+                   "without the setting also waits for the pass its push starts, from the push until item 5's "
+                   "read a few minutes later finds that pass or asks for one.",
                    # Once a run of the head has shown, only its own state keeps the head waiting: a request
                    # a skipped run answered leaves nothing to wait for, and item 10 decides.
                    "When the current head waits for a bot review (a request or a push whose run has not shown yet, "
@@ -629,9 +641,10 @@ def test_pr_review_autodev_counts_a_request_by_the_heads_arrival_and_bounds_the_
                    "(`{gh_cmd} read '{\"endpoint\": \"issue_comments\", \"number\": <PR>, \"page\": 1}'` and its "
                    "later pages while `next_page` is true) counts for the head only when it is newer than the "
                    "head's arrival on the pull request, which is the time of your own push of it or else the "
-                   "earliest `started_at` among its check runs, or when CodeRabbit answered it on that head: on a "
-                   "head with the setting, a CodeRabbit run of the head that started after the request; on a head "
-                   "without it no run shows that, since the push's own pass starts one too.",
+                   "earliest of the `started_at` of its check runs and the `created_at` of its commit statuses, or "
+                   "when CodeRabbit answered it on that head: on a head with the setting, a CodeRabbit run of the "
+                   "head that started after the request (a status by its `created_at`); on a head without it no "
+                   "run shows that, since the push's own pass starts one too.",
                    "A commit's own date is not its arrival: a head pushed after a request for the head before it "
                    "gets its own request.",
                    # The wait for an answer is bounded: one more request, then the owner decides.
@@ -641,6 +654,48 @@ def test_pr_review_autodev_counts_a_request_by_the_heads_arrival_and_bounds_the_
                    "After a second unanswered request it waits no more: item 5 ends the run blocked."):
         assert phrase in autodev, phrase
     assert "one newer than the head commit" not in autodev
+
+
+def test_pr_review_reads_a_coderabbit_run_as_a_check_run_or_a_commit_status():
+    """CodeRabbit on #1030: the merge gate, the round rule and autodev items 5 and 9 read only CodeRabbit's check
+    run, so a review it reported as a commit status, or one on a platform without check runs, never counted, and
+    each of them asked again and spent the allowance on a head that already had its review."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in (
+            # Step 3 defines the run once, and the round rule, the claim and the attempt state read it.
+            "CodeRabbit's run of a head is its `CodeRabbit` check run or its newest commit status for that head, one "
+            "whose `creator` is CodeRabbit's account: a status in the state `pending` is a run still going, and a "
+            "check run concluded `success` or a status in the state `success` is a completed review, read under "
+            "[Verify completion evidence](#verify-completion-evidence) like any other, so CodeRabbit's review output "
+            "has to cover that head as well.",
+            "On a platform that gives CodeRabbit neither a check run nor a commit status, its completed review of "
+            "that head stands for a completed run.",
+            "(for CodeRabbit its reply to the request or its run of the head as "
+            "[step 3](#3-obtain-reviews-for-the-current-head) defines it, for Copilot",
+            "For CodeRabbit, read an attempt's state from its own run of the head, its check run or its commit "
+            "status ([step 3](#3-obtain-reviews-for-the-current-head)), and from nothing else.",
+            "read its check runs and commit statuses, and request one as for any other round when no run of that "
+            "head is going or has completed a review. |",
+            "Read CodeRabbit's answer from its run of the head, its check run or its commit status as "
+            "[step 3](#3-obtain-reviews-for-the-current-head) says, or on a platform that gives it neither from its "
+            "reply and its review: a review going or finished, or a quota result."):
+        assert phrase in review, phrase
+    autodev = review[review.index("## Autodev mode"):]
+    # The broker's commit_status read is GitHub's combined status, whose entries name no creator.
+    assert ("A CodeRabbit run of a head is its `CodeRabbit` check run "
+            "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`) or its newest commit status for "
+            "that head, the entry of `statuses` in "
+            "`{gh_cmd} read '{\"endpoint\": \"commit_status\", \"sha\": \"<sha>\"}'` whose `context` is CodeRabbit's: "
+            "a status in the state `pending` is a run in progress and one in the state `success` a run concluded "
+            "`success`, which, like a check run concluded `success`, is CodeRabbit's review only as "
+            "[Verify completion evidence](#verify-completion-evidence) reads it, with its review output covering "
+            "that head.") in autodev
+    for gone in ("Read CodeRabbit's answer from its check run on the head",
+                 "read an attempt's state from its own check run on the head",
+                 "its reply to the request or its check run on the head",
+                 "concluded `success` in its check runs",
+                 "every run that concluded `success` was a finished review"):
+        assert gone not in review, gone
 
 
 def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
