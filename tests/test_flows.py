@@ -761,7 +761,18 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     # and a ballot the user leaves out is set aside so that the tally can still run.
     assert "Launch nothing that depends on a stale node, directly or through others" in flat
     assert "set it `blocked` with the mark as its reason, remove the tally's `depends_on` edge" in flat
-    assert "After the second attempt that leaves a check unrun without a mark, stop" in flat
+    assert "After the second attempt that leaves a check unrun without its mark, stop" in flat
+    # Round 2 of #1037: each unrun check needs its own mark, never one shared with another check
+    # or with `preserved`; replacement verifiers are bounded; a role change and the brief's
+    # replacement land in one revision; and the report counts launches from a log, not packages.
+    assert "match each `not_run` check to its own mark" in flat
+    assert "A mark covers one check of a node, and no mark covers `preserved`." in flat
+    assert "The second verifier of the same timeline result that does not cover it ends the retries" in flat
+    assert "keep the ballots unlaunched and report the timeline's verification to the user as a blocker" in flat
+    assert ("Write the changed `role-*` nodes and the brief's replacement in one `workmap_update` call, "
+            "which applies its operations together or not at all") in flat
+    assert "That log, not the numbers, gives the workers that ran" in flat
+    assert "from the launch log, as orchestrate asks" in flat
 
 
 def test_protocol_runs_a_named_flow_before_improvising():
