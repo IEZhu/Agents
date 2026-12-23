@@ -102,8 +102,9 @@ the two agree where a clock change skips the start hour.
 `open_repositories` ([]), `weekly_cap` (85) and `page_titles` (false); the last two are for later
 parts of the day map. An `open_repositories` entry that an earlier version saved with a port above
 65535 or with a leading zero (`host:08443/owner/name`) no longer loads, so every command then fails
-with an error. `open-repo remove` cannot name such an entry either, since it checks the repository's
-form before reading the file, so edit `settings.json` by hand to correct or remove the entry, and add
+with an error. `open-repo remove` cannot take such an entry off either: it refuses the entry's own
+name, whose form it checks before reading the file, and with any other name it fails as it reads the
+file. So edit `settings.json` by hand to correct or remove the entry, and add
 the repository again with `open-repo add` if it is still wanted. Files in that directory are written only with
 `private_dir`, `atomic_private`
 and `write_json` (`src/daemon/state.py`) under `file_lock` (`src/file_lock.py`), and read only
@@ -138,9 +139,18 @@ use another.
 `open-repo add` and `open-repo remove` take a repository as `host/owner/name`, as
 `host:port/owner/name` or as its clone URL. A clone URL is named as the reader names an `origin`
 remote (`origin_identity` in `src/daymap/transcripts.py`), with an explicit port kept:
-`https://host.example:8443/owner/name.git` is `host.example:8443/owner/name`, and adding or removing
-it leaves `host.example/owner/name` as it is. A port that names no repository, or one written with a
-leading zero in `host:port/owner/name`, is refused.
+`https://host.example:8443/owner/name.git` is `host.example:8443/owner/name`, and adding it leaves
+`host.example/owner/name` as it is. A port that names no repository, or one written with a
+leading zero in `host:port/owner/name`, is refused, except as below.
+
+An earlier `open-repo add` dropped a clone URL's port: for the URL above it saved
+`host.example/owner/name`, the name under which the reader shows the repository on the default port.
+So `open-repo remove` takes both names of a clone URL off the list, with and without its port, or
+the one without it when the port names no repository. Add the repository on the default port again
+if it is still to be shown by name; a name given as `host/owner/name` or `host:port/owner/name`
+removes only itself. `open-repo remove` prints each name it took off, and when none of them is on the
+list it says so, writes nothing and exits with status 2. After going back to an earlier version,
+whose `open-repo remove` drops the port too, remove `host.example:8443/owner/name` by that name.
 
 ## Verification
 

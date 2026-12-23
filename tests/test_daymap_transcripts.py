@@ -322,16 +322,51 @@ def test_settings_commands_and_a_linked_directory(tmp_path, monkeypatch, capsys)
 
 
 def test_open_repo_names_a_clone_url_with_its_port_as_the_reader_does(tmp_path, capsys):
-    """A clone URL's explicit port is kept, as ``origin_identity`` keeps it, so adding or removing the
-    repository on another port never changes the entry of the one on the default port (#1008)."""
+    """A clone URL's explicit port is kept, as ``origin_identity`` keeps it, so adding the repository on
+    another port, or removing it by that name, never changes the entry of the one on the default port (#1008)."""
     state = tmp_path / "state"
     for repo in ("host.example/owner/name", "host.example:2222/owner/name", "https://host.example:8443/Owner/Name.git"):
         assert cli.main(["--state", str(state), "open-repo", "add", repo]) == 0
     assert settings_module.load(state).open_repositories == (
         "host.example/owner/name", "host.example:2222/owner/name", "host.example:8443/owner/name")
-    assert cli.main(["--state", str(state), "open-repo", "remove", "ssh://git@host.example:8443/owner/name.git"]) == 0
+    assert cli.main(["--state", str(state), "open-repo", "remove", "host.example:8443/owner/name"]) == 0
     assert "removed host.example:8443/owner/name" in capsys.readouterr().out
     assert settings_module.load(state).open_repositories == ("host.example/owner/name", "host.example:2222/owner/name")
+
+
+@pytest.mark.parametrize("given, saved, removed", [
+    # An earlier add saved the clone URL without its port, and this version's name is not on the list.
+    ("https://host.example:8443/owner/name.git", ("host.example/owner/name",), ["host.example/owner/name"]),
+    # One add before the port was kept and one after it: both names are on the list.
+    ("ssh://git@host.example:8443/owner/name.git", ("host.example/owner/name", "host.example:8443/owner/name"),
+     ["host.example:8443/owner/name", "host.example/owner/name"]),
+    # A port that names no repository now: the earlier add's name is the only one left to take off.
+    ("https://host.example:99999/owner/name.git", ("host.example/owner/name",), ["host.example/owner/name"]),
+])
+def test_open_repo_remove_takes_off_every_name_a_clone_url_was_saved_under(tmp_path, capsys, given, saved, removed):
+    """An earlier ``open-repo add`` saved a clone URL without its port, a name the reader still shows,
+    so removing the URL takes that name off with this version's, and another port's name stays (#1008)."""
+    state, other = tmp_path / "state", "host.example:2222/owner/name"
+    settings_module.update(state, lambda s: Settings(open_repositories=(*saved, other)))
+    assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 0
+    assert capsys.readouterr().out.splitlines() == ["removed " + name for name in removed]
+    assert settings_module.load(state).open_repositories == (other,)
+
+
+@pytest.mark.parametrize("given", ["github.com/owner/other", "https://host.example:8443/owner/name.git"])
+def test_open_repo_remove_of_names_not_on_the_list_fails_and_writes_nothing(tmp_path, capsys, given):
+    """Removing a repository none of whose names is on the list is an error, not a report of a removal,
+    and it neither replaces the file nor creates the directory (#1008)."""
+    state = tmp_path / "state"
+    assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 2
+    assert "not on the open list" in capsys.readouterr().err
+    assert not (state / "daymap").exists()
+    settings_module.update(state, lambda s: Settings(open_repositories=("host.example:2222/owner/name",)))
+    path = state / "daymap" / "settings.json"
+    saved = (path.read_bytes(), path.stat().st_ino)
+    assert cli.main(["--state", str(state), "open-repo", "remove", given]) == 2
+    assert "nothing was removed" in capsys.readouterr().err
+    assert (path.read_bytes(), path.stat().st_ino) == saved
 
 
 @pytest.mark.parametrize("repo", ["https://host.example:99999/owner/name.git", "host.example:99999/owner/name",

@@ -19,6 +19,7 @@ from . import records, settings as settings_module
 from .settings import SettingsError
 
 UNRESOLVED = "the state directory cannot be resolved: a link loop or no home directory"
+REPOSITORY_FORM = "give the repository as host/owner/name or as its clone URL"
 #: Windows' ERROR_CANT_RESOLVE_FILENAME, its error for a symbolic link loop, which pathlib checked before 3.13.
 CANT_RESOLVE_FILENAME = 1921
 
@@ -101,18 +102,62 @@ def _status(state: Path) -> int:
     return 0
 
 
+def _added(text: str) -> str | None:
+    """The name ``open-repo add`` saves for ``text``: a clone URL named as the reader names a remote, port kept."""
+    from .transcripts import origin_identity
+    return records.repository(origin_identity(text) or text)
+
+
+def _removed(text: str) -> list[str]:
+    """The names ``open-repo remove`` takes off the list for ``text``: the one ``add`` saves for it and the
+    one an earlier ``add`` saved, which named a clone URL with ``normalize_origin`` and so dropped an
+    explicit port. The two differ only for a clone URL with a port; any other name is only itself."""
+    from src.user_flows import normalize_origin
+    names = (_added(text), records.repository(normalize_origin(text) or text))
+    return list(dict.fromkeys(name for name in names if name))
+
+
+def _remove(state: Path, names: list[str]) -> int:
+    """Takes each of ``names`` that is listed off the list; when none is, an error, and nothing is written."""
+    _note_write(state)
+
+    def listed(current: settings_module.Settings) -> list[str]:
+        found = [name for name in names if name in current.open_repositories]
+        if not found:
+            raise SettingsError("not on the open list: " + ", ".join(names) + "; nothing was removed")
+        return found
+
+    listed(settings_module.load(state))  # before the lock, so a refused remove creates no directory
+    removed: list[str] = []
+
+    def change(current: settings_module.Settings) -> settings_module.Settings:
+        removed[:] = listed(current)  # again under the lock, since another command may have changed the list
+        for name in removed:
+            current = settings_module.with_repository(current, name, present=False)
+        return current
+
+    settings_module.update(state, change)
+    for name in removed:
+        print("removed " + name)
+    return 0
+
+
 def _open_repo(state: Path, arguments) -> int:
     if arguments.action == "list":
         for repo in settings_module.load(state).open_repositories:
             print(repo)
         return 0
-    from .transcripts import origin_identity  # a clone URL named as the reader names a remote, port kept
-    repo = records.repository(origin_identity(arguments.repo) or arguments.repo)
+    if arguments.action == "remove":
+        names = _removed(arguments.repo)
+        if not names:
+            raise SettingsError(REPOSITORY_FORM)
+        return _remove(state, names)
+    repo = _added(arguments.repo)
     if repo is None:
-        raise SettingsError("give the repository as host/owner/name or as its clone URL")
+        raise SettingsError(REPOSITORY_FORM)
     _note_write(state)
-    settings_module.update(state, lambda s: settings_module.with_repository(s, repo, present=arguments.action == "add"))
-    print(("added " if arguments.action == "add" else "removed ") + repo)
+    settings_module.update(state, lambda s: settings_module.with_repository(s, repo, present=True))
+    print("added " + repo)
     return 0
 
 
