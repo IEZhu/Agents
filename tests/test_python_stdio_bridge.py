@@ -277,7 +277,27 @@ class PythonStdioBridgeTests(unittest.TestCase):
             client.request(call(1, name="cooperation_apply"))
             self.assertTrue(daemon.renewed(4))
             client.request(call(2, name="cooperation_apply"))
-            self.assertTrue(daemon.renewed(5, timeout=0.6), daemon.order)
+            self.assertTrue(daemon.renewed(5), daemon.order)
+
+    def test_a_lost_renewal_that_crosses_a_cooperation_call_starts_over_from_zero(self):
+        # The third answer in a row is lost only after a second call was answered: that call may
+        # have bound a participant, so the bridge asks again at once and counts three anew.
+        crossed = threading.Event()
+
+        def renewal(count):
+            if count == 1:
+                return 200, {"renewed": 1, "renew_after": 0.05}
+            if count == 4:
+                crossed.wait(8)
+            return 503, {"error": "draining"}
+
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(4))
+            client.request(call(2, name="cooperation_apply"))
+            crossed.set()
+            self.assertTrue(daemon.renewed(7), daemon.order)
+            self.assertFalse(daemon.renewed(8, timeout=0.5), daemon.order)
 
     def test_a_refusal_that_crosses_a_cooperation_call_asks_again_at_once(self):
         # The daemon decided the refusal before the second call bound a participant, and

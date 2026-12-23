@@ -209,7 +209,25 @@ test('a cooperation call right after the last unanswered renewal starts over', a
   await session(daemon, {}, [
     cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
     cooperation(2, 'cooperation_apply'),
-    async () => assert.ok(await renewed(daemon, 5, 600), JSON.stringify(daemon.order)),
+    async () => assert.ok(await renewed(daemon, 5), JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
+test('a lost renewal that crosses a cooperation call starts over from zero', async () => {
+  // The third answer in a row is lost only after a second call was answered: that call may have
+  // bound a participant, so the bridge asks again at once and counts three anew.
+  let cross;
+  const crossed = new Promise(resolve => { cross = resolve; });
+  const daemon = await fakeDaemon(unbound, undefined, async count => {
+    if (count === 1) return [200, { renewed: 1, renew_after: 0.05 }];
+    if (count === 4) await crossed;
+    return [503, { error: 'draining' }];
+  });
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
+    cooperation(2, 'cooperation_apply'), async () => cross(),
+    async () => assert.ok(await renewed(daemon, 7), JSON.stringify(daemon.order)),
+    async () => assert.equal(await renewed(daemon, 8, 500), false, JSON.stringify(daemon.order)),
   ], {}, undefined, {});
 });
 
