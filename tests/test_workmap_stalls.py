@@ -16,6 +16,7 @@ FAILED_OUTCOME = {"status": "needs_attention", "level": "V0", "summary": "Stoppe
                   "checks": {"passed": 0, "failed": 1, "not_run": 0}, "findings": None, "limitations": 0}
 VALID_OUTCOME = {"status": "validated", "level": "V2", "summary": "Done",
                  "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0}
+CHECK = "check its worker before a new attempt"  # what a still prepared node's reasons open with
 
 
 class Clock:
@@ -84,9 +85,9 @@ def test_the_same_invalid_codes_are_one_entry_at_the_threshold_and_none_below(st
     # The same codes in another order, one of them twice: still the same error.
     store.record_invalid(TASK, "a", contract_revision=revision, codes=["schema", "separator_required", "schema"])
     reason = f"the same invalid codes {stalls.SAME_CODES} times in a row (schema, separator_required)"
-    assert found(store, clock) == {"a": [reason]}
+    assert found(store, clock) == {"a": [CHECK, reason]}
     assert render_map(store.load(TASK), stalls=found(store, clock)).splitlines()[-4:] == [
-        "ready: b", "needs attention: a", "loops and stalls: 1 node", f"- a: {reason}"]
+        "ready: b", "needs attention: a", "loops and stalls: 1 node", f"- a: {CHECK}; {reason}"]
 
 
 def test_other_codes_start_the_count_again(store, clock):
@@ -134,7 +135,7 @@ def test_a_long_list_of_codes_names_three_and_counts_the_rest(store, clock):
     for _ in range(stalls.SAME_CODES):
         store.record_invalid(TASK, "a", contract_revision=revision, codes=codes)
     assert found(store, clock) == {"a": [
-        f"the same invalid codes {stalls.SAME_CODES} times in a row (code_0, code_1, code_2 and 2 more)"]}
+        CHECK, f"the same invalid codes {stalls.SAME_CODES} times in a row (code_0, code_1, code_2 and 2 more)"]}
 
 
 def test_failed_attempts_in_a_row_are_one_entry_at_the_threshold_and_none_below(store, clock):
@@ -144,7 +145,7 @@ def test_failed_attempts_in_a_row_are_one_entry_at_the_threshold_and_none_below(
     prepare(store, stalls.FAILED_ATTEMPTS)  # prepared, needs_attention, prepared, needs_attention, prepared
     assert found(store, clock) == {}
     submit(store, stalls.FAILED_ATTEMPTS, FAILED_OUTCOME)  # the sixth alternation
-    reason = f"{stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed"
+    reason = f"{stalls.FAILED_ATTEMPTS} attempts in a row without a settled result"
     assert found(store, clock) == {"a": [reason]}
     # The node is in the attention list by its status already: the signal does not name it again.
     assert render_map(store.load(TASK), stalls=found(store, clock)).splitlines()[-4:] == [
@@ -153,17 +154,41 @@ def test_failed_attempts_in_a_row_are_one_entry_at_the_threshold_and_none_below(
     store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])
     assert found(store, clock) == {"a": [reason]}
     prepare(store, stalls.FAILED_ATTEMPTS + 1)
-    assert found(store, clock) == {"a": [reason]}
+    assert found(store, clock) == {"a": [CHECK, reason]}
+    assert block(store, clock) == ["loops and stalls: 1 node", f"- a: {CHECK}; {reason}"]
 
 
-def test_an_attempt_set_aside_before_it_failed_ends_the_run(store, clock):
+def test_an_attempt_prepared_again_before_any_outcome_counts_too(store, clock):
     for attempt in (1, 2):
         prepare(store, attempt)
         submit(store, attempt, FAILED_OUTCOME)
-    prepare(store, 3)  # never answered: prepared again without an outcome
-    prepare(store, 4)
-    submit(store, 4, FAILED_OUTCOME)
+    prepare(store, 3)  # its worker never answers
     assert found(store, clock) == {}
+    prepare(store, 4)  # prepared again over it: the third attempt without a settled result
+    assert found(store, clock) == {"a": [CHECK, "3 attempts in a row without a settled result"]}
+    submit(store, 4, FAILED_OUTCOME)
+    assert found(store, clock) == {"a": ["4 attempts in a row without a settled result"]}
+
+
+def test_attempts_that_were_never_answered_are_listed_on_their_own(store, clock):
+    for attempt in range(1, stalls.FAILED_ATTEMPTS + 1):
+        prepare(store, attempt)
+        clock.now += 50 * 60  # each replaced within the hour, so no age ever shows
+    assert found(store, clock) == {}  # two replaced, the third still running
+    prepare(store, stalls.FAILED_ATTEMPTS + 1)
+    reason = f"{stalls.FAILED_ATTEMPTS} attempts in a row without a settled result"
+    assert found(store, clock) == {"a": [CHECK, reason]}
+
+
+def test_preparing_over_a_running_attempt_keeps_the_entry(store, clock):
+    for attempt in range(1, stalls.FAILED_ATTEMPTS + 1):
+        prepare(store, attempt)
+        submit(store, attempt, FAILED_OUTCOME)
+    prepare(store, stalls.FAILED_ATTEMPTS + 1)
+    assert found(store, clock) == {"a": [CHECK, f"{stalls.FAILED_ATTEMPTS} attempts in a row without a settled result"]}
+    prepare(store, stalls.FAILED_ATTEMPTS + 2)  # the move the entry warns against must not clear it
+    assert found(store, clock) == {"a": [
+        CHECK, f"{stalls.FAILED_ATTEMPTS + 1} attempts in a row without a settled result"]}
 
 
 def test_an_attempt_that_ended_settled_ends_the_run(store, clock):
@@ -214,8 +239,7 @@ def test_a_disputed_result_is_a_failed_attempt_too(store, clock):
         prepare(store, 1, f"check-{attempt}", inputs={"a": held})
         submit(store, 1, {**VALID_OUTCOME, "findings": {"high": 1}}, f"check-{attempt}")
         assert store.load(TASK).nodes["a"]["status"] == "disputed"
-    assert found(store, clock) == {"a": [
-        f"{stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed"]}
+    assert found(store, clock) == {"a": [f"{stalls.FAILED_ATTEMPTS} attempts in a row without a settled result"]}
 
 
 DISPUTING, CLEAN = {"high": 1}, {}
@@ -287,6 +311,18 @@ def test_a_clean_verdict_ends_the_entry_and_the_next_dispute_brings_it_back(stor
     assert found(store, clock) == {"a": [f"the same result disputed {stalls.SAME_DISPUTES + 1} times"]}
 
 
+def test_a_disputed_result_that_was_then_verified_and_accepted_shows_no_entry(store, clock):
+    prepare(store, 1)
+    submit(store, 1, VALID_OUTCOME)
+    for index in range(stalls.SAME_DISPUTES):
+        judge(store, f"check-{index}", 1, DISPUTING)
+    judge(store, "second-opinion", 1, CLEAN)
+    store.apply(TASK, [{"op": "update_node", "id": "a", "status": "accepted"}])
+    history = store.history(TASK)
+    assert history.workmap.nodes["a"]["status"] == "accepted" and len(history.judged["a"]) == stalls.SAME_DISPUTES + 1
+    assert found(store, clock) == {}
+
+
 def test_a_new_attempt_leaves_the_old_disputes_behind(store, clock):
     prepare(store, 1)
     submit(store, 1, VALID_OUTCOME)
@@ -305,10 +341,10 @@ def test_a_prepared_node_is_one_entry_once_it_is_older_than_the_threshold(store,
     clock.now = START + stalls.PREPARED_SECONDS - 1
     assert found(store, clock) == {} and block(store, clock) == []
     clock.now = START + stalls.PREPARED_SECONDS
-    assert found(store, clock) == {"a": ["prepared 1h 0m ago"]}
-    assert block(store, clock) == ["loops and stalls: 1 node", "- a: prepared 1h 0m ago"]
+    assert found(store, clock) == {"a": [CHECK, "prepared 1h 0m ago"]}
+    assert block(store, clock) == ["loops and stalls: 1 node", f"- a: {CHECK}; prepared 1h 0m ago"]
     clock.now = START + 2 * 86400 + 3 * 3600 + 59 * 60
-    assert found(store, clock) == {"a": ["prepared 2d 3h ago"]}
+    assert found(store, clock) == {"a": [CHECK, "prepared 2d 3h ago"]}
 
 
 def test_the_age_is_the_current_attempts_and_an_invalid_submission_does_not_restart_it(store, clock):
@@ -316,11 +352,11 @@ def test_the_age_is_the_current_attempts_and_an_invalid_submission_does_not_rest
     clock.now = START + stalls.PREPARED_SECONDS - 60
     store.record_invalid(TASK, "a", contract_revision=contract(1), codes=["schema"])  # no change of status
     clock.now = START + stalls.PREPARED_SECONDS + 5 * 60
-    assert found(store, clock) == {"a": ["prepared 1h 5m ago"]}
+    assert found(store, clock) == {"a": [CHECK, "prepared 1h 5m ago"]}
     prepare(store, 2)  # a new attempt, stamped now
     assert found(store, clock) == {}
     clock.now += stalls.PREPARED_SECONDS
-    assert found(store, clock) == {"a": ["prepared 1h 0m ago"]}
+    assert found(store, clock) == {"a": [CHECK, "prepared 1h 0m ago"]}
 
 
 def test_a_clock_behind_the_log_shows_no_age(store, clock):
@@ -353,7 +389,7 @@ def test_a_threshold_below_an_hour_shows_minutes_alone(store, clock, monkeypatch
     monkeypatch.setattr(stalls, "PREPARED_SECONDS", 10 * 60)
     prepare(store, 1)
     clock.now = START + 12 * 60 + 59
-    assert found(store, clock) == {"a": ["prepared 12m ago"]}
+    assert found(store, clock) == {"a": [CHECK, "prepared 12m ago"]}
 
 
 def test_a_node_that_stopped_being_prepared_shows_no_age(store, clock):
@@ -375,7 +411,7 @@ def test_several_reasons_share_one_entry(store, clock):
     clock.now = START + 90 * 60
     assert block(store, clock) == [
         "loops and stalls: 1 node",
-        f"- a: {stalls.FAILED_ATTEMPTS} attempts in a row ended in needs_attention or disputed; "
+        f"- a: {CHECK}; {stalls.FAILED_ATTEMPTS} attempts in a row without a settled result; "
         f"the same invalid codes {stalls.SAME_CODES} times in a row (schema); prepared 1h 30m ago"]
 
 
@@ -423,10 +459,12 @@ def test_the_block_stays_within_the_budget_and_counts_what_it_leaves_out(tmp_pat
         head = lines.index("loops and stalls: 40 nodes")
         assert lines[head - 1].startswith("needs attention: ") and lines[head - 2].startswith("ready: ")
         entries = [line for line in lines[head + 1:] if not line.startswith("- and ")]
-        assert entries == [f"- {node_id}: prepared 3d 0h ago" for node_id in list(signals)[:len(entries)]]
+        assert entries == [f"- {node_id}: {CHECK}; prepared 3d 0h ago" for node_id in list(signals)[:len(entries)]]
         rest = 40 - len(entries)
         assert lines[head + 1 + len(entries):] == ([f"- and {rest} more"] if entries and rest else [])
-    assert (budget >= 700) == bool(entries)  # the smallest budget has room for the count alone
+        # The smallest budget has room for the count alone, and from 1000 on for lines too, also
+        # under a header a line longer than today's.
+        assert not (budget == 500 and entries) and (entries or budget < 1000)
 
 
 def test_the_block_never_takes_more_than_a_third_of_the_lists_room(tmp_path, clock):
@@ -436,7 +474,8 @@ def test_the_block_never_takes_more_than_a_third_of_the_lists_room(tmp_path, clo
     lines = text.splitlines()
     head = lines.index("loops and stalls: 40 nodes")
     assert len("\n".join(lines[head:])) < 1000
-    assert lines[1].startswith("[prepared V0] 000-")  # the node lines keep the rest
+    # The node lines keep the rest, wherever the header ends.
+    assert next(line for line in lines if line.startswith("[")).startswith("[prepared V0] 000-")
 
 
 def test_the_block_fits_whatever_room_it_is_given(tmp_path, clock):
@@ -444,7 +483,7 @@ def test_the_block_fits_whatever_room_it_is_given(tmp_path, clock):
     signals = stalls.signals(store.history("t" * 128), clock())
     heading = "loops and stalls: 12 nodes"
     shown = set()
-    for room in range(len(heading) + 1, 900):
+    for room in range(len(heading) + 1, 1400):
         lines = _stall_lines(signals, room)
         assert lines[0] == heading and sum(len(line) + 1 for line in lines) <= room, room
         entries = [line for line in lines[1:] if not line.startswith("- and ")]
@@ -460,7 +499,9 @@ def test_a_long_entry_is_cut_to_one_line(store, clock):
     for _ in range(stalls.SAME_CODES):
         store.record_invalid(TASK, "a", contract_revision=revision, codes=codes)
     entry = block(store, clock)[1]
-    assert len(entry) == 200 and entry.endswith("…") and entry.startswith("- a: the same invalid codes 3 times")
+    # The caution stands first, so the cut never takes it.
+    assert len(entry) == 200 and entry.endswith("…")
+    assert entry.startswith(f"- a: {CHECK}; the same invalid codes 3 times")
 
 
 def test_the_history_keeps_every_applied_invalid_submission_in_order(store):
@@ -511,10 +552,11 @@ def test_the_view_takes_ages_from_the_stores_clock(store, clock):
     clock.now = START + 2 * 3600 + 5 * 60
     read = server._workmap_read(store, TASK, None, None, None, None)
     assert read["mode"] == "map" and read["revision"] == store.load(TASK).revision
-    assert read["view"].splitlines()[-2:] == ["loops and stalls: 1 node", "- a: prepared 2h 5m ago"]
+    entry = f"- a: {CHECK}; prepared 2h 5m ago"
+    assert read["view"].splitlines()[-3:] == ["needs attention: a", "loops and stalls: 1 node", entry]
     # Under since the block still covers the whole map, like the two lists.
     delta = server._workmap_read(store, TASK, None, read["revision"], None, None)
-    assert "changed after revision" in delta["view"] and delta["view"].splitlines()[-1] == "- a: prepared 2h 5m ago"
+    assert "changed after revision" in delta["view"] and delta["view"].splitlines()[-1] == entry
     # The node record and the list are as they were.
     assert "loops and stalls" not in server._workmap_read(store, TASK, "a", None, None, None)["view"]
     assert "loops and stalls" not in server._workmap_read(store, None, None, None, None, None)["view"]
@@ -528,5 +570,14 @@ async def test_the_tool_lists_a_node_prepared_long_ago(served):
     viewed = json.loads(await server.workmap_view(task_id=TASK))
     heading, entry = viewed["view"].splitlines()[-2:]
     assert heading == "loops and stalls: 1 node"
-    assert entry.startswith("- a: prepared ") and entry.endswith(" ago") and "d " in entry
+    assert entry.startswith(f"- a: {CHECK}; prepared ") and entry.endswith(" ago") and "d " in entry
     assert json.loads(await server.workmap_view(task_id="missing"))["code"] == "unknown_map"
+
+
+@pytest.mark.asyncio
+async def test_the_tool_description_names_the_block_and_its_caution():
+    """What the parent reads before it reads a view: a merge that drops the sentence fails here."""
+    tools = {tool.name: tool for tool in await server.mcp.list_tools()}
+    description = " ".join(tools["workmap_view"].description.split())
+    assert "those that loop or stall" in description
+    assert "check a prepared one's worker before a new attempt" in description

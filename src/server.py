@@ -2991,8 +2991,8 @@ async def workmap_view(
       many as fit 3000 characters, then how many more there are; total counts them all.
     - task_id: the map within budget characters, one line per node in dependency order,
       [status level] id: title (after ...) — summary, then the ready nodes, those that
-      need the parent and those that loop or stall. Summaries go first when the budget
-      runs short.
+      need the parent and those that loop or stall; check a prepared one's worker before
+      a new attempt. Summaries go first when the budget runs short.
     - since: only the nodes changed after that revision; read the map this way after each
       worker's one-line hand-back.
     - node: that node's record: relations, references, check and finding counts.

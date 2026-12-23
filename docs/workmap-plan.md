@@ -355,7 +355,7 @@ Nothing is stored for them, and a map written before they existed shows them too
 
 | Signal, as the view words it | Fires when | Threshold |
 |---|---|---|
-| `<n> attempts in a row ended in needs_attention or disputed` | The node's last attempts each ended in `needs_attention` or `disputed`, and the node is `planned`, `prepared`, `needs_attention` or `disputed`. An attempt ends in the last of `needs_attention`, `disputed`, `validated`, `verified` and `accepted` the node took before it was prepared again. One that ended settled, or was prepared again before it took any of them, ends the run; the attempt still running neither counts nor ends it | 3 attempts, which is six alternations between `prepared` and the failed outcome |
+| `<n> attempts in a row without a settled result` | The node's last attempts each ended in `needs_attention` or `disputed`, or were prepared again before they took any outcome, as after a worker that never answered; the node is `planned`, `prepared`, `needs_attention` or `disputed`. An attempt ends in the last of `needs_attention`, `disputed`, `validated`, `verified` and `accepted` the node took before it was prepared again. One that ended settled ends the run; the attempt still running neither counts nor ends it | 3 attempts, which is six alternations between `prepared` and that end |
 | `the same invalid codes <n> times in a row (<codes>)` | The last invalid submissions of the node's current attempt carry the same set of validation codes, in any order, and no result followed them; the node is `prepared` or `needs_attention`. The first three codes are named and the rest counted | 3 submissions |
 | `the same result disputed <n> times` | The result the node holds drew that many disputing verdicts and the node is still `disputed`. Every verdict event counts, from one verifier run again on the unchanged result as from several verifiers. A clean verdict counts nothing: verifiers that find nothing are a fan-out, not a loop | 4 disputing verdicts |
 | `prepared <age> ago` | The node is `prepared` and its current attempt was prepared that long ago, by the time of its `prepared` event against the server's clock; an invalid submission does not restart it. The age shows its two largest units (`1h 5m`, `2d 3h`) | 1 hour |
@@ -366,15 +366,23 @@ holds, and the view ends with the block:
 ```text
 needs attention: fix-701
 loops and stalls: 1 node
-- fix-701: 3 attempts in a row ended in needs_attention or disputed; prepared 2h 5m ago
+- fix-701: check its worker before a new attempt; 3 attempts in a row without a settled result; prepared 2h 5m ago
 ```
+
+The reasons of a node that is still `prepared` open with `check its worker before a new
+attempt`: every signal dates a state, the worker of that attempt may still be at work,
+and a new attempt would make its result `stale_contract`. It stands first so that the
+cut of a long line never takes it, and the description of `workmap_view` says the same,
+which with the block's mention costs that description about 80 characters.
 
 The block counts against the budget: it takes at most a third of the room the two lists
 have, one line of at most 200 characters per node in the order the nodes were created,
 then `- and <n> more`. A budget too small for a single line leaves the heading with its
 count, and a larger `budget` shows the lines. Like the two lists, the block covers the
 whole map, also under `since`. A closed map shows none, and neither does a node the
-parent accepted or set aside.
+parent accepted or set aside. Nothing is stored, so a signal cannot be acknowledged: its
+line returns on every read, a `since` read included, until the parent acts on the node,
+and a view near its budget gives up its summaries that much sooner.
 
 Three limits hold:
 
@@ -388,9 +396,8 @@ Three limits hold:
   are the constants of `src/workmap/stalls.py`.
 
 The node record, the list of maps and the Work map tab do not show the signals: the
-reasons stand only in the block. An age alone is no reason for a new attempt, which
-would make the result of a worker still at work `stale_contract`: check with the host
-first whether the worker still runs.
+reasons stand only in the block. An age alone is no reason for a new attempt: check
+with the host first whether the worker still runs.
 
 ### The parent's loop
 

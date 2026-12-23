@@ -18,7 +18,8 @@ from src.workmap.store import SETTLED, History, WorkMap
 
 # An attempt's last invalid submissions carry the same validation codes this many times in a row.
 SAME_CODES = 3
-# This many attempts in a row ended in one of FAILED: six alternations between prepared and that outcome.
+# This many attempts in a row ended without a settled result, in one of FAILED or prepared again
+# before any outcome: six alternations between prepared and that end.
 FAILED_ATTEMPTS = 3
 # One unchanged result was disputed this many times, by one verifier run again or by several.
 SAME_DISPUTES = 4
@@ -30,6 +31,9 @@ OUTCOMES = FAILED + SETTLED
 # A node whose attempts can still loop: it takes a new package, or runs one.
 LOOPING = ("planned", "prepared") + FAILED
 CODES_SHOWN = 3
+# What the reasons of a node that is still prepared open with: a signal dates a state, the worker
+# of that attempt may still be at work, and a new attempt would make its result stale.
+CHECK_WORKER = "check its worker before a new attempt"
 
 
 def _span(seconds: float) -> str:
@@ -53,26 +57,29 @@ def _seconds(stamp: object) -> float | None:
 
 
 def _failed_attempts(node: dict, steps: list[dict]) -> str | None:
-    """The node's last attempts each ended in FAILED, ``FAILED_ATTEMPTS`` of them or more.
+    """The node's last attempts each ended without a settled result, ``FAILED_ATTEMPTS`` or more.
 
     An attempt is a ``prepared`` step, and its outcome the last status of OUTCOMES the node took
-    before the next one. An attempt that ended settled, or was prepared again before it had an
-    outcome, ends the run; the last attempt neither counts nor ends it while it has none.
+    before the next one. An attempt counts when that outcome is one of FAILED, and when it has
+    none because the node was prepared again first, as after a worker that never answered. One
+    that ended settled ends the run; the last attempt neither counts nor ends it while it has
+    no outcome.
     """
     if node["status"] not in LOOPING:
         return None
-    run, outcome = 0, None
+    run, outcome, attempted = 0, None, False
     for step in steps:
         if step["op"] == "prepared":
-            run = run + 1 if outcome in FAILED else 0
-            outcome = None
+            if attempted:
+                run = 0 if outcome in SETTLED else run + 1
+            outcome, attempted = None, True
         elif step["status"] in OUTCOMES:
             outcome = step["status"]
     if outcome is not None:
-        run = run + 1 if outcome in FAILED else 0
+        run = 0 if outcome in SETTLED else run + 1
     if run < FAILED_ATTEMPTS:
         return None
-    return f"{run} attempts in a row ended in {' or '.join(FAILED)}"
+    return f"{run} attempts in a row without a settled result"
 
 
 def _same_codes(workmap: WorkMap, node: dict, invalid: list[tuple[str, tuple[str, ...]]]) -> str | None:
@@ -126,7 +133,7 @@ def signals(history: History, now: float) -> dict[str, list[str]]:
 
     ``now`` is the clock the ages are taken against, in seconds since the epoch. A node that the
     parent settled or set aside shows nothing, and neither does a closed map: nothing more happens
-    to either.
+    to either. The reasons of a node that is still prepared open with CHECK_WORKER.
     """
     workmap = history.workmap
     if workmap is None or workmap.closed:
@@ -139,5 +146,5 @@ def signals(history: History, now: float) -> dict[str, list[str]]:
                                          _same_disputes(node, history.judged.get(node_id, [])),
                                          _prepared_age(node, steps, now)) if reason is not None]
         if reasons:
-            found[node_id] = reasons
+            found[node_id] = ([CHECK_WORKER] if node["status"] == "prepared" else []) + reasons
     return found
