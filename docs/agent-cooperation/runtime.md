@@ -55,13 +55,21 @@ and `service_epoch`, plus the private capability. They are valid only at the
 coordinator that returned them and only while its journal holds the
 registration: a coordinator on another state directory derives another
 `repository_id` for the same checkout, and so does a checkout cloned again,
-and a reset journal holds none of the earlier participants. Such a call is
-refused with `unauthorized_actor` and a message saying that this coordinator
-derives another `repository_id` for the checkout, or that the journal holds no
-participant with that ID; either way register again and use only the new
-answer's values, since the earlier capability, generation and revision are
-void there too. A wrong capability of a participant the journal holds keeps
-the bare `unauthorized_actor`. Child registration additionally
+and a reset journal holds none of the earlier participants. A call naming a
+`repository_id` that this coordinator does not derive for the checkout is
+refused with `unauthorized_actor` and a message that says so. A call that
+authenticates a participant (`cooperation_apply`, the mailbox calls and a
+child registration's parent) whose ID the repository's journal does not hold
+is refused with `unauthorized_actor` and a message that says the journal holds
+no such participant, and one whose capability was cleared (an unused
+registration retired, or the owner's cleanup) with a message that says its
+registration ended. `cooperation_read` of a repository in which the journal
+holds no registration, as after a reset at the same state directory, is
+refused with `workspace_invalid` and a message that says so; once a session
+registers there again, the roster lists only the new participants. In each
+case register again and use only the new answer's values, since the earlier
+capability, generation and revision are void too. A wrong capability of a
+participant the journal holds keeps the bare `unauthorized_actor`. Child registration additionally
 uses the parent's ID/capability, the same `root_task_id` and the child's original
 prepared `contract_revision`; it must remain inside the parent's scope. An
 already-bound task/attempt cannot be registered again. If its one-time capability

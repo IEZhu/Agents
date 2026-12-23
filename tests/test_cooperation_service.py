@@ -874,10 +874,10 @@ def test_terminal_agreement_cleanup_grants_no_execution_actions(h, action):
     assert h.recover(owner)["error"] == "unauthorized_actor"
 
 
-def _void(refused):
-    """Whether a refusal names the caller's registration void (#797)."""
-    from src.cooperation.service import UNKNOWN_REGISTRATION
-    return (refused["status"], refused["error"], refused["message"]) == ("error", "unauthorized_actor", UNKNOWN_REGISTRATION)
+def _void(refused, message="UNKNOWN_REGISTRATION", code="unauthorized_actor"):
+    """Whether a refusal names the caller's registration void (#797), with no field beyond its words."""
+    from src.cooperation import service
+    return refused == {"protocol": PROTOCOL, "status": "error", "error": code, "message": getattr(service, message)}
 
 
 def test_a_registration_another_journal_holds_is_refused_as_void(h, tmp_path):
@@ -890,9 +890,17 @@ def test_a_registration_another_journal_holds_is_refused_as_void(h, tmp_path):
         refused = reset.apply(request, h.identity)
         ApplyResponse.model_validate(refused)
         assert _void(refused), refused
+        read = parse_read({"protocol": PROTOCOL, "repository_id": h.identity.repository_id})
+        unread = reset.read(read, h.identity)
+        ReadResponse.model_validate(unread)
+        assert _void(unread, "UNREGISTERED_REPOSITORY", "workspace_invalid"), unread
         with reset.store.transaction(write=False) as db:
             assert [db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                     for table in ("participants", "receipts", "events")] == [0, 0, 0]
+        later = reset.register(parse_register({"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "later",
+                                               "attempt_id": "1", "root_task_id": "later", "scope": [resource()]}), h.identity)
+        assert [p["participant_id"] for p in reset.read(read, h.identity)["participants"]] == [later["participant_id"]]
+        assert _void(reset.apply(request, h.identity))
     finally:
         reset.close()
     assert h.service.apply(request, h.identity)["status"] == "ok"
@@ -908,6 +916,18 @@ def test_only_an_unknown_caller_is_named_void_and_a_wrong_capability_stays_bare(
     assert _void(nobody) and _void(foreign), (nobody, foreign)
     wrong = h.apply(a, {"kind": "heartbeat"}, capability="0" * 64)
     assert (wrong["error"], wrong["message"]) == ("unauthorized_actor", "unauthorized_actor")
+    assert h.read()["revision"] == before["revision"]
+
+
+def test_a_registration_whose_capability_was_cleared_is_named_ended(h):
+    """Retirement of an unused registration clears its verifier and keeps the row (#797)."""
+    unused = h.register("unused")
+    h.now += 31 * 86400
+    h.service.collect_terminal()
+    before = h.read()
+    assert [p["status"] for p in before["participants"]] == ["cancelled"]
+    for capability in (unused["capability"], "0" * 64):
+        assert _void(h.apply(unused, {"kind": "heartbeat"}, capability=capability), "ENDED_REGISTRATION")
     assert h.read()["revision"] == before["revision"]
 
 
