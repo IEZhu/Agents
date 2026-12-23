@@ -108,7 +108,9 @@ process. It is the shared source for concise English descriptions, checking thei
 alignment after every commit, reviewing full discussions, and replying in English
 without long dashes or judgments about findings.
 
-Review the diff yourself before the bots, and every fix before pushing it.
+Review the diff yourself before the bots, and every fix before pushing it. Run the
+[checks before a push](../tests/README.md#checks-before-a-push) first: they catch two finding
+classes the bots repeated, in a couple of seconds.
 CodeRabbit and Copilot start the first review automatically in the expected GitHub
 setup. Confirm that they started. Handle each round's findings together and push
 the fixes once. CodeRabbit normally reviews later pushes; re-request Copilot

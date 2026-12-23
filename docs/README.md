@@ -285,6 +285,7 @@ that package reads them.
 - [English pivot A/B](records/english-pivot-eval-results.md)
 - [Outbound timing A/B](records/outbound-timing-eval-results.md)
 - [Embedding models A/B](embedding-models-eval-results.md)
+- [Bot finding classes, 2026-11-26 to 2026-12-23](records/bot-finding-classes-2026-12-23.md)
 - [Local inference benchmark per-task results](shared-kv-mcp/benchmark-results.md)
 - [Redis controlled-restart per-task results](shared-kv-mcp/redis-benchmark-results.md)
 - [Evaluation baseline](../evals/reports/baseline.md) — the committed comparison base for
