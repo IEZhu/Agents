@@ -77,8 +77,12 @@ host-dependent test. No class of those repeats in a form a deterministic check c
 
 `check_test_wiring` and `check_link_labels` in `tests/test_prepush_checks.py` would have caught 4
 of the 530 findings (0.8%): the three wiring findings on #748, #850 and #935, and the link label
-on #762. Their two classes hold 17 findings (3%). The measure for the pull requests that follow
-is the share of bot findings in those two forms, against this baseline of 4 in 530.
+on #762. Their two classes hold at least 17 findings (3%). The measure for the pull requests
+that follow is the share of bot findings in those two forms, against this baseline of 4 in 530.
+Two of the four, on #748 and #850, are of a form that cannot recur: both pull requests merged
+before `full-suite.yml` existed (added 2026-12-07), and since then every test file is collected
+by its `pytest tests/` step. The measure therefore rests on the other two forms, a focused step
+that leaves out a file its workflow starts for (#935) and a stale link label (#762).
 
 That share is small, and the record should be read that way: in these four weeks the bots
 repeated classes that need a reader, so a local deterministic check removes few review rounds.

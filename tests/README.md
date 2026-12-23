@@ -137,8 +137,8 @@ for a Linux or Windows job, `AGENTS_TEST_SHARD_COUNT=2` with index 0 or 1 for a 
 
 ### Checks before a push
 
-Two finding classes that review bots repeated are decided locally, so that a push does not
-spend a review round on them:
+Two finding forms that review bots raised are decided locally, so that a push does not spend
+a review round on either. Each is the one form of a repeated class that the tree alone decides:
 
 ```bash
 LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_prepush_checks.py -q
@@ -146,18 +146,21 @@ LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_prepush_che
 
 It takes a couple of seconds and needs neither the embedding model nor `markdown-it-py`.
 
-- **Workflow wiring.** Every `tests/test_*.py` file is named by a pytest step of some
-  workflow; a workflow whose `paths:` filter starts it for a test file also names that file in a
-  step; and a path-filtered workflow is started by each test file its steps name. This is the
-  grep that [AGENTS.md](../AGENTS.md#make-changes) asks for after adding a test. The 26 files
+- **Workflow wiring**, raised on three pull requests. Every `tests/test_*.py` file is named by
+  a pytest step of some workflow; a workflow whose `paths:` filter starts it for a test file
+  also names that file in a step; and a path-filtered workflow is started by each test file its
+  steps name. This is the grep that [AGENTS.md](../AGENTS.md#make-changes) asks for after
+  adding a test. The 26 files
   that a workflow started for without running them when the check was written are recorded in
   `KNOWN_TRIGGER_ONLY`; a new gap fails until a step names the file or, for a session that may
   not edit workflows, until the gap is recorded there, and an entry whose gap is closed fails
   until it is removed. The check reads which files a step's script hands to pytest; it does not
   execute the step, which only the [content guard](#the-content-guards-executing-leg) does.
-- **Link labels.** An inline Markdown link whose visible text is a repository path names the
-  file the link leads to: the path from the repository root, a trailing part of it or the path
-  from the document's directory. A move that updates only the destination fails here.
+- **Link labels**, raised once. An inline Markdown link whose visible text is a repository path
+  names the file the link leads to: the path from the repository root, a trailing part of it or
+  the path from the document's directory. A move that updates only the destination fails here.
+  A label that is a path on purpose and leads elsewhere, such as a file name that links to the
+  guide about it, fails too: add words to that label.
 
 The [baseline](../docs/records/bot-finding-classes-2026-12-23.md) says which findings these two
 checks would have caught and which repeated classes no local check decides. The full suite
