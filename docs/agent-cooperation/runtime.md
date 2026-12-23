@@ -66,10 +66,18 @@ registration retired, or the owner's cleanup) with a message that says its
 registration ended. `cooperation_read` of a repository in which the journal
 holds no registration, as after a reset at the same state directory, is
 refused with `workspace_invalid` and a message that says so; once a session
-registers there again, the roster lists only the new participants. In each
-case register again and use only the new answer's values, since the earlier
-capability, generation and revision are void too. A wrong capability of a
-participant the journal holds keeps the bare `unauthorized_actor`. Child registration additionally
+registers there again, the roster lists only the new participants. First
+check that the call sends the `repository_id`, `participant_id` and capability
+that `cooperation_register` returned for this checkout, with this checkout as
+`workspace`: a value from another of the session's checkouts or repositories,
+or `owner/name`, is a mistake to correct, and the registration behind the
+right values still holds. Only identifiers from another coordinator, another
+state directory, an earlier clone of the checkout or a journal since reset,
+and a registration that ended, are void with their capability, generation and
+revision: register again, an ended registration under a fresh `attempt_id`
+since its task attempt stays bound, and use only the new answer's values. A
+wrong capability of a participant the journal holds keeps the bare
+`unauthorized_actor`. Child registration additionally
 uses the parent's ID/capability, the same `root_task_id` and the child's original
 prepared `contract_revision`; it must remain inside the parent's scope. An
 already-bound task/attempt cannot be registered again. If its one-time capability

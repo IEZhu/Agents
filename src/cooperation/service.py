@@ -99,10 +99,15 @@ UNKNOWN_REGISTRATION = (
 #: of an unused registration and the owner's cleanup keep the row and clear its
 #: verifier, so no capability authenticates it again (#797). The roster already
 #: lists it as cancelled with the reason, so the message adds nothing to it.
+#: Both keep its task attempt bound, so a new registration needs another
+#: attempt_id.
 ENDED_REGISTRATION = (
     "This participant's registration has ended and no capability authenticates it any more: the journal retired "
     "it as unused, or the owner's cleanup ended it, and cooperation_read lists it as cancelled with the reason. "
-    "Nothing was stored. Register again and use only the new answer's values.")
+    "Nothing was stored. Register a fresh attempt, under a new attempt_id since this task attempt stays bound to "
+    "the ended participant, and use only the new answer's values; when this call is a child's registration that "
+    "names the ended participant as parent_id, the parent registers a fresh attempt first and gives the child its "
+    "new participant_id and capability.")
 #: The refusal of a read whose repository this journal holds no registration
 #: in (#797): nobody registered there yet, or the journal was reset, which also
 #: voids every identifier of an earlier registration there.

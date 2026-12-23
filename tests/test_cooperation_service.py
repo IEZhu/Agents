@@ -387,7 +387,8 @@ def test_offline_owner_cleanup_c07a_c11a_c11b(h):
     assert cleanup(h.directory, **args)["released"] == [claims[0]["claim_id"]]
     h.service.start()
     assert not h.read()["claims"]
-    assert h.apply(a, {"kind": "heartbeat"})["error"] == "unauthorized_actor"
+    # Cleanup clears the verifier, so even the original capability reads as an ended registration (#797).
+    assert _void(h.apply(a, {"kind": "heartbeat"}), "ENDED_REGISTRATION")
     assert not list(h.checkout.iterdir())
 
 
@@ -928,7 +929,16 @@ def test_a_registration_whose_capability_was_cleared_is_named_ended(h):
     assert [p["status"] for p in before["participants"]] == ["cancelled"]
     for capability in (unused["capability"], "0" * 64):
         assert _void(h.apply(unused, {"kind": "heartbeat"}, capability=capability), "ENDED_REGISTRATION")
+    child = {"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "child", "attempt_id": "1",
+             "root_task_id": "unused", "scope": [resource()], "parent_id": unused["participant_id"],
+             "parent_capability": unused["capability"], "contract_revision": "a" * 64}
+    assert _void(h.service.register(parse_register(child), h.identity), "ENDED_REGISTRATION")
     assert h.read()["revision"] == before["revision"]
+    # The message's remedy: the ended attempt stays bound, a fresh one registers.
+    again = {"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "unused", "root_task_id": "unused",
+             "scope": [resource()]}
+    assert h.service.register(parse_register({**again, "attempt_id": "1"}), h.identity)["error"] == "scope_denied"
+    assert h.service.register(parse_register({**again, "attempt_id": "2"}), h.identity)["status"] == "ok"
 
 
 def test_a_mailbox_call_and_a_child_registration_name_a_void_registration(h):
