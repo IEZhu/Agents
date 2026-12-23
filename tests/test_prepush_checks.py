@@ -500,11 +500,12 @@ def test_what_a_command_excludes_or_only_passes_as_a_value_is_not_named():
     assert named_test_files("pytest tests/test_a.py --ignore tests", tests) == set()
     # The shell hands a quoted glob to pytest as it is, and pytest finds no such file.
     assert named_test_files("pytest 'tests/test_[ab].py' \"tests/test_*.py\"", tests) == set()
-    for option in VALUE_OPTIONS:
+    # The options are spelled out here: a loop over the module's own tuples would not miss a dropped one.
+    for option in ("--basetemp", "--confcutdir", "--rootdir", "-W", "-c", "-k", "-m", "-o", "-p"):
         assert named_test_files(f"pytest {option} tests tests/test_a.py", tests) == {"tests/test_a.py"}, option
-    for option in EXCLUDING_OPTIONS:
-        for spelling in (f"{option} tests/test_c.py", f"{option}=tests/test_c.py"):
-            assert named_test_files(f"pytest tests/ {spelling}", tests) == {"tests/test_a.py", "tests/test_b.py"}
+    for option in ("--deselect", "--ignore", "--ignore-glob"):
+        for command in (f"pytest tests/ {option} tests/test_c.py", f"pytest {option}=tests/test_c.py tests/"):
+            assert named_test_files(command, tests) == {"tests/test_a.py", "tests/test_b.py"}, command
 
 
 def test_a_paths_filter_is_read_the_way_github_documents_it():
@@ -542,6 +543,12 @@ def test_a_workflow_is_read_under_either_extension_trigger_and_spelling_of_on(tm
     assert check_test_wiring(root, {}) == [
         ".github/workflows/focused.yaml: its paths filter starts it for tests/test_queue_tools.py, which none of "
         "its steps names; add the file to a pytest step that runs on every platform the test needs"]
+
+
+def test_only_the_lines_outside_fenced_blocks_are_prose():
+    text = ("before\n```python\ninside\n``` not a closing line\nstill inside\n```\nbetween\n"
+            "~~~~\n~~~\ninside the longer fence\n~~~~~\nafter\n``` `span` and prose\n")
+    assert list(prose_lines(text)) == [(1, "before"), (7, "between"), (12, "after"), (13, "``` `span` and prose")]
 
 
 def _mismatch(location: str, label: str, destination: str) -> str:
@@ -583,6 +590,7 @@ def test_links_the_check_does_not_read_are_left_alone(tmp_path):
     document.parent.mkdir()
     document.write_text(
         "[docs/old.md](https://example.invalid/docs/new.md) and [docs/old.md](//example.invalid/new.md) elsewhere,\n"
+        "[docs/old.md](mailto:docs@example.invalid) by mail,\n"
         "[docs/old.md](#section) inside this document, [docs/old.md](../../outside/new.md) outside the tree,\n"
         "`[docs/old.md](new.md)` shown as code, and an image ![docs/figure.md](figure.png).\n"
         "```markdown\n[docs/old.md](new.md)\n```\n"
