@@ -208,6 +208,78 @@ def test_a_long_listing_stays_inline(world, tmp_path):
     assert "instruction" in payload
 
 
+# --- dates (#867) ------------------------------------------------------------------------------------
+
+# 2026-12-23T12:00:00Z, the clock the dated tests read, and a day in seconds.
+NOON, DAY = 1_798_027_200.0, 86_400.0
+
+
+def dated_world(world) -> None:
+    """One fact dated by its frontmatter, one by its file's time, one whose frontmatter date is no date."""
+    write(world["own"] / "dated.md", "---\nname: dated\nmodified: 2026-12-07T00:00:00Z\n---\n\nreleases go out on Fridays\n")
+    write(world["own"] / "undated.md", "a note without a date about Friday releases\n")
+    write(world["own"] / "misdated.md", "---\nname: misdated\nmodified: next week\n---\n\nanother Friday note\n")
+    os.utime(world["own"] / "dated.md", (NOON - DAY, NOON - DAY))  # the frontmatter wins over the file's time
+    os.utime(world["own"] / "undated.md", (NOON - 3 * DAY, NOON - 3 * DAY))
+    os.utime(world["own"] / "misdated.md", (NOON - 6 * 3600, NOON - 6 * 3600))
+
+
+def dates_of(payload) -> dict:
+    return {Path(fact["sources"][0]["file"]).stem: (fact["as_of"], fact["as_of_source"], fact["age_days"])
+            for fact in payload["facts"]}
+
+
+def test_every_fact_says_what_time_it_speaks_of_and_how_old_that_is(world, tmp_path):
+    dated_world(world)
+    index = shared.SharedMemoryIndex(str(tmp_path / "index"), embed_texts=pytest.fail, embed_query=pytest.fail)
+    payload = shared.read(root=world["root"], stores=world["stores"], index=index, limit=50, now=NOON)
+    assert payload["now"] == "2026-12-23T12:00:00Z" and list(payload)[:3] == ["mode", "total", "facts"]
+    found = dates_of(payload)
+    assert found["dated"] == ("2026-12-07T00:00:00Z", "frontmatter_modified", 16.5)
+    assert found["undated"] == ("2026-12-20T12:00:00Z", "file_mtime", 3.0)
+    assert found["misdated"] == ("2026-12-23T06:00:00Z", "file_mtime", 0.2)
+    # Additions only: what a fact carried before is still there, as it was.
+    dated = next(fact for fact in payload["facts"] if fact["name"] == "dated")
+    assert dated["modified"] == "2026-12-07T00:00:00+00:00" and dated["text"] == "releases go out on Fridays"
+    assert {"id", "name", "description", "type", "modified", "scope", "sources", "text"} <= set(dated)
+    # A search and a lookup by id date their facts the same way.
+    searched = shared.read(root=world["root"], query="Friday", stores=world["stores"], index=index, semantic=False,
+                           now=NOON)
+    assert searched["mode"] == "lexical" and searched["now"] == payload["now"]
+    assert {name: dates for name, dates in dates_of(searched).items()} == {
+        name: found[name] for name in dates_of(searched)} and len(searched["facts"]) == 3
+    whole = shared.read(root=world["root"], fact_id=dated["id"], stores=world["stores"], index=index, now=NOON)
+    assert dates_of(whole) == {"dated": found["dated"]} and whole["now"] == payload["now"]
+    missing = shared.read(root=world["root"], fact_id="0" * 12, stores=world["stores"], index=index, now=NOON)
+    assert (missing["total"], missing["now"]) == (0, payload["now"])
+
+
+def test_a_fact_dated_ahead_of_the_clock_has_no_age_yet(world, tmp_path):
+    write(world["own"] / "ahead.md", "---\nname: ahead\nmodified: 2027-01-01\n---\n\nplanned\n")
+    payload = shared.read(root=world["root"], stores=world["stores"], limit=50, now=NOON,
+                          index=shared.SharedMemoryIndex(str(tmp_path / "index")))
+    assert dates_of(payload)["ahead"] == ("2027-01-01T00:00:00Z", "frontmatter_modified", 0.0)
+
+
+def test_a_read_without_a_clock_reads_the_servers(world, tmp_path, monkeypatch):
+    from src import actuality
+    monkeypatch.setattr(actuality, "clock", lambda: NOON + DAY)
+    payload = shared.read(root=world["root"], stores=world["stores"], index=shared.SharedMemoryIndex(str(tmp_path / "i")))
+    assert payload["now"] == "2026-12-24T12:00:00Z"
+
+
+def test_a_fact_that_comes_without_its_text_keeps_its_dates(world):
+    os.utime(world["own"] / "feedback_style.md", (NOON - 2 * DAY, NOON - 2 * DAY))
+    style = visible(world, "project")["style"]
+    # A row whose extras alone pass the budget is the one case where the first fact loses its text.
+    payload = shared._listing("hybrid", [(style, "body", {"similar": ["x" * 60_000]}), (style, "body", {})],
+                              {"now": "2026-12-23T12:00:00Z"}, 0, NOON)
+    [fact] = payload["facts"]
+    assert "text" not in fact and "similar" not in fact and payload["omitted"] == 1
+    assert (fact["as_of"], fact["as_of_source"], fact["age_days"]) == ("2026-12-21T12:00:00Z", "file_mtime", 2.0)
+    assert shown_size(shared.to_json(payload)) <= shared.RESULT_BUDGET
+
+
 # --- the index ---------------------------------------------------------------------------------------
 
 class FakeModel:
@@ -360,6 +432,28 @@ async def test_the_tool_refuses_bad_arguments(served):
     for arguments in ({"scope": "everything"}, {"client": "cursor"}, {"fact_id": "not-an-id"}):
         payload = json.loads(await server.read_shared_memory(**arguments))
         assert payload["status"] == "error", arguments
+        assert payload["now"].endswith("Z"), arguments
+
+
+@pytest.mark.asyncio
+async def test_the_tool_dates_its_answer_and_its_facts(served, world, monkeypatch):
+    import src.server as server
+    from src import actuality
+    dated_world(world)
+    monkeypatch.setattr(actuality, "clock", lambda: NOON)
+    listed = json.loads(await server.read_shared_memory(limit=50))
+    assert listed["now"] == "2026-12-23T12:00:00Z"
+    assert dates_of(listed)["dated"] == ("2026-12-07T00:00:00Z", "frontmatter_modified", 16.5)
+    assert dates_of(listed)["undated"] == ("2026-12-20T12:00:00Z", "file_mtime", 3.0)
+    found = json.loads(await server.read_shared_memory(query="Friday releases"))
+    assert found["now"] == listed["now"] and dates_of(found)["undated"][1:] == ("file_mtime", 3.0)
+
+    def broken(**arguments):
+        raise OSError("the stores cannot be read")
+
+    monkeypatch.setattr(shared, "read", broken)
+    failed = json.loads(await server.read_shared_memory())
+    assert (failed["status"], failed["now"]) == ("error", listed["now"])
 
 
 @pytest.mark.asyncio

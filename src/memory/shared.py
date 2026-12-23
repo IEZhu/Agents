@@ -43,6 +43,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
+from src import actuality
 from src.memory import native
 from src.memory.history_results import preview, to_json
 from src.result_size import INLINE_LIMIT, shown_size
@@ -142,6 +143,12 @@ class Fact:
             return datetime.fromtimestamp(self.timestamp, timezone.utc).isoformat(timespec="seconds")
         except (OverflowError, OSError, ValueError):
             return None
+
+    def dates(self, now: float) -> dict:
+        """``as_of``, ``as_of_source`` and ``age_days`` against ``now`` (``src/actuality.py``): the
+        frontmatter's ``modified`` when the fact carries one, else its newest file time."""
+        source = actuality.FRONTMATTER_MODIFIED if self.dated else actuality.FILE_MTIME
+        return actuality.dates(self.timestamp, source, now)
 
     def summary(self) -> dict:
         """The fact without its text; long fields are cut so one fact always fits a listing."""
@@ -813,8 +820,8 @@ def documents_of(facts: Iterable[Fact]) -> Dict[str, str]:
 
 # --- the tool's answer ------------------------------------------------------------------------------
 
-def _entry(fact: Fact, text: Optional[str], size: int, extra: dict) -> dict:
-    out = fact.summary()
+def _entry(fact: Fact, text: Optional[str], size: int, extra: dict, now: float) -> dict:
+    out = {**fact.summary(), **fact.dates(now)}
     if text is not None:
         if len(text) > size:
             out["text"] = preview(text, size)
@@ -829,10 +836,11 @@ def _fits(payload: dict) -> bool:
     return shown_size(to_json(payload)) <= RESULT_BUDGET
 
 
-def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dict, offset: int) -> dict:
+def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dict, offset: int,
+             now: float) -> dict:
     """The payload for ``rows`` under ``RESULT_BUDGET``: shorter previews first, then fewer rows."""
     def render(size: int, count: int) -> dict:
-        shown = [_entry(fact, text, size, more) for fact, text, more in rows[:count]]
+        shown = [_entry(fact, text, size, more, now) for fact, text, more in rows[:count]]
         payload = {"mode": mode, "total": len(shown), "facts": shown}
         omitted = len(rows) - count
         if omitted:
@@ -858,7 +866,7 @@ def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dic
     if not rows:
         return render(MIN_PREVIEW_CHARS, 0)
     # Not even one row fits with its text: the first comes without it, so offset still moves on.
-    payload = {"mode": mode, "total": 1, "facts": [_entry(rows[0][0], None, 0, {})]}
+    payload = {"mode": mode, "total": 1, "facts": [_entry(rows[0][0], None, 0, {}, now)]}
     note = "This fact's text is left out to keep the result inline; read_shared_memory(fact_id=<id>) returns it."
     if len(rows) > 1:
         payload["omitted"] = len(rows) - 1
@@ -871,12 +879,15 @@ def _listing(mode: str, rows: List[Tuple[Fact, Optional[str], dict]], extra: dic
 def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] = None,
          memory_type: Optional[str] = None, query: Optional[str] = None, limit: int = 10, offset: int = 0,
          fact_id: Optional[str] = None, stores: Optional[List[native.Store]] = None,
-         index: Optional[SharedMemoryIndex] = None, semantic: bool = True) -> dict:
-    """The ``read_shared_memory`` payload; see that tool for the arguments."""
+         index: Optional[SharedMemoryIndex] = None, semantic: bool = True,
+         now: Optional[float] = None) -> dict:
+    """The ``read_shared_memory`` payload; see that tool for the arguments. ``now`` is the server
+    clock the answer and its facts' ages are stated against, read here when the caller gives none."""
     index = index or get_index()
+    now = actuality.clock() if now is None else now
     collection = collect(discover() if stores is None else stores)
     projects = project_keys(root)
-    report: dict = {"scope": scope}
+    report: dict = {"now": actuality.utc(now), "scope": scope}
     skipped = Counter()
     for (project, reason), count in collection.skipped_at.items():
         if shows(project, scope, projects):  # another project's skipped files stay uncounted
@@ -894,10 +905,10 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
                      memory_type=memory_type)
     if fact_id is not None:
         fact = next((fact for fact in visible if fact.id == fact_id), None)
-        return _whole(fact, report)
+        return _whole(fact, report, now)
     if not query:
         rows = [(fact, _body(fact), {}) for fact in visible[offset:offset + limit]]
-        return _listing("recency", rows, report, offset)
+        return _listing("recency", rows, report, offset, now)
     if semantic:
         try:
             index.refresh(documents_of(collection.facts.values()))  # every fact, so a scope change needs no build
@@ -919,7 +930,7 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
             extra["similar"] = alike
         rows.append((item["fact"], item["chunk"], extra))
     mode = "hybrid" if vectors else "lexical"
-    return _listing(mode, rows, report, offset)
+    return _listing(mode, rows, report, offset, now)
 
 
 def _body(fact: Fact) -> str:
@@ -928,13 +939,13 @@ def _body(fact: Fact) -> str:
     return (body if body is not None else fact.text).strip()
 
 
-def _whole(fact: Optional[Fact], report: dict) -> dict:
+def _whole(fact: Optional[Fact], report: dict, now: float) -> dict:
     """One fact with its whole text, or as much of it as stays inline."""
     if fact is None:
         return {"mode": "fact", "total": 0, "facts": [], **report}
     size = len(fact.text)
     while True:
-        payload = {"mode": "fact", "total": 1, "facts": [_entry(fact, fact.text, size, {})], **report}
+        payload = {"mode": "fact", "total": 1, "facts": [_entry(fact, fact.text, size, {}, now)], **report}
         if _fits(payload) or size <= MIN_PREVIEW_CHARS:
             break
         size = max(MIN_PREVIEW_CHARS, size * 3 // 4)

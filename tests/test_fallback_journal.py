@@ -49,6 +49,27 @@ async def test_a_session_reads_back_the_turns_it_kept(monkeypatch, fallback_jour
 
 
 @pytest.mark.asyncio
+async def test_the_fallback_listing_is_dated_and_bounded_like_a_projects(monkeypatch, fallback_journal):
+    """Without a project the same ``since``, ``until`` and row dates apply (#867)."""
+    monkeypatch.setattr(server, "is_langfuse_configured", lambda: False)
+    await log(monkeypatch, "/work/one", "first question")
+    await log(monkeypatch, "/work/one", "second question")
+    assert server.drain_pending_logs(5)
+
+    everything = await read(monkeypatch, "/work/one", since="2000", until="9999")
+    assert {entry["intent"] for entry in everything["entries"]} == {"first question", "second question"}
+    assert everything["now"].endswith("Z") and everything["workspace"]["source"] == "fallback"
+    for entry in everything["entries"]:
+        assert (entry["as_of_source"], entry["age_days"]) == ("entry_time", 0.0)
+        assert entry["as_of"][:19] == entry["timestamp"][:19] and entry["as_of"] <= everything["now"]
+    assert (await read(monkeypatch, "/work/one", until="2000"))["entries"] == []
+    assert (await read(monkeypatch, "/work/one", since="9999"))["entries"] == []
+    assert [entry["intent"] for entry in (await read(monkeypatch, "/work/one", query="second",
+                                                     until="9999"))["entries"]] == ["second question"]
+    assert (await read(monkeypatch, "/work/one", query="second", until="2000"))["entries"] == []
+
+
+@pytest.mark.asyncio
 async def test_the_claimed_directory_is_never_written(monkeypatch, tmp_path):
     claimed = tmp_path / "project"
     claimed.mkdir()

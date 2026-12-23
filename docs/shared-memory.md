@@ -24,9 +24,11 @@ A call collects the facts again each time and reads every candidate file again; 
 
 `limit` is clamped to 1 to 100 and `offset` to 0 or more. `client` takes `claude` or `codex`; `memory_type` keeps facts of that frontmatter type (case-insensitive). An unknown `scope` or `client`, or a `fact_id` that is not 12 hexadecimal characters, returns `{"status": "error", ...}`.
 
-A fact carries `id`, `name`, `description`, `type`, `modified`, `scope`, `sources`, and `text`. With a query it also carries `score` and `match` (the lexical and semantic rank of each kind), and `similar` when there is a similar fact.
+A fact carries `id`, `name`, `description`, `type`, `modified`, `scope`, `sources`, `as_of`, `as_of_source`, `age_days` and `text`. With a query it also carries `score` and `match` (the lexical and semantic rank of each kind), and `similar` when there is a similar fact.
 
 `modified` is the frontmatter `modified` when it parses, otherwise the newest modification time of the fact's files. `type` and `modified` are read from the top level of the frontmatter or from `metadata`.
+
+Every answer carries `now`, the server's clock in UTC, and every fact states the same moment as `modified` in a form a model can reason with: `as_of` in the spelling of `now`, `as_of_source` (`frontmatter_modified` or `file_mtime`) and `age_days`, the days from `as_of` to `now`. See [dates in answers](memory.md#dates-in-answers).
 
 A source is `{client, store, project, file, path}`: the client, the configuration directory's label such as `~/.claude`, the project (empty outside projects), the file name and its path under the store's label.
 

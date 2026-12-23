@@ -35,6 +35,7 @@ dotenv.load_dotenv(env_path)
 
 from src.utils.synchronized_cache import SynchronizedTTLCache as TTLCache
 from src.engine.fingerprint import configuration_revision
+from src import actuality
 from src import client_instructions
 from src import component_toggles
 from mcp.server.fastmcp import FastMCP
@@ -68,7 +69,7 @@ from src.memory.describer import RepoDescriber, describable_project
 from src.memory import fallback
 from src.memory import record as turn_record
 from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
-from src.memory.history_results import listing, to_json
+from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
                                view as claim_view)
@@ -2432,6 +2433,14 @@ async def write_repo_summary(
         return json.dumps(payload, ensure_ascii=False)
 
 
+def _server_clock() -> tuple[float, dict]:
+    """The server's clock, read once per answer, and the ``now`` every answer of ``read_history``,
+    ``read_shared_memory`` and ``claim_lookup`` carries, errors included: the time their rows'
+    ages are counted against (#867)."""
+    now = actuality.clock()
+    return now, {"now": actuality.utc(now)}
+
+
 @mcp.tool(**TOOL_HINTS["read_history"])
 @observe(name="read_history")
 async def read_history(
@@ -2444,41 +2453,37 @@ async def read_history(
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
     tag: ta.opt_str("Optional tag; only entries carrying exactly this tag, with or without its leading #.") = None,
+    until: ta.opt_str("Optional ISO8601 prefix; only entries at or before it: 2026-12-07 keeps that whole day.") = None,
 ) -> str:
     """Read recent history entries, search them, or read one entry whole.
 
-    - Without ``query``: up to ``limit`` newest entries, archives included;
-      ``since`` (ISO8601 prefix) keeps entries at or after it.
-    - With ``query``: the semantically nearest entries with cosine distance;
-      the index is built on first use and rebuilt when history.md or the
-      embedding configuration changes.
+    - Without ``query``: up to ``limit`` newest entries, archives included.
+    - With ``query``: the semantically nearest entries with cosine distance; the index is built on first
+      use and rebuilt when history.md or the embedding configuration changes.
+    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them in both modes; a
+      search counts those it left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
     - ``offset`` skips that many of the newest (or nearest) entries first.
-    - With ``entry_id``: that entry with its full text, also an archived one;
-      the other arguments are ignored.
+    - With ``entry_id``: that entry with its full text, also an archived one; the other arguments are ignored.
 
-    A listing stays under Claude Code's 50,000-character result limit: outcome
-    up to 600 characters, intent and action up to 300, files and tags up to 20
-    items, and ``truncated`` gives a shortened entry's full lengths. If that is
-    still too long, previews shrink and the last entries are left out
+    A listing stays under Claude Code's 50,000-character result limit: outcome up to 600 characters,
+    intent and action up to 300, files and tags up to 20 items, and ``truncated`` gives a shortened entry's
+    full lengths. If that is still too long, previews shrink and the last entries are left out
     (``omitted``; ``instruction`` says how to read them).
 
-    With user library sync, the entries the user's machines shared for this
-    repository are merged in, one per entry hash; ``machine`` keeps one
-    machine label's entries, or ``local`` this checkout's own.
+    With user library sync, the entries the user's machines shared for this repository are merged in, one
+    per entry hash; ``machine`` keeps one machine label's entries, or ``local`` this checkout's own.
+    Without a project, it reads the installation's fallback journal (#292): the entries kept for the same
+    claimed directory, ``query`` as a text match.
 
-    Without a project, it reads the installation's fallback journal (#292):
-    the entries kept for the same claimed directory, ``query`` as a text match.
-
-    Returns JSON: {entries, total, mode, omitted?, instruction?, workspace,
-    workspace_note? (a workspace argument outside the registered root was ignored),
-    pid, history_last_error?}; mode is recency, semantic or entry. Entries
-    (machine: null for this checkout's own):
-    - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
-      metadata.record is a turn's structured record (#584), whole.
-    - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine}, no metadata.
+    Returns JSON: {entries, total, mode (recency, semantic or entry), now (server clock, UTC), omitted?,
+    instruction?, range_excluded?, workspace, workspace_note? (a workspace argument outside the registered
+    root was ignored), pid, history_last_error?}. An entry: {id, timestamp, intent, action, outcome, tags,
+    machine (null: this checkout's own), as_of (its time), as_of_source, age_days (age at now)}, plus
+    distance in a search and files and metadata otherwise; metadata.record is a turn's record (#584), whole.
     """
     client, unresolved = None, None
+    now, stamp = _server_clock()
     try:
         try:
             client = await resolve_client_context(ctx, workspace)
@@ -2502,10 +2507,16 @@ async def read_history(
         machine = (machine or "").strip() or None
         entry_id = (entry_id or "").strip().lower() or None
         tag = (tag or "").strip() or None
-        debug_log("read_history", "req", {"limit": limit, "since": since, "query": query, "machine": machine,
-                                           "offset": offset, "entry_id": entry_id, "tag": tag})
+        since = (since or "").strip() or None
+        until = (until or "").strip() or None
+        debug_log("read_history", "req", {"limit": limit, "since": since, "until": until, "query": query,
+                                           "machine": machine, "offset": offset, "entry_id": entry_id, "tag": tag})
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
+
+        def page(mode, rows, **counts):
+            """The listing of ``rows``, each with its dates, under the server clock they are counted against."""
+            return listing(mode, [dated(row, now) for row in rows], {**stamp, **counts, **workspace_report}, offset)
 
         if unresolved is not None and not entry_id:
             def unresolved_recent():
@@ -2519,53 +2530,56 @@ async def read_history(
                         needle is None or needle in f"{entry.intent}\n{entry.action}\n{entry.outcome}".lower())
                 scan = FALLBACK_READ_LIMIT
                 while True:
-                    batch = reader.read_recent(limit=scan, since=since, machine=machine, tag=tag)
+                    batch = reader.read_recent(limit=scan, since=since, machine=machine, tag=tag, until=until)
                     entries = [entry.to_dict() for entry in batch if wanted(entry)]
                     if len(entries) >= offset + limit or len(batch) < scan:
                         break
                     scan *= 4
-                return listing("recency", entries[offset:offset + limit], workspace_report, offset)
+                return page("recency", entries[offset:offset + limit])
             payload = await loop.run_in_executor(None, unresolved_recent)
             payload["instruction"] = " ".join(filter(None, (payload.get("instruction"),
                                                              _fallback_instruction(unresolved, reading=True))))
         elif entry_id:
             if not ENTRY_ID.fullmatch(entry_id):
                 payload = {"status": "error", "error": "entry_id is an entry's id: 12 hexadecimal characters",
-                           **workspace_report}
+                           **stamp, **workspace_report}
                 debug_log("read_history", "error", payload)
                 return to_json(payload)
             entry = await loop.run_in_executor(None, reader.find, entry_id)
             if entry and unresolved is not None and not fallback.matches(entry.metadata, unresolved.claimed):
                 entry = None  # another claimed directory's turn
-            entries = [entry.to_dict()] if entry else []
-            payload = {"mode": "entry", "total": len(entries), "entries": entries, **workspace_report}
+            entries = [dated(entry.to_dict(), now)] if entry else []
+            payload = {"mode": "entry", "total": len(entries), "entries": entries, **stamp, **workspace_report}
         elif query:
             if (problem := await _readiness_problem("read_history")) is not None:
                 status = "warming_up" if problem == "warming_up" else "error"
                 return json.dumps({"status": status, "error": problem if status == "error" else _warming_up_hint(),
-                                   **workspace_report}, ensure_ascii=False)
+                                   **stamp, **workspace_report}, ensure_ascii=False)
 
             def search():
+                counts: dict = {}  # range_excluded, when a bound left entries out
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=offset + limit, machine=machine, tag=tag)
-                return listing("semantic", results[offset:], workspace_report, offset)
+                    results = store.search(query, limit=offset + limit, machine=machine, tag=tag,
+                                           since=since, until=until, counts=counts)
+                return page("semantic", results[offset:], **counts)
             payload = await loop.run_in_executor(None, search)
         else:
             def recent():
-                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag)
-                return listing("recency", [e.to_dict() for e in entries[offset:]], workspace_report, offset)
+                entries = reader.read_recent(limit=offset + limit, since=since, machine=machine, tag=tag,
+                                             until=until)
+                return page("recency", [e.to_dict() for e in entries[offset:]])
             payload = await loop.run_in_executor(None, recent)
         debug_log("read_history", "res", {"mode": payload["mode"], "total": payload["total"],
                                           "omitted": payload.get("omitted", 0)})
         return to_json(payload)
     except WorkspaceError as e:
         # A known condition (no usable workspace): no traceback per call.
-        payload = {"status": "error", "error": str(e), **_workspace_error_details(workspace_inputs(ctx))}
+        payload = {"status": "error", "error": str(e), **stamp, **_workspace_error_details(workspace_inputs(ctx))}
         debug_log("read_history", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
     except Exception as e:
         logger.error("read_history failed: %s", e, exc_info=True)
-        payload = {"status": "error", "error": str(e)}
+        payload = {"status": "error", "error": str(e), **stamp}
         debug_log("read_history", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 
@@ -2588,31 +2602,31 @@ async def read_shared_memory(
 ) -> str:
     """Read what the AI clients keep in their native memory on this machine, with each fact's source.
 
-    Claude Code's memory files and Codex's memories (when its memories feature is on) are read,
-    never written; a file in which a credential or key material is detected, a non-text or an
-    oversized file is skipped and only counted in ``skipped``. Detection is by pattern: a credential
-    in an unusual form can pass. A fact is one distinct file content: the same text in
-    two places is one fact with two ``sources`` ({client, store, project, file, path}).
+    Claude Code's memory files and Codex's memories (when its memories feature is on) are read, never written;
+    a file with a detected credential or key material, a non-text or an oversized file is skipped and only
+    counted in ``skipped``. Detection is by pattern: a credential in an unusual form can pass. A fact is one
+    distinct file content: the same text in two places is one fact with two ``sources`` ({client, store,
+    project, file, path}).
 
     - Without ``query``: the newest facts, each with a preview of its text.
-    - With ``query``: lexical (BM25) and semantic matches fused per fact; ``match`` gives each
-      kind's rank. The semantic index builds in the background on first use and after changes;
-      ``index`` reports {state, covered, total} and until it is ready the search is partly or
-      wholly lexical (``mode``: lexical or hybrid). ``similar`` lists facts of another client or
-      project that say much the same, so disagreements surface instead of being merged.
-    - With ``fact_id``: that fact with as much of its text as fits the result limit; its source
-      file holds the rest.
+    - With ``query``: lexical (BM25) and semantic matches fused per fact; ``match`` gives each kind's rank. The
+      semantic index builds in the background on first use and after changes; ``index`` reports {state,
+      covered, total} and until it is ready the search is partly or wholly lexical (``mode``: lexical or
+      hybrid). ``similar`` lists facts of another client or project that say much the same.
+    - With ``fact_id``: that fact with as much of its text as fits the limit; its source file holds the rest.
 
-    ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's
-    project (and, for a git worktree, its main checkout's) plus user-level facts; without a
-    resolved project only the user-level ones. ``client`` and ``memory_type`` narrow further.
+    ``scope`` decides which projects' facts show: ``project`` keeps the registered workspace's project (and,
+    for a git worktree, its main checkout's) plus user-level facts; without a resolved project only the
+    user-level ones. ``client`` and ``memory_type`` narrow further.
 
-    Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, omitted?, instruction?,
-    scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
-    the registered root was ignored; that root was read)}. A fact: {id, name, description, type,
-    modified, scope, sources, text, truncated?, score?, match?, similar?}. The listing stays under
-    Claude Code's 50,000-character result limit: previews shrink, then the last facts are left out.
+    Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, now (server clock, UTC), omitted?,
+    instruction?, scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
+    the registered root was ignored)}. A fact: {id, name, description, type, modified, scope, sources, as_of
+    (``modified``, else its file time), as_of_source, age_days (age at now), text, truncated?, score?, match?,
+    similar?}. A listing stays under Claude Code's 50,000-character limit: previews shrink, then the last
+    facts are left out.
     """
+    now, stamp = _server_clock()
     try:
         root, workspace_report, unresolved = None, {}, None
         try:
@@ -2634,7 +2648,7 @@ async def read_shared_memory(
         elif fact_id is not None and not shared_memory.FACT_ID.fullmatch(fact_id):
             problem = "fact_id is a fact's id: 12 hexadecimal characters"
         if problem:
-            payload = {"status": "error", "error": problem, **workspace_report}
+            payload = {"status": "error", "error": problem, **stamp, **workspace_report}
             debug_log("read_shared_memory", "error", payload)
             return to_json(payload)
         limit = max(1, min(limit, 100))
@@ -2646,7 +2660,7 @@ async def read_shared_memory(
         semantic = readiness.is_ready()
         payload = await asyncio.get_running_loop().run_in_executor(None, lambda: shared_memory.read(
             root=root, scope=scope, client=client, memory_type=memory_type, query=query, limit=limit,
-            offset=offset, fact_id=fact_id, semantic=semantic))
+            offset=offset, fact_id=fact_id, semantic=semantic, now=now))
         if query and fact_id is None and not semantic:
             payload["index"] = {"state": readiness.state()}  # warming_up, or failed: lexical only
         if unresolved is not None:
@@ -2657,7 +2671,7 @@ async def read_shared_memory(
         return to_json(payload)
     except Exception as e:
         logger.error("read_shared_memory failed: %s", e, exc_info=True)
-        payload = {"status": "error", "error": str(e)}
+        payload = {"status": "error", "error": str(e), **stamp}
         debug_log("read_shared_memory", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 
@@ -2805,15 +2819,18 @@ async def claim_lookup(
     confidence_at_last_check, level (the strongest confirming level since the last
     refutation), families (of those confirmations), importance (the highest it was
     recorded for), usable_for, revalidate_at, checks, confirmed, refuted, last_verdict,
-    last_checked, last_surprise (the last verdict's predictive probability)}. States:
+    last_checked, last_surprise (the last verdict's predictive probability), as_of (its
+    last verdict), as_of_source, age_days (age at now), freshness (the share of the time
+    from that verdict to revalidate_at still ahead: 1 at the verdict, 0 once due)}. States:
     supported (confidence at least 0.75), refuted (at most 0.25), stale (decided at
     its last check, and time alone moved it back), contested (the last verdict was a
     contradiction), uncertain.
 
-    Returns JSON: {mode (claim or listing), total, claims, verdicts? (claim mode, newest
-    first), omitted?, workspace}. Errors: {status: error, code (invalid_request, unsafe_store,
-    workspace), error}.
+    Returns JSON: {mode (claim or listing), total, claims, now (server clock, UTC), verdicts?
+    (claim mode, newest first), omitted?, workspace}. Errors: {status: error, code
+    (invalid_request, unsafe_store, workspace), error, now}.
     """
+    now, stamp = _server_clock()
     try:
         store, workspace_report = await _claim_store(ctx, workspace)
         key = (key or "").strip().lower() or None
@@ -2832,31 +2849,31 @@ async def claim_lookup(
             wanted = key or claim_key(subject, claim)
             found = await loop.run_in_executor(None, store.get, wanted)
             if found is None:
-                payload = {"mode": "claim", "total": 0, "claims": [], "verdicts": [], **workspace_report}
+                payload = {"mode": "claim", "total": 0, "claims": [], "verdicts": [], **stamp, **workspace_report}
             else:
-                assessment = await loop.run_in_executor(None, found.assess, store.clock())
+                assessment = await loop.run_in_executor(None, found.assess, now)
                 payload = _fit_claims({"mode": "claim", "total": 1, "claims": [claim_view(found, assessment)],
                                        "verdicts": claim_history_view(found, CLAIM_HISTORY_MAX),
-                                       **workspace_report}, "verdicts")
+                                       **stamp, **workspace_report}, "verdicts")
         else:
-            matches = await loop.run_in_executor(None, lambda: store.search(query=query, state=state))
+            matches = await loop.run_in_executor(None, lambda: store.search(query=query, state=state, now=now))
             page = [claim_view(found, assessment) for found, assessment in matches[offset:offset + limit]]
             payload = _fit_claims({"mode": "listing", "total": len(matches), "claims": page,
-                                   **workspace_report}, "claims")
+                                   **stamp, **workspace_report}, "claims")
         debug_log("claim_lookup", "res", {"mode": payload["mode"], "total": payload["total"]})
         return to_json(payload)
     except ClaimError as error:
-        payload = {"status": "error", "code": error.code, "error": str(error)}
+        payload = {"status": "error", "code": error.code, "error": str(error), **stamp}
         debug_log("claim_lookup", "error", payload)
         return to_json(payload)
     except WorkspaceError as error:
-        payload = {"status": "error", "code": "workspace", "error": str(error),
+        payload = {"status": "error", "code": "workspace", "error": str(error), **stamp,
                    **_workspace_error_details(workspace_inputs(ctx), error)}
         debug_log("claim_lookup", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
     except Exception as error:
         logger.error("claim_lookup failed: %s", error, exc_info=True)
-        payload = {"status": "error", "code": "internal", "error": str(error)}
+        payload = {"status": "error", "code": "internal", "error": str(error), **stamp}
         debug_log("claim_lookup", "error", payload)
         return json.dumps(payload, ensure_ascii=False)
 

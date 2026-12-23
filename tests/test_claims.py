@@ -117,6 +117,44 @@ def test_the_due_date_is_the_closed_form_crossing():
     assert model.days_until_below(0.8, 0.85, rate) == 0.0
 
 
+def test_a_claim_is_dated_by_its_last_verdict(store, clock):
+    """#867: ``as_of`` is the newest verdict, and the age and the freshness count from it."""
+    claim = record(store)["claim"]
+    assert claim["as_of"] == claim["last_checked"] == "2027-01-15T08:00:00Z"
+    assert (claim["as_of_source"], claim["age_days"], claim["freshness"]) == ("last_verdict", 0.0, 1.0)
+    key = claim["key"]
+    due = store.get(key).assess(clock()).revalidate_at
+    window = (due - START) / DAY
+    clock.advance(window / 4)
+    from src.claims.store import view
+    later = view(store.get(key), store.get(key).assess(clock()))
+    assert later["as_of"] == claim["as_of"] and later["age_days"] == round(window / 4, 1)
+    assert later["freshness"] == pytest.approx(0.75, abs=1e-4) and later["state"] == "supported"
+    clock.advance(window)  # past the due date
+    overdue = view(store.get(key), store.get(key).assess(clock()))
+    assert overdue["freshness"] == 0.0 and overdue["age_days"] == round(window * 1.25, 1)
+    # A new verdict dates the claim afresh.
+    again = record(store)["claim"]
+    assert (again["age_days"], again["freshness"]) == (0.0, 1.0) and again["as_of"] > claim["as_of"]
+
+
+def test_a_claim_due_at_its_last_verdict_has_no_freshness_left(store, clock):
+    # Recorded for critical use with a check that cannot carry it: due at once.
+    assert record(store, level="V2", importance="critical")["claim"]["freshness"] == 0.0
+    record(store, subject="other", claim="held")
+    clock.advance(1)
+    contested = record(store, subject="other", claim="held", verdict="refuted")
+    assert contested["contradiction"] and contested["claim"]["freshness"] == 0.0
+
+
+def test_freshness_is_the_share_of_the_time_to_the_due_date_still_ahead():
+    assert model.freshness(0.0, 100.0, 0.0) == 1.0 and model.freshness(0.0, 100.0, 25.0) == 0.75
+    assert model.freshness(0.0, 100.0, 100.0) == 0.0 and model.freshness(0.0, 100.0, 500.0) == 0.0
+    assert model.freshness(0.0, 100.0, -5.0) == 1.0  # a clock behind the verdict
+    assert model.freshness(50.0, 50.0, 50.0) == 0.0 and model.freshness(50.0, 40.0, 10.0) == 0.0
+    assert model.freshness(0.0, None, 1e12) == 1.0  # no due date: never due
+
+
 def test_volatile_claims_go_stale_sooner(store):
     normal = record(store, subject="a", claim="x", volatility="normal")["claim"]
     volatile = record(store, subject="b", claim="y", volatility="volatile")["claim"]
@@ -490,6 +528,37 @@ async def test_the_tools_record_and_look_up_a_claim(served):
     assert listing["mode"] == "listing" and listing["claims"][0]["key"] == key
     missing = json.loads(await server.claim_lookup(key="0" * 16))
     assert missing["total"] == 0
+    # Every answer carries the server clock, and every claim its dates against it (#867).
+    assert all(answer["now"].endswith("Z") for answer in (by_key, by_text, listing, missing))
+    for answer in (by_key, listing):
+        [found] = answer["claims"]
+        assert found["as_of"] == found["last_checked"] <= answer["now"]
+        assert (found["as_of_source"], found["age_days"]) == ("last_verdict", 0.0)
+        assert 0.99 < found["freshness"] <= 1.0
+    assert "age_days" not in by_key["verdicts"][0]  # a verdict keeps its own ``at``
+
+
+@pytest.mark.asyncio
+async def test_a_lookup_dates_its_claims_against_one_reading_of_the_clock(served, monkeypatch):
+    from datetime import datetime
+
+    from src import actuality
+    recorded = json.loads(await server.claim_record(subject="s", claim="c", verdict="confirmed", level="V2"))
+    checked = recorded["claim"]["last_checked"]
+    later = datetime.fromisoformat(checked).timestamp() + 10 * DAY
+    readings = []
+
+    def clock():
+        readings.append(None)
+        return later
+
+    monkeypatch.setattr(actuality, "clock", clock)
+    for arguments in ({"key": recorded["claim"]["key"]}, {"query": "c"}):
+        readings.clear()
+        answer = json.loads(await server.claim_lookup(**arguments))
+        [found] = answer["claims"]
+        assert len(readings) == 1 and datetime.fromisoformat(answer["now"]).timestamp() == later
+        assert (found["as_of"], found["age_days"]) == (checked, 10.0) and 0.0 < found["freshness"] < 1.0
 
 
 @pytest.mark.asyncio
@@ -501,6 +570,7 @@ async def test_the_tools_record_and_look_up_a_claim(served):
 async def test_the_lookup_tool_refuses_bad_arguments(served, arguments):
     payload = json.loads(await server.claim_lookup(**arguments))
     assert payload["status"] == "error" and payload["code"] == "invalid_request"
+    assert payload["now"].endswith("Z")
 
 
 @pytest.mark.asyncio

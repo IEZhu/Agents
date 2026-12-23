@@ -15,7 +15,7 @@ warmup time.
 | Tool | What it does |
 |---|---|
 | `claim_record` | Append one verdict: `subject`, `claim`, `verdict` (`confirmed` or `refuted`), `level` (`V1`..`V4`; `V0` is refused), and optionally `importance`, `volatility`, `evidence` and the `contract_revision` and `result_sha256` of the validated worker result it came from. Returns the claim's new state, its state before, the verdict's predictive probability and `contradiction`. A `workspace` argument outside the registered root is refused with `workspace_mismatch`, and nothing is written |
-| `claim_lookup` | Read one claim with its newest verdicts, by `key` or by `subject` with `claim`, or list claims narrowed by `query` text and `state`. A `state` listing is sorted by due date, so `state="stale"` reads as a work queue |
+| `claim_lookup` | Read one claim with its newest verdicts, by `key` or by `subject` with `claim`, or list claims narrowed by `query` text and `state`. A `state` listing is sorted by due date, so `state="stale"` reads as a work queue. Every answer carries `now`, the server's clock, and every claim its dates against it |
 
 Record a verdict after a check has established it, and look a claim up before
 checking it again. A `supported` claim whose `usable_for` includes the importance
@@ -105,6 +105,16 @@ V4 together reach 0.9999.
 `t = ln((p − 1/2) / (b − 1/2)) / (2λ)`. `revalidate_at` is that moment, fixed at the
 last verdict. A contested claim, or one whose importance needs a stronger level than
 any confirming verdict since the last refutation, is due immediately.
+
+**Dates and freshness.** A claim is dated by its newest verdict: `as_of` is that
+moment (the same as `last_checked`), `as_of_source` is `last_verdict` and `age_days`
+counts the days from it to the answer's `now` ([dates in answers](memory.md#dates-in-answers)).
+`freshness` reads the due date against the clock, so a reader need not subtract
+dates: it is the share of the time from the last verdict to `revalidate_at` that is
+still ahead, 1.0 at the verdict, falling in a straight line to 0.0 at the due date
+and staying there. A claim that is due immediately has 0.0 from the start. It is a
+reading of `revalidate_at`, not a second confidence: `confidence` and `usable_for`
+still decide whether the claim can be reused.
 
 **Contradiction.** Before each verdict the filter knows how likely that verdict was.
 A verdict whose predictive probability is below `1 / (1 + 6.63) ≈ 0.131`, the

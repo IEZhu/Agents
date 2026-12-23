@@ -8,7 +8,7 @@ Three classes:
   ``HISTORY_ROTATION_THRESHOLD_KB``.
 
 * ``HistoryReader`` — stdlib-only. Parses entries from disk and serves
-  recency / ``since`` queries.
+  recency queries, optionally between ``since`` and ``until``.
 
 * ``HistoryStore`` — lazy ``NumpyVectorStore`` wrapper. Built only on the
   first ``read_history(query=...)`` call; rebuilds when the content of the
@@ -1125,6 +1125,47 @@ def _both(first, second):
     return lambda entry: first(entry) and second(entry)
 
 
+def _bound(value: Optional[str]) -> Optional[str]:
+    """A ``since`` or ``until`` of ``read_history`` as the journal spells its times, or None for no bound.
+
+    A bound is a prefix of an ISO 8601 time, compared as text with the entries' timestamps,
+    which the writer spells in UTC (``2026-12-07T10:00:00+00:00``): ``2026-12`` is a month and
+    ``2026-12-07`` a day. A whole time that names its zone (``Z`` or an offset) is rewritten
+    to that spelling first, so it means the same moment whatever its zone, and a space
+    between a date and a time becomes the journal's ``T``.
+    """
+    text = (value or "").strip()
+    if not text:
+        return None
+    if len(text) > 10 and text[10] == " ":
+        text = f"{text[:10]}T{text[11:]}"
+    try:
+        moment = _datetime.fromisoformat(text)
+    except ValueError:
+        return text
+    if moment.tzinfo is None:
+        return text  # a date or a time without a zone: a UTC prefix as it stands
+    try:
+        return moment.astimezone(_dt.timezone.utc).isoformat(timespec="seconds")
+    except (OverflowError, ValueError):
+        return text  # the first or last day of the calendar, moved off it by its offset
+
+
+def _range_filter(since: Optional[str], until: Optional[str]):
+    """A predicate on an entry's timestamp for ``read_history(since=..., until=...)``, or None for every entry.
+
+    Both bounds come from ``_bound`` and both are inclusive: ``since`` keeps what is at or
+    after it, ``until`` what its own length of the timestamp does not pass, so
+    ``until="2026-12-07"`` keeps the whole of that day.
+    """
+    if not since and not until:
+        return None
+
+    def within(timestamp: str) -> bool:
+        return (not since or timestamp >= since) and (not until or timestamp[:len(until)] <= until)
+    return within
+
+
 # --- Writer ------------------------------------------------------------------
 
 class HistoryWriter:
@@ -1848,7 +1889,7 @@ class HistoryWriter:
 # --- Reader ------------------------------------------------------------------
 
 class HistoryReader:
-    """Parses ``history.md`` and serves recency/since/tag queries."""
+    """Parses ``history.md`` and serves recency/since/until/tag queries."""
 
     def __init__(self, history_path: Optional[str] = None, archive_dir: Optional[str] = None):
         self.history_path = history_path or _memory_config.HISTORY_FILE
@@ -1939,26 +1980,29 @@ class HistoryReader:
         since: Optional[str] = None,
         machine: Optional[str] = None,
         tag: Optional[str] = None,
+        until: Optional[str] = None,
     ) -> List[HistoryEntry]:
-        """Newest-first list, optionally filtered by ``since`` (ISO timestamp prefix).
+        """Newest-first list, optionally within ``since`` and ``until`` (ISO timestamp prefixes).
 
         The list is this checkout's journal (``history.md``, a pending rotation and
         ``history/*.md``) and, with the user library sync set up for this repository,
         the synced segments too, one entry per id (see ``merge_entries``), read
         newest month first until ``limit`` is filled. ``machine`` filters as
-        ``_machine_filter`` says, ``tag`` as ``_tag_filter``.
+        ``_machine_filter`` says, ``tag`` as ``_tag_filter``, and the two bounds as
+        ``_bound`` and ``_range_filter``.
         """
         limit = max(1, limit) if limit > 0 else 20
         machines = _machine_history(self.history_path)
         tags = _tag_filter(tag)
-        keep = _both(_machine_filter(machine, machines), tags and (lambda entry: tags(entry.tags)))
+        since = _bound(since)
+        within = _range_filter(since, _bound(until))
+        keep = _both(_both(_machine_filter(machine, machines), tags and (lambda entry: tags(entry.tags))),
+                     within and (lambda entry: within(entry.timestamp)))
         # Without sync, the archives alone: a record a later run looks for may have been rotated (#584).
         entries = self._recent_merged(machines or MachineHistory(""), limit, since, keep)
         if keep is not None:
             entries = [e for e in entries if keep(e)]
         entries.sort(key=lambda e: e.timestamp, reverse=True)
-        if since:
-            entries = [e for e in entries if e.timestamp >= since]
         return entries[:limit]
 
     def find(self, entry_id: str) -> Optional[HistoryEntry]:
@@ -2001,6 +2045,8 @@ class HistoryReader:
         everything an older file can hold, the older files are not read. (An
         entry in both this machine's journal and a newer segment may then show
         the segment's copy: the journal copy is older than every entry shown.)
+        ``keep`` already holds the caller's ``since`` and ``until``; ``since`` is
+        passed as well because no file older than it needs reading.
         """
         chosen: Dict[str, HistoryEntry] = {}
         for _path, _digest, entries in self._live_files():
@@ -2009,8 +2055,7 @@ class HistoryReader:
         def enough(bound: str) -> bool:
             if since and bound <= since:
                 return True
-            times = sorted((e.timestamp for e in chosen.values() if (keep is None or keep(e))
-                            and (not since or e.timestamp >= since)), reverse=True)
+            times = sorted((e.timestamp for e in chosen.values() if keep is None or keep(e)), reverse=True)
             return len(times) >= limit and bound <= times[limit - 1]
 
         sources = _older_sources(self.archive_dir, machines)
@@ -2120,15 +2165,23 @@ class HistoryStore:
         embed_texts=None,
         machine: Optional[str] = None,
         tag: Optional[str] = None,
+        since: Optional[str] = None,
+        until: Optional[str] = None,
+        counts: Optional[Dict[str, int]] = None,
     ) -> List[Dict[str, Any]]:
         """Return top-``limit`` entries with semantic distance.
 
         ``embed_query`` / ``embed_texts`` are injectable so tests can swap in
         deterministic fakes; production callers leave them None and the
-        ONNX-backed defaults are loaded lazily. ``machine`` and ``tag`` filter
-        as in ``HistoryReader.read_recent``.
+        ONNX-backed defaults are loaded lazily. ``machine``, ``tag``, ``since``
+        and ``until`` filter as in ``HistoryReader.read_recent``. With a bound,
+        ``counts`` (when given) receives ``range_excluded``: how many entries
+        that ``machine`` and ``tag`` keep lie outside the range.
         """
         from src.engine.embedder import model_fingerprint
+        within = _range_filter(_bound(since), _bound(until))
+        if within is not None and counts is not None:
+            counts["range_excluded"] = 0  # an empty index excludes nothing
         with self._index_lock:
             machines = _machine_history(self.history_path)
             checked = model_fingerprint()
@@ -2147,25 +2200,32 @@ class HistoryStore:
                     return []
             keep = _machine_filter(machine, machines)
             tags = _tag_filter(tag)
-            result = store.query(vec, n_results=store.count() if keep or tags else limit)
+            result = store.query(vec, n_results=store.count() if keep or tags or within else limit)
             out: List[Dict[str, Any]] = []
+            excluded = 0
             for i, eid in enumerate(result.ids):
                 meta = result.metadatas[i] or {}
                 if keep is not None and not keep(HistoryEntry(eid, "", "", "", "", machine=meta.get("machine"))):
                     continue
                 if tags is not None and not tags(meta.get("tags")):
                     continue
-                out.append({
-                    "id": eid,
-                    "distance": float(result.distances[i]),
-                    "timestamp": meta.get("timestamp", ""),
-                    "intent": meta.get("intent", ""),
-                    **self._document_fields(result.documents[i]),
-                    "tags": meta.get("tags", []),
-                    "machine": meta.get("machine"),
-                })
-                if len(out) >= limit:
-                    break
+                if within is not None and not within(meta.get("timestamp") or ""):
+                    excluded += 1
+                    continue
+                if len(out) < limit:
+                    out.append({
+                        "id": eid,
+                        "distance": float(result.distances[i]),
+                        "timestamp": meta.get("timestamp", ""),
+                        "intent": meta.get("intent", ""),
+                        **self._document_fields(result.documents[i]),
+                        "tags": meta.get("tags", []),
+                        "machine": meta.get("machine"),
+                    })
+                if len(out) >= limit and within is None:
+                    break  # with a range the loop goes on, to count what the range left out
+            if within is not None and counts is not None:
+                counts["range_excluded"] = excluded
             return out
 
     def ensure_index(self, embed_texts=None):
