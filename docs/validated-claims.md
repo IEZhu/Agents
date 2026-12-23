@@ -28,29 +28,44 @@ for the parent session: a worker receives a stored fact only as a pinned
 `get_subagent_context` takes `known_claims`, one to 20 claim keys, so that a worker
 builds on what the parent already holds instead of proving it again. At preparation
 the server reads those claims from the workspace's store and publishes one text
-artifact: a header saying that these are facts the parent holds, that the worker
-should not re-prove them and that it should report a contradiction by naming the
-claim key in its result's summary, with its evidence, then one line per claim with
-its key, subject, statement, confidence at the last check, level and last check
-([known_claims.py](../src/workmap/known_claims.py)). The text depends only on the
-recorded verdicts, so the same keys over unchanged claims give the same artifact
-and, for the same `task_id` and `attempt_id`, the same `contract_revision`.
+artifact with one line per claim: its key, subject, statement, confidence at the
+last check, level and last check ([known_claims.py](../src/workmap/known_claims.py)).
+The artifact is data; the instruction is the parent's, in the package's entry for it:
+do not spend work proving these again, and if the work contradicts one, begin the
+result's summary with `contradicts <key>` and give the evidence. The key goes first
+because the work map keeps only the first 300 characters of a summary. The text
+depends only on the recorded verdicts, so the same keys over unchanged claims give
+the same artifact.
 
-Every key must name a claim that is `supported` now: an unknown key, or a claim
-that is `stale`, `contested`, `uncertain` or `refuted`, is refused with
-`invalid_request`, so a fact that drifted is never pinned without the parent
-knowing. The artifact goes into the manifest that `workmap_inputs` builds, or, for a
-package without inputs, into a new manifest for the task; `known_claims` together
-with `artifact_manifest` is refused, and the parent then publishes the facts with its
-other artifacts. Nothing is published before every key has passed. Preparation only
-reads the store: it records no verdict. A package bound to no work-map node finds
-its earlier manifest again only within one server process, so after a restart a
-retry pins a new manifest, which makes a new contract as any changed package does.
+Every key must name a claim that is `supported` now and confirmed since its last
+refutation: an unknown key, a claim that is `stale`, `contested`, `uncertain` or
+`refuted`, and a supported claim whose newest verdicts refuted it (its `level` is
+none and its `usable_for` empty) are refused with `invalid_request`, so a fact that
+drifted is never pinned without the parent knowing. The artifact goes into the
+manifest that `workmap_inputs` builds, or, for a package without inputs, into a new
+manifest for the task; `known_claims` together with `artifact_manifest` is refused,
+and the parent then publishes the facts with its other artifacts. Nothing is
+published before every key has passed, and a work-map node whose attempt already
+holds another contract is refused with `attempt_reused` before anything is
+published. Preparation only reads the store: it records no verdict.
 
-After a worker's result validates, record a contradiction it reports with
-`claim_record`: `refuted`, at the level of the worker's own check, with the result's
-`contract_revision` and `result_sha256`. A claim that turns `contested` is a reason
-to verify again, not a verdict. The [orchestrate flow](../flows/orchestrate.md)
+A retry with the same `task_id`, `attempt_id` and keys over unchanged claims keeps
+its `contract_revision` while it can reuse the manifest it pinned: one that is still
+active (not past its `ttl_seconds`, 24 hours by default, and not released). A node
+finds it in its own contract. A package bound to no node finds it in the server
+process's memory, which holds the 256 most recent and is lost at a restart; a request
+without `task_id` is never reused. Otherwise the retry pins a new manifest, which
+makes a new contract as any changed package does. Pinning is not free: each distinct
+facts text takes one of the workspace's 256 artifacts and each manifest one of its
+256 manifests, which keep counting after they expire or are released because the
+store has no garbage collection ([storage and lifetime](shared-artifacts.md#storage-and-lifetime)),
+so pass `known_claims` where a worker would otherwise check those facts again, not on
+every package.
+
+After a worker's result validates, whatever its status, record a contradiction it
+reports with `claim_record`: `refuted`, at the level of the worker's own check, with
+the result's `contract_revision` and `result_sha256`. A claim that turns `contested`
+is a reason to verify again, not a verdict. The [orchestrate flow](../flows/orchestrate.md)
 describes both steps.
 
 ## Levels, families, importance and volatility

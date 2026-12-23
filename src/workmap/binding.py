@@ -71,10 +71,17 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
         return str(root), None, None
     pins = {node_id: _sha256(text) for node_id, text in texts}
     expected = {*pins.values(), *([_sha256(known)] if known is not None else [])}
-    reused = await _reusable_manifest(ctx, client, root, task_id, node, arguments.get("attempt_id") or "1",
-                                      pins, expected)
+    attempt_id = arguments.get("attempt_id") or "1"
+    record = await _node_record(root, task_id, node)
+    reused = await _reusable_manifest(ctx, client, record, attempt_id, pins, expected)
     if reused is not None:
         return str(root), reused, pins or None
+    refs = (record or {}).get("refs") or {}
+    if refs.get("attempt_id") == attempt_id and refs.get("contract_revision") is not None:
+        # A new manifest makes a new contract, which record_prepared refuses for an attempt that already
+        # holds one; refusing here keeps the facts and inputs from being published for nothing.
+        raise WorkmapError("attempt_reused", f"node {node} already holds another contract for attempt "
+                                             f"{attempt_id}; a changed package needs a new attempt_id")
     manifest, pins = await _pin(ctx, task_id, texts, client, known=known)
     return str(root), manifest, pins or None
 
@@ -90,18 +97,18 @@ async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspa
     root = client.require_root()
     client.require_workspace_match()
     known = await asyncio.to_thread(facts.facts_text, root, keys)
-    # A request without task_id takes the manifest's, as prepare_subagent does for any manifest.
-    task_id = arguments.get("task_id") or str(uuid.uuid4())
+    task_id = arguments.get("task_id")
+    if task_id is None:
+        # The request takes the manifest's task, as prepare_subagent does for any manifest. No later call
+        # names a generated task, so its manifest is not kept for reuse.
+        manifest, _ = await _pin(ctx, str(uuid.uuid4()), [], client, known=known)
+        return manifest
     memo = (str(root), task_id, _sha256(known))
-    cached = _FACTS_MANIFESTS.get(memo)
-    if cached is not None:
-        # Another preparation may change the memo while this one awaits, so it is read again after.
-        reused = await _verified(ctx, client, cached)
-        if reused is not None:
-            if memo in _FACTS_MANIFESTS:
-                _FACTS_MANIFESTS.move_to_end(memo)
-            return reused
-        _FACTS_MANIFESTS.pop(memo, None)
+    reused = await _remembered(ctx, client, memo)
+    if reused is None and memo in _FACTS_MANIFESTS:
+        reused = await _remembered(ctx, client, memo)  # another preparation pinned one meanwhile
+    if reused is not None:
+        return reused
     manifest, _ = await _pin(ctx, task_id, [], client, known=known)
     _FACTS_MANIFESTS[memo] = manifest
     while len(_FACTS_MANIFESTS) > _FACTS_MANIFESTS_MAX:
@@ -109,12 +116,39 @@ async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspa
     return manifest
 
 
+async def _remembered(ctx, client, memo: tuple[str, str, str]) -> dict | None:
+    """The manifest the memo holds for ``memo`` while it still verifies, else None.
+
+    Another preparation may change the memo while this one awaits the verification, so the entry is
+    touched afterwards only when it is still the one that was read.
+    """
+    cached = _FACTS_MANIFESTS.get(memo)
+    if cached is None:
+        return None
+    reused = await _verified(ctx, client, cached)
+    if _FACTS_MANIFESTS.get(memo) is cached:
+        if reused is None:
+            del _FACTS_MANIFESTS[memo]
+        else:
+            _FACTS_MANIFESTS.move_to_end(memo)
+    return reused
+
+
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-async def _reusable_manifest(ctx, client, root, task_id: str, node_id: str, attempt_id: str,
-                             pins: dict, expected: set[str]) -> dict | None:
+async def _node_record(root, task_id: str, node_id: str) -> dict | None:
+    """The node as the map holds it now, or None when the map cannot be read."""
+    try:
+        workmap = await asyncio.to_thread(WorkmapStore(root).load, task_id)
+    except (OSError, WorkmapError):
+        return None
+    return workmap.nodes.get(node_id) if workmap is not None else None
+
+
+async def _reusable_manifest(ctx, client, node: dict | None, attempt_id: str, pins: dict,
+                             expected: set[str]) -> dict | None:
     """The manifest of the node's current contract when a retry may reuse it, else None.
 
     A parent that retries preparation with the same attempt_id while the same input results are
@@ -123,11 +157,6 @@ async def _reusable_manifest(ctx, client, root, task_id: str, node_id: str, atte
     retry would pin, the facts text included: a manifest that pins any other set, or no longer
     verifies, is not reused.
     """
-    try:
-        workmap = await asyncio.to_thread(WorkmapStore(root).load, task_id)
-    except (OSError, WorkmapError):
-        return None
-    node = workmap.nodes.get(node_id) if workmap is not None else None
     refs = (node or {}).get("refs") or {}
     # needs_attention too: an attempt that reached the invalid limit must meet its own contract
     # again, so that attempt_reused refuses it instead of a new manifest reopening it.

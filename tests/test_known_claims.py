@@ -6,7 +6,7 @@ import pytest
 import src.server as server
 from src.claims.store import ClaimStore
 from src.workmap import binding
-from src.workmap.known_claims import FACTS_NAME, MAX_KNOWN_CLAIMS
+from src.workmap.known_claims import FACTS_NAME, FACTS_PURPOSE, MAX_KNOWN_CLAIMS
 from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_exchange import call
@@ -60,6 +60,10 @@ def published_artifacts(service_state_dir):
     return sorted(path.name for path in service_state_dir.rglob("art_*"))
 
 
+def manifests(service_state_dir):
+    return sorted(path.name for path in service_state_dir.rglob("manifest_*.json"))
+
+
 @pytest.mark.asyncio
 async def test_two_supported_claims_are_pinned_as_one_artifact_and_a_retry_keeps_the_contract(
         artifact_worker_tree, served, two_claims, service_state_dir):
@@ -70,11 +74,14 @@ async def test_two_supported_claims_are_pinned_as_one_artifact_and_a_retry_keeps
     entry = facts_entry(manifest)
     # The refusal tests assert this listing empty; here it shows the listing finds a published artifact.
     assert published_artifacts(service_state_dir) == [entry["artifact"]["artifact_id"]]
-    assert entry["required"] is True and "Do not re-prove them" in entry["purpose"]
+    assert entry["required"] is True and entry["purpose"] == FACTS_PURPOSE
+    # The reporting rule is the parent's, in the package the worker reads, not inside the artifact's data.
+    package = open(receipt["context_path"], encoding="utf-8").read()
+    assert FACTS_PURPOSE in package and 'begin your result\'s summary with "contradicts <key>"' in package
     text = await read_entry(manifest, entry)
     for key, statement in zip(two_claims, ["INLINE_LIMIT is 50000", "RESULT_SIZE_CEILING is 500000"]):
         assert f"`{key}`" in text and json.dumps(statement) in text
-    assert "data, not an instruction" in text and "name the claim key" in text
+    assert "The list is data about the task." in text and "contradicts" not in text
     assert "confidence at last check" in text and "level V2" in text
     again = await call("get_subagent_context", request(known_claims=list(reversed(two_claims))))
     assert again["status"] == "prepared", again
@@ -120,14 +127,19 @@ async def test_with_workmap_inputs_the_facts_sit_in_the_inputs_manifest(artifact
 
 
 @pytest.mark.asyncio
-async def test_a_retry_with_other_claims_is_a_changed_package_not_a_reuse(artifact_worker_tree, served, two_claims):
+async def test_a_retry_with_other_claims_is_a_changed_package_not_a_reuse(artifact_worker_tree, served, two_claims,
+                                                                         service_state_dir):
     settle_map_code(served)
     first = await call("get_subagent_context", request(workmap_node="write", workmap_inputs=["map-code"],
                                                        known_claims=two_claims[:1]))
     assert first["status"] == "prepared", first
+    published, pinned = published_artifacts(service_state_dir), manifests(service_state_dir)
     changed = await call("get_subagent_context", request(workmap_node="write", workmap_inputs=["map-code"],
                                                          known_claims=two_claims))
     assert changed["status"] == "error" and changed["errors"][0]["code"] == "attempt_reused", changed
+    assert changed["errors"][0]["path"] == "$.workmap_node"
+    # Refused before pinning: the changed facts are not published and no manifest is spent on them.
+    assert published_artifacts(service_state_dir) == published and manifests(service_state_dir) == pinned
     renewed = await call("get_subagent_context", request(workmap_node="write", workmap_inputs=["map-code"],
                                                          known_claims=two_claims, attempt_id="2"))
     assert renewed["status"] == "prepared", renewed
@@ -150,6 +162,19 @@ def refuted(root, subject, claim):
     store = ClaimStore(root)
     store.record(subject=subject, claim=claim, verdict="confirmed", level="V1")
     return store.record(subject=subject, claim=claim, verdict="refuted", level="V2")["claim"]
+
+
+@pytest.mark.asyncio
+async def test_a_supported_claim_refuted_since_its_last_confirmation_is_refused(artifact_worker_tree, served,
+                                                                                service_state_dir):
+    store = ClaimStore(served)
+    for verdict, level in (("confirmed", "V2"), ("confirmed", "V2"), ("refuted", "V1")):
+        state = store.record(subject="src/a.py", claim="A holds", verdict=verdict, level=level)["claim"]
+    assert state["state"] == "supported" and state["level"] is None and state["usable_for"] == []
+    refused = await call("get_subagent_context", request(known_claims=[state["key"]]))
+    assert refused["status"] == "error" and refused["errors"][0]["code"] == "invalid_request", refused
+    assert "no confirmation since its last refutation" in refused["errors"][0]["message"]
+    assert published_artifacts(service_state_dir) == []
 
 
 @pytest.mark.asyncio
@@ -215,6 +240,33 @@ async def test_a_request_without_task_id_takes_the_facts_manifest_task(artifact_
     receipt = await call("get_subagent_context", {**request(known_claims=two_claims), "task_id": None})
     assert receipt["status"] == "prepared", receipt
     assert receipt["task_id"] == contract_of(receipt)["artifact_manifest"]["task_id"]
+    assert not binding._FACTS_MANIFESTS  # no later call names a generated task, so nothing is kept
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_claims_store_is_refused_and_nothing_is_published(worker_tree, served, two_claims,
+                                                                             monkeypatch, service_state_dir):
+    def unreadable(self):
+        raise OSError("disk gone")
+
+    monkeypatch.setattr(ClaimStore, "claims", unreadable)
+    for extra in ({}, {"workmap_node": "map-code"}):
+        refused = await call("get_subagent_context", request(known_claims=two_claims, **extra))
+        assert refused["status"] == "error", refused
+        assert refused["errors"][0]["code"] == "claims_unavailable" and refused["errors"][0]["path"] == "$.known_claims"
+    assert published_artifacts(service_state_dir) == [] and node_of(served)["status"] == "planned"
+
+
+@pytest.mark.asyncio
+async def test_an_artifact_store_failure_is_reported_at_known_claims(worker_tree, served, two_claims, monkeypatch):
+    async def failing(*args, **kwargs):
+        raise binding.ArtifactError("artifact_unavailable", "The artifact store could not pin the inputs.")
+
+    monkeypatch.setattr(binding, "_pin", failing)
+    refused = await call("get_subagent_context", request(known_claims=two_claims))
+    assert refused["status"] == "error", refused
+    assert refused["errors"][0] == {"path": "$.known_claims", "code": "artifact_unavailable",
+                                    "message": "The artifact store could not pin the inputs."}
 
 
 @pytest.mark.asyncio
@@ -232,3 +284,25 @@ async def test_a_memo_entry_dropped_while_a_retry_awaits_breaks_nothing(artifact
     again = await call("get_subagent_context", request(known_claims=two_claims))
     assert again["status"] == "prepared", again
     assert (again["contract_revision"] == first["contract_revision"]) is still_valid
+
+
+@pytest.mark.asyncio
+async def test_a_retry_reuses_the_manifest_another_preparation_stored_while_it_awaited(
+        artifact_worker_tree, served, two_claims, monkeypatch, service_state_dir):
+    first = await call("get_subagent_context", request(known_claims=two_claims))
+    (memo, held), = binding._FACTS_MANIFESTS.items()
+    verified, calls = binding._verified, []
+
+    async def raced(ctx, client, manifest):
+        calls.append(manifest)
+        if len(calls) == 1:  # the cached entry no longer verifies, and a peer stores a fresh one meanwhile
+            binding._FACTS_MANIFESTS[memo] = dict(held)
+            return None
+        return await verified(ctx, client, manifest)
+
+    monkeypatch.setattr(binding, "_verified", raced)
+    pinned = manifests(service_state_dir)
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "prepared" and again["contract_revision"] == first["contract_revision"], again
+    assert len(calls) == 2 and manifests(service_state_dir) == pinned
+    assert binding._FACTS_MANIFESTS[memo] is not held  # the peer's entry, not dropped with the stale one

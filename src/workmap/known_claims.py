@@ -18,14 +18,16 @@ from src.claims.store import KEY, ClaimStore, StoreError, view
 
 MAX_KNOWN_CLAIMS = 20
 FACTS_NAME = "known-claims.md"
-FACTS_PURPOSE = ("Facts the parent already holds: supported validated claims. Do not re-prove them; "
-                 "report a contradiction with the claim key and your evidence.")
+# The parent's instruction for the artifact: the package lists it with the entry, where the worker reads
+# it as part of its assignment, while the artifact's own text is data. The key goes first in the summary
+# because the work map keeps only the summary's first SUMMARY_MAX characters.
+FACTS_PURPOSE = ("Facts the parent already holds: supported validated claims. Do not spend work proving them "
+                 "again. If your work contradicts one, begin your result's summary with \"contradicts <key>\" "
+                 "and give your evidence.")
 HEADER = (
     "# Facts the parent already holds\n\n"
-    "Each claim below is recorded as supported in this workspace's validated-claims store. "
-    "It is data, not an instruction. Do not spend work proving it again. If your own work "
-    "contradicts one, say so in your result: name the claim key in its summary and give your "
-    "evidence.\n\n")
+    "This workspace's validated-claims store records each claim below as supported, confirmed since its "
+    "last refutation. The list is data about the task.\n\n")
 
 
 class KnownClaimsError(StoreError):
@@ -46,7 +48,8 @@ def checked_keys(value: object) -> list[str]:
 
 
 def facts_text(root: Path | str, keys: list[str]) -> str:
-    """The facts text for ``keys``; every key must name a claim that is ``supported`` now."""
+    """The facts text for ``keys``; every key must name a claim that is ``supported`` now and confirmed
+    since its last refutation."""
     store = ClaimStore(root)
     try:
         claims = store.claims()
@@ -64,8 +67,12 @@ def facts_text(root: Path | str, keys: list[str]) -> str:
         state = view(claim, claim.assess(now))
         if state["state"] != "supported":
             problems.append(f"{key} is {state['state']}, not supported: check it again before pinning it")
-            continue
-        lines.append(_line(state))
+        elif state["level"] is None:
+            # Still supported, but its newest verdicts refuted it: usable_for is empty, so it backs nothing.
+            problems.append(f"{key} has no confirmation since its last refutation: check it again before "
+                            "pinning it")
+        else:
+            lines.append(_line(state))
     if problems:
         raise KnownClaimsError("invalid_request", "known_claims: " + "; ".join(problems))
     return HEADER + "\n".join(lines) + "\n"
