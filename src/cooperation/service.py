@@ -43,6 +43,18 @@ STALE_REVISION_RETRY = (
     "the revision field of this refusal: it can count reconciliation that this refused call rolled back. "
     "A refused call refreshes no liveness, so a participant that holds claims keeps sending its own "
     "heartbeat while it retries.")
+#: The refusal of a caller whose participant_id this repository's journal does
+#: not hold (#797). A journal that was reset, or the journal of another
+#: coordinator, holds none of an earlier registration's participants, and the
+#: bare refusal did not tell that apart from a wrong capability, which keeps
+#: it. The same words serve an identifier nobody holds and one of another
+#: repository, so they say nothing about participants elsewhere.
+UNKNOWN_REGISTRATION = (
+    "This repository's journal holds no participant with the ID this call authenticates as (its participant_id, "
+    "or the parent_id of a child's registration); nothing was stored. Send the participant_id and capability "
+    "that cooperation_register returned for this repository_id. One registered in another repository, at another "
+    "coordinator or in this journal before it was reset is void here together with its capability, generation "
+    "and revision: register again and use only the new answer's values.")
 #: What a successful registration tells the new participant. Its liveness
 #: follows the model's own calls, and no call can be made while one tool runs
 #: or while the session waits for its background workers, so the order a claim
@@ -376,7 +388,12 @@ class CooperationService:
 
     def _authenticate(self, db, repository, participant_id, capability, *, allow_terminal=False):
         row = db.execute("SELECT verifier FROM participants WHERE id=? AND repository_id=?", (participant_id, repository)).fetchone()
-        if not row or not hmac.compare_digest(row[0], hashlib.sha256(capability.encode()).hexdigest()):
+        if not row:
+            # Nothing ever deletes a participant, so only a journal that never
+            # held this one answers here. The roster of this repository lists
+            # who it holds, so the message discloses nothing beyond it.
+            raise CooperationError("unauthorized_actor", UNKNOWN_REGISTRATION)
+        if not hmac.compare_digest(row[0], hashlib.sha256(capability.encode()).hexdigest()):
             raise CooperationError("unauthorized_actor")
         participant = self._participant(db, repository, participant_id)
         if participant["status"] == "cancelled" and not allow_terminal:

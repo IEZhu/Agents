@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from src.cooperation.identity import IdentityError, normalize_resource, resolve_identity
+from src.cooperation.identity import UNKNOWN_REPOSITORY, IdentityError, normalize_resource, resolve_identity
 from src.daemon.workspaces import ClientContext, WorkspaceError, WorkspaceRegistry
 
 
@@ -64,6 +64,19 @@ def test_aliases_and_installations_are_distinct_domains(checkouts):
     assert resolve_identity(context(main), str(main), authority_path=second).repository_id != original.repository_id
 
 
+def test_a_repository_id_from_another_state_directory_names_the_registration_void(checkouts):
+    """The same checkout has another handle at a coordinator on another state directory (#797)."""
+    main, _, authority = checkouts
+    registered = resolve_identity(context(main), str(main), authority_path=authority)
+    moved = authority.parent / "moved-service"
+    moved.mkdir()
+    with pytest.raises(IdentityError) as error:
+        resolve_identity(context(main), str(main), authority_path=moved, repository_id=registered.repository_id)
+    assert (error.value.code, str(error.value)) == ("unauthorized_actor", UNKNOWN_REPOSITORY)
+    for remedy in ("register again", "never owner/name", "another state directory", "capability, generation and revision"):
+        assert remedy in UNKNOWN_REPOSITORY
+
+
 def test_cross_repo_and_git_environment_do_not_grant_access(checkouts, monkeypatch):
     main, external, authority = checkouts
     other = authority.parent / "other"
@@ -73,7 +86,7 @@ def test_cross_repo_and_git_environment_do_not_grant_access(checkouts, monkeypat
     second = resolve_identity(context(other), authority_path=authority)
     with pytest.raises(IdentityError) as error:
         resolve_identity(context(main), authority_path=authority, repository_id=second.repository_id)
-    assert error.value.code == "unauthorized_actor"
+    assert (error.value.code, str(error.value)) == ("unauthorized_actor", UNKNOWN_REPOSITORY)
     monkeypatch.setenv("GIT_DIR", str(other / ".git"))
     assert resolve_identity(context(main), authority_path=authority).repository_id == first.repository_id
 

@@ -13,6 +13,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.types import Implementation
 
 import src.server as server
+from src.cooperation.identity import UNKNOWN_REPOSITORY
 from src.cooperation.models import PROTOCOL
 from src.daemon.app import create_app
 from tests.test_cooperation_identity import checkouts
@@ -243,7 +244,7 @@ async def test_http_retains_external_access_and_single_lifecycle(checkouts, coor
             denied = await call(http, "cooperation_register", {"request": registration(main)}, identity)
             assert denied["error"] == "scope_denied"
             forged = await call(http, "cooperation_read", {"request": {**read, "repository_id": "repository_wrong"}}, identity)
-            assert forged["error"] == "unauthorized_actor"
+            assert (forged["error"], forged["message"]) == ("unauthorized_actor", UNKNOWN_REPOSITORY)
             assert len(coordinator.instances) == 1 and coordinator.instances[0].started == 1
             assert coordinator.instances[0].retention_days == 45
             assert len(coordinator.instances[0].calls) == 3

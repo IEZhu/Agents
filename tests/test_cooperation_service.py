@@ -874,6 +874,58 @@ def test_terminal_agreement_cleanup_grants_no_execution_actions(h, action):
     assert h.recover(owner)["error"] == "unauthorized_actor"
 
 
+def _void(refused):
+    """Whether a refusal names the caller's registration void (#797)."""
+    from src.cooperation.service import UNKNOWN_REGISTRATION
+    return (refused["status"], refused["error"], refused["message"]) == ("error", "unauthorized_actor", UNKNOWN_REGISTRATION)
+
+
+def test_a_registration_another_journal_holds_is_refused_as_void(h, tmp_path):
+    """A coordinator whose journal was reset, or another coordinator, holds no earlier participant."""
+    a = h.register("a")
+    request = h.request(a, {"kind": "heartbeat"})
+    reset = CooperationService(tmp_path / "reset-state", clock=lambda: h.now)
+    reset.start()
+    try:
+        refused = reset.apply(request, h.identity)
+        ApplyResponse.model_validate(refused)
+        assert _void(refused), refused
+        with reset.store.transaction(write=False) as db:
+            assert [db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                    for table in ("participants", "receipts", "events")] == [0, 0, 0]
+    finally:
+        reset.close()
+    assert h.service.apply(request, h.identity)["status"] == "ok"
+
+
+def test_only_an_unknown_caller_is_named_void_and_a_wrong_capability_stays_bare(h):
+    a = h.register("a")
+    elsewhere = h.register("elsewhere", identity=CooperationIdentity(**{**asdict(h.identity), "repository_id": "repository_other"}))
+    before = h.read()
+    nobody = h.apply({**a, "participant_id": str(uuid.uuid4())}, {"kind": "heartbeat"})
+    # A participant of another repository gets the words an ID nobody holds gets.
+    foreign = h.apply({**elsewhere, "identity": h.identity}, {"kind": "heartbeat"})
+    assert _void(nobody) and _void(foreign), (nobody, foreign)
+    wrong = h.apply(a, {"kind": "heartbeat"}, capability="0" * 64)
+    assert (wrong["error"], wrong["message"]) == ("unauthorized_actor", "unauthorized_actor")
+    assert h.read()["revision"] == before["revision"]
+
+
+def test_a_mailbox_call_and_a_child_registration_name_a_void_registration(h):
+    from src.cooperation.models import parse_send
+    a, b = h.register("a"), h.register("b")
+    ghost = str(uuid.uuid4())
+    sent = h.service.send(parse_send({"protocol": PROTOCOL, "repository_id": h.identity.repository_id, "participant_id": ghost,
+                                      "capability": a["capability"], "operation_id": str(uuid.uuid4()),
+                                      "recipient_id": b["participant_id"], "body": "hello"}), h.identity)
+    assert _void(sent), sent
+    child = h.service.register(parse_register({
+        "protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "child", "attempt_id": "1", "root_task_id": "a",
+        "scope": [resource()], "parent_id": ghost, "parent_capability": a["capability"], "contract_revision": "a" * 64}), h.identity)
+    assert _void(child), child
+    assert len(h.read()["participants"]) == 2
+
+
 def test_terminal_agreement_cancel_preserves_other_execution_claims(h):
     owner = _cancelled_owner_with_open_agreement(h)
     other = h.register("other")

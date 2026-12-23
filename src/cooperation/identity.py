@@ -23,6 +23,21 @@ class IdentityError(ValueError):
         super().__init__(message)
 
 
+#: The refusal of a repository_id that the checkout a call names does not have
+#: at this coordinator (#797). The handle is derived from the coordinator's
+#: state directory as well as from the checkout, so a coordinator that runs on
+#: another state directory, or a checkout cloned again, voids every identifier
+#: of an earlier registration, and the next call was the only sign of it. The
+#: code stays unauthorized_actor: the call is not authorized here.
+UNKNOWN_REPOSITORY = (
+    "This coordinator derives another repository_id for the checkout this call names (its workspace, or each "
+    "checkout this session may use when it names none). Send the repository_id that cooperation_register "
+    "returned for that checkout, never owner/name, with that checkout as workspace. One returned by another "
+    "coordinator, by this one on another state directory, or before the checkout was cloned again is void here "
+    "together with its participant_id, capability, generation and revision: register again and use only the "
+    "new answer's values.")
+
+
 @dataclass(frozen=True)
 class CooperationIdentity:
     repository_id: str
@@ -188,7 +203,7 @@ def resolve_identity(context: ClientContext, checkout_path: str | None = None, *
                 common_dir=str(common), base_commit=_git(checkout, "rev-parse", "--verify", "HEAD", optional=True),
                 branch=_git(checkout, "symbolic-ref", "--quiet", "--short", "HEAD", optional=True),
             )
-        raise IdentityError("unauthorized_actor", "Repository is outside the verified access context.")
+        raise IdentityError("unauthorized_actor", UNKNOWN_REPOSITORY)
     except WorkspaceError as error:
         code = "workspace_required" if "workspace_required" in str(error) else "workspace_invalid"
         raise IdentityError(code, "A verified workspace is required.") from None

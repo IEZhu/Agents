@@ -51,7 +51,17 @@ authorized task; this example reserves no file claim by itself.
 ```
 
 Keep the returned `repository_id`, `participant_id`, `generation`, `revision`
-and `service_epoch`, plus the private capability. Child registration additionally
+and `service_epoch`, plus the private capability. They are valid only at the
+coordinator that returned them and only while its journal holds the
+registration: a coordinator on another state directory derives another
+`repository_id` for the same checkout, and so does a checkout cloned again,
+and a reset journal holds none of the earlier participants. Such a call is
+refused with `unauthorized_actor` and a message saying that this coordinator
+derives another `repository_id` for the checkout, or that the journal holds no
+participant with that ID; either way register again and use only the new
+answer's values, since the earlier capability, generation and revision are
+void there too. A wrong capability of a participant the journal holds keeps
+the bare `unauthorized_actor`. Child registration additionally
 uses the parent's ID/capability, the same `root_task_id` and the child's original
 prepared `contract_revision`; it must remain inside the parent's scope. An
 already-bound task/attempt cannot be registered again. If its one-time capability
