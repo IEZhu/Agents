@@ -25,8 +25,10 @@ OBSERVATION_SKEW_SECONDS = 300
 #: How long after a coordinator start a participant that was active before it
 #: may stay silent before it is suspected (#901). It is the silence a live
 #: participant is allowed anyway, counted from the start: the time the
-#: coordinator was away is not the participant's silence.
-RECONNECT_WINDOW_SECONDS = HEARTBEAT_DEADLINE_SECONDS
+#: coordinator was away is not the participant's silence. A value of its own,
+#: equal to the heartbeat deadline today: the documents state it as a number,
+#: and retuning the heartbeat must not move it unnoticed.
+RECONNECT_WINDOW_SECONDS = 120
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
 #: Actions on the caller's own work unit. Their ``expected_revision`` is
@@ -1445,6 +1447,17 @@ class CooperationService:
             raise CooperationError("unauthorized_actor")
         new = self._participant(db, repo, action["new_owner"])
         self._live(new)
+        if new["service_epoch"] != self.epoch:
+            # Inside its reconnection window a participant is live on the
+            # strength of calls it made before the coordinator stopped (#901).
+            # That keeps what it holds; it is not enough to be handed a claim,
+            # since a session that ended while the coordinator was away would
+            # take the claim into quarantine with it, out of the old owner's
+            # reach.
+            raise CooperationError("stale_generation",
+                                   "New owner has not called since the coordinator restarted; hand off after its next call",
+                                   generation=new["generation"], service_epoch=self.epoch,
+                                   participant_id=new["participant_id"])
         if new["running"] or any(c["participant_id"] == new["participant_id"] for c in bodies(db, "claims", repo)):
             raise CooperationError("claim_conflict", "New owner already holds a work unit")
         if _task(new) in {consumer for _, consumer in self._dependencies(db, repo)}:

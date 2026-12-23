@@ -396,6 +396,51 @@ def test_a_party_inside_its_reconnection_window_counts_as_live_for_its_peers(h):
     assert _state(h, proposer) == ("active", None, h.service.epoch - 1)
 
 
+def _pending_handoff(h):
+    """A committed handoff whose old owner holds the claim and has recorded the checkpoint the new owner accepted."""
+    old, new = h.register("old"), h.register("new")
+    claims = h.acquire(old)["claims"]
+    proposal = h.apply(old, h.proposal([old, new], owner=new, pattern="handoff"))["agreement"]
+    assert h.ack(old, proposal)["status"] == "ok"
+    assert h.checkpoint(old)["status"] == "ok"
+    assert h.ack(new, proposal, accepted_checkpoint="cp")["agreement"]["state"] == "committed"
+    action = {"kind": "handoff", "claims": [{"claim_id": c["claim_id"], "expected_revision": c["revision"]} for c in claims],
+              "old_owner": old["participant_id"], "new_owner": new["participant_id"], "old_generation": 1, "new_generation": 1,
+              "checkpoint_id": "cp", "agreement_id": "agreement"}
+    return old, new, action
+
+
+def test_a_handoff_waits_for_a_new_owner_that_has_not_called_since_the_start(h):
+    """Inside its window a participant keeps what it holds; it is not handed a claim before it has called."""
+    old, new, action = _pending_handoff(h)
+    _restart(h, down=7200)
+    refused = h.apply(old, action)
+    assert (refused["error"], refused["participant_id"]) == ("stale_generation", new["participant_id"]), refused
+    assert (refused["generation"], refused["service_epoch"]) == (1, h.service.epoch)
+    assert "has not called since the coordinator restarted" in refused["message"]
+    assert [c["participant_id"] for c in h.read()["claims"]] == [old["participant_id"]]
+    # One call of the new owner's own, and the same handoff goes through.
+    assert h.apply(new, {"kind": "heartbeat"})["status"] == "ok"
+    assert h.apply(old, action)["status"] == "ok"
+    assert [c["participant_id"] for c in h.read()["claims"]] == [new["participant_id"]]
+
+
+def test_a_new_owner_that_never_reconnects_leaves_the_claim_with_the_old_owner(h):
+    """The session that was to receive the claim ended while the coordinator was away."""
+    old, new, action = _pending_handoff(h)
+    deadline = _restart(h, down=7200)
+    assert h.apply(old, action)["error"] == "stale_generation"
+    h.now = deadline
+    assert h.apply(old, action)["error"] == "stale_generation"
+    assert h.apply(old, {"kind": "heartbeat"})["status"] == "ok"
+    h.now = deadline + 1
+    assert _state(h, new) == ("suspect", "coordinator_restart", h.service.epoch - 1)
+    # The claim is still the old owner's, unquarantined, to release or keep.
+    (claim,) = h.read()["claims"]
+    assert (claim["participant_id"], claim["quarantined"]) == (old["participant_id"], False)
+    assert _release(h, old)["status"] == "ok"
+
+
 def test_a_relayed_call_inside_the_reconnection_window_confirms_the_parent_and_the_child(h):
     parent = h.register("parent")
     child = _relayed_child(h, parent)
