@@ -88,6 +88,7 @@ def validate_arguments(name, arguments):
     if len(arguments) > len(model.model_fields) + MAX_NAMED_PROBLEMS:
         # More names than the tool takes and a refusal would name: validation would build an
         # error for each of them, so its work would grow with the call and not with the answer.
+        # This bounds the call's own arguments; names inside one argument still reach validation.
         raise ValueError(f"{INVALID_ARGUMENTS} The call has {len(arguments)} arguments; "
                          f"the tool takes: {', '.join(model.model_fields)}.")
     try:

@@ -11,13 +11,13 @@ escaped by ``segment``. A validator's own message is shown as it is: write it wi
 value it refuses.
 
 Pydantic adds to an error's location the tag of a discriminated union's branch and the label
-of a plain union's; neither is a key of the request. The tag never reaches a path. A label
-is dropped where it follows a field or a list item whose schema lists the branches, and the
-problems of every branch then stand under that one path. Below a plain union the schema
-does not say which branch a label names, so a diagnostic there has its path and code but no
-hint from the schema, and a label keeps its place in three shapes: a union as the value of
-a mapping, a union below another plain union, and a union whose branches share one JSON
-schema. No cooperation or artifact request model has a plain union.
+of a plain union's; neither is a key of the request. Both are dropped where they follow a
+field or a list item whose schema carries the discriminator or lists the branches, and the
+problems of every branch of a plain union then stand under that one path. Where the schema
+is not known, a tag or a label keeps its place: in the value of a mapping and below a plain
+union, where a diagnostic has its path and code but no hint from the schema. A plain union
+whose branches share one JSON schema keeps its label too. Every union of the cooperation
+and artifact request models is a nullable field or a discriminated union under a field.
 """
 from __future__ import annotations
 

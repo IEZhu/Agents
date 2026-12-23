@@ -177,7 +177,7 @@ def test_argument_refusal_names_a_bounded_number_of_problems():
 
 
 def test_a_call_with_far_too_many_arguments_is_refused_before_each_is_validated(monkeypatch):
-    """The work of a refusal is bounded by what the tool takes, not by what the caller sent."""
+    """A call's own arguments are counted before they are validated; names inside one are not."""
     from src import request_diagnostics
     from src.artifacts.service import MAX_NAMED_PROBLEMS, validate_arguments
 
