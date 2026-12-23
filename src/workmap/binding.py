@@ -81,11 +81,17 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
     record = await _node_record(root, task_id, node)
     candidate = await asyncio.to_thread(_contract_manifest, record, attempt_id, pins, expected)
     if candidate is not None:
-        reused = await _verified(ctx, client, candidate)
+        reused, gone = await _verification(ctx, client, candidate)
         if reused is not None:
             return str(root), reused, pins or None
-        # The contract fits the retry but its manifest does not verify now: _pin then answers with the
-        # store's own error, or pins a new manifest that record_prepared refuses as attempt_reused.
+        if gone:
+            # The contract fits the retry but the store answered that its manifest expired or was
+            # released: a new manifest would make a new contract, which record_prepared refuses, so
+            # refusing here spends none of the workspace's manifests on it.
+            raise WorkmapError("attempt_reused", f"node {node} holds attempt {attempt_id}'s contract, whose "
+                                                 f"artifact manifest has expired or been released; a new "
+                                                 f"package needs a new attempt_id")
+        # The store could not be reached: _pin then answers with the store's own error.
     else:
         refs = (record or {}).get("refs") or {}
         if refs.get("attempt_id") == attempt_id and refs.get("contract_revision") is not None:
@@ -201,12 +207,29 @@ def _pinned(manifest: dict) -> set[str] | None:
 
 async def _verified(ctx, client, manifest: dict) -> dict | None:
     """The manifest as the artifact store verifies it now, or None when it no longer does."""
+    verified, _gone = await _verification(ctx, client, manifest)
+    return verified
+
+
+async def _verification(ctx, client, manifest: dict) -> tuple[dict | None, bool]:
+    """The manifest as the artifact store verifies it now, and whether the store answered that it is gone.
+
+    Gone means the store was reached and refused the manifest as artifact_unavailable: it expired, was
+    released or no longer matches (a store that is stopping answers the same code). A store that could
+    not be resolved, or failed in any other way, is not an answer about the manifest, so it is not gone.
+    """
     owned, service = False, None
     try:
-        client, service, owned = await artifact_tools.resolve_service(ctx, client)
-        return await service.verify_snapshot(client, manifest)
-    except (ArtifactError, WorkspaceError, OSError, ValueError, ValidationError):
-        return None
+        try:
+            client, service, owned = await artifact_tools.resolve_service(ctx, client)
+        except (ArtifactError, WorkspaceError, OSError, ValueError, ValidationError):
+            return None, False
+        try:
+            return await service.verify_snapshot(client, manifest), False
+        except ArtifactError as error:
+            return None, error.code == "artifact_unavailable"
+        except (WorkspaceError, OSError, ValueError, ValidationError):
+            return None, False
     finally:
         if owned and service is not None:
             await service.close()

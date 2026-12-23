@@ -254,6 +254,27 @@ async def test_an_identical_bound_retry_during_a_store_failure_gets_the_store_er
 
 
 @pytest.mark.asyncio
+async def test_a_bound_retry_after_its_manifest_was_released_is_refused_before_pinning(
+        artifact_worker_tree, served, two_claims, service_state_dir):
+    first = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert first["status"] == "prepared", first
+    manifest = contract_of(first)["artifact_manifest"]
+    released = await call("artifact_manifest_release", {"manifest_id": manifest["manifest_id"],
+                                                        "manifest_sha256": manifest["sha256"]})
+    assert released["status"] == "ok", released
+    published, pinned = published_artifacts(service_state_dir), manifests(service_state_dir)
+    again = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert again["status"] == "error" and again["errors"][0]["code"] == "attempt_reused", again
+    # Refused before pinning: nothing is published and no manifest is spent on a contract that the
+    # node would refuse anyway.
+    assert published_artifacts(service_state_dir) == published and manifests(service_state_dir) == pinned
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+    renewed = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims,
+                                                         attempt_id="2"))
+    assert renewed["status"] == "prepared", renewed
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("hours_later, kept", [(11, True), (13, False)])
 async def test_a_remembered_manifest_is_reused_only_while_half_its_lifetime_remains(
         artifact_worker_tree, served, two_claims, monkeypatch, hours_later, kept):
