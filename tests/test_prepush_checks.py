@@ -499,3 +499,10 @@ def test_each_mismatched_label_on_a_line_is_reported_with_its_line(tmp_path):
         "README.md:3: the link label `docs/a.md` names another path than its destination docs/b.md",
         "README.md:3: the link label `tests/README.md` names another path than its destination docs/tests.md",
         "README.md:3: the link label `setup.py` names another path than its destination scripts/install.py"]
+    guide = tmp_path / "docs" / "guide.md"
+    guide.parent.mkdir()
+    guide.write_text("[`src/store.py:12-20`](../src/cache.py) cites a line, and\n"
+                     "[docs/a.md](/docs/b.md) starts at the repository root.\n", encoding="utf-8")
+    assert check_link_labels(tmp_path, [guide]) == [
+        "docs/guide.md:1: the link label `src/store.py` names another path than its destination src/cache.py",
+        "docs/guide.md:2: the link label `docs/a.md` names another path than its destination docs/b.md"]
