@@ -53,9 +53,10 @@ authorized task; this example reserves no file claim by itself.
 Each `scope` entry takes a `resource_type` of `physical_file`, `physical_subtree`,
 `logical_intent`, `integration_target`, `shared_git`, `heavy_execution` or
 `external_quota`, a `resource_key`, and an `access` of `snapshot_read`, `write` or
-`integrate`. The tool's `request` description lists the same values, and the
-[protocol](protocol.md#3-resource-model-and-conflict-rules) says what each resource
-collides with.
+`integrate`. The tool's `request` description lists the same values. The
+[protocol](protocol.md#3-resource-model-and-conflict-rules) says what each of the
+first six collides with; an `external_quota` resource takes `write` only and is
+described under [shared external allowances](#shared-external-allowances).
 
 Keep the returned `repository_id`, `participant_id`, `generation`, `revision`
 and `service_epoch`, plus the private capability. Child registration additionally

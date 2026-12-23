@@ -9,6 +9,7 @@ A refusal never carries a value of the request: see ``src.request_diagnostics``.
 from __future__ import annotations
 
 import json
+from itertools import islice
 from typing import Any, get_args
 
 from pydantic import ValidationError
@@ -102,15 +103,17 @@ def argument_refusal(arguments: Any) -> dict[str, Any] | None:
     if "request" not in arguments:
         found.append(_diagnostic("arguments.request", MISSING,
                                  "Required: the object that holds every field of the request."))
-    for name in arguments:
-        if name not in TOOL_ARGUMENTS:
-            # The first one says where a field belongs; the others only name themselves.
-            said = any(problem["code"] == UNKNOWN_ARGUMENT for problem in found)
-            found.append(_diagnostic(
-                "arguments" + request_diagnostics.segment(name), UNKNOWN_ARGUMENT,
-                "Unknown tool argument." if said else
-                "Unknown tool argument. The tool takes request and workspace; a field of the "
-                "request goes inside request."))
+    # Every unknown argument is counted, but only as many are described as a refusal shows:
+    # the work is bounded by MAX_DIAGNOSTICS and not by what the caller sent.
+    unknown = len(arguments) - sum(1 for name in TOOL_ARGUMENTS if name in arguments)
+    described = islice((name for name in arguments if name not in TOOL_ARGUMENTS), MAX_DIAGNOSTICS)
+    for index, name in enumerate(described):
+        # The first one says where a field belongs; the others only name themselves.
+        found.append(_diagnostic(
+            "arguments" + request_diagnostics.segment(name), UNKNOWN_ARGUMENT,
+            "Unknown tool argument." if index else
+            "Unknown tool argument. The tool takes request and workspace; a field of the "
+            "request goes inside request."))
     problem = _workspace_problem(arguments.get("workspace"))
     if problem is not None:
         found.append(problem)
@@ -127,4 +130,5 @@ def argument_refusal(arguments: Any) -> dict[str, Any] | None:
                                          f"The arguments exceed {MAX_REQUEST_BYTES} UTF-8 bytes."))
     if not found:
         return None
-    return _error("invalid_request", INVALID_REQUEST, found[:MAX_DIAGNOSTICS], len(found))
+    total = len(found) + max(0, unknown - MAX_DIAGNOSTICS)
+    return _error("invalid_request", INVALID_REQUEST, found[:MAX_DIAGNOSTICS], total)

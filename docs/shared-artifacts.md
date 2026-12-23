@@ -56,8 +56,9 @@ separate from model context limits:
 
 Successful calls return `schema: "agents-core/artifacts/1"`, `status: "ok"`
 and a `data` object. Storage/access failures return `status: "error"` with a
-bounded error code and message. Invalid tool arguments are rejected with a message that names each wrong
-argument by its JSON path and says what the schema expects there, such as
+bounded error code and message. Invalid tool arguments are rejected with a message that names up to five
+wrong arguments by their JSON path from the tool's arguments, says what the
+schema expects at each and counts the rest, such as
 `Invalid artifact arguments. $.manifest_sha256: Required: a string.`; it never
 echoes a value, which can be private content. None of these tools starts
 a model or requires Redis.

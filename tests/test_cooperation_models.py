@@ -1,6 +1,7 @@
 """The public parser rejects malformed input before service side effects."""
 import json
 import re
+import sys
 from copy import deepcopy
 from pathlib import Path
 from typing import get_args, get_type_hints
@@ -731,6 +732,43 @@ def test_a_refusal_never_carries_a_value_of_the_request(operation, value):
     response = refused(operation, value)
     assert response["diagnostics"]
     assert SENTINEL not in json.dumps(response)
+
+
+def test_a_request_no_parser_error_describes_is_still_a_shape_refusal():
+    """A parser's other ValueError answers malformed_request, without that error's text."""
+    response = shape.refusal("read", ValueError(f"private text {SENTINEL}"))
+    assert ErrorResponse.model_validate(response).error == "invalid_request"
+    assert response_lines(response) == [("$", "malformed_request", "The request could not be read.")]
+    assert SENTINEL not in json.dumps(response)
+    if 0 < sys.get_int_max_str_digits() < 5000:
+        # json refuses to convert this number with a plain ValueError, which nothing wraps.
+        huge = '{"protocol":"agents-core/cooperation/1","repository_id":"repo","limit":' + "9" * 5000 + "}"
+        with pytest.raises(ValueError) as error:
+            parse_read(huge)
+        assert not isinstance(error.value, (ValidationError, InvalidRequest))
+        assert response_lines(refused("read", huge)) == [
+            ("$", "malformed_request", "The request could not be read.")]
+
+
+def test_a_nullable_fixed_value_names_its_null():
+    told = messages(refused("apply", request({"kind": "checkpoint", "checkpoint_id": "checkpoint-1", "external_quota": [
+        {"resource_key": "github.com/owner:reviewer", "kind": "consumed", "evidence": "limit response",
+         "observed_at": 1.0, "wait_source": "guessed"}]})))
+    assert told == {"$.action.external_quota[0].wait_source": "Must be one of stated, rule, default or null."}
+
+
+def test_the_label_of_a_plain_union_branch_is_not_a_path_segment():
+    """No request model has such a union today; the helper serves any closed model."""
+    either = create_model("Either", __config__=ConfigDict(extra="forbid", strict=True),
+                          value=(int | list[int], ...), other=(dict[str, int] | int, 0))
+    with pytest.raises(ValidationError) as error:
+        either.model_validate({"value": ["x"], "other": {"key": "v"}})
+    assert [item["loc"] for item in error.value.errors()] == [
+        ("value", "int"), ("value", "list[int]", 0), ("other", "dict[str,int]", "key"), ("other", "int")]
+    found, total = request_diagnostics.diagnostics(error.value, either, 10)
+    assert total == 4 and [(item["path"], item["message"]) for item in found] == [
+        ("$.value", "Must be an integer."), ("$.value[0]", "Must be an integer."),
+        ("$.other.key", "Must be an integer."), ("$.other", "Must be an integer.")]
 
 
 def test_an_unknown_field_name_is_shown_bounded_and_escaped():

@@ -143,6 +143,7 @@ async def test_manifest_cannot_cross_workspaces_and_capture_refuses_escaping_pat
     ({"name": "x", "content": "secret", "unexpected": "sentinel-private"},
      "$.unexpected: Unknown field. This object takes: name, media_type, content, source_path."),
     ({"name": True, "content": "sentinel-private"}, "$.name: Must be a string."),
+    ({"name": "x", "content": "sentinel-private \ud800"}, "$.content: Must be valid UTF-8 text."),
     ({"name": "", "media_type": "sentinel-private", "content": "secret"},
      "$.name: Must have at least 1 character. "
      "$.media_type: Must be one of text/plain, text/markdown, application/json."),

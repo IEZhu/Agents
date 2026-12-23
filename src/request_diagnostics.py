@@ -9,6 +9,11 @@ private artifact content. Errors are read without their inputs, and the only cal
 text that reaches a diagnostic is the name of a field the model does not have, cut and
 escaped by ``segment``. A validator's own message is shown as it is: write it without the
 value it refuses.
+
+Pydantic adds to an error's location the tag of a discriminated union's branch and the label
+of a plain union's; neither is a key of the request, and neither reaches a path. Below a
+plain union the schema does not say which branch a label names, so a diagnostic there has
+its path and code but no hint from the schema.
 """
 from __future__ import annotations
 
@@ -94,12 +99,19 @@ def _tags(node: dict | None) -> tuple[str | None, list[str]]:
     return discriminator.get("propertyName"), list(discriminator.get("mapping", {}))
 
 
+def _plain_union(node: dict) -> bool:
+    """Whether the schema is a union of several branches that no field selects."""
+    branches = [branch for branch in node.get("anyOf") or node.get("oneOf") or () if branch != _NULL]
+    return len(branches) > 1 and not node.get("discriminator")
+
+
 def _locate(root: dict[str, Any], location: tuple) -> tuple[list, dict | None, Any]:
     """A location's path parts, the schema of the object that holds its last part, and its own.
 
     Pydantic puts the tag that selected a branch of a discriminated union into the location,
     after the field that holds the union. The tag is not a key of the request, so it selects
-    the branch here and stays out of the path. The location's own schema is returned as the
+    the branch here and stays out of the path. The label of a plain union's branch stays out
+    too, and the schema is unknown below it. The location's own schema is returned as the
     parent declares it, unresolved, because that is where a null beside it is visible.
     """
     parts: list = []
@@ -112,6 +124,9 @@ def _locate(root: dict[str, Any], location: tuple) -> tuple[list, dict | None, A
             if branch is not None:
                 declared = {"$ref": branch}
                 node = _resolve(declared, root)
+                continue
+            if _plain_union(node):
+                declared = node = None
                 continue
         parts.append(part)
         parent = node
@@ -214,7 +229,8 @@ def _describe(item: dict[str, Any], parent: dict | None, declared: Any,
     if kind in _TYPE_MESSAGES:
         return INVALID_TYPE, _TYPE_MESSAGES[kind]
     if kind == "literal_error":
-        return NOT_ONE_OF, f"Must be {_allowed(_resolve(declared, root)) or 'one of the allowed values'}."
+        # The shape of a fixed value is its allowed values, with the null a nullable one takes.
+        return NOT_ONE_OF, f"Must be {_shape(declared, root) or 'one of the allowed values'}."
     if kind in ("union_tag_invalid", "union_tag_not_found"):
         tags = _listed(_tags(_resolve(declared, root))[1]) or "the allowed values"
         return ((NOT_ONE_OF, f"Must be one of {tags}.") if kind == "union_tag_invalid"
@@ -235,6 +251,8 @@ def _describe(item: dict[str, Any], parent: dict | None, declared: Any,
         return OUT_OF_RANGE, f"Must have at least {_count(context.get('min_length'), 'character')}."
     if kind == "finite_number":
         return OUT_OF_RANGE, "Must be a finite number."
+    if kind == "string_unicode":
+        return INVALID_VALUE, "Must be valid UTF-8 text."
     if kind == "string_pattern_mismatch":
         return INVALID_FORMAT, f"Must match the pattern {context.get('pattern')}."
     if kind in ("value_error", "assertion_error"):

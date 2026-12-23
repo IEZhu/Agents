@@ -427,6 +427,35 @@ async def test_arguments_are_bounded_together_and_a_direct_call_checks_its_works
 
 
 @pytest.mark.asyncio
+async def test_arguments_that_are_not_one_bounded_json_object_are_refused_as_arguments():
+    read = {"protocol": PROTOCOL, "repository_id": "repo"}
+    _, not_finite = await server.mcp.call_tool("cooperation_read", {"request": {**read, "limit": float("nan")}})
+    assert not_finite["diagnostics"] == [{"path": "arguments", "code": "malformed_request",
+                                          "message": "The arguments are not finite, bounded JSON."}]
+    not_an_object = shape.argument_refusal(None)
+    assert not_an_object["diagnostics"] == [{"path": "arguments", "code": "invalid_type",
+                                             "message": "Must be an object with request and an optional workspace."}]
+    for response in (not_finite, not_an_object):
+        assert server.ReadResponse.model_validate(response).root.error == "invalid_request"
+
+
+def test_unknown_arguments_are_all_counted_and_described_only_as_far_as_shown(monkeypatch):
+    """The work of a refusal is bounded by what it shows, not by what the caller sent."""
+    from src import request_diagnostics
+
+    described = []
+    segment = request_diagnostics.segment
+    monkeypatch.setattr(request_diagnostics, "segment", lambda part: described.append(part) or segment(part))
+    response = shape.argument_refusal({**{f"argument_{index}": index for index in range(5000)}, "workspace": 7})
+    assert described == [f"argument_{index}" for index in range(MAX_DIAGNOSTICS)]
+    assert len(response["diagnostics"]) == MAX_DIAGNOSTICS
+    # The missing request, 5,000 unknown arguments and the workspace that is not text.
+    assert response["message"].startswith(
+        f"Invalid cooperation request. 5002 problems, the first {MAX_DIAGNOSTICS} in diagnostics; "
+        "the first: arguments.request: ")
+
+
+@pytest.mark.asyncio
 async def test_descriptions_name_the_values_and_fields_a_first_call_needs():
     """#599: the allowed values were only in the schema resource, so a first call guessed them."""
     tools = {tool.name: tool for tool in await server.mcp.list_tools()}
@@ -436,7 +465,8 @@ async def test_descriptions_name_the_values_and_fields_a_first_call_needs():
     assert f"scope (1..50 resources, each with {shape.RESOURCE_VALUES})" in register
     apply = tools["cooperation_apply"].inputSchema["properties"]["request"]["description"]
     assert f"A work unit's actions require, beside kind, {shape.WORK_UNIT_ACTIONS}; " in apply
-    assert "a claim's expected_revision is that claim's own revision, as its acquire returned it" in apply
+    assert ("a claim's expected_revision is that claim's own revision, as the acquire or handoff that "
+            "assigned it returned it and as cooperation_read lists it") in apply
 
 
 @pytest.mark.parametrize("model", [server.SendResponse, server.ReceiveResponse, server.AckResponse,
