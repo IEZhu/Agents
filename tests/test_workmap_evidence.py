@@ -1,0 +1,176 @@
+"""workmap_view detail="evidence": a fixed sample of a stored result's evidence to spot-check (#999)."""
+import hashlib
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from src.engine import config as engine_config
+from src.engine import subagent_exchange
+from src.engine.subagent_text import CONTRACT_PREFIX_CHARS, PAYLOAD_KEYS
+from src.workmap import evidence
+from src.workmap.store import WorkmapStore
+from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
+from tests.test_subagent_exchange import call, text_result
+
+TASK = "task-1"
+CONTRACT = "a" * 64
+OUTCOME = {"status": "validated", "level": "V2", "summary": "Mapped",
+           "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0}
+
+
+@pytest.fixture
+def served(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(tmp_path))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    engine_config._reset_client_repo_root_cache()
+    WorkmapStore(tmp_path).apply(TASK, [
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
+        {"op": "add_node", "id": "research", "title": "Read the sources"},
+        {"op": "add_node", "id": "other", "title": "Read them again"}])
+    yield tmp_path
+    engine_config._reset_client_repo_root_cache()
+
+
+def research_text(count: int, *, summary: str = "Read the sources.", contract: str = CONTRACT) -> str:
+    """A research result with ``count`` evidence items, item i cited by conclusion i alone."""
+    lines = [f"task: {TASK}", "attempt: 1", f"contract: {contract[:CONTRACT_PREFIX_CHARS]}", "status: completed",
+             "", "## summary", summary, "", "## conclusions"]
+    lines += [f"- Claim {index} holds.[^e{index:02d}]" for index in range(count)]
+    lines += ["", "## evidence"]
+    lines += [f"[^e{index:02d}]: src/file_{index}.py:{index + 1} — line {index} says so" for index in range(count)]
+    return "\n".join(lines)
+
+
+def store_result(root, node: str, text: str, contract: str = CONTRACT) -> str:
+    store = WorkmapStore(root)
+    store.record_prepared(TASK, node, contract_revision=contract, attempt_id="1", complexity=None)
+    sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    store.record_result(TASK, node, contract_revision=contract, attempt_id="1", text=text, sha256=sha256,
+                        outcome=OUTCOME, handback="line")
+    return sha256
+
+
+async def view_evidence(node: str) -> dict:
+    return await call("workmap_view", {"task_id": TASK, "node": node, "detail": "evidence"})
+
+
+@pytest.mark.asyncio
+async def test_a_sample_is_the_same_ten_items_on_every_call_each_with_its_citing_text(served):
+    sha256 = store_result(served, "research", research_text(25))
+    first = await view_evidence("research")
+    assert first["status"] == "ok" and first["mode"] == "evidence" and first["node"] == "research"
+    assert first["result_sha256"] == sha256 and first["evidence_total"] == 25 and "note" not in first
+    ids = [item["id"] for item in first["sample"]]
+    every = [f"e{index:02d}" for index in range(25)]
+    assert ids == sorted(every, key=lambda evidence_id: hashlib.sha256(
+        f"{sha256}:{evidence_id}".encode("utf-8")).hexdigest())[:10]
+    for item in first["sample"]:
+        index = int(item["id"][1:])
+        assert item == {"id": item["id"], "reference": f"src/file_{index}.py:{index + 1}",
+                        "description": f"line {index} says so", "cited_by": [f"conclusion {index + 1}: Claim {index} holds."],
+                        "cited_by_total": 1}
+    for _ in range(3):
+        assert await view_evidence("research") == first
+
+
+@pytest.mark.asyncio
+async def test_a_result_with_another_hash_draws_another_sample(served):
+    store_result(served, "research", research_text(25))
+    store_result(served, "other", research_text(25, summary="Read the sources twice.", contract="b" * 64),
+                 contract="b" * 64)
+    one, other = await view_evidence("research"), await view_evidence("other")
+    assert one["result_sha256"] != other["result_sha256"]
+    assert [item["id"] for item in one["sample"]] != [item["id"] for item in other["sample"]]
+
+
+@pytest.mark.asyncio
+async def test_a_result_with_fewer_than_ten_items_returns_them_all(served):
+    store_result(served, "research", research_text(4))
+    shown = await view_evidence("research")
+    assert shown["evidence_total"] == 4 and sorted(item["id"] for item in shown["sample"]) == ["e00", "e01", "e02", "e03"]
+
+
+@pytest.mark.asyncio
+async def test_a_result_without_evidence_says_so(served):
+    store_result(served, "research", research_text(0))
+    shown = await view_evidence("research")
+    assert shown["status"] == "ok" and shown["evidence_total"] == 0 and shown["sample"] == []
+    assert shown["note"] == evidence.NO_EVIDENCE
+
+
+@pytest.mark.asyncio
+async def test_a_missing_result_node_or_map_keeps_the_existing_error_shapes(served):
+    assert await view_evidence("research") == {"status": "error", "code": "no_result",
+                                               "error": "node research has no stored result"}
+    unknown = await view_evidence("nowhere")
+    assert unknown["status"] == "error" and unknown["code"] == "unknown_node"
+    without_node = await call("workmap_view", {"task_id": TASK, "detail": "evidence"})
+    assert without_node["status"] == "error" and without_node["code"] == "invalid_request"
+    other_value = await call("workmap_view", {"task_id": TASK, "node": "research", "detail": "sample"})
+    assert other_value["code"] == "invalid_request"
+    no_map = await call("workmap_view", {"task_id": "task-2", "node": "research", "detail": "evidence"})
+    assert no_map["code"] == "unknown_map"
+
+
+@pytest.mark.asyncio
+async def test_a_stored_text_that_is_no_worker_result_is_unreadable_not_an_empty_sample(served):
+    store_result(served, "research", "plain text, no header")
+    refused = await view_evidence("research")
+    assert refused["status"] == "error" and refused["code"] == "unreadable_result"
+    assert (await call("workmap_view", {"task_id": TASK, "node": "research", "detail": "result"}))["status"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_long_texts_are_cut_and_further_citations_counted(served):
+    lines = [f"task: {TASK}", "attempt: 1", f"contract: {CONTRACT[:CONTRACT_PREFIX_CHARS]}", "status: completed",
+             "", "## summary", "Long.", "", "## conclusions"]
+    lines += [f"- {'x' * 1000} {index}[^e1]" for index in range(5)]
+    lines += ["", "## evidence", f"[^e1]: {'r' * 900} — {'d' * 900}"]
+    store_result(served, "research", "\n".join(lines))
+    item = (await view_evidence("research"))["sample"][0]
+    assert len(item["reference"]) == evidence.REFERENCE_MAX and item["reference"].endswith("…")
+    assert len(item["description"]) == evidence.DESCRIPTION_MAX
+    assert len(item["cited_by"]) == evidence.CITING_SHOWN and item["cited_by_total"] == 5
+    assert all(len(text) == evidence.CITING_MAX for text in item["cited_by"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", list(PAYLOAD_KEYS))
+async def test_a_submitted_result_of_every_type_is_sampled_after_its_contract_is_pruned(worker_tree, served, kind):
+    """The real path: a package bound to the node, a validated submission, then the contract gone."""
+    receipt = await call("get_subagent_context", request(workmap_node="research", result_type=kind))
+    package = SimpleNamespace(task_id=receipt["task_id"], attempt_id=receipt["attempt_id"],
+                              contract_revision=receipt["contract_revision"],
+                              contract=SimpleNamespace(result_type=kind))
+    submitted = await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                              "result": text_result(package)})
+    assert submitted["valid"] is True and "refused" not in submitted["workmap"]
+    pruned = [path for path in subagent_exchange.exchange_dir().iterdir()
+              if path.name.startswith(receipt["contract_revision"])]
+    for path in pruned:
+        path.unlink()  # the exchange prunes a contract long before the map is done with it
+    assert pruned
+    shown = await view_evidence("research")
+    cited = {item["id"]: item["cited_by"] for item in shown["sample"]}
+    assert shown["evidence_total"] == 2 and set(cited) == {"e1", "e2"}
+    expected = {"generic": [], "implementation": [],
+                "research": ["conclusion 1: The cache is cold.", "conclusion 2: Restart helps."],
+                "review": ["finding 1 (high src/app.py:12): The token is logged."]}[kind]
+    assert cited["e1"] == expected + ["check 1 (passed): Read the code."]
+    assert cited["e2"] == (["conclusion 2: Restart helps."] if kind == "research" else [])
+
+
+@pytest.mark.asyncio
+async def test_a_json_result_is_sampled_like_a_text_result(served):
+    text = json.dumps({"protocol": "agents-core/subagent/1", "task_id": TASK, "attempt_id": "1",
+                       "bundle_revision": "b" * 64, "contract_revision": CONTRACT, "status": "completed",
+                       "result": {"summary": "Reviewed.", "findings": [
+                           {"severity": "medium", "location": "src/a.py:3", "explanation": "Reads twice.",
+                            "recommendation": "Read once.", "evidence_ids": ["x"]}]},
+                       "evidence": [{"id": "x", "reference": "src/a.py:3", "description": "two reads"}],
+                       "artifacts": [], "checks": [], "limitations": [], "remaining_work": [], "question": None})
+    store_result(served, "research", text)
+    shown = await view_evidence("research")
+    assert shown["sample"] == [{"id": "x", "reference": "src/a.py:3", "description": "two reads",
+                                "cited_by": ["finding 1 (medium src/a.py:3): Reads twice."], "cited_by_total": 1}]

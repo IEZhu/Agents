@@ -73,6 +73,7 @@ from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
                                view as claim_view)
 from src.workmap import binding as workmap_binding
+from src.workmap import evidence as workmap_evidence
 from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
@@ -2935,6 +2936,19 @@ async def workmap_update(
 _WORKSPACE_REPORT_ROOM = 16 * 1024
 
 
+def _workmap_evidence(store: WorkmapStore, current, node) -> dict:
+    """The fixed evidence sample of a node's stored result, from the map already read."""
+    held = current.nodes.get(node)
+    if held is None:
+        raise WorkmapError("unknown_node", f"the map has no node {node}")
+    text = store.stored_result(current.task_id, held)
+    if text is None:
+        raise WorkmapError("no_result", f"node {node} has no stored result")
+    refs = held["refs"]
+    return {"status": "ok", "mode": "evidence", "revision": current.revision, "node": node,
+            **workmap_evidence.sample(text, refs["result_sha256"], refs.get("contract_revision") or "")}
+
+
 def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> dict:
     if task_id is None:
         if node is not None or detail is not None:
@@ -2946,8 +2960,10 @@ def _workmap_read(store: WorkmapStore, task_id, node, since, detail, budget) -> 
     if current is None:
         raise WorkmapError("unknown_map", f"no work map for task {task_id}")
     if detail is not None:
-        if detail != "result" or node is None:
-            raise WorkmapError("invalid_request", 'detail is "result", together with node')
+        if detail not in ("result", "evidence") or node is None:
+            raise WorkmapError("invalid_request", 'detail is "result" or "evidence", together with node')
+        if detail == "evidence":
+            return _workmap_evidence(store, current, node)
         text = store.result_text(task_id, node)
         if text is None:
             raise WorkmapError("no_result", f"node {node} has no stored result")
@@ -2977,7 +2993,8 @@ async def workmap_view(
     task_id: ta.opt_str("Optional task ID of one map; without it, the workspace's maps, one line each.") = None,
     node: ta.opt_str("Optional node ID: that node's record instead of the map.") = None,
     since: ta.unparsed_arg("integer", "Optional revision: only the nodes changed after it.") = None,
-    detail: ta.opt_str('Optional "result", with node: the stored result in full.') = None,
+    detail: ta.opt_str('Optional, with node: "result" for the stored result in full, "evidence" for a '
+                       'fixed sample of its evidence to spot-check.') = None,
     budget: ta.unparsed_arg("integer", "Characters for the map, 500 to 8000; default 3000.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
@@ -2994,13 +3011,21 @@ async def workmap_view(
     - node: that node's record: relations, references, check and finding counts.
     - node with detail="result": the node's stored result in full, the one call that brings
       a stage's work into your context.
+    - node with detail="evidence": up to 10 evidence items of the stored result, {id,
+      reference, description, cited_by, cited_by_total}, cited_by holding the first three
+      conclusions, findings or checks that cite the item. The items are the first by the
+      SHA-256 of "<result_sha256>:<evidence id>", so the same result always gives the same
+      sample and the parent cannot choose it; open each reference yourself before accepting
+      a node below V3. A result without evidence answers evidence_total 0 and a note.
 
     It reads the workspace this session is registered for; a workspace argument outside it
     is not followed, and workspace_note says so.
 
-    Returns JSON: {status: ok, mode (list, map, node or result), revision?, view or result,
-    workspace}. Errors: {status: error, code (invalid_request, unknown_map, unknown_node,
-    no_result, result_too_large, unsafe_store, workspace), error}. result_too_large is a stored
+    Returns JSON: {status: ok, mode (list, map, node, result or evidence), revision?, view,
+    result or the evidence sample (result_sha256, evidence_total, sample, note?), workspace}.
+    Errors: {status: error, code (invalid_request, unknown_map, unknown_node, no_result,
+    result_too_large, unreadable_result, unsafe_store, workspace), error}. unreadable_result is a
+    stored result the worker-result parser no longer reads. result_too_large is a stored
     result whose escaped text would exceed the 500,000 characters a result may take; it carries
     result_sha256 and result_chars instead of the text.
     """
