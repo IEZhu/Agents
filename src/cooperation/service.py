@@ -122,7 +122,8 @@ ENDED_REGISTRATION = (
 UNREGISTERED_REPOSITORY = (
     "This coordinator's journal holds no registration in this repository: nobody has registered here, or the "
     "journal was reset. An earlier registration's participant_id, capability, generation and revision are void "
-    "here: register, then read.")
+    "here: register, then read. A child does not register itself: it reports this refusal to its parent, which "
+    "registers again first when its own identifiers are void and then registers the child.")
 
 
 def digest(value):

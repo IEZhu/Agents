@@ -36,7 +36,7 @@ UNKNOWN_REPOSITORY = (
     "coordinator, by this one on another state directory, or before the checkout was cloned again is void here "
     "together with its participant_id, capability, generation and revision: register again and use only the "
     "new answer's values. A child does not register itself: it reports this refusal to its parent, which "
-    "registers again first and then registers the child.")
+    "registers again first when its own identifiers are void and then registers the child.")
 
 
 @dataclass(frozen=True)
