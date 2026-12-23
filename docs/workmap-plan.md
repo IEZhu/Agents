@@ -234,9 +234,11 @@ the map, and a bound package uses `result_format` text.
   `{node: result_sha256}`. The request's fields, the node and its inputs are checked
   first, before anything is published; the agent profile, the request's size and the
   context budget are checked after the inputs are published, so a request refused there
-  can leave published input artifacts behind. `attempt_reused` needs the contract's
-  revision, which exists only once the package is assembled, so it is found after that and
-  before the node is marked.
+  can leave published input artifacts behind. A retry whose attempt already holds a
+  contract that pins other inputs or facts, or that the node no longer reuses, is refused
+  with `attempt_reused` before anything is published; otherwise `attempt_reused` needs the
+  contract's revision, which exists only once the package is assembled, so it is found
+  after that and before the node is marked.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its

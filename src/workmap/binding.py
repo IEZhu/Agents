@@ -7,8 +7,10 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime
 from functools import partial
 import hashlib
+import time
 import uuid
 
 from pydantic import ValidationError
@@ -29,6 +31,10 @@ TEXT_MEDIA_TYPE = "text/markdown"
 # after a restart a retry pins a new manifest, which makes a new contract, as any changed package does.
 _FACTS_MANIFESTS: OrderedDict[tuple[str, str, str], dict] = OrderedDict()
 _FACTS_MANIFESTS_MAX = 256
+# A remembered manifest is reused only while this much of its lifetime remains, half the default 24 hours,
+# so a package prepared late never pins one that expires while its worker reads it.
+_REUSE_MARGIN_SECONDS = 12 * 3600
+_clock = time.time
 
 
 async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
@@ -73,15 +79,20 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
     expected = {*pins.values(), *([_sha256(known)] if known is not None else [])}
     attempt_id = arguments.get("attempt_id") or "1"
     record = await _node_record(root, task_id, node)
-    reused = await _reusable_manifest(ctx, client, record, attempt_id, pins, expected)
-    if reused is not None:
-        return str(root), reused, pins or None
-    refs = (record or {}).get("refs") or {}
-    if refs.get("attempt_id") == attempt_id and refs.get("contract_revision") is not None:
-        # A new manifest makes a new contract, which record_prepared refuses for an attempt that already
-        # holds one; refusing here keeps the facts and inputs from being published for nothing.
-        raise WorkmapError("attempt_reused", f"node {node} already holds another contract for attempt "
-                                             f"{attempt_id}; a changed package needs a new attempt_id")
+    candidate = await asyncio.to_thread(_contract_manifest, record, attempt_id, pins, expected)
+    if candidate is not None:
+        reused = await _verified(ctx, client, candidate)
+        if reused is not None:
+            return str(root), reused, pins or None
+        # The contract fits the retry but its manifest does not verify now: _pin then answers with the
+        # store's own error, or pins a new manifest that record_prepared refuses as attempt_reused.
+    else:
+        refs = (record or {}).get("refs") or {}
+        if refs.get("attempt_id") == attempt_id and refs.get("contract_revision") is not None:
+            # No manifest of the attempt's contract fits, so a new one makes a new contract, which
+            # record_prepared refuses; refusing here publishes nothing for it.
+            raise WorkmapError("attempt_reused", f"node {node} already holds another contract for attempt "
+                                                 f"{attempt_id}; a changed package needs a new attempt_id")
     manifest, pins = await _pin(ctx, task_id, texts, client, known=known)
     return str(root), manifest, pins or None
 
@@ -125,13 +136,22 @@ async def _remembered(ctx, client, memo: tuple[str, str, str]) -> dict | None:
     cached = _FACTS_MANIFESTS.get(memo)
     if cached is None:
         return None
-    reused = await _verified(ctx, client, cached)
+    reused = await _verified(ctx, client, cached) if _lasting(cached) else None
     if _FACTS_MANIFESTS.get(memo) is cached:
         if reused is None:
             del _FACTS_MANIFESTS[memo]
         else:
             _FACTS_MANIFESTS.move_to_end(memo)
     return reused
+
+
+def _lasting(manifest: dict) -> bool:
+    """Whether at least _REUSE_MARGIN_SECONDS of the manifest's lifetime remain."""
+    try:
+        expires = datetime.fromisoformat(manifest["expires_at"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return False
+    return expires - _clock() >= _REUSE_MARGIN_SECONDS
 
 
 def _sha256(text: str) -> str:
@@ -147,15 +167,14 @@ async def _node_record(root, task_id: str, node_id: str) -> dict | None:
     return workmap.nodes.get(node_id) if workmap is not None else None
 
 
-async def _reusable_manifest(ctx, client, node: dict | None, attempt_id: str, pins: dict,
-                             expected: set[str]) -> dict | None:
+def _contract_manifest(node: dict | None, attempt_id: str, pins: dict, expected: set[str]) -> dict | None:
     """The manifest of the node's current contract when a retry may reuse it, else None.
 
     A parent that retries preparation with the same attempt_id while the same input results are
     pinned gets that attempt's manifest again, so the contract and its fingerprint stay the same
     instead of turning the retry into a new attempt. ``expected`` is the sha256 of every text the
-    retry would pin, the facts text included: a manifest that pins any other set, or no longer
-    verifies, is not reused.
+    retry would pin, the facts text included: a manifest that pins any other set is not reused. The
+    caller still verifies the manifest it returns.
     """
     refs = (node or {}).get("refs") or {}
     # needs_attention too: an attempt that reached the invalid limit must meet its own contract
@@ -169,7 +188,7 @@ async def _reusable_manifest(ctx, client, node: dict | None, attempt_id: str, pi
         return None
     if not isinstance(manifest, dict) or _pinned(manifest) != expected:
         return None
-    return await _verified(ctx, client, manifest)
+    return manifest
 
 
 def _pinned(manifest: dict) -> set[str] | None:

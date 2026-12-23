@@ -1,12 +1,15 @@
 """known_claims: the parent's supported claims pinned into a worker package as one facts artifact (#998)."""
 import json
+import time
 
 import pytest
+from pydantic import ValidationError
 
 import src.server as server
 from src.claims.store import ClaimStore
 from src.workmap import binding
-from src.workmap.known_claims import FACTS_NAME, FACTS_PURPOSE, MAX_KNOWN_CLAIMS
+from src.schemas.subagent import PreparationRequest
+from src.workmap.known_claims import CONTEXT_RULE, FACTS_NAME, FACTS_PURPOSE, MAX_CONTEXT_LINES, MAX_KNOWN_CLAIMS
 from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_exchange import call
@@ -74,10 +77,11 @@ async def test_two_supported_claims_are_pinned_as_one_artifact_and_a_retry_keeps
     entry = facts_entry(manifest)
     # The refusal tests assert this listing empty; here it shows the listing finds a published artifact.
     assert published_artifacts(service_state_dir) == [entry["artifact"]["artifact_id"]]
-    assert entry["required"] is True and entry["purpose"] == FACTS_PURPOSE
-    # The reporting rule is the parent's, in the package the worker reads, not inside the artifact's data.
+    assert entry["required"] is True and entry["purpose"] == FACTS_PURPOSE and "contradicts" not in FACTS_PURPOSE
+    # The reporting rule is the parent's: a line of the assignment's own context, not the manifest or its data.
+    assert contract_of(receipt)["context"] == [CONTEXT_RULE]
     package = open(receipt["context_path"], encoding="utf-8").read()
-    assert FACTS_PURPOSE in package and 'begin your result\'s summary with "contradicts <key>"' in package
+    assert CONTEXT_RULE in package and 'begin your result\'s summary with "contradicts <key>"' in package
     text = await read_entry(manifest, entry)
     for key, statement in zip(two_claims, ["INLINE_LIMIT is 50000", "RESULT_SIZE_CEILING is 500000"]):
         assert f"`{key}`" in text and json.dumps(statement) in text
@@ -216,6 +220,48 @@ async def test_a_malformed_known_claims_is_refused_before_the_store_is_read(work
     refused = await call("get_subagent_context", request(known_claims=keys))
     assert refused["status"] == "error" and refused["errors"][0]["code"] == "invalid_request", refused
     assert refused["errors"][0]["path"] == "$.known_claims"
+
+
+@pytest.mark.asyncio
+async def test_the_context_line_counts_against_the_request_limit(artifact_worker_tree, served, two_claims,
+                                                                 service_state_dir):
+    full = [f"fact {index}" for index in range(MAX_CONTEXT_LINES)]
+    PreparationRequest.model_validate(request(context=full))  # the schema takes the limit ...
+    with pytest.raises(ValidationError):
+        PreparationRequest.model_validate(request(context=[*full, "one more"]))  # ... and no more
+    refused = await call("get_subagent_context", request(known_claims=two_claims, context=full))
+    assert refused["status"] == "error" and refused["errors"][0]["path"] == "$.known_claims", refused
+    assert refused["errors"][0]["code"] == "invalid_request" and published_artifacts(service_state_dir) == []
+    fits = await call("get_subagent_context", request(known_claims=two_claims, context=full[1:],
+                                                      max_context_chars=64000))
+    assert fits["status"] == "prepared", fits
+    assert contract_of(fits)["context"] == [*full[1:], CONTEXT_RULE]
+
+
+@pytest.mark.asyncio
+async def test_an_identical_bound_retry_during_a_store_failure_gets_the_store_error(artifact_worker_tree, served,
+                                                                                    two_claims, monkeypatch):
+    first = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert first["status"] == "prepared", first
+
+    async def unavailable(ctx, client=None):
+        raise binding.ArtifactError("artifact_unavailable", "Artifact storage is unavailable.")
+
+    monkeypatch.setattr(binding.artifact_tools, "resolve_service", unavailable)
+    again = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert again["status"] == "error" and again["errors"][0]["code"] == "artifact_unavailable", again
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hours_later, kept", [(11, True), (13, False)])
+async def test_a_remembered_manifest_is_reused_only_while_half_its_lifetime_remains(
+        artifact_worker_tree, served, two_claims, monkeypatch, hours_later, kept):
+    first = await call("get_subagent_context", request(known_claims=two_claims))
+    monkeypatch.setattr(binding, "_clock", lambda: time.time() + hours_later * 3600)
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "prepared", again
+    assert (again["contract_revision"] == first["contract_revision"]) is kept
 
 
 @pytest.mark.asyncio

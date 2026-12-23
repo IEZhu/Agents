@@ -1510,7 +1510,7 @@ async def get_subagent_context(
     result_format: ta.unparsed_arg("string", "text (default): plain-text assignment and result. json: JSON contract, result schema and result, for structured-output runners.") = "text",
     workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
     workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
-    known_claims: ta.unparsed_arg("array", "Optional 1..20 keys of claims the parent already holds, as claim_record or claim_lookup returned them. Each must be supported now in the workspace's claims store; the server pins them as one facts artifact the worker reads as data, not re-proving them and reporting a contradiction with the key. Pinned in workmap_inputs' manifest, else in a new one; not with artifact_manifest. Writes no verdict.", items={"type": "string"}) = None,
+    known_claims: ta.unparsed_arg("array", "Optional 1..20 keys of claims the parent already holds, as claim_record or claim_lookup returned them. Each must be supported now in the workspace's claims store and confirmed since its last refutation (usable_for not empty); the server pins them as one facts artifact and adds one context line telling the worker not to re-prove them and to begin its summary with 'contradicts <key>' for one it disproves. Pinned in workmap_inputs' manifest, else in a new one; not with artifact_manifest. Writes no verdict.", items={"type": "string"}) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
@@ -1550,6 +1550,12 @@ async def get_subagent_context(
                 raise workmap_known_claims.KnownClaimsError(
                     "invalid_request", "known_claims builds the facts artifact itself; publish the facts "
                                        "with your other artifacts instead of passing artifact_manifest too")
+            if isinstance(context, list):  # any other value is refused when the request is validated
+                if len(context) >= workmap_known_claims.MAX_CONTEXT_LINES:
+                    raise workmap_known_claims.KnownClaimsError(
+                        "invalid_request", "known_claims adds one context line, and context already holds "
+                                           f"{workmap_known_claims.MAX_CONTEXT_LINES}")
+                arguments["context"] = [*context, workmap_known_claims.CONTEXT_RULE]
         if bound:
             workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
                 ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace,

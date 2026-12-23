@@ -30,12 +30,13 @@ builds on what the parent already holds instead of proving it again. At preparat
 the server reads those claims from the workspace's store and publishes one text
 artifact with one line per claim: its key, subject, statement, confidence at the
 last check, level and last check ([known_claims.py](../src/workmap/known_claims.py)).
-The artifact is data; the instruction is the parent's, in the package's entry for it:
-do not spend work proving these again, and if the work contradicts one, begin the
-result's summary with `contradicts <key>` and give the evidence. The key goes first
-because the work map keeps only the first 300 characters of a summary. The text
-depends only on the recorded verdicts, so the same keys over unchanged claims give
-the same artifact.
+The artifact and its manifest entry are data, as the worker's rules treat every
+pinned artifact. The instruction is the parent's, so the server adds it as one line
+of the assignment's `context` (counted in its limit of 50): do not spend work proving
+these again, and if the work contradicts one, begin the result's summary with
+`contradicts <key>` and give the evidence. The key goes first because the work map
+keeps only the first 300 characters of a summary. The text depends only on the
+recorded verdicts, so the same keys over unchanged claims give the same artifact.
 
 Every key must name a claim that is `supported` now and confirmed since its last
 refutation: an unknown key, a claim that is `stale`, `contested`, `uncertain` or
@@ -45,17 +46,21 @@ drifted is never pinned without the parent knowing. The artifact goes into the
 manifest that `workmap_inputs` builds, or, for a package without inputs, into a new
 manifest for the task; `known_claims` together with `artifact_manifest` is refused,
 and the parent then publishes the facts with its other artifacts. Nothing is
-published before every key has passed, and a work-map node whose attempt already
-holds another contract is refused with `attempt_reused` before anything is
-published. Preparation only reads the store: it records no verdict.
+published before every key has passed. Preparation only reads the store: it records
+no verdict.
 
 A retry with the same `task_id`, `attempt_id` and keys over unchanged claims keeps
-its `contract_revision` while it can reuse the manifest it pinned: one that is still
-active (not past its `ttl_seconds`, 24 hours by default, and not released). A node
-finds it in its own contract. A package bound to no node finds it in the server
-process's memory, which holds the 256 most recent and is lost at a restart; a request
-without `task_id` is never reused. Otherwise the retry pins a new manifest, which
-makes a new contract as any changed package does. Pinning is not free: each distinct
+its `contract_revision` while it can reuse the manifest it pinned. A work-map node
+finds that manifest in its attempt's contract and reuses it while it is still active
+(not past its `ttl_seconds`, 24 hours by default, and not released); when the
+contract pins other texts, other facts or inputs, the retry is refused with
+`attempt_reused` before anything is published, and a changed package needs a new
+`attempt_id`. A package bound to no node finds its manifest in the server process's
+memory, which holds the 256 most recent, is lost at a restart and reuses one only
+while at least 12 hours of its lifetime remain; a request without `task_id` is never
+reused, and otherwise the retry pins a new manifest, which makes a new contract. Every
+unbound package of one task with the same keys shares that one manifest, so releasing
+it ends every such worker's access. Pinning is not free: each distinct
 facts text takes one of the workspace's 256 artifacts and each manifest one of its
 256 manifests, which keep counting after they expire or are released because the
 store has no garbage collection ([storage and lifetime](shared-artifacts.md#storage-and-lifetime)),
@@ -64,8 +69,12 @@ every package.
 
 After a worker's result validates, whatever its status, record a contradiction it
 reports with `claim_record`: `refuted`, at the level of the worker's own check, with
-the result's `contract_revision` and `result_sha256`. A claim that turns `contested`
-is a reason to verify again, not a verdict. The [orchestrate flow](../flows/orchestrate.md)
+the result's `contract_revision` and `result_sha256`. `claim_record` derives the key
+from the subject and statement, so take both exactly from `claim_lookup(key=<key>)`
+(or the facts artifact) and check that the `claim.key` it returns is `<key>`: a
+reworded statement records the refutation on a new claim and leaves the contradicted
+one supported. A claim that turns `contested` is a reason to verify again, not a
+verdict. The [orchestrate flow](../flows/orchestrate.md)
 describes both steps.
 
 ## Levels, families, importance and volatility

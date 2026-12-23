@@ -50,7 +50,8 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    evidence (a reason to tell the user, as the rules below say) and record the
    contradiction with `claim_record` as `refuted`, at the level of the worker's own check,
    citing the node's `contract_revision` and `result_sha256`, before you accept, re-attempt
-   or re-plan. A claim that turns `contested` is a reason to verify it, not a verdict; leave
+   or re-plan. Take the subject and statement exactly from `claim_lookup(key=<key>)`, and
+   check that the `claim.key` it returns is `<key>`; a reworded statement is another claim. A claim that turns `contested` is a reason to verify it, not a verdict; leave
    it out of the next attempt's `known_claims` until it is checked again.
 4. **Handle what needs you.** The view's `needs attention:` list names nodes in
    `needs_attention` or `disputed`, and every `validated`, `verified` or `accepted` node

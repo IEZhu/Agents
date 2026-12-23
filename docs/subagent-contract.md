@@ -67,7 +67,7 @@ text. Preserve the repository's client-compatible schema conventions.
 | `non_goals` | Explicit excluded work, default empty |
 | `result_type` | `generic`, `review`, `implementation`, or `research`; default `generic` |
 | `artifact_manifest` | Optional complete active manifest (`data` from `artifact_manifest_create` or `artifact_manifest_get`); pins exact inputs and adds required read instructions. Requires a valid workspace; omit `task_id` to inherit the manifest task or supply the same ID. |
-| `known_claims` | Optional 1 to 20 distinct claim keys, each `supported` now in the workspace's [claims store](validated-claims.md#facts-a-worker-does-not-re-prove); the server pins them as one facts artifact, in the manifest `workmap_inputs` builds or else in a new one. Refused with `invalid_request` for an unknown claim, one that is not supported, one refuted since its last confirmation, and together with `artifact_manifest`; writes no verdict |
+| `known_claims` | Optional 1 to 20 distinct claim keys, each `supported` now in the workspace's [claims store](validated-claims.md#facts-a-worker-does-not-re-prove); the server pins them as one facts artifact, in the manifest `workmap_inputs` builds or else in a new one, and adds one `context` line with the rule for them, so `context` then holds at most 49 lines of the caller's. Refused with `invalid_request` for an unknown claim, one that is not supported, one refuted since its last confirmation, and together with `artifact_manifest`; writes no verdict |
 | `max_skills` | Default 3, range 0..5 |
 | `max_implants` | Default 0, range 0..2 |
 | `max_context_chars` | Default 24000, range 2000..64000; complete worker-context character budget |
@@ -141,9 +141,11 @@ ten nodes, each `validated`, `verified`, `accepted` or `disputed` with a stored 
 for the worker. The request's fields, the node and its inputs are checked first, before
 anything is published; the agent profile, the request's size and the context budget are
 checked after the inputs are published, so a request refused there can leave published
-input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
-once the package is assembled. The node becomes `prepared` only after the contract is
-stored.
+input artifacts behind. A retry whose attempt already holds a contract that pins other
+inputs or facts, or that the node no longer reuses, is refused with `attempt_reused`
+before anything is published; a spent contract, or a reusable one whose manifest no
+longer verifies, is found only once the package is assembled, since that needs the
+contract's revision. The node becomes `prepared` only after the contract is stored.
 
 The package tells the worker to submit its result with `workmap_submit(contract_revision,
 result)` and to hand back one line, `submitted <task>/<node> <sha> <status>`; if the call
