@@ -24,8 +24,10 @@ REFERENCE_MAX = 500  # what the parent opens: long enough for a path with lines 
 DESCRIPTION_MAX = 300
 CITING_MAX = 400  # one conclusion, finding or check that cites the item
 CITING_SHOWN = 3  # citing texts shown per item; the rest are counted
-NO_EVIDENCE = ("the result lists no evidence, so it cannot pass a spot check: send the node to a new attempt "
-               "or a verifier")
+NO_EVIDENCE = "the result lists no evidence"
+# Step 6 of the orchestrate flow spot-checks these types, and a text whose type it cannot tell (None).
+CHECKED_TYPES = ("research", "review", None)
+CANNOT_PASS = "; it cannot pass a spot check: send the node to a new attempt or a verifier"
 
 
 def sample_key(result_sha256: str, evidence_id: str) -> str:
@@ -38,30 +40,34 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _parsed_text(text: str, contract_revision: str) -> tuple[str, dict]:
+def _parsed_text(text: str, contract_revision: str) -> tuple[str | None, dict]:
     """A text result's type and its JSON shape as validation read it, without the contract that validated it.
 
     The contract is not kept for as long as the map: the exchange prunes it. A result's payload
-    section names its result type, so each type is tried until one takes that section. A line
-    the parser would skip is refused here, as validation refused it: a sample drawn from what is
-    left would miss the items of that line.
+    section names its result type, so each type is tried and only the one that takes that section
+    parses. A text without a payload section, which a result with an empty payload may be, parses
+    as every type: its type is then None, since a clean review would read as generic. A line the
+    parser would skip is refused here, as validation refused it: a sample drawn from what is left
+    would miss the items of that line.
     """
+    parsed = []
     unknown = None
     for result_type in PAYLOAD_KEYS:
         # parse_result reads only these three fields of the contract.
         expected = TaskContract.model_construct(result_type=result_type, contract_revision=contract_revision,
                                                 bundle_revision="")
         try:
-            payload, problems, _sources = parse_result(text, expected)
+            parsed.append((result_type, *parse_result(text, expected)[:2]))
         except TextFormatError as error:
             if error.code != "unknown_section":
                 raise
             unknown = error
-            continue
-        if problems:
-            raise problems[0]
-        return result_type, payload
-    raise unknown
+    if not parsed:
+        raise unknown
+    result_type, payload, problems = parsed[0]
+    if problems:
+        raise problems[0]
+    return (result_type if len(parsed) == 1 else None), payload
 
 
 def _parsed_json(text: str) -> tuple[str, dict]:
@@ -94,8 +100,8 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
 
     Each item is {id, reference, description, cited_by, cited_by_total}: ``cited_by`` holds the
     first ``CITING_SHOWN`` texts that cite the item, an empty list when nothing does. The answer
-    names the result's type, which the map does not keep. A result that the parser no longer
-    reads whole is refused with ``unreadable_result``.
+    names the result's type, which the map does not keep, or None for a text without a payload
+    section. A result that the parser no longer reads whole is refused with ``unreadable_result``.
     """
     try:
         result_type, payload = (_parsed_text(text, contract_revision) if is_text_result(text)
@@ -116,5 +122,5 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
     answer = {"result_type": result_type, "result_sha256": result_sha256, "evidence_total": len(evidence),
               "sample": items}
     if not evidence:
-        answer["note"] = NO_EVIDENCE
+        answer["note"] = NO_EVIDENCE + (CANNOT_PASS if result_type in CHECKED_TYPES else "")
     return answer

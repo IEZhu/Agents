@@ -215,10 +215,12 @@ never the raw event log.
   ten, so the same result always gives the same sample and the parent cannot pick the easy
   ones; the worker writes the text that hash is taken of, so the order guards against the
   parent's choice, not against a worker that shapes its own text. The answer adds
-  `result_type` (which the map does not keep), `result_sha256` and `evidence_total`; a
-  result without evidence answers an empty `sample` with a `note` that it cannot pass the
-  check, a node without a result `no_result`, and a stored text the worker-result parser no
-  longer reads whole `unreadable_result`. The sample is read from the stored text alone, so
+  `result_type` (which the map does not keep; null for a text without its payload section,
+  such as a review that found nothing, which every type would parse), `result_sha256` and
+  `evidence_total`; a result without evidence answers an empty `sample` with a `note`,
+  which for a research, review or null type says that it cannot pass the check, a node
+  without a result `no_result`, and a stored text the worker-result parser no longer reads
+  whole `unreadable_result`. The sample is read from the stored text alone, so
   it outlives the prepared contract, and nothing is stored.
 
 **`get_subagent_context`** gains two optional arguments, both requiring `task_id` to name
@@ -379,10 +381,11 @@ description of `validate_subagent_result` states the exception for bound package
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
    need (a `critical` node still needs V3 or the user's V4); record a fact
    that outlives the task with `claim_record`, citing the node's `contract_revision` and
-   `result_sha256`. Before accepting a `load_bearing` or `critical` research or review node
-   below V3, open the references of its `detail="evidence"` sample and report `k of n held`
-   with the one-sided 95% upper bound on the miss rate; any miss leads to a new attempt or
-   a verifier.
+   `result_sha256`. Before accepting a `load_bearing` or `critical` node below V3 whose
+   `detail="evidence"` answer names a research, review or null result type, open the
+   references of its sample and report `k of n held` with the one-sided 95% upper bound on
+   the miss rate, which a sample holding every evidence item does not need; any miss leads
+   to a new attempt or a verifier.
 7. Report to the user from the view, and close the map.
 
 By default the parent does not read results; `detail="result"` is a decision it states,

@@ -69,7 +69,8 @@ async def test_a_sample_is_the_same_ten_items_on_every_call_each_with_its_citing
     for item in first["sample"]:
         index = int(item["id"][1:])
         assert item == {"id": item["id"], "reference": f"src/file_{index}.py:{index + 1}",
-                        "description": f"line {index} says so", "cited_by": [f"conclusion {index + 1}: Claim {index} holds."],
+                        "description": f"line {index} says so",
+                        "cited_by": [f"conclusion {index + 1}: Claim {index} holds."],
                         "cited_by_total": 1}
     for _ in range(3):
         assert await view_evidence("research") == first
@@ -89,7 +90,8 @@ async def test_a_result_with_another_hash_draws_another_sample(served):
 async def test_a_result_with_fewer_than_ten_items_returns_them_all(served):
     store_result(served, "research", research_text(4))
     shown = await view_evidence("research")
-    assert shown["evidence_total"] == 4 and sorted(item["id"] for item in shown["sample"]) == ["e00", "e01", "e02", "e03"]
+    assert shown["evidence_total"] == 4
+    assert sorted(item["id"] for item in shown["sample"]) == ["e00", "e01", "e02", "e03"]
 
 
 @pytest.mark.asyncio
@@ -97,7 +99,7 @@ async def test_a_result_without_evidence_says_so(served):
     store_result(served, "research", research_text(0))
     shown = await view_evidence("research")
     assert shown["status"] == "ok" and shown["evidence_total"] == 0 and shown["sample"] == []
-    assert shown["note"] == evidence.NO_EVIDENCE
+    assert shown["result_type"] == "research" and shown["note"] == evidence.NO_EVIDENCE + evidence.CANNOT_PASS
 
 
 @pytest.mark.asyncio
@@ -125,14 +127,49 @@ async def test_a_stored_text_that_is_no_worker_result_is_unreadable_not_an_empty
 @pytest.mark.asyncio
 @pytest.mark.parametrize("damage", [
     ("[^e00]: src/file_0.py:1 — line 0 says so", "[^e00]: src/file_0.py:1 has no separator"),
-    ("## evidence", "## findings\n- high a.py:1 — Wrong.[^e00]\n  fix: Right.\n\n## evidence"),
-], ids=["a skipped evidence line", "a section no result type takes beside its own"])
+    ("## evidence", "## checks\nran it, not an item [^e00]\n\n## evidence"),
+], ids=["a skipped evidence line", "a stray line under checks"])
 async def test_a_header_valid_text_the_parser_reads_only_in_part_is_unreadable(served, damage):
     """A sample drawn from what the parser kept would miss the items of the line it skipped."""
     old, new = damage
     store_result(served, "research", research_text(4).replace(old, new))
     refused = await view_evidence("research")
     assert refused["status"] == "error" and refused["code"] == "unreadable_result"
+
+
+@pytest.mark.asyncio
+async def test_a_text_with_a_section_no_result_type_takes_beside_its_own_is_unreadable(served):
+    damaged = research_text(4).replace("## evidence", "## findings\n- high a.py:1 — Wrong.[^e00]\n  fix: Right.\n\n"
+                                                      "## evidence")
+    store_result(served, "research", damaged)
+    assert (await view_evidence("research"))["code"] == "unreadable_result"
+
+
+@pytest.mark.asyncio
+async def test_a_text_without_its_payload_section_has_no_type_and_is_still_sampled(served):
+    """A clean review may leave out its empty findings section; every type parses it, so its type is
+    unknown rather than generic, and the flow checks it as it checks a review."""
+    text = "\n".join([f"task: {TASK}", "attempt: 1", f"contract: {CONTRACT[:CONTRACT_PREFIX_CHARS]}",
+                      "status: completed", "", "## summary", "Found nothing.", "", "## checks",
+                      "- passed: Read the code.[^e1]", "", "## evidence", "[^e1]: src/app.py:12 — the code"])
+    store_result(served, "research", text)
+    shown = await view_evidence("research")
+    assert shown["result_type"] is None and shown["evidence_total"] == 1
+    assert shown["sample"][0]["cited_by"] == ["check 1 (passed): Read the code."]
+    without_evidence = "\n".join(text.splitlines()[:9]).replace(CONTRACT[:CONTRACT_PREFIX_CHARS], "b" * 12)
+    store_result(served, "other", without_evidence, contract="b" * 64)
+    empty = await view_evidence("other")
+    assert empty["result_type"] is None and empty["note"] == evidence.NO_EVIDENCE + evidence.CANNOT_PASS
+
+
+@pytest.mark.asyncio
+async def test_only_a_checked_type_without_evidence_is_told_it_cannot_pass(served):
+    text = "\n".join([f"task: {TASK}", "attempt: 1", f"contract: {CONTRACT[:CONTRACT_PREFIX_CHARS]}",
+                      "status: completed", "", "## summary", "Changed it.", "", "## changes",
+                      "- src/app.py — Removed the log line"])
+    store_result(served, "research", text)
+    shown = await view_evidence("research")
+    assert shown["result_type"] == "implementation" and shown["note"] == evidence.NO_EVIDENCE
 
 
 @pytest.mark.asyncio

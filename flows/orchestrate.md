@@ -104,7 +104,8 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    - **Spot-check the evidence below V3.** Validation checks only that each cited evidence
      id exists, never what a source says. So before accepting a node below V3 whose risk is
      `load_bearing` or `critical`, read `workmap_view(task_id, node=<id>, detail="evidence")`
-     and, when its `result_type` is `research` or `review`, check its sample: up to ten
+     and, when its `result_type` is `research`, `review` or null (a text without its
+     payload section, such as a review that found nothing), check its sample: up to ten
      evidence items, drawn by the result's hash so that the same result always gives the
      same sample and you cannot choose it, each with the conclusions, findings and checks
      that cite it. Open each reference with your own read-only tools, within the task's
@@ -120,8 +121,9 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    - **Report `k of n held`** with the one-sided 95% upper bound on the miss rate, so that
      a clean sample is not read as proof: 0 misses in 10 still allows 26%, 1 in 10 allows
      39%, and 0 in n allows 1 − 0.05^(1/n). A sample that holds every evidence item of the
-     result checked them all and needs no bound. Nothing is stored on the node: the report,
-     and `claim_record` for a durable fact, carry the outcome.
+     result has no sampling error and needs no bound; the items left out stay reported as
+     such. Nothing is stored on the node: the report, and `claim_record` for a durable
+     fact, carry the outcome.
 7. **Repeat until settled.** Go back to step 2 after every completed node, accepted node
    or new verifier: wait for the active workers, read the view since the last revision,
    handle what each completed node needs (steps 3 to 6), and launch the stages and
