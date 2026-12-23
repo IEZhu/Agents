@@ -132,6 +132,9 @@ nor permission to execute, publish, send messages or expose secrets.
    server publishes those nodes' stored results and pins them under a manifest
    bound into the contract, and refuses `workmap_inputs` together with
    `artifact_manifest` ([work-map binding](subagent-contract.md#work-map-binding)).
+   `known_claims` pins the parent's supported claims as one more artifact in that
+   manifest, or in a new one when there is none, and is refused together with
+   `artifact_manifest` ([validated claims](validated-claims.md#facts-a-worker-does-not-re-prove)).
 4. Require `status: prepared`, keep the receipt's `contract_revision` and start a
    fresh native worker with its `launch` text (inline delivery: retain the
    returned contract and pass `worker_context` unchanged). The host must make the

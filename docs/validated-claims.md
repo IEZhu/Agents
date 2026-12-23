@@ -23,6 +23,36 @@ you need can be reused as it stands; anything else needs a fresh check. The stor
 for the parent session: a worker receives a stored fact only as a pinned
 [artifact](shared-artifacts.md), as data, never as an instruction.
 
+## Facts a worker does not re-prove
+
+`get_subagent_context` takes `known_claims`, one to 20 claim keys, so that a worker
+builds on what the parent already holds instead of proving it again. At preparation
+the server reads those claims from the workspace's store and publishes one text
+artifact: a header saying that these are facts the parent holds, that the worker
+should not re-prove them and that it should report a contradiction by naming the
+claim key in its result's summary, with its evidence, then one line per claim with
+its key, subject, statement, confidence at the last check, level and last check
+([known_claims.py](../src/workmap/known_claims.py)). The text depends only on the
+recorded verdicts, so the same keys over unchanged claims give the same artifact
+and, for the same `task_id` and `attempt_id`, the same `contract_revision`.
+
+Every key must name a claim that is `supported` now: an unknown key, or a claim
+that is `stale`, `contested`, `uncertain` or `refuted`, is refused with
+`invalid_request`, so a fact that drifted is never pinned without the parent
+knowing. The artifact goes into the manifest that `workmap_inputs` builds, or, for a
+package without inputs, into a new manifest for the task; `known_claims` together
+with `artifact_manifest` is refused, and the parent then publishes the facts with its
+other artifacts. Nothing is published before every key has passed. Preparation only
+reads the store: it records no verdict. A package bound to no work-map node finds
+its earlier manifest again only within one server process, so after a restart a
+retry pins a new manifest, which makes a new contract as any changed package does.
+
+After a worker's result validates, record a contradiction it reports with
+`claim_record`: `refuted`, at the level of the worker's own check, with the result's
+`contract_revision` and `result_sha256`. A claim that turns `contested` is a reason
+to verify again, not a verdict. The [orchestrate flow](../flows/orchestrate.md)
+describes both steps.
+
 ## Levels, families, importance and volatility
 
 The level is how the verdict was established, as in thread-close. Levels belong to

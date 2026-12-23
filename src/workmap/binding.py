@@ -1,9 +1,15 @@
-"""Ties prepared packages to work-map nodes and records what their workers submit."""
+"""Ties prepared packages to work-map nodes and records what their workers submit.
+
+It also pins the parent's known claims (#998): into the manifest a node's inputs build, or, for a
+package with no inputs to pin, into a manifest of their own.
+"""
 from __future__ import annotations
 
 import asyncio
+from collections import OrderedDict
 from functools import partial
 import hashlib
+import uuid
 
 from pydantic import ValidationError
 
@@ -13,14 +19,21 @@ from src.daemon.workspaces import WorkspaceError, resolve_client_context
 from src.engine import subagent_exchange
 from src.engine.subagent_validation import canonical_json, parsed_report
 from src.schemas.subagent import PreparationRequest, ValidationResponse, WorkmapReceipt
+from src.workmap import known_claims as facts
 from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore
 
 TEXT_MEDIA_TYPE = "text/markdown"
+# The manifest a package without a node pinned for (workspace, task, facts sha256), so that a retry
+# with the same keys over unchanged claims gets it again, and with it the same contract_revision.
+# A node keeps its manifest in its contract instead (_reusable_manifest). This one is process memory:
+# after a restart a retry pins a new manifest, which makes a new contract, as any changed package does.
+_FACTS_MANIFESTS: OrderedDict[tuple[str, str, str], dict] = OrderedDict()
+_FACTS_MANIFESTS_MAX = 256
 
 
 async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
-                  artifact_manifest: dict | None, *, workspace: str | None = None
-                  ) -> tuple[str, dict | None, dict | None]:
+                  artifact_manifest: dict | None, *, workspace: str | None = None,
+                  known_claims: list[str] | None = None) -> tuple[str, dict | None, dict | None]:
     """Check the request, the node and its inputs; return the workspace root, the inputs' manifest and pins.
 
     ``workspace`` finds the map as the work-map tools find it: resolved against the session's grant,
@@ -30,6 +43,9 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
     published, and so are the node and its inputs; prepare_subagent's own checks (the agent profile,
     the size and the context budget) run after the inputs are published. The pins are
     {input node: the sha256 of the stored result that was published for it}.
+
+    ``known_claims``, the keys checked_keys returned, adds the facts text to the same manifest; the
+    claims are read only after the node and its inputs passed, and before anything is published.
     """
     task_id = arguments.get("task_id")
     if task_id is None:
@@ -50,23 +66,60 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
                                                 result_type=arguments.get("result_type") or "generic"))
     except OSError:
         raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.") from None
-    if not texts:
+    known = None if known_claims is None else await asyncio.to_thread(facts.facts_text, root, known_claims)
+    if not texts and known is None:
         return str(root), None, None
-    pins = {node_id: hashlib.sha256(text.encode("utf-8")).hexdigest() for node_id, text in texts}
-    reused = await _reusable_manifest(ctx, client, root, task_id, node, arguments.get("attempt_id") or "1", pins)
+    pins = {node_id: _sha256(text) for node_id, text in texts}
+    expected = {*pins.values(), *([_sha256(known)] if known is not None else [])}
+    reused = await _reusable_manifest(ctx, client, root, task_id, node, arguments.get("attempt_id") or "1",
+                                      pins, expected)
     if reused is not None:
-        return str(root), reused, pins
-    manifest, pins = await _pin(ctx, task_id, texts, client)
-    return str(root), manifest, pins
+        return str(root), reused, pins or None
+    manifest, pins = await _pin(ctx, task_id, texts, client, known=known)
+    return str(root), manifest, pins or None
+
+
+async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspace: str | None = None) -> dict:
+    """The verified manifest that pins the facts text for a package bound to no work-map node.
+
+    The request's own fields are validated first, then the claims are read, and only then is anything
+    published. ``workspace`` is resolved and checked as prepare checks it, since pinning writes.
+    """
+    PreparationRequest.model_validate(arguments)
+    client = await resolve_client_context(ctx, workspace)
+    root = client.require_root()
+    client.require_workspace_match()
+    known = await asyncio.to_thread(facts.facts_text, root, keys)
+    # A request without task_id takes the manifest's, as prepare_subagent does for any manifest.
+    task_id = arguments.get("task_id") or str(uuid.uuid4())
+    memo = (str(root), task_id, _sha256(known))
+    cached = _FACTS_MANIFESTS.get(memo)
+    if cached is not None:
+        reused = await _verified(ctx, client, cached)
+        if reused is not None:
+            _FACTS_MANIFESTS.move_to_end(memo)
+            return reused
+        del _FACTS_MANIFESTS[memo]
+    manifest, _ = await _pin(ctx, task_id, [], client, known=known)
+    _FACTS_MANIFESTS[memo] = manifest
+    while len(_FACTS_MANIFESTS) > _FACTS_MANIFESTS_MAX:
+        _FACTS_MANIFESTS.popitem(last=False)
+    return manifest
+
+
+def _sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 async def _reusable_manifest(ctx, client, root, task_id: str, node_id: str, attempt_id: str,
-                             pins: dict) -> dict | None:
+                             pins: dict, expected: set[str]) -> dict | None:
     """The manifest of the node's current contract when a retry may reuse it, else None.
 
     A parent that retries preparation with the same attempt_id while the same input results are
     pinned gets that attempt's manifest again, so the contract and its fingerprint stay the same
-    instead of turning the retry into a new attempt. A manifest that no longer verifies is not reused.
+    instead of turning the retry into a new attempt. ``expected`` is the sha256 of every text the
+    retry would pin, the facts text included: a manifest that pins any other set, or no longer
+    verifies, is not reused.
     """
     try:
         workmap = await asyncio.to_thread(WorkmapStore(root).load, task_id)
@@ -77,14 +130,27 @@ async def _reusable_manifest(ctx, client, root, task_id: str, node_id: str, atte
     # needs_attention too: an attempt that reached the invalid limit must meet its own contract
     # again, so that attempt_reused refuses it instead of a new manifest reopening it.
     if (node is None or node["status"] not in ("prepared", "needs_attention")
-            or refs.get("attempt_id") != attempt_id or refs.get("inputs") != pins):
+            or refs.get("attempt_id") != attempt_id or (refs.get("inputs") or {}) != pins):
         return None
     try:
         manifest = subagent_exchange.load_contract(refs.get("contract_revision")).get("artifact_manifest")
     except Exception:  # an unreadable or missing contract only means there is nothing to reuse
         return None
-    if not isinstance(manifest, dict):
+    if not isinstance(manifest, dict) or _pinned(manifest) != expected:
         return None
+    return await _verified(ctx, client, manifest)
+
+
+def _pinned(manifest: dict) -> set[str] | None:
+    """The sha256 of every artifact a manifest pins, or None for one whose entries cannot be read."""
+    try:
+        return {entry["artifact"]["sha256"] for entry in manifest["entries"]}
+    except (KeyError, TypeError):
+        return None
+
+
+async def _verified(ctx, client, manifest: dict) -> dict | None:
+    """The manifest as the artifact store verifies it now, or None when it no longer does."""
     owned, service = False, None
     try:
         client, service, owned = await artifact_tools.resolve_service(ctx, client)
@@ -96,8 +162,9 @@ async def _reusable_manifest(ctx, client, root, task_id: str, node_id: str, atte
             await service.close()
 
 
-async def _pin(ctx, task_id: str, texts: list[tuple[str, str]], client=None) -> tuple[dict, dict]:
-    """Publish each input node's stored result and pin them in one manifest for the task.
+async def _pin(ctx, task_id: str, texts: list[tuple[str, str]], client=None, *,
+               known: str | None = None) -> tuple[dict, dict]:
+    """Publish each input node's stored result, and the facts text when there is one, in one manifest.
 
     ``client`` is the one prepare resolved and checked for the selected workspace."""
     owned, service = False, None
@@ -110,6 +177,11 @@ async def _pin(ctx, task_id: str, texts: list[tuple[str, str]], client=None) -> 
             entries.append({"artifact_id": published["artifact_id"], "sha256": published["sha256"],
                             "required": True, "purpose": f"Stored result of work-map node {node_id}"})
             pins[node_id] = published["sha256"]
+        if known is not None:
+            published = _data(await service.call("artifact_publish", client, {
+                "content": known, "name": facts.FACTS_NAME, "media_type": TEXT_MEDIA_TYPE}))
+            entries.append({"artifact_id": published["artifact_id"], "sha256": published["sha256"],
+                            "required": True, "purpose": facts.FACTS_PURPOSE})
         created = _data(await service.call("artifact_manifest_create", client,
                                            {"task_id": task_id, "entries": entries}))
         return await service.verify_snapshot(client, created), pins

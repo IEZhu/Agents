@@ -67,6 +67,7 @@ text. Preserve the repository's client-compatible schema conventions.
 | `non_goals` | Explicit excluded work, default empty |
 | `result_type` | `generic`, `review`, `implementation`, or `research`; default `generic` |
 | `artifact_manifest` | Optional complete active manifest (`data` from `artifact_manifest_create` or `artifact_manifest_get`); pins exact inputs and adds required read instructions. Requires a valid workspace; omit `task_id` to inherit the manifest task or supply the same ID. |
+| `known_claims` | Optional 1 to 20 distinct claim keys, each `supported` now in the workspace's [claims store](validated-claims.md#facts-a-worker-does-not-re-prove); the server pins them as one facts artifact, in the manifest `workmap_inputs` builds or else in a new one. Refused with `invalid_request` for an unknown or unsupported claim and together with `artifact_manifest`; writes no verdict |
 | `max_skills` | Default 3, range 0..5 |
 | `max_implants` | Default 0, range 0..2 |
 | `max_context_chars` | Default 24000, range 2000..64000; complete worker-context character budget |

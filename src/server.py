@@ -73,6 +73,7 @@ from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
                                view as claim_view)
 from src.workmap import binding as workmap_binding
+from src.workmap import known_claims as workmap_known_claims
 from src.workmap import view as workmap_text
 from src.workmap.store import WorkmapError, WorkmapStore
 from src.decisions import fold as decisions_fold
@@ -296,10 +297,12 @@ class _WorkerInputMCP(ProxyToolsMixin, FastMCP):
         try:
             if name == "get_subagent_context":
                 bounded_object(arguments, max_chars=MAX_REQUEST_CHARS)
-                fields = {*PreparationRequest.model_fields, "delivery", "workspace"}
+                # The tool's own arguments besides the request's: known_claims becomes the request's
+                # artifact_manifest at preparation, so the closed request model never holds it.
+                fields = {*PreparationRequest.model_fields, "delivery", "workspace", "known_claims"}
                 wrapped = wrapped_arguments(arguments, {
                     **{field_name: field.is_required() for field_name, field in PreparationRequest.model_fields.items()},
-                    "delivery": False, "workspace": False})
+                    "delivery": False, "workspace": False, "known_claims": False})
                 if wrapped is not None:
                     response = PreparationError(errors=wrapped).model_dump(mode="json")
                     return [TextContent(type="text", text=json.dumps(response))], response
@@ -1507,6 +1510,7 @@ async def get_subagent_context(
     result_format: ta.unparsed_arg("string", "text (default): plain-text assignment and result. json: JSON contract, result schema and result, for structured-output runners.") = "text",
     workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
     workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
+    known_claims: ta.unparsed_arg("array", "Optional 1..20 keys of claims the parent already holds, as claim_record or claim_lookup returned them. Each must be supported now in the workspace's claims store; the server pins them as one facts artifact the worker reads as data, not re-proving them and reporting a contradiction with the key. Pinned in workmap_inputs' manifest, else in a new one; not with artifact_manifest. Writes no verdict.", items={"type": "string"}) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
@@ -1521,9 +1525,9 @@ async def get_subagent_context(
     model of that tier for the client, and spawn, the arguments for the host's launching tool.
     Floors may raise a tier, never lower it.
 
-    workspace is used only with workmap_node, to find the map as workmap_update does: a
-    workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written.
+    workspace is used only with workmap_node, to find the map as workmap_update does, and with
+    known_claims, to find the claims store: a workspace outside the registered root is refused
+    with workspace_mismatch, and nothing is written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1538,22 +1542,38 @@ async def get_subagent_context(
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
-    if workmap_node is not None or workmap_inputs is not None:
-        try:
+    bound = workmap_node is not None or workmap_inputs is not None
+    try:
+        if known_claims is not None:
+            known_claims = workmap_known_claims.checked_keys(known_claims)
+            if artifact_manifest is not None:
+                raise workmap_known_claims.KnownClaimsError(
+                    "invalid_request", "known_claims builds the facts artifact itself; publish the facts "
+                                       "with your other artifacts instead of passing artifact_manifest too")
+        if bound:
             workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
-                ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace)
-        except (WorkmapError, ArtifactError) as error:
-            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
-                error.code, getattr(error, "message", None) or str(error), "$.workmap_node"))))
-        except ValidationError as error:
-            return PreparationResponse(PreparationError(errors=diagnostics(error)))
-        except WorkspaceError as error:
-            code = "workspace_mismatch" if isinstance(error, WorkspaceMismatch) else "workspace"
-            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
-                code, str(error), "$.workspace"))))
+                ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace,
+                known_claims=known_claims)
+        elif known_claims is not None:
+            inputs_manifest = await workmap_binding.prepare_known_claims(ctx, arguments, known_claims,
+                                                                         workspace=workspace)
+    except workmap_known_claims.KnownClaimsError as error:  # before WorkmapError, the class it extends
+        return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+            error.code, str(error), "$.known_claims"))))
+    except (WorkmapError, ArtifactError) as error:
+        return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+            error.code, getattr(error, "message", None) or str(error),
+            "$.workmap_node" if bound else "$.known_claims"))))
+    except ValidationError as error:
+        return PreparationResponse(PreparationError(errors=diagnostics(error)))
+    except WorkspaceError as error:
+        code = "workspace_mismatch" if isinstance(error, WorkspaceMismatch) else "workspace"
+        return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+            code, str(error), "$.workspace"))))
+    if bound:
         arguments["workmap_node"] = workmap_node
-        if inputs_manifest is not None:
-            arguments["artifact_manifest"] = inputs_manifest
+    if inputs_manifest is not None:
+        arguments["artifact_manifest"] = inputs_manifest
     if inputs_manifest is None and artifact_manifest is not None:
         try:
             arguments["artifact_manifest"] = await artifact_tools.verify_preparation(ctx, artifact_manifest)

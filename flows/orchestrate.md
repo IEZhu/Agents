@@ -19,8 +19,12 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    wrong result would be costly or hard to notice), and `depends_on` edges between stages.
    Decide the fan-out as the description of `get_subagent_context` says.
 2. **Launch the ready stages.** Read `workmap_view(task_id)` for its `ready:` list. For
-   each node in it, call `get_subagent_context` with `task_id`, `workmap_node` and, when
-   the stage builds on earlier ones, `workmap_inputs`; rate `complexity`. Launch the worker
+   each node in it, look up the claims the stage relies on (`claim_lookup` by subject)
+   and keep the keys of those whose `usable_for` covers the stage's risk. Call
+   `get_subagent_context` with `task_id`, `workmap_node`, when the stage builds on
+   earlier ones `workmap_inputs`, and those keys as `known_claims`, which the server pins
+   as facts the worker does not re-prove; rate `complexity`. A key that is not
+   `supported` now is refused: check the claim again or leave it out. Launch the worker
    in the background with the receipt's `launch` text and `execution.spawn` arguments, and
    keep working.
 3. **Read the node, not the result.** A bound worker submits its result with
@@ -100,7 +104,12 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    when the user accepted the node.
    V2 is the worker's own report of a passed check, which the server does not rerun.
    Record a fact that outlives the task with `claim_record`, citing the node's
-   `contract_revision` and `result_sha256`.
+   `contract_revision` and `result_sha256`. The facts artifact asks a worker to name a
+   `known_claims` key it contradicts in its result's summary: when a node's summary does,
+   read that result for the evidence (a reason to tell the user, as the rules below say)
+   and record the contradiction with `claim_record` as `refuted`, at the level of the
+   worker's own check, citing the same two values. A claim that turns `contested` is a
+   reason to verify it, not a verdict.
 7. **Repeat until settled.** Go back to step 2 after every completed node, accepted node
    or new verifier: wait for the active workers, read the view since the last revision,
    handle what each completed node needs (steps 3 to 6), and launch the stages and
