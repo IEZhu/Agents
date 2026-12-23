@@ -559,17 +559,35 @@ def test_validate_and_settings_refuse_odd_values(tmp_path):
         settings_module.load(tmp_path / "state")
 
 
-def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch):
+def _list_by(monkeypatch, by_handle: bool) -> None:
+    """The reader lists a directory through a descriptor, as on POSIX, or by path, as on Windows."""
+    from src.daymap import transcripts
+    if by_handle and not transcripts._LIST_BY_HANDLE:
+        pytest.skip("this platform lists a directory by path")
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", by_handle)
+
+
+@pytest.mark.parametrize("by_handle", [True, False], ids=["by-descriptor", "by-path"])
+def test_a_project_that_cannot_be_listed_counts_as_skipped(tmp_path, monkeypatch, by_handle):
+    _list_by(monkeypatch, by_handle)
     write(tmp_path, "-work-ok", SID, ROWS)
     write(tmp_path, f"-work-{PLANT}", sid(61), rows(sid(61)))
-    real_scandir = os.scandir
+    real_scandir, real_open = os.scandir, os.open
+
+    def refuse(path):  # the project directory itself, as with EACCES on it; a descriptor passes
+        if isinstance(path, (str, os.PathLike)) and os.fspath(path).endswith(PLANT):
+            raise PermissionError(13, "Permission denied", os.fspath(path))
 
     def scandir(path):
-        if os.fspath(path).endswith(PLANT):
-            raise PermissionError(13, "Permission denied", os.fspath(path))
+        refuse(path)
         return real_scandir(path)
 
+    def opening(path, flags, *args, **kwargs):  # a listing through a descriptor opens the directory first
+        refuse(path)
+        return real_open(path, flags, *args, **kwargs)
+
     monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    monkeypatch.setattr("src.daymap.transcripts.os.open", opening)
     result = read(tmp_path)
     assert [r["thread"] for r in result.threads] == ["claude:" + SID]
     assert result.skipped_files == 1
@@ -718,8 +736,8 @@ def test_a_subagent_directory_that_cannot_be_listed_counts_as_skipped(tmp_path, 
     dated(nested / "agent-a1.jsonl")
     real_scandir = os.scandir
 
-    def scandir(path):
-        if Path(os.fspath(path)) == nested:
+    def scandir(path):  # a project listed through a descriptor passes
+        if isinstance(path, (str, os.PathLike)) and Path(os.fspath(path)) == nested:
             raise error(13 if error is PermissionError else 2, "cannot list", os.fspath(path))
         return real_scandir(path)
 
@@ -886,8 +904,12 @@ def _symlinks_or_skip(tmp_path):
         pytest.skip("symlinks are not available")
 
 
-def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path):
+@pytest.mark.parametrize("by_handle", [True, False], ids=["by-descriptor", "by-path"])
+def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path, monkeypatch, by_handle):
+    """Listed through a descriptor, the swapped project is refused as it is listed; listed by path, its
+    file is refused as it is opened. Either way nothing in the link's target is read."""
     from src.environments import is_link
+    _list_by(monkeypatch, by_handle)
     _symlinks_or_skip(tmp_path)
     outside = tmp_path / "outside"
     write(outside, "real", sid(70), rows(sid(70)))
@@ -898,6 +920,28 @@ def test_a_project_swapped_for_a_link_after_its_check_is_not_read(tmp_path):
     check = _swap_when_asked(is_link, project, outside / "projects" / "real", about=project, nth=2)
     result = Reader(UTC, [config], KEY, link_check=check).read(DAY)
     assert (result.threads, result.skipped_files) == ([], 1)
+
+
+@pytest.mark.parametrize("swapped", ["the project", "the projects directory above it"])
+def test_a_directory_swapped_for_a_link_after_its_check_is_not_listed(tmp_path, swapped):
+    """A project, or the directory above it, swapped for a link between the project's check and its
+    listing is not listed through the link: the listing opens each directory from the configuration
+    directory down without following a link, so no name in the link's target is seen, and the project
+    counts as skipped. A platform that cannot open a directory that way lists it by path (#1008)."""
+    from src.environments import is_link
+    if not (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+            and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW")):
+        pytest.skip("this platform lists a directory by path")
+    _symlinks_or_skip(tmp_path)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(72), rows(sid(72)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    target, link = (project, outside / "projects" / "p") if swapped == "the project" else (
+        config / "projects", outside / "projects")
+    reader = Reader(UTC, [config], KEY, link_check=_swap_when_asked(is_link, target, link, about=project))
+    assert (reader._children(project), reader.skipped) == ([], 1)
 
 
 def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused(tmp_path):

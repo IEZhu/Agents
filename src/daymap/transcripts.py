@@ -4,8 +4,11 @@ Input: ``<config dir>/projects/<project>/<session id>.jsonl`` of every Claude Co
 directory, and ``<project>/<session id>/**/*.jsonl`` (subagents) for output tokens only. A directory
 found to be a link is not listed, and files are opened with ``open_in_store`` from their
 configuration directory, so a file is never read through a directory that became a link after it
-was checked. Nothing else in a configuration directory is opened. The transcript format is internal to Claude Code: a row that is missing,
-changed or odd leaves a field empty and never drops the thread or aborts the read.
+was checked. On POSIX ``projects`` and each project directory are listed the same way, through a
+descriptor (``_names_below``), so neither is listed through such a link; Windows lists them by path,
+and the subagents' directories are walked by path. Nothing else in a configuration directory is
+opened. The transcript format is internal to Claude Code: a row that is missing, changed or odd
+leaves a field empty and never drops the thread or aborts the read.
 
 Only identifiers, counters, times, model ids, open repositories and keyed digests leave this
 module. Titles, prompts, answers, folders, branches, file and project names, pull request URLs,
@@ -46,6 +49,11 @@ EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
 REMOTE_PORT = re.compile(r"[a-z][a-z0-9+.-]*://(?:[^@/]*@)?[^/:]+:(\d+)/", re.I)
 ODD = (ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError, OverflowError,
        UnicodeError)
+#: Whether ``_children`` lists a directory through a descriptor (``_names_below``), as POSIX allows; where
+#: ``os.open`` takes no ``dir_fd`` and ``os.scandir`` no descriptor (Windows), it lists by path right after
+#: the check. A module flag, so tests can take either branch.
+_LIST_BY_HANDLE = (os.open in os.supports_dir_fd and os.scandir in os.supports_fd
+                   and hasattr(os, "O_DIRECTORY") and hasattr(os, "O_NOFOLLOW"))
 
 
 @dataclass
@@ -172,6 +180,24 @@ def _peer(origin: dict) -> str | None:
     return records.app_id(origin.get("from"))
 
 
+def _names_below(root: Path, folder: Path) -> list[str]:
+    """The names in ``folder``, a directory at or below ``root``, listed through a descriptor that each
+    directory from ``root`` down was opened into without following a link, as ``open_in_store`` opens a
+    file. A link on the way fails with ``OSError`` (``ENOTDIR`` or ``ELOOP``, as the platform reports it),
+    so a directory swapped for one after its check is never listed through it. POSIX only (``_LIST_BY_HANDLE``)."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open(root, flags)
+    try:
+        for part in folder.relative_to(root).parts:
+            below = os.open(part, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = below
+        with os.scandir(descriptor) as entries:  # it lists a duplicate of the descriptor, closed below
+            return [entry.name for entry in entries]
+    finally:
+        os.close(descriptor)
+
+
 def _keep(found: dict, key, order: datetime, value) -> None:
     """``value`` at ``order`` as what row ``key`` gives, in place of what an earlier copy gave; None gives nothing."""
     if value is None:
@@ -215,17 +241,25 @@ class Reader:
             return False
 
     def _children(self, folder: Path):
-        """Entries of a directory that is not a link, without following links; an unreadable one counts as skipped."""
+        """Entries of a directory that is not a link, without following links; an unreadable one counts as skipped.
+
+        With ``_LIST_BY_HANDLE`` the listing goes through ``_names_below`` from the configuration directory,
+        so a directory swapped for a link after this check, or one above it, is not listed through the link
+        and counts as skipped; without it the directory is listed by path right after the check."""
         if self.link_check(folder):
             return []
         try:
-            with os.scandir(folder) as entries:
-                return sorted((Path(entry.path) for entry in entries), key=lambda p: p.name)
+            if _LIST_BY_HANDLE:
+                names = _names_below(self._root(folder), folder)
+            else:
+                with os.scandir(folder) as entries:
+                    names = [entry.name for entry in entries]
         except FileNotFoundError:
             return []
         except OSError:
             self.skipped += 1
             return []
+        return [folder / name for name in sorted(names)]
 
     def _transcripts(self, since: float):
         """``(session id, main files, subagent files)`` for every session id, merged across directories.

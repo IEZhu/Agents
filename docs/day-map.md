@@ -14,8 +14,13 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
   a link, a junction and anything that is not a regular file is refused, and so is a file below a
   directory that was swapped for a link after the listing checked it (on POSIX every component is
   opened without following a link; on Windows the opened handle must be the listed file). A
-  directory found to be a link is not listed, and nothing else in a configuration directory is
-  opened. A file last modified before the day starts is not opened, but
+  directory found to be a link is not listed. On POSIX `projects` and each project directory are
+  listed through a descriptor opened the same way, one directory at a time from the configuration
+  directory without following a link, so one swapped for a link after its check, or below a
+  directory swapped for one, is not listed either and adds one to `skipped_files`. Windows, whose
+  Python cannot open a directory that way, lists them by path right after the check, and a
+  subagents' directory is walked by path after its check on every platform. Nothing else in a
+  configuration directory is opened. A file last modified before the day starts is not opened, but
   once a session has a transcript modified in the day, the subagents' directory beside each of its
   transcripts is listed, an old one's included.
 - A transcript is read line by line. A line that does not parse (a torn last line, bytes that are not
