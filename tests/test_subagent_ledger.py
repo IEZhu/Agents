@@ -1,4 +1,4 @@
-"""Tier ledger: routing facts without task text, rotation, failure isolation, the report."""
+"""Tier ledger: routing facts and counters without task text, its default, rotation, failure isolation, the report."""
 import datetime as dt
 import json
 import stat
@@ -29,10 +29,14 @@ def ledger(tmp_path, monkeypatch):
     return path
 
 
-def test_disabled_by_default(worker_tree, ledger, monkeypatch):
-    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER")
+def test_on_by_default_and_off_when_set_to_zero(worker_tree, ledger, monkeypatch):
+    """The owner's decision of 2026-12-23 (#893): the ledger records unless it is turned off."""
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "0")
     subagent_ledger.record_prepared(prepared(complexity="low", client="codex"))
     assert not ledger.exists()
+    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER")
+    subagent_ledger.record_prepared(prepared(complexity="low", client="codex"))
+    assert [line["event"] for line in lines(ledger)] == ["prepared"]
 
 
 def lines(path):
@@ -228,21 +232,23 @@ def test_the_rejection_codes_are_distinct_and_in_the_order_reported(worker_tree)
     assert len(response.errors) > 1 and outcome.rejection_codes == ("missing",)
 
 
-def test_the_default_is_one_constant_and_it_is_off(worker_tree, ledger, monkeypatch):
-    """The owner's open decision in #893 flips one constant; a value that is set still decides."""
-    assert subagent_ledger.ENABLED_BY_DEFAULT is False
+def test_the_default_is_one_constant_and_it_is_on(worker_tree, ledger, monkeypatch):
+    """One constant holds the default the owner decided (#893); a value that is set still decides."""
+    assert subagent_ledger.ENABLED_BY_DEFAULT is True
     package = prepared(complexity="low", client="codex")
-    for unset in (None, "", "  "):
+    outcome = assess_result(package.contract.model_dump(), report(package))[1]
+    for written, unset in enumerate((None, "", "  "), start=1):
         monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER", raising=False)
         if unset is not None:
             monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", unset)
-        assert subagent_ledger.enabled() is False
-        subagent_ledger.record_validation(assess_result(package.contract.model_dump(), report(package))[1],
-                                          usage=USAGE)
-        assert not ledger.exists()
-        monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", True)
         assert subagent_ledger.enabled() is True
-        monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", False)
+        subagent_ledger.record_validation(outcome, usage=USAGE)
+        assert len(lines(ledger)) == written and lines(ledger)[-1]["usage"] == USAGE
+        monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", False)  # the constant is what decides
+        assert subagent_ledger.enabled() is False
+        subagent_ledger.record_validation(outcome, usage=USAGE)
+        assert len(lines(ledger)) == written
+        monkeypatch.setattr(subagent_ledger, "ENABLED_BY_DEFAULT", True)
     for value, expected in (("1", True), ("true", True), ("ON", True), ("yes", True), ("0", False),
                             ("false", False), ("off", False), ("no", False), ("2", False)):
         monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", value)

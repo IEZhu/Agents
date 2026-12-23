@@ -641,9 +641,10 @@ TOOL_HINTS = {
     # bound work-map node prepared: a repeat is a new package, or refused.
     "get_subagent_context": tool_hints("Prepare a subagent package", read_only=False, destructive=False,
                                        idempotent=False),
-    # Writes nothing by default: clients such as Codex skip an approval for a read-only call. A
-    # bound contract's submissions are recorded by workmap_submit instead. Only the opt-in tier
-    # ledger (subagent_ledger.enabled) makes it record: its line, and a bound contract's usage.
+    # Writes no workspace or work-map state: clients such as Codex skip an approval for a
+    # read-only call. A bound contract's submissions are recorded by workmap_submit instead. Its
+    # only write is a line of counters and hashes in the installation's own usage ledger, on by
+    # default by the owner's decision of 2026-12-23 (#893); AGENTS_SUBAGENT_LEDGER=0 turns it off.
     "validate_subagent_result": tool_hints("Validate a subagent result", read_only=True, idempotent=True),
     "cooperation_register": tool_hints("Register cooperation scope", read_only=False, destructive=False,
                                       idempotent=False),
@@ -1615,9 +1616,12 @@ async def validate_subagent_result(
     reported first and truncated.produced counting the diagnostics that stage produced, not
     distinct problems. Reads only the stored contract and result_ref, reruns no checks, writes no memory and
     never establishes truth, authorization or issue completion; a contract bound to a work-map node is
-    checked here as any other and recorded only by workmap_submit. For a contract prepared with
-    complexity, escalation names the next tier when the result is invalid, failed, partial or
-    has a failed check.
+    checked here as any other and recorded only by workmap_submit. It never writes workspace or
+    work-map state: its only write is the installation's local usage ledger, one line of routing
+    facts, counters and hashes without task text for a contract prepared with complexity (on by
+    default by the owner's decision in #893; AGENTS_SUBAGENT_LEDGER=0 turns it off). For a
+    contract prepared with complexity, escalation names the next tier when the result is invalid,
+    failed, partial or has a failed check.
     """
     try:
         if (contract is None) == (contract_revision is None):
@@ -1628,13 +1632,11 @@ async def validate_subagent_result(
     except ContractError as error:
         return ValidationResponse(valid=False, errors=diagnostics(error))
     response, outcome = assess_result(contract, result)
-    if not subagent_ledger.enabled():  # off by default: validation then writes nothing at all
-        return response
-    usage = await asyncio.to_thread(_counted_usage, output)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
-    # Only a contract the server stored may name a map to write to, as for workmap_submit.
-    if contract_revision is not None and isinstance(contract.get("workmap"), dict):
-        await asyncio.to_thread(workmap_binding.record_usage, contract, response, usage)
+    # The ledger line is all this tool ever writes: nothing of a workspace or a work map, bound
+    # contract or not. The transcript is counted only when a line will hold the counters.
+    if outcome is not None and subagent_ledger.enabled():
+        usage = await asyncio.to_thread(_counted_usage, output)
+        await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     return response
 
 
@@ -1668,7 +1670,8 @@ async def workmap_submit(
 
     The worker of a package prepared with workmap_node calls it with the contract_revision its
     package states; the parent calls it with result_ref for a full result such a worker handed
-    back, which the node then records as hand-back: full. It validates exactly as
+    back, which the node then records as hand-back: full, with the usage counters of a Claude
+    Code transcript it was read from. It validates exactly as
     validate_subagent_result does (same limits and diagnostics) and answers its fields, valid,
     errors, escalation, result_sha256 and truncated, plus the receipt workmap: {task_id, node,
     status, level, revision, duplicate, refused}. The first valid submission for a contract is

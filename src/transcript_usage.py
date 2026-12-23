@@ -8,9 +8,11 @@ by the response. ``scripts/dev/thread_inventory.py`` counts a thread's responses
 ``validate_subagent_result`` or ``workmap_submit`` reads it by ``result_ref``.
 
 The entries of one response need not agree on a count: one written while the response was still
-arriving may carry the count as it stood then. Whether Claude Code writes such a provisional
-``output_tokens`` was not checked against a real transcript (#893 leaves it open), so a response
-counts, per field, the largest value any of its entries carries: the final one in either case.
+arriving would carry the count as it stood then. A real agent transcript checked on 2026-12-23
+(Claude Code 2.1.332, 124 responses, 108 of them written as several entries) held no such
+provisional ``output_tokens``: every entry of a response carried the same counts. The format is
+the client's, though, so a response counts, per field, the largest value any of its entries
+carries, which is the final one in either case.
 
 Only counts and a model id leave this module, never a transcript's text, a tool's input or a
 path. The format belongs to the client and may change: an entry of another shape is skipped, and

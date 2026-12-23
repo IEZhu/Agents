@@ -26,8 +26,9 @@ The two worker MCP tools are:
   by default store both in private files and return a short receipt.
 - `validate_subagent_result`: validate a result against the task contract: the
   copy the server stored at preparation (`contract_revision`) or the one the
-  parent retained from an inline package. It is read-only; only the opt-in
-  [tier ledger](subagent-model-tiers.md#ledger) makes it record anything.
+  parent retained from an inline package. It is read-only: it never writes
+  workspace or work-map state, and its only write is a line of the installation's
+  local [usage ledger](subagent-model-tiers.md#ledger).
 
 A package bound to a work-map node adds a third, `workmap_submit`, which validates
 the same way and records the result on the node ([work-map binding](#work-map-binding)).
@@ -177,12 +178,11 @@ transcript's usage counters on the node, as a
 [usage record](workmap-plan.md#usage-records): numbers and a model id, with the
 submission's rejection codes when it was invalid.
 
-`validate_subagent_result` records nothing, for a bound contract as for any other: it
-stays read-only, so a worker's own check of a draft and the parent's validation never
-change a node's status, its result or the map's revision. The one exception is opt-in:
-while the [tier ledger](subagent-model-tiers.md#ledger) is enabled, validating a stored,
-bound contract keeps a usage record on its node as well. Only a contract the server
-stored records anything: `workmap_submit` takes
+`validate_subagent_result` records nothing on a map, for a bound contract as for any
+other: it stays read-only, so a worker's own check of a draft and the parent's
+validation never change the map. Its only write is a line of the installation's local
+[usage ledger](subagent-model-tiers.md#ledger), never workspace or map state. Only a
+contract the server stored records anything on a map: `workmap_submit` takes
 no inline contract, and a bound package whose contract cannot be stored is refused with
 `exchange_unwritable` for either delivery. The parent reads the node with `workmap_view`,
 not the result, and neither validates nor submits the one-line hand-back: it carries no
@@ -324,9 +324,10 @@ give a plain result file another suffix such as `.md`. A result file may hold up
 to 512,000 bytes, a transcript up to 64 MiB. A file without a result yet returns
 `result_ref_empty`: the worker may still be running. These are files the parent
 could read itself; the server only parses them and never echoes their content. Of a
-Claude Code transcript it can also count the
+Claude Code transcript it also counts the
 [usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes), which
-the tier ledger and a work-map node keep as numbers and a model id, never as text. A
+the usage ledger and, through `workmap_submit`, a work-map node keep as numbers and a
+model id, never as text. A
 stored contract must carry the revision it is filed under. The response adds
 `result_sha256`, the SHA-256 of the exact text (or canonical JSON of a result
 object) it checked.
@@ -339,7 +340,7 @@ receipt's (inline: the package's) `execution.spawn` holds the arguments for the
 host's launching tool (`Agent`, `spawn_agent` or `Task`), and validation of such
 a contract returns `escalation`, the next tier, when a result fell short.
 Without `complexity` the package, contract and validation response keep the
-shape described here. Tiers, floors, model resolution and the opt-in ledger are
+shape described here. Tiers, floors, model resolution and the usage ledger are
 specified in [Model tiers for delegated workers](subagent-model-tiers.md).
 
 ## Authored compact personas and component selection
@@ -531,7 +532,9 @@ codes, `verification: structural_only`, `truncated` when the cap dropped
 diagnostics, `result_sha256` when the result could be read and, for a contract
 prepared with `complexity`, possibly `escalation`.
 Validation reads only the stored contract and `result_ref` and does not write
-project memory or mutate persona state. It does not prove claims, rerun
+project memory, workspace or work-map state or mutate persona state; its only write
+is a line of the installation's local
+[usage ledger](subagent-model-tiers.md#ledger). It does not prove claims, rerun
 tests, open artifacts, establish authorization or mark the issue complete. The
 parent assesses evidence and acceptance criteria before integrating the work.
 

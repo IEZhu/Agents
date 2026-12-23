@@ -3,7 +3,7 @@
 Preparation and validation call the same functions as the ``get_subagent_context`` and
 ``validate_subagent_result`` tools (`prepare_subagent`, `subagent_exchange.store`,
 `load_contract`, `read_result`, `assess_result`), so the package and the checks are the
-production ones; the opt-in subagent ledger is not written.
+production ones; the subagent ledger is not written.
 
 The worker is a fresh headless Claude Code session (``claude -p``) started under macOS
 ``sandbox-exec`` with a profile that denies every read and write of the control directory,

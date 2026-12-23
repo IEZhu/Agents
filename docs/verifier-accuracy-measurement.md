@@ -157,7 +157,7 @@ first too, and it counts done slots only from records of its own set.
 The runner, which alone holds the labels, writes one line per scheduled attempt to
 `attempts.jsonl` in the control directory through a recorder of its own. It keeps the
 subagent ledger's privacy shape (no statement text, opaque item IDs, hashed task IDs)
-but not its opt-in: the ledger drops lines while `AGENTS_SUBAGENT_LEDGER` is unset and
+but not its switch: the ledger drops lines while `AGENTS_SUBAGENT_LEDGER=0` and
 lives in the installation's `data/`. The control recorder always writes, never falls
 back to the ledger's path, and stops the run on a failed write, because a missing
 attempt would bias the completed set.

@@ -177,7 +177,7 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
 
     ``usage`` is the usage counters of the transcript the result was read from, None when it came
     from none. They are kept only with a submission the node took: a result it refused, or the
-    same result again, still writes nothing.
+    same result again, still writes nothing. No other tool puts counters on a node.
     """
     binding = contract["workmap"]
     store = WorkmapStore(binding["root"])
@@ -186,8 +186,7 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
             store.record_invalid(contract["task_id"], binding["node"], contract_revision=contract["contract_revision"],
                                  codes=[error.code for error in response.errors],
                                  escalation=_escalation(response))
-            if usage is not None:  # without counters the invalid event above already holds the codes
-                record_usage(contract, response, usage)
+            _keep_usage(contract, response, usage)
             return response
         text = result if isinstance(result, str) else canonical_json(result)
         receipt = store.record_result(contract["task_id"], binding["node"],
@@ -199,20 +198,19 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
         return _refused(response, contract, store, error.code)
     except OSError:
         return _refused(response, contract, store, "workmap_unavailable")
-    if usage is not None and not receipt["duplicate"]:
-        record_usage(contract, response, usage)
+    if not receipt["duplicate"]:
+        _keep_usage(contract, response, usage)
     return response.model_copy(update={"workmap": WorkmapReceipt(**receipt)})
 
 
-def record_usage(contract: dict, response: ValidationResponse, usage: dict | None) -> None:
-    """Keep on the node of a stored, bound contract what the server counted of one submission:
-    its transcript's usage counters, and the rejection codes of an invalid one (#893).
+def _keep_usage(contract: dict, response: ValidationResponse, usage: dict | None) -> None:
+    """Keep on the node the usage counters of the transcript a recorded submission was read
+    from, with the rejection codes of an invalid one (#893); nothing when it came from none.
 
-    A valid result that came from no transcript leaves nothing to keep. The record changes no
-    status and no revision, and a map that does not take it never changes the validation's
-    answer: the refusal is logged by its code.
+    The record changes no status and no revision, and a map that does not take it never changes
+    the submission's answer: the refusal is logged by its code.
     """
-    if usage is None and response.valid:
+    if usage is None:
         return
     binding = contract["workmap"]
     try:

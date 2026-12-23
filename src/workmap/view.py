@@ -152,19 +152,15 @@ USAGE_LABELS = (("responses", "responses"), ("input_tokens", "input tokens"), ("
 def _usage(entry: dict) -> str:
     """One attempt's usage entry on one line: its counters, then the submission they came with."""
     counters = entry["counters"]
-    if counters is None:
-        counted = "no counters"
-    else:
-        parts = [f"{label} {counters[field]}" for field, label in USAGE_LABELS]
-        if counters["model"]:
-            parts.append(f"model {counters['model']}")
-        if counters["duration_s"] is not None:
-            parts.append(f"duration {counters['duration_s']} s")
-        counted = ", ".join(parts)
+    parts = [f"{label} {counters[field]}" for field, label in USAGE_LABELS]
+    if counters["model"]:
+        parts.append(f"model {counters['model']}")
+    if counters["duration_s"] is not None:
+        parts.append(f"duration {counters['duration_s']} s")
     verdict = "valid" if entry["valid"] else "invalid"
     if entry["rejection_codes"]:
         verdict += f" (codes {', '.join(entry['rejection_codes'])})"
-    return f"usage (attempt {entry['attempt_id']}): {counted} · recorded with a result that was {verdict}"
+    return f"usage (attempt {entry['attempt_id']}): {', '.join(parts)} · recorded with a result that was {verdict}"
 
 
 def render_node(workmap: WorkMap, node_id: str) -> str:

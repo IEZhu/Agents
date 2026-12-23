@@ -7,7 +7,7 @@ separate files. It must never lie inside the installation root or inside a check
 worker receives, because a worker could then read the answers.
 
 The recorder keeps the subagent ledger's privacy shape (no statement text, opaque item
-IDs, hashed task IDs) but not its opt-in: it always writes, never falls back to the
+IDs, hashed task IDs) but not its switch: it always writes, never falls back to the
 ledger's path, and raises on a failed write so the run stops instead of silently
 completing a biased subset.
 """

@@ -17,7 +17,7 @@ from tests.test_subagent_mcp import call, inline
 @pytest.fixture(autouse=True)
 def catalogs(monkeypatch):
     monkeypatch.delenv("AGENTS_SUBAGENT_TIERING", raising=False)
-    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER", raising=False)
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "0")  # on by default: a test that reads it turns it on
     monkeypatch.setattr(model_catalogs, "codex_models", lambda path=None: ["gpt-6-luna", "gpt-6.1-sol"])
     monkeypatch.setattr(model_catalogs, "cursor_models", lambda path=None: ["default", "composer-2.5"])
 
@@ -81,12 +81,12 @@ async def test_invalid_tier_arguments_are_refused(worker_tree, extra):
 
 
 @pytest.mark.asyncio
-async def test_the_tools_write_the_ledger_only_when_enabled(worker_tree, tmp_path, monkeypatch):
+async def test_the_tools_write_the_ledger_unless_it_is_turned_off(worker_tree, tmp_path, monkeypatch):
     path = tmp_path / "ledger.jsonl"
     monkeypatch.setattr(subagent_ledger, "ledger_path", lambda: path)
     package = await call("get_subagent_context", request(complexity="low", client="claude"))
-    assert not path.exists()
-    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "1")
+    assert not path.exists()  # AGENTS_SUBAGENT_LEDGER=0
+    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER")  # the default
     package = await call("get_subagent_context", inline(complexity="low", client="claude"))
     await call("validate_subagent_result", {"contract": package["contract"],
                                             "result": report(PreparedPackage.model_validate(package))})
@@ -117,7 +117,7 @@ def referenced(tmp_path, kind, text):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,counted", [("transcript", COUNTED), ("codex", None), ("file", None),
                                           ("inline", None)])
-async def test_a_validation_writes_what_it_counted_to_the_ledger_only_when_enabled(worker_tree, tmp_path,
+async def test_a_validation_writes_what_it_counted_to_the_ledger_unless_it_is_off(worker_tree, tmp_path,
                                                                                     monkeypatch, kind, counted):
     """#893: a Claude Code transcript gives its counters, anything else gives none, and none of
     them changes what validation answers; with the ledger off nothing is counted or written."""
@@ -130,8 +130,8 @@ async def test_a_validation_writes_what_it_counted_to_the_ledger_only_when_enabl
                               contract=SimpleNamespace(result_type="generic"))
     valid = referenced(tmp_path, kind, text_result(package))
     off = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"], **valid})
-    assert off["valid"] is True and not path.exists()
-    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "1")
+    assert off["valid"] is True and not path.exists()  # AGENTS_SUBAGENT_LEDGER=0
+    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER")  # the default
     on = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"], **valid})
     assert on == off  # recording changes nothing in the answer
     rejected = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],

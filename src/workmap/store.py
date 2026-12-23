@@ -8,11 +8,11 @@ each carries the change's last revision (``commit``), so a write torn part-way a
 of them. The parent writes structure and its own statuses through ``apply``; only the server
 records preparation, results and verdicts.
 
-Beside the events the log holds usage records (#893): what the server counted of a submission,
-the usage counters of the worker's transcript it was read from and the codes an invalid one was
-rejected with. A usage record is a line without a revision. It is no event, so it changes no
-status, level or revision, and a server that predates it skips the line as it skips any other
-line that is no event; the fold gives it to its node as ``usage``.
+Beside the events the log holds usage records (#893): what the server counted of a recorded
+submission, the usage counters of the worker's transcript it was read from, with the codes an
+invalid one was rejected with. A usage record is a line without a revision. It is no event, so
+it changes no status, level or revision, and a server that predates it skips the line as it
+skips any other line that is no event; the fold gives it to its node as ``usage``.
 """
 from __future__ import annotations
 
@@ -336,15 +336,12 @@ USAGE_OP = "usage"
 def _is_usage_record(record: object) -> bool:
     """Whether a line is a usage record as ``record_usage`` writes one: no revision, a node id, a
     contract revision, a verdict with rejection codes only when it is invalid, and usage counters
-    of the counted form or none. One that is valid and counted nothing says nothing and is none."""
-    if not (isinstance(record, dict) and record.get("op") == USAGE_OP and "rev" not in record
+    of the counted form."""
+    return (isinstance(record, dict) and record.get("op") == USAGE_OP and "rev" not in record
             and isinstance(record.get("id"), str) and _is_revision(record.get("contract_revision"))
-            and isinstance(record.get("valid"), bool) and _codes_ok(record.get("rejection_codes"))):
-        return False
-    counters = record.get("counters")
-    if record["valid"] and (record["rejection_codes"] or counters is None):
-        return False
-    return counters is None or transcript_usage.is_usage(counters)
+            and isinstance(record.get("valid"), bool) and _codes_ok(record.get("rejection_codes"))
+            and not (record["valid"] and record["rejection_codes"])
+            and transcript_usage.is_usage(record.get("counters")))
 
 
 # The worker's own status a result keeps (Report.status in src/schemas/subagent.py), and the keys
@@ -743,12 +740,12 @@ def _attach_usage(workmap: WorkMap, records: list) -> None:
     """Give each node the usage its records hold, as ``usage``: one entry per attempt that has a
     record, in the order the attempts were prepared.
 
-    An entry is {attempt_id, contract_revision, valid, rejection_codes, counters}. ``counters``
-    are the usage counters of the attempt's last record that carries any: a later read of the
-    same transcript holds everything an earlier one did. ``valid`` and ``rejection_codes``
-    describe the submission the attempt's last record was written for, not the node's result. A
-    record for a contract its node never ran is a damaged or foreign line and is skipped. A node
-    without a record gets no ``usage`` at all, so none is never read as zero.
+    An entry is {attempt_id, contract_revision, valid, rejection_codes, counters}: the attempt's
+    last record, since a later read of the same transcript holds everything an earlier one did.
+    ``counters`` are that transcript's usage counters; ``valid`` and ``rejection_codes`` describe
+    the submission they were recorded with, not the node's result. A record for a contract its
+    node never ran is a damaged or foreign line and is skipped. A node without a record gets no
+    ``usage`` at all, so none is never read as zero.
     """
     found: dict[str, dict[str, dict]] = {}
     for record in records:
@@ -758,12 +755,9 @@ def _attach_usage(workmap: WorkMap, records: list) -> None:
         node_id, attempt_id = workmap.contracts.get(contract, (None, None))
         if node_id != record["id"]:
             continue
-        entry = found.setdefault(node_id, {}).setdefault(contract, {
-            "attempt_id": attempt_id, "contract_revision": contract, "valid": True, "rejection_codes": [],
-            "counters": None})
-        entry["valid"], entry["rejection_codes"] = record["valid"], list(record["rejection_codes"])
-        if record.get("counters") is not None:
-            entry["counters"] = dict(record["counters"])
+        found.setdefault(node_id, {})[contract] = {
+            "attempt_id": attempt_id, "contract_revision": contract, "valid": record["valid"],
+            "rejection_codes": list(record["rejection_codes"]), "counters": dict(record["counters"])}
     if not found:
         return
     order = {contract: index for index, contract in enumerate(workmap.contracts)}
@@ -1405,9 +1399,9 @@ class WorkmapStore:
         return count
 
     def record_usage(self, task_id: object, node_id: object, *, contract_revision: str, valid: bool,
-                     rejection_codes: list[str], counters: dict | None) -> bool:
-        """Keep what the server counted of one submission of a contract this node ran: whether it
-        was valid, the codes it was rejected with and its transcript's usage counters, if any.
+                     rejection_codes: list[str], counters: dict) -> bool:
+        """Keep what the server counted of one submission of a contract this node ran: its
+        transcript's usage counters, whether it was valid and the codes it was rejected with.
 
         The record is a line without a revision: it changes no status, level, count or revision,
         and an identical one is not written twice, so the attempt's ``usage`` entry is all it
@@ -1422,8 +1416,7 @@ class WorkmapStore:
                   "counters": counters}
         if not _is_usage_record(record):  # the fold would skip such a line, so it is never written
             raise WorkmapError("invalid_request", "a usage record names a node and a contract revision, is "
-                                                  "valid or carries rejection codes, and holds counted usage "
-                                                  "or, for an invalid result, none")
+                                                  "valid or carries rejection codes, and holds counted usage")
         name = f"{map_key(task_id)}.jsonl"
         if self.stamp(name) is None:  # a record never creates the log it would be kept in
             raise WorkmapError("unknown_map", f"no work map for task {task_id}")
@@ -1436,8 +1429,8 @@ class WorkmapStore:
                 raise WorkmapError("invalid_request", f"node {node['id']} never ran this contract")
             shown = next((entry for entry in node.get("usage", ())
                           if entry["contract_revision"] == contract_revision), None)
-            if (shown is not None and (shown["valid"], shown["rejection_codes"]) == (valid, record["rejection_codes"])
-                    and counters in (None, shown["counters"])):
+            if shown is not None and (shown["valid"], shown["rejection_codes"], shown["counters"]) == (
+                    valid, record["rejection_codes"], counters):
                 return False
             self._append(handle, name, [{**record, "v": FORMAT_VERSION, "at": _iso(self.clock())}])
         return True

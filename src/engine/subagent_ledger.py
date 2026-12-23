@@ -1,10 +1,12 @@
 """Private ledger of tiered worker outcomes: routing facts and counters only, never task text.
 
-Opt-in with ``AGENTS_SUBAGENT_LEDGER=1``, like the ``AGENTS_DEBUG`` logs: by default
-(``ENABLED_BY_DEFAULT``) nothing is written here, so validate_subagent_result keeps its
-read-only annotation. One JSON line per prepared package with an execution and per validation
-of such a contract, in the installation's ``data/subagent-tiers/ledger.jsonl``. Task IDs are
-stored hashed, and a validation names its contract by the first 16 characters of its revision.
+On by default (``ENABLED_BY_DEFAULT``, the owner's decision of 2026-12-23 in #893), and
+``AGENTS_SUBAGENT_LEDGER=0`` turns it off. It is the installation's own local file and the only
+thing validate_subagent_result writes: that tool never writes workspace or work-map state, which
+is what its read-only annotation stands for. One JSON line per prepared package with an
+execution and per validation of such a contract, in the installation's
+``data/subagent-tiers/ledger.jsonl``. Task IDs are stored hashed, and a validation names its
+contract by the first 16 characters of its revision.
 A validation also keeps the codes an invalid result was rejected with and, when the result was
 read from a worker's transcript, that transcript's usage counters (``src/transcript_usage.py``,
 #893): numbers and a model id, never the text they were counted from. A write failure is logged
@@ -36,10 +38,10 @@ CONTRACT_CHARS = 16
 # How fast old outcomes stop counting in the recent acceptance rate: an outcome weighs
 # half as much after this many days. A chosen setting, not a measurement.
 ACCEPTANCE_HALF_LIFE_DAYS = 14.0
-# Whether the ledger records when AGENTS_SUBAGENT_LEDGER is not set. This one constant is the
-# default: it is off, and turning it on is the owner's open decision in #893, because it makes
-# validate_subagent_result, a tool annotated read-only, write on every call.
-ENABLED_BY_DEFAULT = False
+# Whether the ledger records when AGENTS_SUBAGENT_LEDGER is not set: this one constant is the
+# default. The owner decided it on 2026-12-23 (#893): on, counters and hashes only, in the
+# installation's local JSONL. AGENTS_SUBAGENT_LEDGER=0 turns it off.
+ENABLED_BY_DEFAULT = True
 _lock = threading.Lock()
 
 
@@ -59,9 +61,8 @@ def _execution(execution) -> dict:
 
 
 def enabled() -> bool:
-    """Whether validation records at all: the ledger's lines, and a bound contract's counters on
-    its work-map node when ``validate_subagent_result`` reads them. A value that is set decides;
-    without one the default does."""
+    """Whether the ledger records. A value that is set decides: 1, true, on or yes turn it on,
+    anything else, such as 0, off. Without one the default does."""
     value = os.environ.get("AGENTS_SUBAGENT_LEDGER", "").strip().lower()
     return value in ("1", "true", "on", "yes") if value else ENABLED_BY_DEFAULT
 

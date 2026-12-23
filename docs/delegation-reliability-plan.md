@@ -99,8 +99,8 @@ Missing, and the subject of this plan:
    value with an uncertainty and decides by a separately agreed rule; the parent
    reports a result with neither.
 6. **Calibration.** Nothing measures how often an accepted result later turned
-   out wrong. `src/engine/subagent_ledger.py` records routing facts behind
-   `AGENTS_SUBAGENT_LEDGER=1` and summarises acceptance without escalation — a
+   out wrong. `src/engine/subagent_ledger.py` records routing facts unless
+   `AGENTS_SUBAGENT_LEDGER=0` and summarises acceptance without escalation — a
    proxy for "the structural validator did not complain", not for correctness.
 7. **Known-answer controls.** #567 plans a planted-defect benchmark for
    `code_reviewer` offline. Nothing measures the verifier population in the
@@ -404,7 +404,7 @@ its own, and naming the wrong one would make the claim worse than absent. It
 cannot enter the fingerprint, which is sealed before launch. It cannot live in
 the worker's result: the worker authors that and the parent validates it
 unchanged, so a field there is the worker's word about the host, not the host's
-own. And it cannot rest on the ledger, which is opt-in — a claim may not depend
+own. And it cannot rest on the ledger, which has a switch — a claim may not depend
 on a record the installation can switch off. What it requires is a host-origin
 attestation the host writes against the task, the `attempt_id` and the
 `contract_revision`, which the parent reads beside the result instead of inside
@@ -848,8 +848,8 @@ only source of d and f that Layer 4 can use.
 
 Production refutations are a weaker quantity and must be labelled as one, with
 its cohort named. They count only the wrong results somebody happened to notice,
-among the attempts the ledger happens to hold — and the ledger is opt-in and can
-lose a write, so its contents are not the field. The numerator holds only the
+among the attempts the ledger happens to hold — and the ledger can be switched off and
+can lose a write, so its contents are not the field. The numerator holds only the
 refutations somebody noticed, so the rate is an observed-refutation rate over
 the recorded cohort and a *lower bound* on that cohort's false-accept rate —
 never an operating characteristic, and never the cohort's error rate as such.
@@ -951,7 +951,7 @@ derivation, and it is a weak one that measures something narrower than the
 hazard: the ledger stores the rating beside the outcome, so the refutation rate
 of the `routine`-rated claims *it recorded* is at least visible, and that rate
 bounds the false-accept rate within that recorded cohort — not among `routine`
-claims at large, since the ledger is opt-in and may hold few of them. It is not a bound on rating drift.
+claims at large, since the ledger can be switched off and may hold few of them. It is not a bound on rating drift.
 Those are different quantities, and the gap between them is the whole problem:
 `routine` requires no validation, an unvalidated wrong claim is usually never
 refuted, and the ledger therefore sits unchanged whether the ratings are honest
