@@ -180,6 +180,22 @@ def _peer(origin: dict) -> str | None:
     return records.app_id(origin.get("from"))
 
 
+def _names_by_path(folder: Path) -> list[str]:
+    """Names in ``folder`` listed by path, where a directory cannot be opened without following a link
+    (Windows): the directory's identity is read before and after the listing, and a listing whose
+    directory became a link or another directory in between is refused. A swap there and back while
+    the listing runs, or a file system that reports no file IDs, is not caught this way."""
+    before = os.lstat(folder)
+    if not stat.S_ISDIR(before.st_mode):
+        raise NotADirectoryError(f"{folder.name} is not a directory")
+    with os.scandir(folder) as entries:
+        names = [entry.name for entry in entries]
+    after = os.lstat(folder)
+    if not stat.S_ISDIR(after.st_mode) or (after.st_dev, after.st_ino) != (before.st_dev, before.st_ino):
+        raise OSError(f"{folder.name} changed while it was listed")
+    return names
+
+
 def _names_below(root: Path, folder: Path) -> list[str]:
     """The names in ``folder``, a directory at or below ``root``, listed through a descriptor that each
     directory from ``root`` down was opened into without following a link, as ``open_in_store`` opens a
@@ -245,15 +261,15 @@ class Reader:
 
         With ``_LIST_BY_HANDLE`` the listing goes through ``_names_below`` from the configuration directory,
         so a directory swapped for a link after this check, or one above it, is not listed through the link
-        and counts as skipped; without it the directory is listed by path right after the check."""
+        and counts as skipped; without it ``_names_by_path`` lists the directory by path and refuses the
+        listing when the directory's identity changed while it ran."""
         if self.link_check(folder):
             return []
         try:
             if _LIST_BY_HANDLE:
                 names = _names_below(self._root(folder), folder)
             else:
-                with os.scandir(folder) as entries:
-                    names = [entry.name for entry in entries]
+                names = _names_by_path(folder)
         except FileNotFoundError:
             return []
         except OSError:

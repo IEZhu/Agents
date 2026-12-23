@@ -18,8 +18,11 @@ coordinator are later parts of the day map (#914). The reader saves no thread fa
   listed through a descriptor opened the same way, one directory at a time from the configuration
   directory without following a link, so one swapped for a link after its check, or below a
   directory swapped for one, is not listed either and adds one to `skipped_files`. Windows, whose
-  Python cannot open a directory that way, lists them by path right after the check, and a
-  subagents' directory is walked by path after its check on every platform. Nothing else in a
+  Python cannot open a directory that way, lists them by path and reads the directory's identity
+  before and after the listing: a listing whose directory became a link or another directory in
+  between is refused and adds one to `skipped_files`, though a swap there and back while it runs,
+  or a file system without file IDs, is not caught. A subagents' directory is walked by path after
+  its check on every platform. Nothing else in a
   configuration directory is opened. A file last modified before the day starts is not opened, but
   once a session has a transcript modified in the day, the subagents' directory beside each of its
   transcripts is listed, an old one's included.

@@ -944,6 +944,47 @@ def test_a_directory_swapped_for_a_link_after_its_check_is_not_listed(tmp_path, 
     assert (reader._children(project), reader.skipped) == ([], 1)
 
 
+@pytest.mark.parametrize("change", ["a link", "another directory"])
+def test_a_directory_listed_by_path_that_changes_while_it_is_listed_is_refused(tmp_path, monkeypatch, change):
+    """Where a directory cannot be listed through a descriptor (Windows), it is listed by path, and its
+    identity is read before and after: a project that became a link or another directory while it was
+    listed is not listed through it and counts as skipped (#1008, item 7)."""
+    from src.daymap import transcripts
+    if change == "a link":
+        _symlinks_or_skip(tmp_path)
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    outside = tmp_path / "outside"
+    write(outside, "p", sid(73), rows(sid(73)))
+    config = tmp_path / "config"
+    project = config / "projects" / "p"
+    project.mkdir(parents=True)
+    real_scandir = os.scandir
+
+    def scandir(path):  # the swap lands between the identity read before the listing and the listing
+        if Path(path) == project:
+            project.rename(project.with_name("p-moved"))
+            if change == "a link":
+                project.symlink_to(outside / "projects" / "p", target_is_directory=True)
+            else:
+                project.mkdir()
+                (project / f"{sid(74)}.jsonl").write_text("")
+        return real_scandir(path)
+
+    monkeypatch.setattr("src.daymap.transcripts.os.scandir", scandir)
+    reader = Reader(UTC, [config], KEY)
+    assert (reader._children(project), reader.skipped) == ([], 1)
+
+
+def test_a_directory_listed_by_path_that_holds_still_is_listed(tmp_path, monkeypatch):
+    from src.daymap import transcripts
+    monkeypatch.setattr(transcripts, "_LIST_BY_HANDLE", False)
+    project = tmp_path / "config" / "projects" / "p"
+    project.mkdir(parents=True)
+    (project / f"{sid(75)}.jsonl").write_text("")
+    reader = Reader(UTC, [tmp_path / "config"], KEY)
+    assert (reader._children(project), reader.skipped) == ([project / f"{sid(75)}.jsonl"], 0)
+
+
 def test_a_subagent_file_read_through_a_directory_swapped_after_listing_is_refused(tmp_path):
     from src.environments import is_link
     _symlinks_or_skip(tmp_path)
