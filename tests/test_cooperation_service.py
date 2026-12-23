@@ -296,16 +296,29 @@ def test_a_start_never_cuts_the_window_of_a_work_unit(h):
     assert _state(h, holder) == ("suspect", "coordinator_restart", h.service.epoch - 1)
 
 
-def test_each_start_opens_a_new_reconnection_window(h):
-    silent = h.register("silent")
+def test_a_start_does_not_renew_a_window_that_an_earlier_start_left_unanswered(h):
+    """Starts that follow each other faster than the window cannot keep a silent holder live."""
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    silent, peer = h.register("silent", scope=[allowance]), h.register("peer", scope=[allowance])
+    short = {"trigger": "unit done", "max_interval_seconds": 60}
+    assert h.acquire(silent, allowance, checkpoint=short)["status"] == "ok"
     first = _restart(h, down=3600)
-    h.now += 60
-    second = _restart(h)
-    assert second == first + 60
-    h.now = second
-    assert _state(h, silent) == ("active", None, h.service.epoch - 2)
-    h.now = second + 1
-    assert _state(h, silent) == ("suspect", "coordinator_restart", h.service.epoch - 2)
+    # The peer answers every start; the holder answers none.
+    assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    for _ in range(3):
+        h.now += 30
+        _restart(h)
+        assert h.apply(peer, {"kind": "heartbeat"})["status"] == "ok"
+    # Three more starts later the holder still has the first start's deadline, no later one.
+    assert h.now < first
+    assert _state(h, silent) == ("active", None, h.service.epoch - 4)
+    assert h.acquire(peer, allowance)["error"] == "claim_conflict"
+    h.now = first
+    assert _state(h, silent) == ("active", None, h.service.epoch - 4)
+    h.now = first + 1
+    assert _state(h, silent) == ("suspect", "coordinator_restart", h.service.epoch - 4)
+    assert _state(h, peer) == ("active", None, h.service.epoch)
+    assert h.acquire(peer, allowance)["status"] == "ok"
 
 
 def test_a_start_gives_no_window_to_a_participant_that_was_already_suspect(h):
@@ -623,10 +636,12 @@ def test_process_crash_transaction_boundary_c07(h, after_commit):
         assert not h.read()["claims"][0]["quarantined"]
         # Original committed receipt remains recoverable after a restart.
         assert h.service.apply(request, h.identity)["status"] == "ok"
-        # A replayed receipt is no call of the holder's, so a holder that stays
-        # silent past its unit's window is quarantined as a restart used to.
+        # A replayed receipt is no call of the holder's: it neither refreshes
+        # nor confirms it, so a holder that stays silent past its unit's window
+        # is quarantined as one that missed its reconnection.
         h.now += WINDOW + 1
         assert h.read()["claims"][0]["quarantined"]
+        assert _state(h, actor) == ("suspect", "coordinator_restart", h.service.epoch - 1)
 
 
 def test_busy_and_unknown_schema_preserve_data(h):
