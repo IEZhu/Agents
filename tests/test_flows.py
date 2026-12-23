@@ -773,6 +773,18 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             "which applies its operations together or not at all") in flat
     assert "That log, not the numbers, gives the workers that ran" in flat
     assert "from the launch log, as orchestrate asks" in flat
+    # The review of that commit: the verifier bound counts by the timeline's current result and
+    # yields to the user's acceptance, a dropped role's nodes are set aside, a logged-less attempt
+    # that holds a result still ran, and the catalog names the launch log.
+    assert "or once the user accepted the timeline at V4" in flat
+    assert "count the superseded verifier nodes whose record pins the timeline's current result" in flat
+    assert ("A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with the reason, "
+            "never replaced") in flat
+    assert "whose node record holds a result for that attempt ran: count it" in flat
+    assert "for the tally's check of that role's ballot, leaves that role out of the vote" in flat
+    readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
+    row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
+    assert "the log of the workers launched" in row, row
 
 
 def test_protocol_runs_a_named_flow_before_improvising():
