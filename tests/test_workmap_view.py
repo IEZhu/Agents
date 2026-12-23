@@ -5,7 +5,7 @@ import time
 import pytest
 
 from src.workmap.store import INVALID_LIMIT, WorkmapStore, fold, map_key
-from src.workmap.view import ordered, render_list, render_map, render_node
+from src.workmap.view import OUTCOME_UNFIT, ordered, render_list, render_map, render_node
 
 TASK = "task-1"
 
@@ -118,6 +118,141 @@ def test_long_ready_and_attention_lists_are_cut_to_the_budget(tmp_path):
     for line, label, expected in ((ready, "ready", ids[15:]), (attention, "needs attention", ids[:15])):
         shown, more = listed(line, label)
         assert more > 0 and shown == expected[:len(shown)] and len(shown) + more == len(expected), line
+
+
+def validate(store, node_id, *, task=TASK, level="V2", complexity=None, inputs=None, findings=None):
+    """Prepare ``node_id`` and record a validated result for it: V2 with one passed check, V1 with
+    none; ``findings`` makes it a review, whose verdict lands on the nodes it verifies."""
+    text = f"result of {node_id}"
+    revision = hashlib.sha256(node_id.encode("utf-8")).hexdigest()
+    store.record_prepared(task, node_id, contract_revision=revision, attempt_id="1", complexity=complexity,
+                          inputs=inputs)
+    store.record_result(task, node_id, contract_revision=revision, attempt_id="1", text=text,
+                        sha256=digest(text), handback="line",
+                        outcome={"status": "validated", "level": level, "summary": "",
+                                 "checks": {"passed": int(level == "V2"), "failed": 0, "not_run": 0},
+                                 "findings": findings, "limitations": 0})
+    return digest(text)
+
+
+def accept(store, *node_ids, task=TASK, **fields):
+    store.apply(task, [{"op": "update_node", "id": node_id, "status": "accepted", **fields} for node_id in node_ids])
+
+
+def outcome_lines(text):
+    return [line for line in text.splitlines() if line.startswith("outcome:")]
+
+
+def test_nodes_accepted_at_their_level_rest_on_no_judgement_of_the_parent(store):
+    validate(store, "map-code")
+    written = validate(store, "write")
+    store.apply(TASK, [{"op": "add_node", "id": "check", "title": "Review the change"},
+                       {"op": "add_edge", "from": "check", "to": "write", "type": "verifies"}])
+    validate(store, "check", inputs={"write": written}, findings={})  # a clean review: write is verified, V3
+    accept(store, "map-code", "write", "check")
+    lines = render_map(store.load(TASK)).splitlines()
+    assert lines[1] == ("outcome: 3 of 3 accepted at their needed level (2 on the worker's check, 1 verified), "
+                        "0 below it on the parent's judgement, 0 accepted by the user (V4); "
+                        "0 parent decision nodes feed 0 stages; 0 set aside")
+    assert lines[2] == "[planned V0] goal: Ship the feature"  # right below the header, before the nodes
+
+
+def test_a_node_that_needs_v3_accepted_at_v2_rests_on_the_parent(store):
+    validate(store, "map-code", complexity="high")  # high complexity: write needs V3 from it
+    validate(store, "write", level="V1")  # a completed stage without a passed check: below V2
+    accept(store, "map-code", "write")
+    [line] = outcome_lines(render_map(store.load(TASK)))
+    assert line.startswith("outcome: 0 of 2 accepted at their needed level (0 on the worker's check, 0 verified), "
+                           "2 below it on the parent's judgement, 0 accepted by the user (V4);")
+
+
+def test_an_acceptance_by_the_user_counts_apart_from_the_parent(store):
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+    validate(store, "map-code")  # V2, and a critical node needs V3
+    validate(store, "write", level="V1")
+    accept(store, "map-code", "write", level="V4")
+    [line] = outcome_lines(render_map(store.load(TASK)))
+    assert line.startswith("outcome: 0 of 2 accepted at their needed level (0 on the worker's check, 0 verified), "
+                           "0 below it on the parent's judgement, 2 accepted by the user (V4);")
+
+
+def test_decisions_count_the_stages_they_feed_and_set_aside_nodes_are_counted(store):
+    store.apply(TASK, [{"op": "add_node", "id": "pick", "kind": "decision", "title": "Pick the format"},
+                       {"op": "add_node", "id": "idle", "kind": "decision", "title": "Nothing depends on it"},
+                       {"op": "add_node", "id": "ask", "kind": "question", "title": "Ask the owner"},
+                       {"op": "add_edge", "from": "write", "to": "pick", "type": "depends_on"},
+                       {"op": "add_edge", "from": "map-code", "to": "pick", "type": "depends_on"},
+                       {"op": "add_edge", "from": "ask", "to": "idle", "type": "depends_on"},
+                       {"op": "update_node", "id": "ask", "status": "blocked", "reason": "The owner is away"}])
+    [line] = outcome_lines(render_map(store.load(TASK)))
+    assert line == ("outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), "
+                    "0 below it on the parent's judgement, 0 accepted by the user (V4); "
+                    "1 parent decision nodes feed 2 stages; 1 set aside")
+
+
+def test_a_map_with_nothing_accepted_or_set_aside_has_no_outcome_line(store):
+    validate(store, "map-code")  # validated and settled, but nobody accepted it
+    store.apply(TASK, [{"op": "add_node", "id": "pick", "kind": "decision", "title": "Pick the format"},
+                       {"op": "add_edge", "from": "write", "to": "pick", "type": "depends_on"}])
+    text = render_map(store.load(TASK))
+    assert not outcome_lines(text) and text.splitlines()[1] == "[planned V0] goal: Ship the feature"
+
+
+def test_the_outcome_line_covers_the_whole_map_under_since(store):
+    validate(store, "map-code")
+    accept(store, "map-code")
+    revision = store.load(TASK).revision
+    store.apply(TASK, [{"op": "update_node", "id": "write", "summary": "Smaller change"}])
+    lines = render_map(store.load(TASK), since=revision).splitlines()
+    assert lines[1] == f"changed after revision {revision}: 1 of 3 nodes"
+    assert lines[2].startswith("outcome: 1 of 1 accepted at their needed level")
+
+
+def wide_map(task, count):
+    """A closed map with ``count`` nodes of each kind of outcome: accepted at V2, accepted at V1,
+    accepted with the user's V4, blocked, and decisions that each feed one of the V2 stages."""
+    events = [{"op": "open", "task_id": task, "rev": 1}]
+
+    def add(**event):
+        events.append({**event, "rev": len(events) + 1})
+
+    for group, level, fields in (("w", "V2", {}), ("b", "V1", {}), ("u", "V1", {"level": "V4"})):
+        for index in range(count):
+            node_id, contract = f"{group}{index:03d}", hashlib.sha256(f"{group}{index}".encode()).hexdigest()
+            add(op="add_node", id=node_id, kind="stage", title="T", summary="", risk="routine")
+            add(op="prepared", id=node_id, contract_revision=contract, attempt_id="1", complexity=None)
+            add(op="result", id=node_id, contract_revision=contract, attempt_id="1", result_sha256=contract,
+                handback="line", status="validated", level=level, summary="", findings=None, limitations=0,
+                checks={"passed": int(level == "V2"), "failed": 0, "not_run": 0})
+            add(op="update_node", id=node_id, status="accepted", reason=None, **fields)
+    for index in range(count):
+        add(op="add_node", id=f"x{index:03d}", kind="stage", title="T", summary="", risk="routine")
+        add(op="update_node", id=f"x{index:03d}", status="blocked", reason="Waits for the owner")
+        add(op="add_node", id=f"d{index:03d}", kind="decision", title="T", summary="", risk="routine")
+        add(op="add_edge", **{"from": f"w{index:03d}", "to": f"d{index:03d}", "type": "depends_on"})
+    add(op="close")
+    workmap = fold(events)
+    assert workmap.revision == len(events) and workmap.closed  # every event applied
+    return workmap
+
+
+def test_the_outcome_line_keeps_the_whole_map_within_the_smallest_budget():
+    workmap = wide_map("t" * 128, 150)
+    roomy = render_map(workmap, budget=8000, since=0)
+    assert outcome_lines(roomy) == [
+        "outcome: 150 of 450 accepted at their needed level (150 on the worker's check, 0 verified), "
+        "150 below it on the parent's judgement, 150 accepted by the user (V4); "
+        "150 parent decision nodes feed 150 stages; 150 set aside"]
+    # Three-digit counts beside a 128-character task id and the since header leave the two
+    # lists less room than their shortest form: the line gives way to a short one.
+    tight = render_map(workmap, budget=500, since=0)
+    assert len(tight) <= 500 and outcome_lines(tight) == [OUTCOME_UNFIT]
+    ready, attention = tight.splitlines()[-2:]
+    shown, more = listed(ready, "ready")  # the short line leaves the lists their room
+    assert shown and len(shown) + more == 150 and attention == "needs attention: none"
+    for budget in range(500, 1001, 10):
+        for since in (None, 0):
+            assert len(render_map(workmap, budget=budget, since=since)) <= budget, (budget, since)
 
 
 def test_a_node_record_shows_its_relations(store):

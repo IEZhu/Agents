@@ -186,12 +186,34 @@ never the raw event log.
   `· closed` after the revision of a closed map, as many as fit 3,000 characters, then
   `… <n> more maps: name a task_id to read one`; `total` counts them all.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
-  8,000): a header `map <task_id> · revision <n>`, then one line per node in dependency
-  order, `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
+  8,000): a header `map <task_id> · revision <n>`, the outcome line below it, then one
+  line per node in dependency order,
+  `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
   with `stale` after the level of a stale node, then the `ready:` and `needs attention:`
   lists, each naming at most ten nodes and counting the rest (`and <n> more`). When the
   budget runs short the summaries go first, then the last nodes, counted in
   `… <n> more nodes: read them with since or node`.
+- The outcome line says how much of the map's outcome rests on the parent's own
+  judgement:
+
+  ```text
+  outcome: <a> of <n> accepted at their needed level (<w> on the worker's check, <v> verified), <b> below it on the parent's judgement, <u> accepted by the user (V4); <d> parent decision nodes feed <s> stages; <x> set aside
+  ```
+
+  `n` counts the nodes in status `accepted`. Of them, `a` reached the level their
+  dependants need (V2, or V3 for a `critical` node or one ever prepared with
+  `complexity=high`): `w` at V2, the worker's own passed check, and `v` at V3, accepted
+  after a verifier's clean verdict. `b` counts those accepted below that level, which only
+  the parent's acceptance settled, and `u` those accepted with the user's V4, which counts
+  in neither `a` nor `b`. `d` counts the `decision` nodes, in any status, that at least
+  one `stage` depends on, and `s` the distinct stages that depend on them; `x` counts the
+  `refuted`, `superseded` and `blocked` nodes. The line is computed from the fold, so
+  nothing new is stored, and like the two lists it covers the whole map, also under
+  `since`. It is left out while nothing is accepted or set aside. It counts against the
+  budget like the header: when the budget cannot hold it beside the header, the note on
+  nodes left out and the shortest form of the two lists,
+  `outcome: read the map with a larger budget` stands in for it, so a view without the
+  line always means that nothing is accepted or set aside.
 - With `since`, a revision: only the nodes changed after it, under a second header line
   `changed after revision <since>: <k> of <n> nodes`. The parent re-reads the map this
   way after each hand-back instead of paying for the whole view again.

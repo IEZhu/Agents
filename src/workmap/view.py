@@ -1,8 +1,8 @@
 """Text views of a work map: what the parent reads instead of the event log or the results."""
 from __future__ import annotations
 
-from src.workmap.store import (SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
-                                settled)
+from src.workmap.store import (LEVELS, REASONED, SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale,
+                                required_level, settled)
 
 DEFAULT_BUDGET = 3_000
 MIN_BUDGET = 500
@@ -13,6 +13,9 @@ LIST_MAX = 10
 ATTENTION = ("needs_attention", "disputed")
 MORE = "more nodes: read them with since or node"
 MORE_MAPS = "more maps: name a task_id to read one"
+# Stands in for the outcome line when the budget cannot hold it, so that a view without the line
+# still means that nothing is accepted or set aside.
+OUTCOME_UNFIT = "outcome: read the map with a larger budget"
 
 
 def _ids(values: list[str]) -> str:
@@ -78,6 +81,41 @@ def ordered(workmap: WorkMap, edges: EdgeIndex | None = None) -> list[dict]:
     return order
 
 
+def outcome(workmap: WorkMap, edges: EdgeIndex | None = None) -> str | None:
+    """How much of the map's outcome rests on the parent's own judgement, from the fold alone.
+
+    Of the accepted nodes: those at the level their dependants need, reached on the worker's own
+    passed check (V2) or after a verifier (V3); those below it, which only the parent's acceptance
+    settled; those the user accepted (V4). Then the decision nodes that stages depend on, with the
+    stages they feed, and the nodes set aside. None while nothing is accepted or set aside.
+    """
+    edges = EdgeIndex(workmap) if edges is None else edges
+    nodes = list(workmap.nodes.values())
+    accepted = [node for node in nodes if node["status"] == "accepted"]
+    set_aside = sum(node["status"] in REASONED for node in nodes)
+    if not accepted and not set_aside:
+        return None
+    by_user = sum(node["level"] == "V4" for node in accepted)
+    at_level = [node for node in accepted if node["level"] != "V4"
+                and LEVELS.index(node["level"]) >= LEVELS.index(required_level(node))]
+    verified = sum(node["level"] == "V3" for node in at_level)
+    below = len(accepted) - by_user - len(at_level)
+    decisions = 0
+    fed: set[str] = set()  # each stage once, however many decisions it depends on
+    for node in nodes:
+        if node["kind"] != "decision":
+            continue
+        stages = {source for source in edges.sources(node["id"], "depends_on")
+                  if workmap.nodes[source]["kind"] == "stage"}
+        if stages:
+            decisions += 1
+            fed |= stages
+    return (f"outcome: {len(at_level)} of {len(accepted)} accepted at their needed level "
+            f"({len(at_level) - verified} on the worker's check, {verified} verified), {below} below it on the "
+            f"parent's judgement, {by_user} accepted by the user (V4); {decisions} parent decision nodes feed "
+            f"{len(fed)} stages; {set_aside} set aside")
+
+
 def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> str:
     marks = f"{node['status']} {node['level']}" + (" stale" if is_stale(workmap, node, edges) else "")
     line = f"[{marks}] {node['id']}: {node['title']}"
@@ -93,12 +131,13 @@ def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> s
 
 
 def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | None = None) -> str:
-    """One line per node in dependency order, then what is ready and what needs the parent.
+    """The header, the outcome line, one line per node in dependency order, then what is ready
+    and what needs the parent.
 
-    Summaries go first when the budget runs short, then the last nodes. The ready and
-    attention lists name at most ten nodes each, fewer when the budget leaves no room for
-    them beside the header, and count the rest ("and N more"), so the whole text stays
-    within the budget.
+    The outcome line, like the two lists, covers the whole map, also under ``since``. Summaries
+    go first when the budget runs short, then the last nodes. The ready and attention lists
+    name at most ten nodes each, fewer when the budget leaves no room for them beside the
+    header, and count the rest ("and N more"), so the whole text stays within the budget.
     """
     budget = max(MIN_BUDGET, min(budget, MAX_BUDGET))
     edges = EdgeIndex(workmap)
@@ -107,10 +146,19 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     header = [f"map {workmap.task_id} · revision {workmap.revision}" + (" · closed" if workmap.closed else "")]
     if since is not None:
         header.append(f"changed after revision {since}: {len(nodes)} of {len(everything)} nodes")
-    # Room for the two lists beside the header and the longest note on nodes left out.
-    room = budget - len("\n".join(header + [f"… {len(nodes)} {MORE}"])) - 1
-    footer = _footer([node["id"] for node in everything if is_ready(workmap, node, edges)],
-                     [node["id"] for node in everything if needs_attention(node)], room)
+    ready = [node["id"] for node in everything if is_ready(workmap, node, edges)]
+    attention = [node["id"] for node in everything if needs_attention(node)]
+    note = f"… {len(nodes)} {MORE}"  # the longest note on nodes left out
+    provenance = outcome(workmap, edges)
+    if provenance is not None:
+        # The lists are never shorter than _footer makes them in no room at all.
+        shortest = len("\n".join(_footer(ready, attention, 0)))
+        if len("\n".join(header + [provenance, note])) + 1 + shortest > budget:
+            provenance = OUTCOME_UNFIT
+        header.append(provenance)
+    # Room for the two lists beside the header and the note.
+    room = budget - len("\n".join(header + [note])) - 1
+    footer = _footer(ready, attention, room)
     lines: list[str] = []
     for summary in (True, False):
         lines = [_line(workmap, node, edges, summary=summary) for node in nodes]
