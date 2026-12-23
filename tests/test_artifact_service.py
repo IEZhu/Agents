@@ -136,21 +136,43 @@ async def test_manifest_cannot_cross_workspaces_and_capture_refuses_escaping_pat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("arguments", [
-    {"name": "x", "content": {"sentinel-private": True}},
-    {"name": "x", "content": "secret", "source_path": "secret"},
-    {"name": "x", "content": "secret", "unexpected": "sentinel-private"},
-    {"name": True, "content": "sentinel-private"},
+@pytest.mark.parametrize("arguments,named", [
+    ({"name": "x", "content": {"sentinel-private": True}}, "$.content: Must be a string."),
+    ({"name": "x", "content": "sentinel-private", "source_path": "sentinel-private"},
+     "$: Select exactly one artifact source."),
+    ({"name": "x", "content": "secret", "unexpected": "sentinel-private"},
+     "$.unexpected: Unknown field. This object takes: name, media_type, content, source_path."),
+    ({"name": True, "content": "sentinel-private"}, "$.name: Must be a string."),
+    ({"name": "", "media_type": "sentinel-private", "content": "secret"},
+     "$.name: Must have at least 1 character. "
+     "$.media_type: Must be one of text/plain, text/markdown, application/json."),
 ])
-async def test_service_rejects_raw_types_and_unknown_fields_without_echo(tmp_path, arguments):
+async def test_service_rejects_raw_types_and_unknown_fields_without_echo(tmp_path, arguments, named):
+    """The refusal names each wrong argument and what the schema expects, never a value (#599)."""
     service = ArtifactService(tmp_path / "store")
     try:
-        with pytest.raises(ValueError, match=r"^Invalid artifact arguments\.$") as caught:
+        with pytest.raises(ValueError) as caught:
             await service.call("artifact_publish", workspace(tmp_path), arguments)
+        assert str(caught.value) == f"Invalid artifact arguments. {named}"
         assert "sentinel-private" not in str(caught.value)
         assert not service.directory.exists()
     finally:
         await service.close()
+
+
+def test_argument_refusal_names_a_bounded_number_of_problems():
+    from src.artifacts.service import MAX_NAMED_PROBLEMS, validate_arguments
+
+    entry = {"artifact_id": "art_" + "a" * 64, "sha256": "a" * 64, "purpose": "data", "private": "sentinel-private"}
+    with pytest.raises(ValueError) as caught:
+        validate_arguments("artifact_manifest_create", {"task_id": "task", "entries": [entry] * 8})
+    text = str(caught.value)
+    assert text.count("Unknown field.") == MAX_NAMED_PROBLEMS and text.endswith(" And 3 more.")
+    assert text.count("This object takes: artifact_id, sha256, required, purpose.") == 1
+    assert "sentinel-private" not in text
+    for name, arguments in (("artifact_unknown_tool", {}), ("artifact_publish", "not an object")):
+        with pytest.raises(ValueError, match=r"^Invalid artifact arguments\.$"):
+            validate_arguments(name, arguments)
 
 
 @pytest.mark.asyncio

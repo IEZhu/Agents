@@ -122,7 +122,10 @@ async def test_production_handler_rejects_unknown_artifact_fields_before_resolut
     result = (await server.mcp._mcp_server.request_handlers[CallToolRequest](
         CallToolRequest(params=CallToolRequestParams(name=name,
             arguments={**VALID[name], "private_path": "sentinel-private-extra"})))).root
-    assert result.isError and result.content[0].text == "Invalid artifact arguments."
+    # The refusal names the field and what the tool takes, never the value (#599).
+    assert result.isError and result.content[0].text == (
+        "Invalid artifact arguments. $.private_path: Unknown field. This object takes: "
+        + ", ".join(REQUEST_MODELS[name].model_fields) + ".")
     assert "sentinel-private" not in result.content[0].text + caplog.text
 
 
@@ -148,8 +151,20 @@ async def test_real_mcp_dispatch_preserves_strict_raw_artifact_types(name, updat
     caplog.set_level(logging.DEBUG)
     result = (await server.mcp._mcp_server.request_handlers[CallToolRequest](
         CallToolRequest(params=CallToolRequestParams(name=name, arguments={**VALID[name], **updates})))).root
-    assert result.isError and result.content[0].text == "Invalid artifact arguments."
+    [field] = updates
+    assert result.isError and result.content[0].text.startswith(f"Invalid artifact arguments. $.{field}")
     assert "sentinel-private" not in result.content[0].text + caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["artifact_manifest_get", "artifact_manifest_verify", "artifact_manifest_release"])
+async def test_a_manifest_reference_without_its_hash_names_the_missing_argument(name):
+    """#599: a release that passed only manifest_id was refused with no argument named."""
+    arguments = {key: value for key, value in VALID[name].items() if key != "manifest_sha256"}
+    result = (await server.mcp._mcp_server.request_handlers[CallToolRequest](
+        CallToolRequest(params=CallToolRequestParams(name=name, arguments=arguments)))).root
+    assert result.isError
+    assert result.content[0].text == "Invalid artifact arguments. $.manifest_sha256: Required: a string."
 
 
 @pytest.mark.asyncio

@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from src import request_diagnostics
 from src.daemon.workspaces import WorkspaceError
 from src.schemas.artifacts import ArtifactManifest
 from .store import ArtifactError, ArtifactStore
@@ -75,14 +76,24 @@ REQUEST_MODELS = {
 }
 
 
+INVALID_ARGUMENTS = "Invalid artifact arguments."
+# A refusal names at most this many of the arguments it found wrong and counts the rest.
+MAX_NAMED_PROBLEMS = 5
+
+
 def validate_arguments(name, arguments):
-    if type(arguments) is not dict:
-        raise ValueError("Invalid artifact arguments.")
+    model = REQUEST_MODELS.get(name)
+    if type(arguments) is not dict or model is None:
+        raise ValueError(INVALID_ARGUMENTS)
     try:
-        return REQUEST_MODELS[name].model_validate(arguments)
-    except (ValidationError, KeyError):
-        # Validation diagnostics can contain private content; do not echo them.
-        raise ValueError("Invalid artifact arguments.") from None
+        return model.model_validate(arguments)
+    except ValidationError as error:
+        # Pydantic's own text can quote private content. The refusal names each wrong
+        # argument and what the schema expects there, never a value (#599).
+        found, total = request_diagnostics.diagnostics(error, model, MAX_NAMED_PROBLEMS)
+        named = " ".join(f"{problem['path']}: {problem['message']}" for problem in found)
+        more = f" And {total - len(found)} more." if total > len(found) else ""
+        raise ValueError(f"{INVALID_ARGUMENTS} {named}{more}") from None
 
 
 def success(data):
