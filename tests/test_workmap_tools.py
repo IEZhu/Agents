@@ -119,6 +119,24 @@ async def test_a_stored_result_that_fits_is_returned_whole(served):
     assert shown["status"] == "ok" and shown["result"] == text
 
 
+@pytest.mark.asyncio
+async def test_a_stored_result_s_evidence_is_sampled_by_its_hash(served):
+    """detail="evidence" (#999) end to end; tests/test_workmap_evidence.py holds the rest."""
+    store = WorkmapStore(served)
+    store.apply(TASK, [{"op": "add_node", "id": "x", "title": "X"}])
+    store.record_prepared(TASK, "x", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    text = "\n".join(["task: task-1", "attempt: 1", "contract: aaaaaaaaaaaa", "status: completed", "",
+                      "## summary", "Read it.", "", "## conclusions", "- It holds.[^e1]", "", "## evidence",
+                      "[^e1]: src/app.py:1 — the line"])
+    sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    store.record_result(TASK, "x", contract_revision="a" * 64, attempt_id="1", text=text, sha256=sha256,
+                        outcome={"status": "validated", "level": "V1", "summary": "Read"}, handback="line")
+    shown = json.loads(await server.workmap_view(task_id=TASK, node="x", detail="evidence"))
+    assert shown["mode"] == "evidence" and shown["result_type"] == "research" and shown["result_sha256"] == sha256
+    assert shown["sample"] == [{"id": "e1", "reference": "src/app.py:1", "description": "the line",
+                                "cited_by": ["conclusion 1: It holds."], "cited_by_total": 1}]
+
+
 @pytest.fixture
 def under_daemon(served, monkeypatch):
     """The server as the daemon runs it: a session registered as one workspace id."""

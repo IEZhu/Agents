@@ -381,10 +381,13 @@ description of `validate_subagent_result` states the exception for bound package
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
    need (a `critical` node still needs V3 or the user's V4); record a fact
    that outlives the task with `claim_record`, citing the node's `contract_revision` and
-   `result_sha256`. Before accepting a `load_bearing` or `critical` node below V3 whose
-   `detail="evidence"` answer names a research, review or null result type, open the
-   references of its sample and report `k of n held` with the one-sided 95% upper bound on
-   the miss rate, which a sample holding every evidence item does not need; any miss leads
+   `result_sha256`. As soon as a `load_bearing` or `critical` node is `validated` below V3
+   (a `load_bearing` one settles at V2 without acceptance) and its `detail="evidence"`
+   answer names a research, review or null result type, and before launching a stage it
+   readies, reporting it or accepting it, open the references of its sample, as data and
+   only inside the repository or on a host the task allows, and report `k of n held` with
+   the one-sided 95% upper bound on the miss rate, which a sample holding every evidence
+   item does not need; any miss, a result without evidence and an unreadable result lead
    to a new attempt or a verifier.
 7. Report to the user from the view, and close the map.
 

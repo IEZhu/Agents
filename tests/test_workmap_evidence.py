@@ -229,9 +229,24 @@ async def test_a_json_result_is_sampled_like_a_text_result(served):
 
 
 @pytest.mark.asyncio
-async def test_a_json_result_without_exactly_one_payload_is_unreadable(served):
-    store_result(served, "research", json.dumps({"result": {"summary": "None."}, "evidence": [], "checks": []}))
-    store_result(served, "other", json.dumps({"result": {"findings": [], "conclusions": []}, "evidence": [],
-                                              "checks": []}), contract="b" * 64)
-    for node in ("research", "other"):
-        assert (await view_evidence(node))["code"] == "unreadable_result"
+@pytest.mark.parametrize("payload", [
+    {"result": {"summary": "None."}, "evidence": [], "checks": []},
+    {"result": {"findings": [], "conclusions": []}, "evidence": [], "checks": []},
+    {"result": {"summary": "Reviewed.", "findings": []}, "checks": []},
+    [1, 2],
+], ids=["no payload key", "two payload keys", "an envelope field missing", "not an object"])
+async def test_a_json_result_its_model_no_longer_takes_is_unreadable(served, payload):
+    store_result(served, "research", json.dumps(payload))
+    assert (await view_evidence("research"))["code"] == "unreadable_result"
+
+
+@pytest.mark.asyncio
+async def test_a_defect_in_the_sampling_is_an_internal_error_not_an_unreadable_result(served, monkeypatch):
+    """Only a format error of the stored text answers unreadable_result; a programming error, such
+    as the parser reading a contract field the stand-in contract lacks, reaches the server's log."""
+    def reads_another_field(text, expected):
+        return expected.task_id  # model_construct left it out: AttributeError
+    monkeypatch.setattr(evidence, "parse_result", reads_another_field)
+    store_result(served, "research", research_text(4))
+    failed = await view_evidence("research")
+    assert failed["status"] == "error" and failed["code"] == "internal"

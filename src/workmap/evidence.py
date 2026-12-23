@@ -16,7 +16,7 @@ import hashlib
 import json
 
 from src.engine.subagent_text import PAYLOAD_KEYS, TextFormatError, is_text_result, parse_result
-from src.schemas.subagent import TaskContract
+from src.schemas.subagent import RESULT_MODELS, TaskContract
 from src.workmap.store import WorkmapError
 
 SAMPLE_SIZE = 10
@@ -71,11 +71,14 @@ def _parsed_text(text: str, contract_revision: str) -> tuple[str | None, dict]:
 
 
 def _parsed_json(text: str) -> tuple[str, dict]:
-    """A JSON result's type, named by the one payload key its result holds, and the result itself."""
+    """A JSON result's type, named by the one payload key its result holds, and the result itself,
+    checked against that type's result model so that a shape it no longer has is a format error."""
     payload = json.loads(text)
-    types = [result_type for result_type, key in PAYLOAD_KEYS.items() if key in payload["result"]]
+    result = payload.get("result") if isinstance(payload, dict) else None
+    types = [result_type for result_type, key in PAYLOAD_KEYS.items() if isinstance(result, dict) and key in result]
     if len(types) != 1:
         raise ValueError("a JSON result holds exactly one payload key")
+    RESULT_MODELS[types[0]].model_validate(payload)  # a ValidationError is a ValueError
     return types[0], payload
 
 
@@ -101,7 +104,8 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
     Each item is {id, reference, description, cited_by, cited_by_total}: ``cited_by`` holds the
     first ``CITING_SHOWN`` texts that cite the item, an empty list when nothing does. The answer
     names the result's type, which the map does not keep, or None for a text without a payload
-    section. A result that the parser no longer reads whole is refused with ``unreadable_result``.
+    section. A result that the parser no longer reads whole is refused with ``unreadable_result``;
+    any other error is a defect here, not in the stored text, and is left to the server to log.
     """
     try:
         result_type, payload = (_parsed_text(text, contract_revision) if is_text_result(text)
@@ -110,9 +114,9 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
         for item in payload["evidence"]:
             evidence.setdefault(item["id"], item)  # validation refuses a repeated id; the first would win
         cited = _citing(payload)
-    except (TextFormatError, ValueError, KeyError, TypeError, AttributeError) as error:
+    except ValueError as error:  # TextFormatError, a JSON decode error and a ValidationError are ValueErrors
         raise WorkmapError("unreadable_result", "the stored result no longer parses as a worker result "
-                                                f"({type(error).__name__}); read it with detail=\"result\"") from None
+                                                f"({type(error).__name__}), so it cannot be sampled") from None
     chosen = sorted(evidence, key=lambda evidence_id: sample_key(result_sha256, evidence_id))[:SAMPLE_SIZE]
     items = [{"id": evidence_id, "reference": _cut(evidence[evidence_id]["reference"], REFERENCE_MAX),
               "description": _cut(evidence[evidence_id]["description"], DESCRIPTION_MAX),
