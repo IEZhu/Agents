@@ -101,8 +101,9 @@ packages. Number each node's attempts in `attempt_id` (1, 2, 3, …): a node's r
 only its current attempt, so these numbers give the count of attempts again after a
 context loss. An attempt number counts a package, which may never launch, so right after
 each launch append one line to `<task_id>-workers.md` in the output folder, named as the
-report is: the node, the attempt and what the worker is for. That log, not the numbers,
-gives the workers that ran, after a context loss too. Role and research workers report
+report is: the node, the attempt and what the worker is for. That log, and for an
+unlogged attempt a result on its node, give the workers that ran, after a context loss
+too, not the numbers. Role and research workers report
 their own rule checks as checks of their result, so a passing result reaches V2 and
 settles without the parent's acceptance. A `generic` result holds at most 50 `items` of
 at most 4000 characters, so the packages of the merges and the timeline say that an item
@@ -132,8 +133,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `role-<slug>` node for each added role, replaces the node of each changed one, sets the
   node of a dropped one `superseded`, and adds or replaces the role stage nodes it
   touches. A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with
-  the reason, never replaced, and the replacement merges and tally pin only the roles that
-  remain. Once stage 2 ran, it also replaces the brief as [Redo](#redo) says, and with
+  the reason, never replaced, and the replacement merges and tally depend on and pin only
+  the nodes of the roles that remain, so no `depends_on` edge reaches a dropped role's
+  node. Once stage 2 ran, it also replaces the brief as [Redo](#redo) says, and with
   it every report and later stage: the brief and the reports' `roles:` lines were written
   for the old list, and no edge ties them to a decision node, so nothing marks them stale.
   Write the changed `role-*` nodes and the brief's replacement in one `workmap_update`
@@ -204,8 +206,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `workmap_view` and `node`. When it shows a `not run` check, read the result with
   `workmap_view`, `node` and `detail="result"`, the reason being to match its unrun checks,
   and match each `not_run` check to its own mark: a `mark-<n>` that waives that check's
-  rule for that check's role, or, for the tally's check of that role's ballot, leaves that
-  role out of the vote, and that the check cites. A mark covers one check of a node, and no
+  rule for that check's role, or, for the tally's check of that role's ballot or a check of
+  that role's own `vote-<role>` node, leaves that role out of the vote, and that the check
+  cites. A mark covers one check of a node, and no
   mark covers `preserved`. An unrun check without its own mark was skipped: set the node
   back to `planned` and prepare it again with a new `attempt_id`, saying in `context` that
   every check is run or cites the mark that waives it. After the second attempt that leaves
@@ -251,13 +254,14 @@ Each stage names its goal, input, output and redo condition. A redo follows
   Without a `critical` or `high` finding the timeline is `verified`; with one it is
   `disputed`, and you decide as orchestrate's step 5 says. The verdict is bound to the
   timeline's result, not to the checks, so its package names the three checks in
-  `acceptance_criteria` and it reports each as a check of its result. Before launching a
-  ballot, read the verifier's node: with fewer than three passed checks, or any check not
-  run, the review did not cover the timeline, whatever its verdict, so set that verifier
-  node `superseded` with the reason, add a new verifier node such as `verify-timeline-2`
-  with its own `verifies` edge, and launch the ballots once its node shows three passed
-  checks and none not run, or once the user accepted the timeline at V4 as orchestrate's
-  step 6 allows. The second verifier of the same timeline result that does not cover it
+  `acceptance_criteria` and it reports each as a check of its result. Once the user
+  accepted the timeline at V4, as orchestrate's step 6 allows, launch the ballots without
+  reading or adding a verifier. Otherwise, before launching a ballot, read the verifier's
+  node: with fewer than three passed checks, or any check not run, the review did not
+  cover the timeline, whatever its verdict, so set that verifier node `superseded` with
+  the reason, add a new verifier node such as `verify-timeline-2` with its own `verifies`
+  edge, and launch the ballots once its node shows three passed checks and none not run.
+  The second verifier of the same timeline result that does not cover it
   ends the retries: set it `superseded` too, keep the ballots unlaunched and report the
   timeline's verification to the user as a blocker, adding another verifier only on the
   user's word. After a context loss, count the superseded verifier nodes whose record pins

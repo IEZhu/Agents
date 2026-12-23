@@ -771,17 +771,23 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "keep the ballots unlaunched and report the timeline's verification to the user as a blocker" in flat
     assert ("Write the changed `role-*` nodes and the brief's replacement in one `workmap_update` call, "
             "which applies its operations together or not at all") in flat
-    assert "That log, not the numbers, gives the workers that ran" in flat
+    assert "That log, and for an unlogged attempt a result on its node, give the workers that ran" in flat
     assert "from the launch log, as orchestrate asks" in flat
     # The review of that commit: the verifier bound counts by the timeline's current result and
     # yields to the user's acceptance, a dropped role's nodes are set aside, a logged-less attempt
     # that holds a result still ran, and the catalog names the launch log.
-    assert "or once the user accepted the timeline at V4" in flat
+    assert ("Once the user accepted the timeline at V4, as orchestrate's step 6 allows, launch the ballots "
+            "without reading or adding a verifier") in flat
     assert "count the superseded verifier nodes whose record pins the timeline's current result" in flat
     assert ("A dropped role's `chaos-`, `story-` and `vote-` nodes are set `superseded` with the reason, "
             "never replaced") in flat
     assert "whose node record holds a result for that attempt ran: count it" in flat
-    assert "for the tally's check of that role's ballot, leaves that role out of the vote" in flat
+    assert ("for the tally's check of that role's ballot or a check of that role's own `vote-<role>` node, "
+            "leaves that role out of the vote") in flat
+    assert ("the replacement merges and tally depend on and pin only the nodes of the roles that remain, "
+            "so no `depends_on` edge reaches a dropped role's node") in flat
+    assert "a role, merge or tally result whose record shows a `not run` check" in flat
+    assert "marks the reports stale in the same call" in flat
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
     row = next(line for line in readme.splitlines() if "](event-storming.md)" in line)
     assert "the log of the workers launched" in row, row
