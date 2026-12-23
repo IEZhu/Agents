@@ -192,11 +192,14 @@ def test_decisions_count_the_stages_they_feed_and_set_aside_nodes_are_counted(st
     assert line == ("outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), "
                     "0 below it on the parent's judgement, 0 accepted by the user (V4); "
                     "1 parent decision nodes feed 2 stages; 3 set aside")
-    # A stage that two decisions feed counts once.
+    # A stage that two decisions feed counts once; a decision set aside still feeds its stages;
+    # a goal that depends on a decision is no stage.
     store.apply(TASK, [{"op": "add_node", "id": "pace", "kind": "decision", "title": "Pick the pace"},
-                       {"op": "add_edge", "from": "write", "to": "pace", "type": "depends_on"}])
+                       {"op": "add_edge", "from": "write", "to": "pace", "type": "depends_on"},
+                       {"op": "update_node", "id": "pace", "status": "superseded", "reason": "Folded into pick"},
+                       {"op": "add_edge", "from": "goal", "to": "pick", "type": "depends_on"}])
     [line] = outcome_lines(render_map(store.load(TASK)))
-    assert line.endswith("; 2 parent decision nodes feed 2 stages; 3 set aside")
+    assert line.endswith("; 2 parent decision nodes feed 2 stages; 4 set aside")
 
 
 def test_a_map_with_nothing_accepted_or_set_aside_has_no_outcome_line(store):
