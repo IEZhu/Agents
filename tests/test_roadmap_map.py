@@ -2199,9 +2199,11 @@ def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
     from src.schedules import gate
     assert set(rm.REVIEW_BOTS) == set(gate.TRUSTED_BOTS.values())
     # The fixture names a review bot by its id, and no login but Copilot's; the only other account it names is
-    # the pipeline's, which opens the self-development pull requests and writes their state comments.
+    # the pipeline's, which opens the self-development pull requests and writes their state comments. It was
+    # recorded before Gemini Code Assist joined (#1030), so it names CodeRabbit and Copilot only.
     ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
-    assert ids == set(rm.REVIEW_BOTS) | {PIPELINE["id"]}
+    assert ids == set(rm.REVIEW_BOTS) - {176961590} | {PIPELINE["id"]}
+    assert rm.review_bot({"id": 176961590, "login": "gemini-code-assist[bot]"}) == "gemini"
 
 
 def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():

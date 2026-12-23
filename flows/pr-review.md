@@ -1166,8 +1166,9 @@ covered (item 1). Merging, closing and deleting stay with the owner
    ([design 5.8](../docs/autodev-plan.md#58-public-visibility)).
 3. **Findings come only from trusted sources**
    ([design 5.2](../docs/autodev-plan.md#52-what-is-trusted-and-what-is-data)):
-   the allowlisted bots, CodeRabbit and Copilot, matched by login and numeric
-   ID (`TRUSTED_BOTS` in `src/schedules/gate.py`; a GraphQL author counts only
+   the allowlisted bots, CodeRabbit, Copilot and Gemini Code Assist, matched by
+   login and numeric ID (`TRUSTED_BOTS` in `src/schedules/gate.py`; a GraphQL
+   author counts only
    as a `Bot` node, whose login gets `[bot]` appended, never as a `User` with
    the same login); only their review objects and
    inline comments, and their replies to comments by the agent or the owner. A

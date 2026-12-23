@@ -179,6 +179,17 @@ def test_recorded_reviews_and_inline_comments_give_the_trusted_bot_findings():
         "review:5492801882", "review:5492845478", "review:5492875620", "comment:4249722422", "comment:4249748836"}
 
 
+def test_a_gemini_code_assist_finding_counts_and_an_impostor_does_not():
+    """Gemini Code Assist is a trusted reviewer since the owner's decision of 2026-12-23 (#1030): its
+    review and inline comment are findings, matched by login and its account ID, while the same
+    login under another ID is not."""
+    gemini = {"login": "gemini-code-assist[bot]", "id": 176961590, "type": "Bot"}
+    impostor = {**gemini, "id": 176961591}
+    reviews = [{"id": 11, "state": "COMMENTED", "user": gemini}, {"id": 12, "state": "COMMENTED", "user": impostor}]
+    comments = [{"id": 21, "user": gemini}, {"id": 22, "user": impostor}]
+    assert gate_module.bot_findings(reviews, comments) == {"review:11", "comment:21"}
+
+
 def as_self_development(snapshot, findings):
     """The recorded PR as if autodev had opened it, with a trusted state comment that has seen ``findings``."""
     pull = snapshot["pull_details"]["355"]
