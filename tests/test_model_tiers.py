@@ -255,7 +255,7 @@ def test_a_damaged_record_stops_only_the_fallback_to_it(monkeypatch, state):
     (state / model_roles.FILE_NAME).write_text(json.dumps({"schema_version": 1, "entries": {},
                                                             "retirements": {"openai": {"codex": {"gpt-6-sol": "x"}}}}))
     use(monkeypatch, catalog(["gpt-6-luna", "gpt-6.1-sol"]))
-    with pytest.raises(model_tiers.ModelUnavailable, match="retirements of openai.codex are unusable"):
+    with pytest.raises(model_tiers.ModelUnavailable, match="retirements of openai.codex are incomplete, 1 of 1 unusable"):
         model_tiers.resolve("codex", "standard", now=NOW)
 
 
