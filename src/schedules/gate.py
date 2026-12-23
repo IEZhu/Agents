@@ -37,7 +37,10 @@ CLAIM_TTL = timedelta(hours=6)
 WIP_LIMIT = 1
 OWNER_ID = 5370211  # WonderMr (design 5.1)
 # Allowlisted review bots by login and numeric account ID (design 5.2). Both must match.
-TRUSTED_BOTS = {"coderabbitai[bot]": 136622811, "copilot-pull-request-reviewer[bot]": 175728472}
+# Gemini Code Assist joined on the owner's decision of 2026-12-23; its ID is the GitHub account of
+# gemini-code-assist[bot] (GET /users/gemini-code-assist[bot]).
+TRUSTED_BOTS = {"coderabbitai[bot]": 136622811, "copilot-pull-request-reviewer[bot]": 175728472,
+                "gemini-code-assist[bot]": 176961590}
 FINISHED = ("complete", "complete_with_followups")
 _BRANCH = re.compile(r"^claude/autodev-(\d+)(?:-|$)")
 _STATE = re.compile(r"\A<!-- autodev -->\r?\n<!-- autodev:state (\{.*?\}) -->", re.S)

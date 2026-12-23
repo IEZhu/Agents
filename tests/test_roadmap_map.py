@@ -739,6 +739,15 @@ READINESS_FAILURES = {
         total_count=2, check_runs=[run for run in runs["check_runs"] if run["name"] != "CodeRabbit"]), "CodeRabbit"),
     "CodeRabbit skipped": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(conclusion="skipped"),
                            "CodeRabbit"),
+    # CodeRabbit's own runs as it concluded them on this repository's heads on 2026-12-22: only a finished
+    # review concludes success.
+    "CodeRabbit paused": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
+        conclusion="skipped", output={"title": "Review paused"}), "CodeRabbit"),
+    "CodeRabbit skipped for its base branch": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
+        conclusion="skipped", output={"title": "Review skipped: reviews are disabled for this base branch"}),
+                                               "CodeRabbit"),
+    "CodeRabbit rate limited": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
+        conclusion="neutral", output={"title": "Review rate limited"}), "CodeRabbit"),
     "CodeRabbit from another app": (lambda runs, reviews, comments: _run(runs, "CodeRabbit").update(
         app={"slug": "github-actions"}), "CodeRabbit"),
     "Copilot on an older head": (lambda runs, reviews, comments: reviews[0].update(commit_id=SHA841), "Copilot"),
@@ -765,6 +774,32 @@ def test_a_pull_request_whose_head_is_not_ready_is_not_ready_to_merge(case):
     assert 840 not in [item["number"] for item in data["owner"]["ready"]] and not pull["ready"] and reason in pull["why"]
     is_ready, why = rm.merge_ready(SHA840, runs, reviews, comments)
     assert not is_ready and reason in why
+
+
+def test_a_head_coderabbit_paused_passes_the_checks_yet_has_no_review():
+    # A paused or skipped CodeRabbit run concludes skipped, which the check rule counts as green; only the
+    # bot rule, which wants success, keeps such a head from being ready.
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    runs, reviews, comments = source["check_runs"][SHA840], source["reviews"]["840"], source["review_comments"]["840"]
+    _run(runs, "CodeRabbit").update(conclusion="skipped", output={"title": "Review paused"})
+    assert rm.ci_summary(runs)["state"] == "green"
+    assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": False, "copilot": True}
+    assert rm.merge_ready(SHA840, runs, reviews, comments) == (
+        False, "CodeRabbit's check run did not succeed on its head")
+
+
+def test_the_documentation_names_both_places_the_map_is_stricter_than_the_merge_rule():
+    # The merge rule accepts a contract-validated second review, and one of an earlier head when the later
+    # commits only fix findings or bring in the target; the map sees neither, and its documentation says so.
+    doc = " ".join((ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8").split())
+    assert "so the map shows such a pull request as not ready until Copilot reviews its head." in doc
+    assert ("The rule also lets a second review of an earlier head count when every later commit only fixes "
+            "review findings or brings in the target branch unchanged, while the map wants Copilot's review of "
+            "the current head itself (its `commit_id`), so there too the map is stricter than the rule") in doc
+    # What the sentence describes: a Copilot review of the head before does not count for this one.
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    runs, reviews = source["check_runs"][SHA840], [copilot_review(SHA841)]
+    assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": True, "copilot": False}
 
 
 def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_not():
@@ -2164,9 +2199,11 @@ def test_the_review_bots_are_the_accounts_the_autodev_gate_allowlists():
     from src.schedules import gate
     assert set(rm.REVIEW_BOTS) == set(gate.TRUSTED_BOTS.values())
     # The fixture names a review bot by its id, and no login but Copilot's; the only other account it names is
-    # the pipeline's, which opens the self-development pull requests and writes their state comments.
+    # the pipeline's, which opens the self-development pull requests and writes their state comments. It was
+    # recorded before Gemini Code Assist joined (#1030), so it names CodeRabbit and Copilot only.
     ids = {int(found) for found in re.findall(r'"user":\s*\{\s*"id":\s*(\d+)', FIXTURE.read_text(encoding="utf-8"))}
-    assert ids == set(rm.REVIEW_BOTS) | {PIPELINE["id"]}
+    assert ids == set(rm.REVIEW_BOTS) - {176961590} | {PIPELINE["id"]}
+    assert rm.review_bot({"id": 176961590, "login": "gemini-code-assist[bot]"}) == "gemini"
 
 
 def test_every_read_is_a_get_and_the_closed_issues_reach_back_over_the_widest_window():

@@ -150,8 +150,22 @@ its base changed while the map read it, and on that head:
 - both trusted review bots finished: the `CodeRabbit` check run of the `coderabbitai` app
   concluded `success`, and `copilot-pull-request-reviewer[bot]` left a review of that head (its
   `commit_id`) with a body. Copilot leaves an empty `COMMENTED` review when it only replies in a
-  thread, so an empty one does not count;
+  thread, so an empty one does not count. CodeRabbit's own run passes the rule above when it
+  concluded `skipped`, as `Review paused` and `Review skipped` do, but only `success` is a review,
+  so a head CodeRabbit skipped or paused is not ready (`bot_state` in `scripts/roadmap_map.py`);
 - no review thread is open on its current lines.
+
+The owner's merge rule ([pr-review](../flows/pr-review.md#5-merge-when-ready)) also accepts a
+contract-validated review by a model of another family in place of Copilot's. That review is
+recorded in the session's working record and report, not in anything the map reads, so the map
+shows such a pull request as not ready until Copilot reviews its head. The map does not count
+Gemini Code Assist's review either, which the rule accepts too, nor a CodeRabbit review reported as
+a successful commit status, since it reads only CodeRabbit's check runs; in both cases it shows the
+pull request as not ready. The rule also lets a second
+review of an earlier head count when every later commit only fixes review findings or brings in the
+target branch unchanged, while the map wants Copilot's review of the current head itself (its
+`commit_id`), so there too the map is stricter than the rule and shows the pull request as not
+ready.
 
 GitHub's REST answers do not say whether a review thread is resolved; its GraphQL API does, and the
 build makes only REST `GET` requests. The closest signal they give is whether a thread is outdated:

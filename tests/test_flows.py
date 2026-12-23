@@ -1,9 +1,13 @@
 """Installed workflow discovery, confinement and fresh instruction delivery."""
 import hashlib
+from pathlib import Path
 
 import pytest
+import yaml
 
 from src.flows import FlowCatalog, FlowError, execution_bundle
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.fixture
@@ -113,7 +117,10 @@ def test_pr_review_reads_the_merge_gating_from_more_than_one_endpoint():
                    "A registered reviewer is still not a review.",
                    "takes `reviewEffort`, whose values are `LITE`, `BALANCED`, `MAX` and `AUTO`",
                    # Two requests were spent on heads CodeRabbit had already picked up.
-                   "Read the head's own check runs before asking it for anything",
+                   # CodeRabbit can report its run as a commit status instead of a check run (#1030).
+                   "Read the head's own check runs and commit statuses before asking it for anything "
+                   "(`gh api repos/OWNER/REPO/commits/<sha>/check-runs` and "
+                   "`gh api repos/OWNER/REPO/commits/<sha>/statuses`).",
                    "What suppresses a request is a run still going or a completed review of that head",
                    "a rate-limited, paused or skipped status is a run of a kind and not a review"):
         assert phrase in review, phrase
@@ -147,24 +154,108 @@ def test_pr_review_looks_for_concurrent_sessions_without_requiring_the_coordinat
         assert phrase in review, phrase
 
 
-def test_pr_review_claims_a_reviewer_allowance_before_a_push():
-    """A push into a closed review window spent an automatic pass that no claim covered."""
+def test_coderabbit_reviews_a_pull_request_by_itself_only_when_it_opens():
+    """Every push started a CodeRabbit review, and 117 of them in seven days left one review an hour."""
+    config = yaml.safe_load((REPO_ROOT / ".coderabbit.yaml").read_text(encoding="utf-8"))
+    auto_review = config["reviews"]["auto_review"]
+    assert auto_review["auto_incremental_review"] is False
+    # The base list and the merge with the web settings stay as they were.
+    assert auto_review["base_branches"] == ["^dev$"]
+    assert config["inheritance"] is True
+
+
+def test_pr_review_asks_coderabbit_once_per_round_after_the_push():
+    """Every push started a CodeRabbit review: 117 in seven days, about 4.9 per merged pull request."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
-    for phrase in ("**Acquire before an explicit request or re-request, and before a push.**",
-                   "A push to the head of an open pull request spends the allowance of every "
-                   "reviewer that reviews its base branch automatically",
-                   "Acquire those keys before the push and publish the pass it starts as consumed",
-                   "An automatic pass cannot be held back once the push has landed, so claim the "
-                   "allowance before the push",
-                   "under the claim taken before the push (item 1)",
+    for phrase in ("**A push starts no CodeRabbit pass.**",
+                   "sets `reviews.auto_review.auto_incremental_review` to `false`, so CodeRabbit reviews "
+                   "a pull request by itself only when it opens or leaves draft",
+                   "the round's fixes go out in one push",
+                   "then the session holding CodeRabbit's `external_quota` claim",
+                   "posts one `@coderabbitai review` comment on the pull request, which reviews the commits "
+                   "since CodeRabbit's last review",
+                   # A full review spends the same allowance on files already reviewed.
+                   "Never post `@coderabbitai full review`",
+                   # A head that predates the setting still has a pass on every push.
+                   "still gets a pass on every push",
+                   "(`git show <head>:.coderabbit.yaml`)",
+                   "A push to a head with the setting starts nothing, so each round's head needs its one "
+                   "explicit request",
+                   "Updating the branch from a target that carries the file does not by itself bring a "
+                   "review of the new head",
+                   # A round CodeRabbit cannot review now does not wait for it. The rate-limit row,
+                   # the pause rules and autodev item 5 ask once more after every pause, so this does
+                   # too: two paused requests in one round must not leave the head unaskable.
+                   "CodeRabbit is asked at most once per round, and once more after each pause that answered "
+                   "one of its requests has passed, while the head still has no review; the head's first "
+                   "unanswered request, as [Claim a reviewer's allowance]"
+                   "(#claim-a-reviewers-allowance-before-spending-it) item 5 defines it, allows one more.",
+                   # The whole trigger list, so a condition added to it fails the pin. A request CodeRabbit
+                   # never answered held the key for good; after a second one the round goes on without it.
+                   "A round whose request cannot go out, because another session holds CodeRabbit's key or a "
+                   "pause is ahead, or whose request was answered with a pause, or whose second request went "
+                   "unanswered too, does not wait for CodeRabbit: the local independent review covers that round.",
+                   "it does not stand in for CodeRabbit's review of the final head, which a merge still needs",
+                   # Step 4 asks after the round's one push.
+                   # A rate-limited or paused run of the head is finished, yet it is no review. Each phrase
+                   # runs past its last word, so a condition appended to it ("or skipped") fails the pin.
+                   "post one `@coderabbitai review` comment when CodeRabbit is not paused and no run of this "
+                   "head is going or has completed a review, and re-request Copilot when the integration is "
+                   "available",
+                   "request one as for any other round when no run of that head is going or has completed a "
+                   "review. |",
+                   # Step 4 item 7's whole trigger list, so a reason added to it fails the pin.
+                   "A reviewer whose key another session holds, or whose pause is ahead, is not asked this round, "
+                   "and for CodeRabbit the local independent review of "
+                   "[step 3](#3-obtain-reviews-for-the-current-head) covers the round instead."):
+        assert phrase in review, phrase
+    for gone in ("CodeRabbit normally reviews subsequent pushes automatically",
+                 "A push inside an open window is reviewed without any request.",
+                 "is reviewed automatically after its next push",
+                 "once more after a pause that answered the request has passed"):
+        assert gone not in review, gone
+
+
+def test_pr_review_claims_a_reviewer_allowance_before_it_is_spent():
+    """A pass that started by itself spent an allowance that no claim covered."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("**Acquire before an explicit request or re-request, and before a pass that starts "
+                   "by itself.**",
+                   # The request spends CodeRabbit's allowance now, not the push.
+                   "CodeRabbit's allowance is spent by the one `@coderabbitai review` that follows a "
+                   "round's push, not by the push",
+                   # The passes that still start by themselves; a draft opening is not one of them.
+                   "CodeRabbit's opening review when this flow opens the pull request or marks a draft ready "
+                   "(opening a draft starts none, so acquire before marking it ready, not before opening it), "
+                   "and the pass of a push to a head without that setting",
+                   # A pass that never appears does not hold the key for good.
+                   "A claim held for a pass, after an opening as after a push, waits a few minutes at most: "
+                   "when no run of that head appears in that time, the pass did not start, so release the "
+                   "claim without a `consumed` record and, once this session holds no claim, request that "
+                   "reviewer's review of the head once, as item 1 says.",
+                   # A request nobody answers does not hold the key for good either.
+                   "A claim held for a request waits a few minutes at most as well: when neither a reply to the "
+                   "request nor a run of the head appears in that time, the request went unanswered, so release "
+                   "the claim without a `consumed` record, record the request as unanswered in the working record, "
+                   "and allow the head one more request, under a new `acquire` once this session holds no claim, "
+                   "and none after a second unanswered one ([step 3](#3-obtain-reviews-for-the-current-head)).",
+                   "hold each key whose pass is still to come as item 5 holds a claim taken before a push, "
+                   "and publish the pass it starts as consumed (item 6).",
+                   "A pass that starts by itself, on the opening of a pull request or on a push to a head "
+                   "without the setting, cannot be held back once it is triggered, so claim the allowance "
+                   "before that",
                    "### Claim a reviewer's allowance before spending it",
-                   "Claim each reviewer's allowance right before that push, because the push "
-                   "starts their automatic passes",
-                   "Make the request under the claim taken before the push in item 4",
-                   # The branch update of step 1 pushes into an open pull request too.
-                   "When the pull request is already open, this push starts the reviewers' "
-                   "automatic passes, so first register the reviewer allowance keys",
-                   "just as a request does, wherever this flow makes it: updating the branch in",
+                   # An accepted request spends the allowance as an automatic pass does.
+                   "**Publish a spent allowance as consumed.**",
+                   "an explicit request the reviewer accepted spends it too",
+                   "under the claim taken before it (item 1) rather than a claim taken after the fact",
+                   "A request the reviewer accepted is published as consumed (item 6) before its claim is "
+                   "released.",
+                   # The branch update of step 1 still claims when its push starts a pass.
+                   "When the pull request is already open and this push starts a reviewer's automatic pass, "
+                   "as it does for CodeRabbit only on a head whose `.coderabbit.yaml` leaves its reviews of "
+                   "later pushes on",
+                   "wherever this flow pushes: updating the branch in",
                    "or pushing a round's fixes in",
                    # A claim taken before a push outlives another reviewer's pause.
                    "A claim taken before a push stays held until that reviewer's automatic pass "
@@ -176,6 +267,60 @@ def test_pr_review_claims_a_reviewer_allowance_before_a_push():
                    "When the outcome is unclear, for example because the command ended without an "
                    "answer, it keeps the claim until the outcome is established."):
         assert phrase in review, phrase
+    # Every push no longer spends CodeRabbit's allowance, so no step claims it for that reason.
+    for gone in ("A push to the head of an open pull request spends the allowance of every reviewer",
+                 "because the push starts their automatic passes",
+                 "Make the request under the claim taken before the push in item 4"):
+        assert gone not in review, gone
+
+
+def test_pr_review_makes_one_acquire_per_round():
+    """A head without the setting claimed CodeRabbit before the push, then a second acquire for Copilot
+    met the coordinator's claim_conflict, which src/cooperation/service.py raises while a claim is held."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("because a claim set is all-or-none and the coordinator refuses a second `acquire` with "
+                   "`claim_conflict` while this session holds any claim",
+                   "When such a pass starts, make the round's `acquire` before the opening or the push, naming "
+                   "the reviewers whose pass it starts and every reviewer the round then asks",
+                   "and send those requests under it",
+                   # Run on to the sentence's end, so a second moment for the acquire fails the pin.
+                   "Only when no reviewer runs on the push does the `acquire` wait until after it, right before "
+                   "the round's requests, the `@coderabbitai review` among them.",
+                   # A refusal takes nothing, so the round goes on with one new acquire.
+                   "A refused `acquire` takes no claim at all, so continuing means one new `acquire` of the "
+                   "other reviewers' keys without that one.",
+                   # A pass that starts by itself spends the held allowance anyway: the action that starts it
+                   # waits a bounded time for the key, or goes ahead and says the pass ran without the claim.
+                   "Leaving the key out does not keep that reviewer out of an action that starts its pass by "
+                   "itself, which spends the allowance whether its key is claimed or not: opening the pull "
+                   "request, marking a draft ready, or a push to a head without the setting of "
+                   "[step 3](#3-obtain-reviews-for-the-current-head).",
+                   "Hold such an action for a few minutes at most, reading the key with a `cooperation_read` whose "
+                   "`quota_keys` name it until no live claim holds it, then make the round's `acquire` again with "
+                   "every key.",
+                   "When the key is still held by then, or the action cannot wait, take it under the other "
+                   "reviewers' keys only, and record in the working record and the final report that the pass "
+                   "ran without the claim.",
+                   "Beyond that bounded hold, do not wait on another session's claim in a loop.",
+                   # Copilot's key in the push's acquire waits for its request, not for a pass, and for
+                   # nothing else: the pin runs on to the sentence's end.
+                   "waits for no pass: it is released once that request is settled, as above, or with the other "
+                   "keys when the push was rejected.",
+                   # Step 4 item 4 and item 7, and step 1 item 3, say the same.
+                   "make the round's one `acquire` right before the push, naming that reviewer and every "
+                   "reviewer item 7 will ask",
+                   "When it starts none, acquire nothing before the push.",
+                   "That is the `acquire` of item 4 when the push started a reviewer's pass; only when it "
+                   "started none, make it now, naming every reviewer you ask.",
+                   "make one `acquire` naming that reviewer and every reviewer item 4 will then ask for the "
+                   "new head",
+                   "Claim its allowance first, in the round's one `acquire`,"):
+        assert phrase in review, phrase
+    for gone in ("acquire its key right before that request",
+                 "ask for the round's reviews under one `acquire` made then for every reviewer you ask",
+                 "claim that reviewer's allowance right before the push",
+                 "Acquire those keys before the opening or the push, hold them as item 5 holds"):
+        assert gone not in review, gone
 
 
 def test_pr_review_coordinates_a_shared_review_window():
@@ -251,6 +396,219 @@ def test_pr_review_reads_an_allowance_with_quota_keys():
         assert phrase in review, phrase
 
 
+def test_pr_review_states_the_owners_merge_rule():
+    """The cycle could end, and the pull request merge, with no bot review of the final head."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("## 5. Merge when ready")
+    merge = review[start:review.index("## 6. Report the outcome", start)]
+    for phrase in ("**The owner's merge rule: no merge without a CodeRabbit review of the final head and one "
+                   "second independent review.**",
+                   # Past `success` in both forms, so a second accepted conclusion fails the pin. A review
+                   # CodeRabbit reports as a commit status counts too, with its output covering the head (#1030).
+                   "CodeRabbit's review is its `CodeRabbit` check run on that head concluded `success`, or its "
+                   "commit status for that head in the state `success` "
+                   "([step 3](#3-obtain-reviews-for-the-current-head)), read under "
+                   "[Verify completion evidence](#verify-completion-evidence), which also requires its completed "
+                   "review output to cover that head, with its findings handled.",
+                   # A skipped or paused run is a run of a kind, never a review.
+                   "Only that is a review: a check run that concluded otherwise, such as a skipped or paused "
+                   "one on the head, or a commit status in another state, is not.",
+                   # The measurement was of check runs, so it says so.
+                   "every check run that concluded `success` was a finished review",
+                   # A platform with neither form still has CodeRabbit's completed review of the head.
+                   "On a platform that gives CodeRabbit neither a check run nor a commit status, its completed "
+                   "review of that head, read under the same section, is the review.",
+                   "`Review paused`, `Review skipped` and `No files to review` concluded `skipped`",
+                   # Gemini Code Assist joined on the owner's decision of 2026-12-23.
+                   "The second review is Copilot's completed review, Gemini Code Assist's completed review (its "
+                   "`gemini-code-assist` bot, a reviewer the owner added on 2026-12-23), or a contract-validated "
+                   "review by a model of another family than the one that wrote the change, recorded with its "
+                   "`contract_revision`",
+                   # On to the reason, so another kind of later commit appended to the list fails the pin.
+                   "one of an earlier head still counts when every later commit only fixes review findings or "
+                   "brings in the target branch unchanged, because CodeRabbit's review of the final head covers "
+                   "those commits.",
+                   "While either review is missing, do not merge: report which one, and its earliest next "
+                   "attempt. A `no-merge` run makes the same check",
+                   "on a model of another family when it is the second review"):
+        assert phrase in merge, phrase
+    # A cycle that ends without CodeRabbit no longer leads to a merge.
+    for phrase in ("A cycle that ends without CodeRabbit's review of the final head does not meet the "
+                   "[merge conditions](#5-merge-when-ready)",
+                   "They still need CodeRabbit's review of the final head and a second independent review, so "
+                   "such a pull request waits for those rather than merging, and is a blocker for the owner's "
+                   "decision when no request can bring CodeRabbit's review."):
+        assert phrase in review, phrase
+    assert "A `no-merge` run skips this check" not in review
+
+
+def test_pr_review_states_one_rule_for_the_local_review_of_a_round():
+    """Step 3 gave every round CodeRabbit could not take a fresh local review, while step 5 gave fixes
+    for a contract-validated review's findings the session's own review, and the triage never counted
+    the rounds the local review covered."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("One rule holds here and in step 5: a round whose changes only fix findings of a "
+                   "contract-validated review, a local one or the second review, gets the session's own review "
+                   "instead of another contract-validated one.",
+                   "A round the local review covers counts toward the third-round triage of "
+                   "[Keep the cycle converging](#keep-the-cycle-converging) like one a bot reviewed.",
+                   "a round whose changes only fix findings of a contract-validated review gets the session's own "
+                   "review, not another contract-validated one ([step 3](#3-obtain-reviews-for-the-current-head))",
+                   "each head with a completed bot review is one, and so is each head the local independent "
+                   "review of [step 3](#3-obtain-reviews-for-the-current-head) covered in CodeRabbit's place."):
+        assert phrase in review, phrase
+    assert "fixes for them get the session's own review, not another subagent round" not in review
+
+
+def test_pr_review_routes_and_records_the_second_review_by_family():
+    """The second review had to come from another family, yet the flow named no way to start one and
+    recorded no model, so a worker of the writer's own family could pass for it."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in ("recorded with its `contract_revision`, the `result_sha256` that `validate_subagent_result` "
+                   "returned, the model the worker ran on and the model that wrote the change, in the working "
+                   "record and the final report",
+                   "A worker of the writer's family is not the second review, however it was prepared and "
+                   "validated.",
+                   # The route in this tree: autodev's worker service reviews on Codex by default.
+                   "an autodev run's worker service runs [code-review-pass](code-review-pass.md) on Codex by "
+                   "default",
+                   "so an attempt that fell back to the writer's family is not the second review",
+                   # The route waits only for a reviewer the owner's rule names.
+                   "Where no worker of another family than the writer's can be started, the session asks the "
+                   "owner for the second review, or waits for a review from Copilot or Gemini Code Assist; Gemini "
+                   "Code Assist reviews a pull request when it opens and, on a later head, once a `/gemini review` "
+                   "comment asks it, at most once per round. Require",
+                   # The report carries both models.
+                   "with the `contract_revision`, `result_sha256`, worker's model and writer's model of a "
+                   "contract-validated one, or which of them is missing"):
+        assert phrase in review, phrase
+    assert "another bot of another family that the owner configured as a second reviewer" not in review
+
+
+def test_pr_review_blocks_a_final_head_no_request_can_bring_a_coderabbit_review_to():
+    """A final head whose CodeRabbit run concluded skipped with no files to review, or a CodeRabbit that is
+    explicitly unavailable, has no next attempt, so waiting for it never ends and autodev called it complete."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    start = review.index("## 5. Merge when ready")
+    merge = review[start:review.index("## 6. Report the outcome", start)]
+    for phrase in ("A missing CodeRabbit review that no request can bring has no next attempt: a run of the "
+                   "final head that concluded `skipped` for a reason a request does not change, such as "
+                   "`No files to review` on a diff of files CodeRabbit leaves out",
+                   "or a CodeRabbit that is explicitly unavailable.",
+                   "Report it as a blocker for the owner's decision, with that run or that evidence, never as "
+                   "waiting for a review and never as ready."):
+        assert phrase in merge, phrase
+    assert ("report the pull request as waiting for that review, with CodeRabbit's next attempt time, or as "
+            "blocked for the owner's decision when no request can bring it, as step 5 says.") in review
+    autodev = review[review.index("## Autodev mode"):]
+    assert ("unless the final head lacks a CodeRabbit review that no request can bring "
+            "([step 5](#5-merge-when-ready)): a run of it that concluded `skipped` for a reason a request does "
+            "not change, or an explicitly unavailable CodeRabbit, ends `review_status: blocked` with that "
+            "reason, for the owner's decision, never `complete` or `complete_with_followups`.") in autodev
+
+
+def test_pr_review_autodev_blocks_a_final_head_no_second_review_covers():
+    """Autodev checked only CodeRabbit's half of the owner's rule: with no Copilot review of the opening head and
+    every code-review-pass attempt fallen back to the family that wrote the change, the run still ended complete
+    and its result named no missing review."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    # A quota response is a Copilot review object too, so only a completed one counts, as step 5 says.
+    assert ("The second review of the owner's merge rule gates the same way: when neither a completed Copilot "
+            "or Gemini Code Assist review nor an accepted [code-review-pass](code-review-pass.md) attempt whose `client_applied` in "
+            "`{state_copy}/worker-log.json` is a client of another family than the stages that wrote the change "
+            "covers the final head, itself or as step 5 lets a review of an earlier head count, the run ends "
+            "`review_status: blocked` with that missing review as the reason, for the owner, never `complete` or "
+            "`complete_with_followups`.") in autodev
+
+
+def test_pr_review_autodev_blocks_at_the_round_limit_while_a_required_review_is_missing():
+    """CodeRabbit on #1030: at the bot-round limit item 8 reported complete_with_followups, which item 10
+    forbids while a required review is missing, and the gate resumes no run at the limit, so the owner who
+    brought the missing review could not finish the pull request through autodev."""
+    from datetime import datetime, timezone
+
+    from src.schedules import gate
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("A review that the owner's merge rule requires and that the final head still lacks at the limit, "
+                   "CodeRabbit's or the second one of item 10, ends the run the same way: `review_status: blocked` "
+                   "with that missing review as the reason, never `complete_with_followups`.",
+                   "The gate resumes no run once the limit is reached, not even one the owner requests "
+                   "([gate rule 1](autodev-gate.md#rules)), so the owner continues the pull request interactively "
+                   "from there ([autodev](autodev.md#run-it-interactively))."):
+        assert phrase in autodev, phrase
+    # The gate behaves as the flow says: at the limit a requested resume waits, below it the same request resumes.
+    head = "b" * 40
+    pull = {"number": 7, "state": "open", "labels": [{"name": "autodev"}],
+            "head": {"ref": "claude/autodev-1-fix", "sha": head, "repo": {"full_name": "OWNER/REPO"}}}
+
+    def decide(rounds):
+        state = ('<!-- autodev -->\n<!-- autodev:state {"head": "%s", "next_attempt": null, "rounds": %d, '
+                 '"review_status": "blocked", "findings": []} -->' % (head, rounds))
+        snapshot = {"repository": "OWNER/REPO", "pulls": [pull], "pull_details": {"7": pull},
+                    "issue_comments": {"7": [{"id": 11, "body": state}]}, "reviews": {"7": []},
+                    "review_comments": {"7": []}}
+        return gate.gate(snapshot, [11], max_bot_rounds=3, now=datetime(2026, 12, 23, tzinfo=timezone.utc), pr=7)
+
+    limit = decide(3)
+    assert limit.decision == "wait" and "bot-round limit (3) is exhausted" in limit.reason
+    assert decide(2).decision == "resume"
+
+
+def test_pr_review_autodev_asks_a_resumed_runs_worker_service_for_the_second_review():
+    """CodeRabbit on #1030: a resumed run opens a fresh worker service, so its worker log no longer held the
+    code-review-pass of another family that the run before it had accepted for the same head, and with no
+    Copilot review it reported the second review missing although one existed."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    # On to each sentence's end, so another source of the review or another way out fails the pin.
+    for phrase in ("A run the gate resumed opens a fresh worker service, whose `{state_copy}/worker-log.json` lists "
+                   "no attempt of an earlier run, so before such a run reports the second review missing it asks its "
+                   "own worker service for a fresh code-review-pass of the final head, as item 1 requests a review "
+                   "(the handover bundle, then `{worker_cmd} review` and `{worker_cmd} wait`), decides that pass's "
+                   "findings as item 1 says, and counts it only when its `client_applied` is a client of another "
+                   "family than the stages that wrote the change.",
+                   "When the stage has no `{worker_cmd}`, that pass falls back to the writer's family, or the worker "
+                   "service refuses it or it fails, the run ends `review_status: blocked` naming the missing review, "
+                   "as above."):
+        assert phrase in autodev, phrase
+
+
+def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
+    """The issue flows, the queue and the playbook said that a push started the bots' reviews."""
+    catalog = FlowCatalog()
+    texts = {name: " ".join(catalog.load(name).content.split())
+             for name in ("issue-agent", "issue-implementation", "pr-queue")}
+    texts["playbook"] = " ".join((REPO_ROOT / "docs" / "session-playbook.md").read_text(encoding="utf-8").split())
+    for name in ("issue-agent", "issue-implementation"):
+        assert "because each pushed head is a new review round" in texts[name], name
+        assert "each push starts the bots' reviews" not in texts[name], name
+    assert "what stacking costs is that opening review" in texts["pr-queue"]
+    # The playbook names the head's setting, since a head without it still gets a pass on every push.
+    for phrase in ("On a head whose `.coderabbit.yaml` turns off CodeRabbit's reviews of later pushes, a later push "
+                   "starts no CodeRabbit review: after that push,",
+                   "A head without that setting still gets a pass on every push, so "
+                   "[obtain reviews](../flows/pr-review.md#3-obtain-reviews-for-the-current-head) reads the head's "
+                   "file before asking."):
+        assert phrase in texts["playbook"], phrase
+    assert "the fixes once. A later push starts no CodeRabbit review" not in texts["playbook"]
+    assert "CodeRabbit normally reviews later pushes" not in texts["playbook"]
+
+
+def test_issue_implementation_asks_for_reviews_after_a_push_to_an_open_pull_request():
+    """Step 6 only confirmed that reviews started, which a push to a pull request already open no longer does."""
+    implementation = " ".join(FlowCatalog().load("issue-implementation").content.split())
+    for phrase in ("2. Confirm reviews started for the current remote head. Opening the pull request starts them; "
+                   "after a push to a pull request that was already open, as on a continued branch, ask for them "
+                   "as [pr-review](pr-review.md#4-resolve-findings-and-repeat) step 4, item 7 says, because such a "
+                   "push starts no CodeRabbit review where `.coderabbit.yaml` turns off its reviews of later "
+                   "pushes.",
+                   "Wait with bounded waits and backoff while an available bot is queued, running or not yet "
+                   "visible."):
+        assert phrase in implementation, phrase
+
+
 def test_pr_review_hands_ci_to_the_host_monitor_and_reads_the_review_summary():
     """#614: CI was polled by hand beside an unoffered host monitor, and a clean list hid a race."""
     review = " ".join(FlowCatalog().load("pr-review").content.split())
@@ -273,6 +631,147 @@ def test_pr_review_autodev_reads_the_gating_before_a_state_comment_states_mergea
                    "that comment or the description says anything about mergeability",
                    "`mergeable_state` alone does not say which approvals and checks gate the base branch"):
         assert phrase in autodev, phrase
+
+
+def test_pr_review_autodev_requests_coderabbit_after_each_push():
+    """A push to a head with the setting starts no CodeRabbit pass, so a run that only pushed would wait for
+    nothing. It asked only after its own push, so a head an earlier run or a person pushed got no request.
+    Autodev heads are cut from main, whose file lacked the setting, so every push there still started a pass,
+    and a request read before that pass showed went out beside it."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("What a push does depends on the head's own `.coderabbit.yaml`, as in "
+                   "[step 3](#3-obtain-reviews-for-the-current-head): read it with "
+                   "`git show <head>:.coderabbit.yaml` in `{worktree}`.",
+                   "On a head that sets `reviews.auto_review.auto_incremental_review` to `false`, a push starts no "
+                   "CodeRabbit pass and only opening the pull request does; on a head without that setting, every "
+                   "push starts one as well.",
+                   "Autodev heads lack the setting until it reaches `main`: each branch is cut from `main`, and a "
+                   "run cannot change that file, a control path, so read the file rather than assume either case.",
+                   # Without the setting the push's own pass comes first, so the read waits for it.
+                   "On a head without the setting, read its check runs and its commit status for this no sooner "
+                   "than a few minutes after its arrival: until then the push's own pass may not show yet, a request "
+                   "beside it would be redundant, and the head waits for that pass (item 9).",
+                   # The trigger is the head, not this run's push; past `success`, so a skipped run added to
+                   # the list fails the pin. A push's pass stopped by the rate limit leaves no request to hold
+                   # the next one back, so the pause is in the trigger itself.
+                   "Ask on the head, not only after your own push: whenever the current head has no CodeRabbit "
+                   "run queued, in progress or concluded `success`, no CodeRabbit pause is ahead and no earlier "
+                   "request counts for it, ask CodeRabbit for that head once, with the exact comment "
+                   "`@coderabbitai review` (`{gh_cmd} comment`, without the marker), never "
+                   "`@coderabbitai full review`.",
+                   "That covers a head this run pushed, one an earlier run pushed without asking, and one "
+                   "someone else pushed.",
+                   # A push's own pass can meet the rate limit as a request does.
+                   "apply: a request answered with a rate limit, or a push's pass that met one, is a pause that "
+                   "ends the session as item 9 says, and the resumed run asks again once the pause has passed if "
+                   "the head still has no CodeRabbit review, although a request that pause answered counts for it.",
+                   "On a head with the setting of item 5 a push alone gives CodeRabbit nothing to run, so the head "
+                   "waits for it only after a request that counts for that head under item 5, until a CodeRabbit "
+                   "run of the head, its check run or its commit status as item 5 reads them, shows; a head "
+                   "without the setting also waits for the pass its push starts, from the push until item 5's "
+                   "read a few minutes later finds that pass or asks for one.",
+                   # Once a run of the head has shown, only its own state keeps the head waiting: a request
+                   # a skipped run answered leaves nothing to wait for, and item 10 decides.
+                   "When the current head waits for a bot review (a request or a push whose run has not shown yet, "
+                   "or a review queued, running or paused), end the session with `review_status: waiting_bots`",
+                   # The broker still accepts both commands; the flow sends one.
+                   "this flow sends only the first (item 5)"):
+        assert phrase in autodev, phrase
+    for gone in ("Request CodeRabbit with the exact comment",
+                 "After each push to the open pull request, ask CodeRabbit for that head once",
+                 # Both assumed every head has the setting.
+                 "A push starts no CodeRabbit pass ([step 3](#3-obtain-reviews-for-the-current-head)); only "
+                 "opening the pull request does.",
+                 "A push alone gives CodeRabbit nothing to run, so a head waits"):
+        assert gone not in autodev, gone
+
+
+def test_pr_review_autodev_counts_a_request_by_the_heads_arrival_and_bounds_the_wait():
+    """A request counted for a head when it was newer than the head commit, yet a commit's date is not when the
+    head reached the pull request: a head pushed after the request for the one before it got no request, and
+    every resumed run found the same comment and waited again. A request CodeRabbit never answered looped the
+    same way, since the gate resumes a waiting run until its rounds run out and no review raises them."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("An earlier `@coderabbitai review` comment among the pull request's comments "
+                   "(`{gh_cmd} read '{\"endpoint\": \"issue_comments\", \"number\": <PR>, \"page\": 1}'` and its "
+                   "later pages while `next_page` is true) counts only when the owner account or the pull request's "
+                   "author wrote it,",
+                   "Such a comment counts for the head only when it is newer than the head's arrival on the pull "
+                   "request, which is the time of your own push of it or else the earliest of the `started_at` of "
+                   "its check runs and the `created_at` of its commit statuses, or when CodeRabbit answered it on "
+                   "that head: on a head with the setting, a CodeRabbit run of the head that started after the "
+                   "request (a status by its `created_at`); on a head without it no run shows that, since the "
+                   "push's own pass starts one too.",
+                   "A commit's own date is not its arrival: a head pushed after a request for the head before it "
+                   "gets its own request.",
+                   # The wait for an answer is bounded: one more request, then the owner decides.
+                   "A request that counts for the head but that no CodeRabbit run of the head followed within a "
+                   "few minutes went unanswered: ask once more although it counts, and when that request goes "
+                   "unanswered too, end `review_status: blocked` with that reason instead of waiting again.",
+                   "After a second unanswered request it waits no more: item 5 ends the run blocked."):
+        assert phrase in autodev, phrase
+    assert "one newer than the head commit" not in autodev
+
+
+def test_pr_review_autodev_counts_only_a_trusted_accounts_request_for_coderabbit():
+    """CodeRabbit on #1030: item 5 counted any earlier `@coderabbitai review` comment by its words and its time, so a
+    comment from anyone who can comment on the pull request could use up the head's requests and leave the run
+    waiting, or blocked after a second unanswered one."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    # On to the sentence's end, so a third account added to the two fails the pin.
+    assert ("counts only when the owner account or the pull request's author wrote it, matched by its numeric "
+            "`user.id` (the owner's is `OWNER_ID` in `src/schedules/gate.py`, the author's the `user.id` that the "
+            "`pull` read gives), as item 3 counts a bot's reply only to a comment by the agent or the owner: anyone "
+            "who can comment can post the same words, and such a comment would use up the head's requests.") in autodev
+    assert "is true) counts for the head only when it is newer than" not in autodev
+    # The flow names the constant, so a rename leaves it pointing at nothing.
+    from src.schedules import gate
+    assert isinstance(gate.OWNER_ID, int) and not isinstance(gate.OWNER_ID, bool)
+
+
+def test_pr_review_reads_a_coderabbit_run_as_a_check_run_or_a_commit_status():
+    """CodeRabbit on #1030: the merge gate, the round rule and autodev items 5 and 9 read only CodeRabbit's check
+    run, so a review it reported as a commit status, or one on a platform without check runs, never counted, and
+    each of them asked again and spent the allowance on a head that already had its review."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    for phrase in (
+            # Step 3 defines the run once, and the round rule, the claim and the attempt state read it.
+            "CodeRabbit's run of a head is its `CodeRabbit` check run or its newest commit status for that head, one "
+            "whose `creator` is CodeRabbit's account: a status in the state `pending` is a run still going, and a "
+            "check run concluded `success` or a status in the state `success` is a completed review, read under "
+            "[Verify completion evidence](#verify-completion-evidence) like any other, so CodeRabbit's review output "
+            "has to cover that head as well.",
+            "On a platform that gives CodeRabbit neither a check run nor a commit status, its completed review of "
+            "that head stands for a completed run.",
+            "(for CodeRabbit its reply to the request or its run of the head as "
+            "[step 3](#3-obtain-reviews-for-the-current-head) defines it, for Copilot",
+            "For CodeRabbit, read an attempt's state from its own run of the head, its check run or its commit "
+            "status ([step 3](#3-obtain-reviews-for-the-current-head)), and from nothing else.",
+            "read its check runs and commit statuses, and request one as for any other round when no run of that "
+            "head is going or has completed a review. |",
+            "Read CodeRabbit's answer from its run of the head, its check run or its commit status as "
+            "[step 3](#3-obtain-reviews-for-the-current-head) says, or on a platform that gives it neither from its "
+            "reply and its review: a review going or finished, or a quota result."):
+        assert phrase in review, phrase
+    autodev = review[review.index("## Autodev mode"):]
+    # The broker's commit_status read is GitHub's combined status, whose entries name no creator.
+    assert ("A CodeRabbit run of a head is its `CodeRabbit` check run "
+            "(`{gh_cmd} read '{\"endpoint\": \"check_runs\", \"sha\": \"<sha>\"}'`) or its newest commit status for "
+            "that head, the entry of `statuses` in "
+            "`{gh_cmd} read '{\"endpoint\": \"commit_status\", \"sha\": \"<sha>\"}'` whose `context` is CodeRabbit's: "
+            "a status in the state `pending` is a run in progress and one in the state `success` a run concluded "
+            "`success`, which, like a check run concluded `success`, is CodeRabbit's review only as "
+            "[Verify completion evidence](#verify-completion-evidence) reads it, with its review output covering "
+            "that head.") in autodev
+    for gone in ("Read CodeRabbit's answer from its check run on the head",
+                 "read an attempt's state from its own check run on the head",
+                 "its reply to the request or its check run on the head",
+                 "concluded `success` in its check runs",
+                 "every run that concluded `success` was a finished review"):
+        assert gone not in review, gone
 
 
 def test_pr_review_looks_up_a_bots_completion_signal_before_deciding_it():
@@ -397,8 +896,11 @@ def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
             # pr-review's own rules are not relaxed by the queue.
             "merge no other item's branch into it",
             "a queue run carries `no-merge` into every item it\nstarts",
-            "Carrying `no-merge` moves one of those conditions onto this flow.",
-            "Never present an item\nas ready with neither.",
+            "Carrying `no-merge` takes none of those conditions away.",
+            # A named missing review is a blocker, never a second way to count as ready, so the whole
+            # sentence is pinned past its last word.
+            "An item counts as ready only with both reviews; otherwise it is not ready, and the report names "
+            "the missing review as its remaining blocker.",
             "Being next in a queue is not consent to merge an item,",
             "the merges are the owner's to make",
             # Corrections from the first review round of this flow, each of which a
@@ -479,6 +981,9 @@ def test_pr_queue_pins_the_steps_a_single_review_cannot_know():
             "orgs/<owner>/actions/runner-groups/<id>/runners",
             "a self-hosted runner is in reach exactly when it\n   sits in a group that covers the destination"):
         assert " ".join(phrase.split()) in queue, phrase
+    for gone in ("or the report names the missing review as that item's remaining blocker",
+                 "as ready with neither"):
+        assert gone not in queue, gone
     review = " ".join(catalog.load("pr-review").content.split())
     assert "run [pr-queue](pr-queue.md) instead" in review
 

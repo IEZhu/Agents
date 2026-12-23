@@ -83,10 +83,11 @@ DECISION = re.compile(r"(?:(?:the\s+)?owner(?:['’]s|s['’]?)?\s+)?(?:approved
                       r"|(?:the\s+)?owner(?:['’]s|s['’]?)?\s+(?:decisions?|decided)\b"
                       r"|decisions?\s*:|decided\s*:", re.IGNORECASE)
 MENTION = re.compile(r"(?<![\w.])@[\w-]+(?:\[bot\])?")
-# The Review rounds level. The two review bots by their numeric account ids, which never change: GitHub names
+# The Review rounds level. The review bots by their numeric account ids, which never change: GitHub names
 # Copilot's account one way on a review and another on an inline comment, so the id is what is matched.
-# src/schedules/gate.py allowlists the same two accounts.
-REVIEW_BOTS = {136622811: "coderabbit", 175728472: "copilot"}
+# src/schedules/gate.py allowlists the same accounts; Gemini Code Assist joined on 2026-12-23. Its review
+# counts as a round here, but bot_state still reads only CodeRabbit and Copilot (docs/roadmap-map.md).
+REVIEW_BOTS = {136622811: "coderabbit", 175728472: "copilot", 176961590: "gemini"}
 # Each bot's own severity words, in four bands: CodeRabbit labels a finding Critical, Major, Minor, Trivial or
 # Nitpick, Copilot names high, medium or low.
 SEVERITY_BANDS = {"critical": "high", "major": "high", "high": "high", "minor": "medium", "medium": "medium",
@@ -1191,7 +1192,7 @@ def pipeline_step(latest: dict | None, close_report: dict | None) -> dict:
 # --- review rounds --------------------------------------------------------------------------------
 
 def review_bot(user) -> str:
-    """'coderabbit' or 'copilot' for the account of a trusted review bot, matched by its numeric id; ''
+    """'coderabbit', 'copilot' or 'gemini' for the account of a trusted review bot, matched by its numeric id; ''
     for any other account."""
     if not isinstance(user, dict) or not _is_int(user.get("id")):
         return ""

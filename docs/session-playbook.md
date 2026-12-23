@@ -111,22 +111,33 @@ without long dashes or judgments about findings.
 Review the diff yourself before the bots, and every fix before pushing it.
 CodeRabbit and Copilot start the first review automatically in the expected GitHub
 setup. Confirm that they started. Handle each round's findings together and push
-the fixes once. CodeRabbit normally reviews later pushes; re-request Copilot
-explicitly after each push of fixes while it is available, at the Lite review
-effort: a review at Balanced (GitHub's default since 2026-09-28) stops further
-requests until the owner switches it. From the third round, fix in the PR only
-blocker, major, security, data-corrupting and production-code findings and
-regressions of the PR's own fixes, and move the rest to the PR's Follow-ups
+the fixes once. On a head whose `.coderabbit.yaml` turns off CodeRabbit's
+reviews of later pushes, a later push starts no CodeRabbit review: after that
+push, the session holding CodeRabbit's allowance claim asks for one with a
+single `@coderabbitai review` comment, never `@coderabbitai full review`, and a
+round CodeRabbit cannot take now gets the local independent review instead. A
+head without that setting still gets a pass on every push, so
+[obtain reviews](../flows/pr-review.md#3-obtain-reviews-for-the-current-head)
+reads the head's file before asking.
+Re-request Copilot explicitly after each push of fixes while it is available, at
+the Lite review effort: a review at Balanced (GitHub's default since
+2026-09-28) stops further requests until the owner switches it. From the third
+round, fix in the PR only blocker, major, security, data-corrupting and
+production-code findings and regressions of the PR's own fixes, and move the
+rest to the PR's Follow-ups
 ([converging](../flows/pr-review.md#keep-the-cycle-converging)).
 When a bot reports a quota limit, rate limit or error,
 follow the flow's [quota rules](../flows/pr-review.md#quota-rate-limits-and-errors):
 record the evidence and the next attempt time, pause that bot instead of
 re-requesting it on every push, and continue with the available bots. Use the
-flow's current-head review, validation, and merge conditions before finishing;
-changes that no bot reviewed need an independent review before a merge when they
-touch code, tests or configuration. Keep the branch current with the target before
-each review request and the final report; resolve conflicts keeping both sides'
-intent, and after a rebase push to the verified source remote with an explicit
+flow's current-head review, validation, and merge conditions before finishing:
+no merge without a CodeRabbit review of the final head and one second
+independent review, Copilot's or a contract-validated one by a model of another
+family ([merge when ready](../flows/pr-review.md#5-merge-when-ready)); a
+`CodeRabbit` check concluded skipped or paused on the head is not a review. Keep
+the branch current with the target before each review request and the final
+report; resolve conflicts keeping both sides' intent, and after a rebase push
+to the verified source remote with an explicit
 `--force-with-lease=refs/heads/<branch>:<last seen head>`, never relying on the
 default remote or upstream ([keep the branch current](../flows/pr-review.md#keep-the-branch-current-and-git-healthy)).
 

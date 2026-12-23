@@ -139,12 +139,16 @@ target branch can make a reviewed head unmergeable while the bots are working.
    repository forbids rewriting history or the branch is shared. Resolve each
    conflict by keeping the intent of both sides: read the merged change, adapt
    this branch to new names and interfaces, and update tests that both sides
-   touched. Run the relevant checks. When the pull request is already open,
-   this push starts the reviewers' automatic passes, so first register the
+   touched. Run the relevant checks. When the pull request is already open and
+   this push starts a reviewer's automatic pass, as it does for CodeRabbit only
+   on a head whose `.coderabbit.yaml` leaves its reviews of later pushes on
+   ([step 3](#3-obtain-reviews-for-the-current-head)), first register the
    reviewer allowance keys if this session has not yet (the registration later
-   in this step names them) and acquire them as
+   in this step names them) and make one `acquire` naming that reviewer and
+   every reviewer item 4 will then ask for the new head, as
    [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
-   describes. Then push to the source repository's remote
+   describes: while this session holds a claim, the coordinator refuses a
+   second `acquire`. Then push to the source repository's remote
    that step 1 verified, naming the destination and the lease explicitly:
    `git push <source remote> --force-with-lease=refs/heads/<branch>:<last seen head> HEAD:refs/heads/<branch>`
    after a rebase, or the same push without the lease after a merge. Never rely
@@ -295,26 +299,72 @@ into the base branches listed under `reviews.auto_review.base_branches` in
 the file must be present there. In Agents-Core the list holds `dev`, the
 target branch of every pull request. Confirm that those reviews actually
 started.
-CodeRabbit normally reviews subsequent pushes automatically, but its quota is
-often exhausted.
-Read the head's own check runs before asking it for anything
-(`gh api repos/OWNER/REPO/commits/<sha>/check-runs`). Its automatic pass starts
-within seconds of a push into a base branch it lists, so a request sent after
-that adds nothing and spends one of the few reviews the hourly allowance leaves:
-measured here, a push at 00:09:38Z had `CodeRabbit` `in_progress` at 00:10:07Z
-while the request sent at 00:10:13Z was already redundant. What suppresses a
-request is a run still going or a completed review of that head, and nothing
-else: a rate-limited, paused or skipped status is a run of a kind and not a
-review, and those are exactly the states the rows above tell you to retry once
-their wait has passed. An automatic pass cannot be held back once the push has
-landed, so claim the allowance before the push, as
+
+**A push starts no CodeRabbit pass.** The same file sets
+`reviews.auto_review.auto_incremental_review` to `false`, so CodeRabbit reviews
+a pull request by itself only when it opens or leaves draft. Every later round
+asks for its review: the round's fixes go out in one push
+([step 4](#4-resolve-findings-and-repeat)), then the session holding
+CodeRabbit's `external_quota` claim
+([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it))
+posts one `@coderabbitai review` comment on the pull request, which reviews the
+commits since CodeRabbit's last review. Never post `@coderabbitai full review`:
+it reviews every file again and spends the same allowance on findings already
+handled. A head whose `.coderabbit.yaml` lacks the setting, such as a branch
+cut before it reached the target and not updated since, still gets a pass on
+every push; read the file in the commit about to be pushed
+(`git show <head>:.coderabbit.yaml`) to know which applies.
+
+CodeRabbit is asked at most once per round, and once more after each pause
+that answered one of its requests has passed, while the head still has no
+review; the head's first unanswered request, as
+[Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
+item 5 defines it, allows one more. A round whose request cannot go out, because
+another session holds CodeRabbit's key or a pause is ahead, or whose request
+was answered with a pause, or whose second request went unanswered too, does
+not wait for CodeRabbit: the local independent review covers that round. It
+is a fresh contract-validated review of the round's changes, prepared and
+validated as the [merge conditions](#5-merge-when-ready) describe, and its
+findings are handled like a bot's. It keeps the cycle moving; it does not
+stand in for CodeRabbit's review of the final head, which a merge still
+needs. One rule
+holds here and in step 5: a round whose changes only fix findings of a
+contract-validated review, a local one or the second review, gets the
+session's own review instead of another contract-validated one. A round the
+local review covers counts toward the third-round triage of
+[Keep the cycle converging](#keep-the-cycle-converging) like one a bot
+reviewed.
+
+Read the head's own check runs and commit statuses before asking it for
+anything (`gh api repos/OWNER/REPO/commits/<sha>/check-runs` and
+`gh api repos/OWNER/REPO/commits/<sha>/statuses`). CodeRabbit's run of a head
+is its `CodeRabbit` check run or its newest commit status for that head, one
+whose `creator` is CodeRabbit's account: a status in the state `pending` is a
+run still going, and a check run concluded `success` or a status in the state
+`success` is a completed review, read under
+[Verify completion evidence](#verify-completion-evidence) like any other, so
+CodeRabbit's review output has to cover that head as well. On a platform that
+gives CodeRabbit neither a check run nor a commit status, its completed review
+of that head stands for a completed run. A pass that already
+started makes a request redundant, and a redundant request spends one of the
+few reviews the hourly allowance leaves: measured here, on a branch that still
+had a pass on every push, a push at 00:09:38Z had `CodeRabbit` `in_progress` at
+00:10:07Z while the request sent at 00:10:13Z was already redundant. What
+suppresses a request is a run still going or a completed review of that head,
+and nothing else: a rate-limited, paused or skipped status is a run of a kind
+and not a review, and those are exactly the states the rows of
+[Quota, rate limits and errors](#quota-rate-limits-and-errors) tell you to retry
+once their wait has passed. A pass that starts by itself, on the opening of a
+pull request or on a push to a head without the setting, cannot be held back
+once it is triggered, so claim the allowance before that, as
 [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
 says, and publish the pass as consumed allowance rather than claiming it
 afterwards.
 After each push of fixes, once the remote head updates, **explicitly
 re-request Copilot review when the integration is available and Copilot is not
 paused** under [Quota, rate limits and errors](#quota-rate-limits-and-errors),
-using the current platform's supported action. Claim its allowance first, as
+using the current platform's supported action. Claim its allowance first, in
+the round's one `acquire`, as
 [Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)
 describes: the budget is the account's, and other sessions are spending it. Do not assume a push requests it
 again. Confirm that a review was queued for the current head. If an earlier
@@ -401,8 +451,10 @@ Use bounded waits with backoff and keep the user informed of meaningful changes.
 A wait timeout alone does not establish quota exhaustion or unavailability.
 Inspect failed requests and bot status before retrying. If every bot is
 unavailable, handle all existing findings and continue to the
-[merge conditions](#5-merge-when-ready), whose item on changes no bot reviewed
-says which of them need an independent review. Unavailability is not approval.
+[merge conditions](#5-merge-when-ready). They still need CodeRabbit's review of
+the final head and a second independent review, so such a pull request waits
+for those rather than merging, and is a blocker for the owner's decision when
+no request can bring CodeRabbit's review. Unavailability is not approval.
 
 ### Quota, rate limits and errors
 
@@ -431,9 +483,9 @@ no "no rule, so request freely" case.
 | Bot | Evidence | Meaning | Next action |
 |---|---|---|---|
 | CodeRabbit | A comment marked `rate limited by coderabbit.ai`: "Review limit reached. Next included review available in N minutes." | Rate limit with a stated wait | Pause CodeRabbit until the time the comment was last updated plus N minutes: CodeRabbit rewrites this text into its long-lived summary comment, so its creation time is too early. After that, if no review of the current head has started, request one with a PR comment `@coderabbitai review`, once. A rate-limit reply to that request starts a new pause. |
-| CodeRabbit | A reply to `@coderabbitai review`: "Action not completed" and "Review rate limited.", with the status `Review rate limited`; after a push, the status alone | The same rate limit; the reply states no wait | Read the wait from CodeRabbit's summary comment on the PR, which then says "Review limit reached" and "Next included review available in N minutes", and pause as in the row above. CodeRabbit can replace that block within a minute (seen in 2026-10), so read the comment when the status appears, or from its edit history; when the wait can no longer be read, pause for one hour from the status time. |
-| CodeRabbit | The status `Review skipped: reviews are disabled for this base branch` | Not a quota pause: automatic review is off for this base branch, because the `.coderabbit.yaml` of the branch under review does not list it (for example a branch cut from `dev` before the file existed) | Do not record a pause. Request one review of the current head with `@coderabbitai review` and wait for it like any other review; the request counts against the hourly allowance. A branch updated from a target that carries the file is reviewed automatically after its next push. |
-| CodeRabbit | The status `Review paused`, and "Reviews paused" in its summary comment | Not a quota pause: CodeRabbit is available but stopped reviewing new pushes on its own because the branch received many commits | Do not record a pause. Request one review of the current head with `@coderabbitai review` when the head needs one, and wait for it like any other review. Do not send `@coderabbitai resume`, which reviews every later push. |
+| CodeRabbit | A reply to `@coderabbitai review`: "Action not completed" and "Review rate limited.", with the status `Review rate limited`; on a pass that started by itself, the status alone | The same rate limit; the reply states no wait | Read the wait from CodeRabbit's summary comment on the PR, which then says "Review limit reached" and "Next included review available in N minutes", and pause as in the row above. CodeRabbit can replace that block within a minute (seen in 2026-10), so read the comment when the status appears, or from its edit history; when the wait can no longer be read, pause for one hour from the status time. |
+| CodeRabbit | The status `Review skipped: reviews are disabled for this base branch` | Not a quota pause: automatic review is off for this base branch, because the `.coderabbit.yaml` of the branch under review does not list it (for example a branch cut from `dev` before the file existed) | Do not record a pause. Request one review of the current head with `@coderabbitai review` and wait for it like any other review; the request counts against the hourly allowance. Updating the branch from a target that carries the file does not by itself bring a review of the new head: read its check runs and commit statuses, and request one as for any other round when no run of that head is going or has completed a review. |
+| CodeRabbit | The status `Review paused`, and "Reviews paused" in its summary comment | Not a quota pause: CodeRabbit is available but stopped reviewing new pushes on its own because the branch received many commits | Do not record a pause. Request one review of the current head with `@coderabbitai review` when the head needs one, and wait for it like any other review. Do not send `@coderabbitai resume`, which restarts automatic reviews and on a head without the setting reviews every later push. |
 | Copilot | A review body "...the user who requested the review has reached their quota limit." | Account quota exhausted; no reset time is given (in 2026-09 it returned within days, not at a fixed date) | Pause Copilot. While paused, request a review at most once per 24 hours, and only when the current head still needs one. A normal review ends the pause. |
 | Copilot | "Copilot encountered an error and was unable to review this pull request." | Transient failure | Re-request once after a few minutes. After a second failure on the same head, treat Copilot as unavailable for this round. |
 | **Any reviewer with no row above** | Any quota, rate-limit, budget or allowance response, in whatever words it uses | An allowance pause with the wait it states, or with none stated | Pause that reviewer. Read the wait from its own response when it states one ("in N minutes", "retry after N seconds", "available in N hours"); when it states none, pause for one hour from the evidence time, which is `quota.DEFAULT_BACKOFF_SECONDS`. Publish the next free time with the evidence quoted verbatim, and record which of the two it was. Never treat an unrecognised reviewer as unlimited. |
@@ -446,9 +498,13 @@ attempts of the past seven days set its hourly allowance (in 2026-10, 92 to 93
 attempts set it to one review per hour; on 2026-11-14, 60 attempts over 31 pull
 requests set it to four reviews per hour, and a request for
 [#653](https://github.com/IEZhu/Agents/pull/653) found all four already spent by
-other sessions). Request a review only for a head that needs one; batching
-fixes into one push per round, as in
-[Resolve findings](#4-resolve-findings-and-repeat), keeps those heads few.
+other sessions; in 2026-12, 117 reviews in seven days, about 4.9 per merged pull
+request, set it to one review per hour again, because every push to an open
+pull request started one). Request a review only for a head that needs one;
+batching fixes into one push per round, as in
+[Resolve findings](#4-resolve-findings-and-repeat), keeps those heads few, and
+with reviews of later pushes off a round costs CodeRabbit's allowance one
+review.
 
 ### Claim a reviewer's allowance before spending it
 
@@ -478,16 +534,32 @@ read excludes no other session while the allowance is still being spent.
 
 Register those keys in the scope passed to `cooperation_register`, then:
 
-1. **Acquire before an explicit request or re-request, and before a push.**
-   One `acquire` names every reviewer this round will ask, because a claim set
-   is all-or-none. A push to the head of an open pull request spends the
-   allowance of every reviewer that reviews its base branch automatically, just
-   as a request does, wherever this flow makes it: updating the branch in
+1. **Acquire before an explicit request or re-request, and before a pass that
+   starts by itself.** One `acquire` names every reviewer this round will ask,
+   because a claim set is all-or-none and the coordinator refuses a second
+   `acquire` with `claim_conflict` while this session holds any claim. A round
+   therefore takes its claims in one `acquire`, made before the first thing in
+   it that spends an allowance. CodeRabbit's allowance is spent by the one
+   `@coderabbitai review` that follows a round's push, not by the push, since
+   `.coderabbit.yaml` turns its reviews of later pushes off
+   ([step 3](#3-obtain-reviews-for-the-current-head)). A pass that starts by
+   itself spends its reviewer's allowance just as a request does: CodeRabbit's
+   opening review when this flow opens the pull request or marks a draft ready
+   (opening a draft starts none, so acquire before marking it ready, not before
+   opening it), and the pass of a push to a head without that setting, or of
+   another reviewer that reviews its base branch on every push, wherever this
+   flow pushes: updating the branch in
    [step 1](#keep-the-branch-current-and-git-healthy) or pushing a round's fixes
-   in [step 4](#4-resolve-findings-and-repeat). Acquire those keys before the
-   push and publish the pass it starts as consumed (item 6). Nothing else in
-   this flow needs the claim: reading check runs, waiting for a review already
-   running and resolving findings spend no allowance.
+   in [step 4](#4-resolve-findings-and-repeat). When such a pass starts, make
+   the round's `acquire` before the opening or the push, naming the reviewers
+   whose pass it starts and every reviewer the round then asks
+   ([step 4](#4-resolve-findings-and-repeat), item 7), and send those requests
+   under it; hold each key whose pass is still to come as item 5 holds a claim
+   taken before a push, and publish the pass it starts as consumed (item 6).
+   Only when no reviewer runs on the push does the `acquire` wait until after
+   it, right before the round's requests, the `@coderabbitai review` among
+   them. Nothing else in this flow needs the claim: reading check runs, waiting
+   for a review already running and resolving findings spend no allowance.
 2. **A claim proves exclusivity, not available allowance.** After acquiring,
    and before each explicit request, read the published observations for that
    key from a `cooperation_read` with `quota_keys` naming it, which returns
@@ -513,7 +585,19 @@ Register those keys in the scope passed to `cooperation_register`, then:
    `next_free_at`. Record both, read any published observation from the
    participants with a `cooperation_read` whose `quota_keys` name the key,
    continue with the other reviewers, and treat that reviewer as unavailable
-   for this round if the recorded time has not passed. Do not wait on another
+   for this round if the recorded time has not passed. A refused `acquire`
+   takes no claim at all, so continuing means one new `acquire` of the other
+   reviewers' keys without that one. Leaving the key out does not keep that
+   reviewer out of an action that starts its pass by itself, which spends the
+   allowance whether its key is claimed or not: opening the pull request,
+   marking a draft ready, or a push to a head without the setting of
+   [step 3](#3-obtain-reviews-for-the-current-head). Hold such an action for a
+   few minutes at most, reading the key with a `cooperation_read` whose
+   `quota_keys` name it until no live claim holds it, then make the round's
+   `acquire` again with every key. When the key is still held by then, or the
+   action cannot wait, take it under the other reviewers' keys only, and
+   record in the working record and the final report that the pass ran
+   without the claim. Beyond that bounded hold, do not wait on another
    session's claim in a loop.
 4. **Heartbeat while you hold it.** A claim whose holder goes quiet stops
    excluding other sessions once its `checkpoint_due` has passed and 120
@@ -550,19 +634,35 @@ Register those keys in the scope passed to `cooperation_register`, then:
    after a release-ready `checkpoint`, as soon as that reviewer's part of the
    round is settled: its explicit request was answered, accepted or refused,
    as the reviewer's own response shows when read as the matcher above reads
-   that reviewer (for CodeRabbit its reply to the request or its check run on
-   the head, for Copilot the review request the `requestCopilotCodeReview`
+   that reviewer (for CodeRabbit its reply to the request or its run of the
+   head as [step 3](#3-obtain-reviews-for-the-current-head) defines it, for
+   Copilot the review request the `requestCopilotCodeReview`
    mutation returns or a quota response in its review body), its automatic
    pass was observed and published as consumed, or its pause was published. A
-   claim taken before a push stays held until that reviewer's automatic pass
-   has appeared (item 6), even when another reviewer's pause is already
-   published, because releasing it earlier lets another session take the key
-   before the pass spends it. That wait applies only to a push the remote
-   accepted: a push that git reports as rejected, by the lease, by branch
-   protection or otherwise, starts no pass of its own, so the session releases
-   that claim. When the outcome is unclear, for example because the command
-   ended without an answer, it keeps the claim until the outcome is
-   established.
+   request the reviewer accepted is published as consumed (item 6) before its
+   claim is released. A claim taken before a push stays held until that
+   reviewer's automatic pass has appeared (item 6), even when another
+   reviewer's pause is already published, because releasing it earlier lets
+   another session take the key before the pass spends it. That wait applies
+   only to a push the remote accepted: a push that git reports as rejected, by
+   the lease, by branch protection or otherwise, starts no pass of its own, so
+   the session releases that claim. When the outcome is unclear, for example
+   because the command ended without an answer, it keeps the claim until the
+   outcome is established. A key that the same `acquire` took for a reviewer
+   the round asks, as Copilot is asked once the head is pushed, waits for no
+   pass: it is released once that request is settled, as above, or with the
+   other keys when the push was rejected. A claim held for a pass, after an
+   opening as after a push, waits a few minutes at most: when no run of that
+   head appears in that time, the pass did not start, so release the claim
+   without a `consumed` record and, once this session holds no claim, request
+   that reviewer's review of the head once, as item 1 says. A claim held for a
+   request waits a few minutes at most as well: when neither a reply to the
+   request nor a run of the head appears in that time, the request went
+   unanswered, so release the claim without a `consumed` record, record the
+   request as unanswered in the working record, and allow the head one more
+   request, under a new `acquire` once this session holds no claim, and none
+   after a second unanswered one
+   ([step 3](#3-obtain-reviews-for-the-current-head)).
    Never hold the allowance across a wait for findings to be fixed. A pause
    goes into `checkpoint.external_quota` as a `paused`
    observation with its next free time, the verbatim evidence and whether the
@@ -576,11 +676,13 @@ Register those keys in the scope passed to `cooperation_register`, then:
    "
    ```
 
-6. **Publish an automatic review as consumed.** A reviewer that runs itself on a
-   push cannot be queued, and its run still spends the allowance. Publish a
+6. **Publish a spent allowance as consumed.** A reviewer that runs itself, on
+   an opening or a push, cannot be queued, and its run still spends the
+   allowance; an explicit request the reviewer accepted spends it too. Publish a
    `consumed` observation (`quota.consumed_observation`), which carries no next
-   free time, with the evidence after you observe it, under the claim taken
-   before the push (item 1) rather than a claim taken after the fact.
+   free time, with the evidence once you observe the pass or the acceptance,
+   under the claim taken before it (item 1) rather than a claim taken after the
+   fact.
 
 7. **Tell the other session before a shared window opens.** When a
    `cooperation_read` with `quota_keys` naming the key shows another
@@ -615,15 +717,20 @@ report that, keep every rule above that does not need it — one request per hea
 that needs one, the matcher, the published next free time in the working record —
 and say in the final report that the allowance was not serialised.
 
-For CodeRabbit, read an attempt's state from its own check run on the head, and
-from nothing else. Measured on this repository on 2026-11-14: a push starts
-CodeRabbit's automatic pass whatever the allowance says, so a push into an
-exhausted window spends that attempt and the pass never re-runs by itself; the
-head then needs exactly one explicit request once the window opens. A push
-inside an open window is reviewed without any request. The surfaces that look
-like state are not: a summary comment is rewritten within seconds of a refusal
-and may then hold no pause block at all, so its silence says nothing and only
-the wait it does state can be read; an empty `COMMENTED` review appears on the
+For CodeRabbit, read an attempt's state from its own run of the head, its check
+run or its commit status ([step 3](#3-obtain-reviews-for-the-current-head)),
+and from nothing else. Measured on this repository on 2026-11-14, while every
+push still started a pass: a pass started whatever the allowance said, so one
+that landed in an exhausted window spent that attempt and never re-ran by
+itself, and the head then needed exactly one explicit request once the window
+opened.
+The opening review, and the pass of a push to a head without the setting,
+still behave that way. A push to a head with the setting starts nothing, so
+each round's head needs its one explicit request, sent once no published pause
+is ahead of it. The surfaces that look like state are not: a summary comment is
+rewritten within seconds of a refusal and may then hold no pause block at all,
+so its silence says nothing and only the wait it does state can be read; an
+empty `COMMENTED` review appears on the
 current head whenever the reviewer replies in an older thread; and a round that
 finds nothing creates no review object, so completion shows up as the
 walkthrough's `coveredCommitId` reaching that head. Do not derive an interval
@@ -727,9 +834,15 @@ pushed head the bots review is a new round.
    check title/description alignment.
    [Keep the branch current](#keep-the-branch-current-and-git-healthy) before
    pushing, so that one push carries the round's fixes and any branch update.
-   Claim each reviewer's allowance right before that push, because the push
-   starts their automatic passes
-   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
+   That push starts no CodeRabbit pass on a head that carries the setting of
+   [step 3](#3-obtain-reviews-for-the-current-head). When it starts a
+   reviewer's pass, as it does for CodeRabbit on a head without the setting
+   and for another reviewer that runs on every push, make the round's one
+   `acquire` right before the push, naming that reviewer and every reviewer
+   item 7 will ask
+   ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)):
+   the coordinator refuses a second `acquire` while this session holds a
+   claim. When it starts none, acquire nothing before the push.
    Confirm the remote head matches the pushed commit. Do not count an
    older review or an earlier passing check as verification of the new head.
    If CI intentionally skips a check by changed-file filters, verify that its
@@ -748,15 +861,26 @@ pushed head the bots review is a new round.
    review body without a thread,
    respond in the platform's corresponding discussion, identifying the finding.
    Do not mark unresolved human approval requirements as satisfied by a reply.
-7. Re-request Copilot after every push of fixes when the integration is
-   available and Copilot is not paused, using the current platform's supported
-   action. Make the request under the claim taken before the push in item 4, and
-   release it when the round ends
+7. Once the remote head matches the push, ask for the round's reviews under
+   the round's one `acquire`, and release each claim when the round ends
    ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)).
-   Request a review from a paused bot only once its recorded next attempt
-   time has passed. Check CodeRabbit's automatic review or explicit quota result.
-   Wait for the available bots to review the current head, read the new results,
-   and repeat when there are actionable findings.
+   That is the `acquire` of item 4 when the push started a reviewer's pass;
+   only when it started none, make it now, naming every reviewer you ask.
+   Under it, post one `@coderabbitai review` comment when CodeRabbit is not
+   paused and no run of this head is going or has completed a review, and
+   re-request Copilot
+   when the integration is available and Copilot is not paused, using the
+   current platform's supported action. A reviewer whose key another session
+   holds, or whose pause is ahead, is not asked this round, and for CodeRabbit
+   the local independent review of
+   [step 3](#3-obtain-reviews-for-the-current-head) covers the round instead.
+   Request a review from a paused bot only once its recorded next attempt time
+   has passed. Read CodeRabbit's answer from its run of the head, its check run
+   or its commit status as [step 3](#3-obtain-reviews-for-the-current-head)
+   says, or on a platform that gives it neither from its reply and its review:
+   a review going or finished, or a quota result. Wait for the available bots to
+   review the current head, read the new results, and repeat when there are
+   actionable findings.
 
 On GitHub, `python "$AGENTS_CORE_ROOT/scripts/dev/pr_threads.py" N --resolve-mine`
 (with the source root and target working directory established above) resolves threads
@@ -769,6 +893,10 @@ earlier finding has been handled: fixed, declined with a reason, or moved to the
 PR's Follow-ups. It also ends when no bot can review because each is explicitly
 unavailable or out of quota, after existing findings are handled.
 If one bot is unavailable, continue with every bot that can still review.
+A cycle that ends without CodeRabbit's review of the final head does not meet
+the [merge conditions](#5-merge-when-ready): report the pull request as waiting
+for that review, with CodeRabbit's next attempt time, or as blocked for the
+owner's decision when no request can bring it, as step 5 says.
 
 ### Keep the cycle converging
 
@@ -776,7 +904,9 @@ A bot reports a few findings per pass, and every fix is new code to review, so a
 large PR can run many rounds without converging: in 2026-10, a PR of about 3,400
 added lines took 14 Copilot rounds with one to four findings in each. Count
 rounds over the PR's whole history, earlier sessions included: each head with a
-completed bot review is one. From the third round on, decide each real finding
+completed bot review is one, and so is each head the local independent review
+of [step 3](#3-obtain-reviews-for-the-current-head) covered in CodeRabbit's
+place. From the third round on, decide each real finding
 by its impact. Start from the bot's severity label (CodeRabbit's Major or Minor,
 Copilot's high or medium, for example) and judge the impact yourself.
 
@@ -839,13 +969,72 @@ Re-read the remote state immediately before merging. Confirm all of the followin
 - Required approvals are satisfied and no conflicts or other merge blockers
   remain.
 - The title and description reflect the final diff, and merge is authorized.
-- When the bots are paused or unavailable, the changes since the newest head
-  that a bot fully reviewed have had an independent review if they touch code,
-  tests or configuration. Leave out what came in unchanged from the target
-  branch, and after a rebase compare the commits with `git range-diff`. A fresh
-  subagent reviews that diff without this session's reasoning. First call `get_subagent_context` for `code_reviewer` with `result_type="review"`, a read-only scope and explicit review criteria; require `status: prepared` and start the fresh native worker with the receipt's `launch` text. Require `validate_subagent_result` to return `valid: true` for the unchanged output (`result_ref`, or `result` when no file holds it) and the receipt's `contract_revision` before using the review, then assess its evidence under the [delegation contract](README.md#delegated-workers). Its findings are handled as in step 4; fixes for them get the session's own review, not another subagent round. The session's own review of its fixes
-  does not replace this one. Without preparation, native spawning or successful validation, do not merge: report the missing independent review, those changes and the earliest next bot attempt. A `no-merge` run skips this check
-  and reports the changes no bot reviewed.
+- **The owner's merge rule: no merge without a CodeRabbit review of the final
+  head and one second independent review.** CodeRabbit's review is its
+  `CodeRabbit` check run on that head concluded `success`, or its commit status
+  for that head in the state `success`
+  ([step 3](#3-obtain-reviews-for-the-current-head)), read under
+  [Verify completion evidence](#verify-completion-evidence), which also
+  requires its completed review output to cover that head, with its findings
+  handled. Only that is a review: a check run that concluded otherwise, such as
+  a skipped or paused one on the head, or a commit status in another state, is
+  not. Measured on 80 pull request heads of this repository on 2026-12-22,
+  every check run that concluded `success` was a finished review, while
+  `Review paused`, `Review skipped` and `No files to review` concluded
+  `skipped`, `Review rate limited` `neutral` and `Review cancelled`
+  `cancelled`. On a platform that gives CodeRabbit neither a check run nor a
+  commit status, its completed review of that head, read under the same
+  section, is the review. The second review is Copilot's completed
+  review, Gemini Code Assist's completed review (its `gemini-code-assist` bot,
+  a reviewer the owner added on 2026-12-23), or a contract-validated review by
+  a model of another family than the one that wrote the change, recorded with
+  its `contract_revision`, the
+  `result_sha256` that `validate_subagent_result` returned, the model the
+  worker ran on and the model that wrote the change, in the working record and
+  the final report. It covers the final head as well; one of an
+  earlier head still counts when every later commit only fixes review findings
+  or brings in the target branch unchanged, because CodeRabbit's review of the
+  final head covers those commits. While either review is missing, do not
+  merge: report which one, and its earliest next attempt. A `no-merge` run
+  makes the same check before it reports the pull request as ready to merge.
+  A missing CodeRabbit review that no request can bring has no next attempt:
+  a run of the final head that concluded `skipped` for a reason a request does
+  not change, such as `No files to review` on a diff of files CodeRabbit leaves
+  out (a lock-only diff, for example), or a CodeRabbit that is explicitly
+  unavailable. Report it as a blocker for the owner's decision, with that run
+  or that evidence, never as waiting for a review and never as ready.
+- A contract-validated review, whether it is the second review or the local
+  independent review of [step 3](#3-obtain-reviews-for-the-current-head), is a
+  fresh subagent that reviews, without this session's reasoning, the pull
+  request's changes for the second review or the round's changes for the local
+  one. Leave out what came in unchanged from the target branch, and after a
+  rebase compare the commits with `git range-diff`. First call
+  `get_subagent_context` for `code_reviewer` with `result_type="review"`, a
+  read-only scope and explicit review criteria; require `status: prepared` and
+  start the fresh worker as the receipt says, on a model of another family when
+  it is the second review. A worker of the writer's family is not the second
+  review, however it was prepared and validated. The route to another family
+  depends on the client: an autodev run's worker service runs
+  [code-review-pass](code-review-pass.md) on Codex by default while its stages
+  that write the change run on another family
+  ([autodev](../docs/autodev.md#codex-optional)), and its attempt record names
+  the client and model it applied, so an attempt that fell back to the
+  writer's family is not the second review. Where no worker of another family
+  than the writer's can be started, the session asks the owner for the second
+  review, or waits for a review from Copilot or Gemini Code Assist; Gemini Code
+  Assist reviews a pull request when it opens and, on a later head, once a
+  `/gemini review` comment asks it, at most once per round. Require
+  `validate_subagent_result` to return
+  `valid: true` for the unchanged output (`result_ref`, or `result` when no file
+  holds it) and the receipt's `contract_revision` before using the review, then
+  assess its evidence under the [delegation contract](README.md#delegated-workers).
+  Its findings are handled as in step 4, and a round whose changes only fix
+  findings of a contract-validated review gets the session's own review, not
+  another contract-validated one
+  ([step 3](#3-obtain-reviews-for-the-current-head)). The session's own review
+  of its fixes does not replace this one. Without preparation, spawning or successful
+  validation there is no such review: report it as missing, with the changes it
+  would have covered.
 
 Merge using the project's permitted merge method; for Agents-Core, a release PR
 (`dev` → `main`) is merged with a merge commit, never a squash or a rebase
@@ -865,8 +1054,11 @@ Reply in the language of the original invocation. Include:
 - Every declined finding and its reason, and the findings moved to Follow-ups,
   with the follow-up issue when one was opened.
 - Tests and required checks, their results, and any validation limitations.
+- The final head's CodeRabbit review and its second independent review, with
+  the `contract_revision`, `result_sha256`, worker's model and writer's model
+  of a contract-validated one, or which of them is missing.
 - Any unavailable bots, quota failures, or a Copilot review effort other than Lite,
-  and the changes that no bot reviewed, with the review that covered them.
+  and the rounds that the local independent review covered instead of CodeRabbit.
 
 For `review-only` or `no-merge`, report that merge was intentionally omitted.
 Distinguish verified approval, completed review without findings, and unavailable
@@ -913,8 +1105,9 @@ The broker pushes only the run's branch and only a head that a validated
 independent review covered (item 1). Every comment starts with the line
 `<!-- autodev -->`; no comment, pull request title or description holds an `@`
 mention or an `<!-- autodev:` sub-marker, except the exact bot commands
-`@coderabbitai review` and `@coderabbitai full review`, which go unmarked. Name
-a bot or a person in a description without the `@`. The broker has no
+`@coderabbitai review` and `@coderabbitai full review`, which go unmarked; this
+flow sends only the first (item 5). Name a bot or a person in a description
+without the `@`. The broker has no
 operation to request a reviewer, reply inside a review thread, re-run a
 workflow job, merge, close or delete.
 
@@ -973,8 +1166,9 @@ covered (item 1). Merging, closing and deleting stay with the owner
    ([design 5.8](../docs/autodev-plan.md#58-public-visibility)).
 3. **Findings come only from trusted sources**
    ([design 5.2](../docs/autodev-plan.md#52-what-is-trusted-and-what-is-data)):
-   the allowlisted bots, CodeRabbit and Copilot, matched by login and numeric
-   ID (`TRUSTED_BOTS` in `src/schedules/gate.py`; a GraphQL author counts only
+   the allowlisted bots, CodeRabbit, Copilot and Gemini Code Assist, matched by
+   login and numeric ID (`TRUSTED_BOTS` in `src/schedules/gate.py`; a GraphQL
+   author counts only
    as a `Bot` node, whose login gets `[bot]` appended, never as a `User` with
    the same login); only their review objects and
    inline comments, and their replies to comments by the agent or the owner. A
@@ -991,12 +1185,62 @@ covered (item 1). Merging, closing and deleting stay with the owner
    covers only the commits added since the last validated independent review,
    and only when that review covered the pull request's head; otherwise review
    the whole pull request.
-5. **Bot requests.** Request CodeRabbit with the exact comment
-   `@coderabbitai review` (`{gh_cmd} comment`, without the marker). Copilot
-   reviews the first head when the repository runs it automatically; a runner
-   session cannot re-request it, so record Copilot as not requested for a later
-   head. The quota and pause rules of
-   [Quota, rate limits and errors](#quota-rate-limits-and-errors) apply.
+5. **Bot requests.** What a push does depends on the head's own
+   `.coderabbit.yaml`, as in [step 3](#3-obtain-reviews-for-the-current-head):
+   read it with `git show <head>:.coderabbit.yaml` in `{worktree}`. On a head
+   that sets `reviews.auto_review.auto_incremental_review` to `false`, a push
+   starts no CodeRabbit pass and only opening the pull request does; on a head
+   without that setting, every push starts one as well. Autodev heads lack the
+   setting until it reaches `main`: each branch is cut from `main`, and a run
+   cannot change that file, a control path, so read the file rather than
+   assume either case. A CodeRabbit run of a head is its `CodeRabbit` check run
+   (`{gh_cmd} read '{"endpoint": "check_runs", "sha": "<sha>"}'`) or its newest
+   commit status for that head, the entry of `statuses` in
+   `{gh_cmd} read '{"endpoint": "commit_status", "sha": "<sha>"}'` whose
+   `context` is CodeRabbit's: a status in the state `pending` is a run in
+   progress and one in the state `success` a run concluded `success`, which,
+   like a check run concluded `success`, is CodeRabbit's review only as
+   [Verify completion evidence](#verify-completion-evidence) reads it, with its
+   review output covering that head. Ask on the head, not only after your own
+   push: whenever the current head has no CodeRabbit run queued, in progress
+   or concluded `success`, no CodeRabbit pause is ahead and no earlier request
+   counts for it, ask CodeRabbit for that head once, with the exact comment
+   `@coderabbitai review` (`{gh_cmd} comment`, without the marker), never
+   `@coderabbitai full review`. An earlier `@coderabbitai review` comment
+   among the pull request's comments
+   (`{gh_cmd} read '{"endpoint": "issue_comments", "number": <PR>, "page": 1}'`
+   and its later pages while `next_page` is true) counts only when the owner
+   account or the pull request's author wrote it, matched by its numeric
+   `user.id` (the owner's is `OWNER_ID` in `src/schedules/gate.py`, the
+   author's the `user.id` that the `pull` read gives), as item 3 counts a
+   bot's reply only to a comment by the agent or the owner: anyone who can
+   comment can post the same words, and such a comment would use up the head's
+   requests. Such a comment counts for the head only when it is newer than the
+   head's arrival on the pull request, which is the
+   time of your own push of it or else the earliest of the `started_at` of
+   its check runs and the `created_at` of its commit statuses, or when
+   CodeRabbit answered it on that head: on a head with the setting, a
+   CodeRabbit run of the head that started after the request (a status by its
+   `created_at`); on a head without it no run shows that, since the push's own
+   pass starts one too. A commit's own date is not its arrival: a head pushed
+   after a request for the head before it gets its own request.
+   That covers a head this run pushed, one an earlier run pushed without
+   asking, and one someone else pushed. On a head without the setting, read
+   its check runs and its commit status for this no sooner than a few minutes
+   after its arrival:
+   until then the push's own pass may not show yet, a request beside it would
+   be redundant, and the head waits for that pass (item 9). A request that
+   counts for the head but that no CodeRabbit run of the head followed within
+   a few minutes went unanswered: ask once more although it counts, and when
+   that request goes unanswered too, end `review_status: blocked` with that
+   reason instead of waiting again. Copilot reviews the first head when the
+   repository runs it automatically; a runner session cannot re-request it,
+   so record Copilot as not requested for a later head. The quota and pause
+   rules of [Quota, rate limits and errors](#quota-rate-limits-and-errors)
+   apply: a request answered with a rate limit, or a push's pass that met
+   one, is a pause that ends the session as item 9 says, and the resumed run
+   asks again once the pause has passed if the head still has no CodeRabbit
+   review, although a request that pause answered counts for it.
 6. **Replies and threads.** Answer each round's findings in one marked pull
    request comment that names each finding by its link, with the conclusion and
    fix commit or the reason, in the style of
@@ -1013,14 +1257,31 @@ covered (item 1). Merging, closing and deleting stay with the owner
    `review_status: complete_with_followups`; the runner notifies the owner. A
    remaining finding that needs a fix (security, or `critical`/`high` from a
    trusted bot) is not a follow-up: the result is `review_status: blocked`
-   with a neutral reason, for the owner.
-9. **No waiting inside the session.** When the current head waits for a bot
-   review (queued, running or paused), end the session with
+   with a neutral reason, for the owner. A review that the owner's merge rule
+   requires and that the final head still lacks at the limit, CodeRabbit's or
+   the second one of item 10, ends the run the same way:
+   `review_status: blocked` with that missing review as the reason, never
+   `complete_with_followups`. The gate resumes no run once the limit is
+   reached, not even one the owner requests
+   ([gate rule 1](autodev-gate.md#rules)), so the owner continues the pull
+   request interactively from there
+   ([autodev](autodev.md#run-it-interactively)).
+9. **No waiting inside the session.** On a head with the setting of item 5 a
+   push alone gives CodeRabbit nothing to run, so the head waits for it only
+   after a request that counts for that head under item 5, until a CodeRabbit
+   run of the head, its check run or its commit status as item 5 reads them,
+   shows; a head without the setting also waits for the pass
+   its push starts, from the push until item 5's read a few minutes later
+   finds that pass or asks for one. After a second unanswered request it
+   waits no more: item 5 ends the run blocked. When the current head waits
+   for a bot review (a request or a push whose run has not shown yet, or a
+   review queued, running or paused), end the session with
    `review_status: waiting_bots` and `next_attempt`, the earliest time to look
-   again: for a queued or running review a short interval such as 15 minutes,
-   for a paused bot the end of its pause. It lies at most `max_wait_minutes`
-   ahead unless a recorded pause ends later, and never more than 24 hours
-   ahead; read the clock with `date -u`. The runner writes the state comment
+   again: for a run not shown yet, or a review queued or running, a short
+   interval such as 15 minutes, for a paused bot the end of its pause. It
+   lies at most `max_wait_minutes` ahead unless a recorded pause ends later,
+   and never more than 24 hours ahead; read the clock with `date -u`. The
+   runner writes the state comment
    (`<!-- autodev -->`, then `<!-- autodev:state {JSON} -->`) from this result,
    and the gate resumes the run when `next_attempt` comes or a new trusted
    finding arrives ([gate rule 4](autodev-gate.md#rules)). A session that
@@ -1059,7 +1320,31 @@ covered (item 1). Merging, closing and deleting stay with the owner
     reason, and the owner or an interactive run makes the check with
     `pr_threads.py N --mode autodev`. When
     the cycle is complete under step 4 and this check passes, the result is
-    `review_status: complete`. A job that no runner picked up is re-run by an
+    `review_status: complete`, unless the final head lacks a CodeRabbit review
+    that no request can bring ([step 5](#5-merge-when-ready)): a run of it
+    that concluded `skipped` for a reason a request does not change, or an
+    explicitly unavailable CodeRabbit, ends `review_status: blocked` with that
+    reason, for the owner's decision, never `complete` or
+    `complete_with_followups`. The second review of the owner's merge rule
+    gates the same way: when neither a completed Copilot or Gemini Code Assist
+    review nor an accepted [code-review-pass](code-review-pass.md) attempt whose
+    `client_applied` in `{state_copy}/worker-log.json` is a client of another
+    family than the stages that wrote the change covers the final head, itself
+    or as step 5 lets a review of an earlier head count, the run ends
+    `review_status: blocked` with that missing review as the reason, for the
+    owner, never `complete` or `complete_with_followups`. A run the gate
+    resumed opens a fresh worker service, whose
+    `{state_copy}/worker-log.json` lists no attempt of an earlier run, so
+    before such a run reports the second review missing it asks its own
+    worker service for a fresh code-review-pass of the final head, as item 1
+    requests a review (the handover bundle, then `{worker_cmd} review` and
+    `{worker_cmd} wait`), decides that pass's findings as item 1 says, and
+    counts it only when its `client_applied` is a client of another family
+    than the stages that wrote the change. When the stage has no
+    `{worker_cmd}`, that pass falls back to the writer's family, or the worker
+    service refuses it or it fails, the run ends `review_status: blocked`
+    naming the missing review, as above. A job that no runner picked up is
+    re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
     session cannot re-run it, so it names the run, the job and `run-now --mode
     resume --pr N` and ends `review_status: blocked` with that reason, for the

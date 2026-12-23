@@ -20,8 +20,12 @@ reviews:
   profile: assertive
   auto_review:
     enabled: true
-    # Re-review each push, which the finding cycle depends on.
-    auto_incremental_review: true
+    # Review a pull request by itself only when it opens or leaves draft; each
+    # later round is one explicit "@coderabbitai review", which reviews the
+    # commits since the last review. The allowance follows the account that
+    # opens the pull request, across its repositories, and a review on every
+    # push spent it. Agents-Core's own .coderabbit.yaml sets the same.
+    auto_incremental_review: false
     # The installer adds base_branches only when pull requests target a branch
     # other than the repository default, as they do in Agents-Core (`dev`).
   pre_merge_checks:
