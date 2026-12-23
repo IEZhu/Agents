@@ -1107,6 +1107,159 @@ def test_reference_to_an_unfinished_transcript_is_empty(worker_tree, tmp_path):
     assert error.value.code == "result_ref_empty"
 
 
+NARRATION = "Running the focused tests now."
+TOOL_ANSWER = {"type": "user", "message": {"role": "user", "content": [
+    {"type": "tool_result", "tool_use_id": "t1", "content": "12 passed"}]}}
+
+
+def assistant_record(message_id, *blocks, stop_reason=None):
+    """A Claude Code assistant record; the client writes one for each content block."""
+    return {"type": "assistant", "message": {"id": message_id, "content": list(blocks), "stop_reason": stop_reason}}
+
+
+def tool_call(name="Bash", **arguments):
+    return {"type": "tool_use", "id": "t1", "name": name, "input": arguments}
+
+
+def handback_call(message):
+    return tool_call("SubagentHandback", message=message)
+
+
+def running_transcript():
+    """#955: a Claude Code worker in the middle of its run. It narrates a step, then calls a tool
+    other than the hand-back, and that record closes the message with stop_reason tool_use."""
+    return [{"type": "user", "message": {"role": "user", "content": "Read the package"}},
+            assistant_record("m1", {"type": "text", "text": NARRATION}),
+            assistant_record("m1", tool_call(command="pytest -q"), stop_reason="tool_use")]
+
+
+def text_then_call(text):
+    """A message that gives a text and calls a tool, then the tool's answer: the worker still waits."""
+    return [assistant_record("m2", {"type": "text", "text": text}),
+            assistant_record("m2", tool_call("Read"), stop_reason="tool_use"), TOOL_ANSWER]
+
+
+def write_records(path, records):
+    path.write_text("\n".join(json.dumps(record) for record in records) + "\n", encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("records", [
+    running_transcript(),
+    running_transcript() + [TOOL_ANSWER],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", {"type": "thinking", "thinking": "..."})],
+    running_transcript() + [TOOL_ANSWER, assistant_record("m2", tool_call("Read"), stop_reason="tool_use")],
+    [assistant_record("m1", {"type": "text", "text": NARRATION}, tool_call(), stop_reason="tool_use")],
+    [assistant_record("m0", handback_call("task: the result before a correction"), stop_reason="tool_use"),
+     *running_transcript()],
+    [assistant_record("m0", handback_call("task: the result before a correction"), stop_reason="tool_use"),
+     assistant_record("m1", tool_call(command="pytest -q"), stop_reason="tool_use")],
+], ids=["the tool runs", "the tool answered", "the next message has no text yet", "a second call",
+        "one record for the message", "a correction round after a hand-back", "a correction round without text"])
+def test_a_transcript_that_waits_on_a_tool_call_holds_no_result_yet(worker_tree, tmp_path, records):
+    """#955: the text before a tool call the worker waits on narrates a step. Read as the result it
+    answered invalid_header and an escalation for work that was not finished."""
+    transcript = write_records(tmp_path / "agent-running.jsonl", records)
+    with pytest.raises(subagent_exchange.ContractError) as error:
+        subagent_exchange.read_result(str(transcript))
+    assert (error.value.code, str(error.value), error.value.path) == (
+        "result_ref_empty", subagent_exchange.EMPTY_REFERENCE, "$.result_ref")
+
+
+@pytest.mark.parametrize("later", [
+    lambda text: [assistant_record("m2", handback_call(text), stop_reason="tool_use")],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": "Handing the result back."}),
+                  assistant_record("m2", handback_call(text), stop_reason="tool_use")],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": text}, stop_reason="end_turn")],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", handback_call(text)),
+                  assistant_record("m2", tool_call("Read"), stop_reason="tool_use")],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", handback_call(text), tool_call("Read"), stop_reason="tool_use")],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": text}),
+                  assistant_record("m2", handback_call("  \n"), stop_reason="tool_use")],
+    lambda text: [TOOL_ANSWER, *text_then_call(text),
+                  assistant_record("m3", {"type": "thinking", "thinking": "..."}, stop_reason="end_turn")],
+    lambda text: [TOOL_ANSWER, *text_then_call(text), assistant_record("m3", stop_reason="end_turn")],
+    lambda text: [TOOL_ANSWER, *text_then_call(text),
+                  assistant_record("m3", handback_call(""), stop_reason="tool_use")],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", handback_call(text))],
+    lambda text: [TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": text})],
+], ids=["a hand-back appended", "a hand-back with its narration", "a text result", "a call beside the hand-back",
+        "a call beside the hand-back in one record", "a blank hand-back beside the text",
+        "a last message that ended without text", "an empty last message", "a blank hand-back alone",
+        "a hand-back without a stop reason", "a text result without a stop reason"])
+def test_a_result_after_the_tool_call_is_read_as_before(worker_tree, tmp_path, later):
+    """#955: the same transcript, once the worker handed its result back or ended with it as plain
+    text, is the transcript of a finished worker and validates as it did, whether or not that
+    record states a stop reason. So does one whose last message closed without text: the run
+    ended, and the text before its last call stays final."""
+    package = prepared()
+    text = text_result(package)
+    transcript = write_records(tmp_path / "agent-finished.jsonl", running_transcript() + later(text))
+    result = subagent_exchange.read_result(str(transcript))
+    assert result == text and validate_result(package.contract.model_dump(mode="json"), result).valid
+
+
+@pytest.mark.parametrize("stop_reason", [None, "end_turn"])
+def test_a_tool_call_that_did_not_stop_for_the_tool_leaves_the_text_final(worker_tree, tmp_path, stop_reason):
+    """Only stop_reason tool_use says the run goes on with that call, so a transcript that records
+    no stop reason keeps the reading it had: a later message without text leaves the text final."""
+    records = running_transcript()
+    records[-1]["message"]["stop_reason"] = stop_reason
+    transcript = write_records(tmp_path / "agent-other.jsonl", records)
+    assert subagent_exchange.read_result(str(transcript)) == NARRATION
+
+
+def test_a_codex_rollout_and_a_result_file_are_read_as_before(worker_tree, tmp_path):
+    """#955 reads the Claude Code record alone: no Codex item and no result file is taken for a
+    worker that still runs, whatever it holds."""
+    codex = write_records(tmp_path / "rollout-2026-12-15T10-00-00-x.jsonl", [
+        {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                                              "content": [{"type": "output_text", "text": NARRATION}]}},
+        {"type": "response_item", "payload": {"type": "function_call", "name": "shell", "arguments": "{}",
+                                              "stop_reason": "tool_use"}},
+    ])
+    assert subagent_exchange.read_result(str(codex)) == NARRATION
+    plain = write_records(tmp_path / "result.md", running_transcript())
+    assert subagent_exchange.read_result(str(plain)) == plain.read_bytes().decode("utf-8")
+
+
+def test_the_final_message_of_a_waiting_transcript_is_still_its_last_text():
+    """The turn log reads the answer a turn gave before a closing call such as wrap_up through
+    final_message (src/memory/turn_log_hook.py), so the rule of #955 is read_result's alone."""
+    lines = [json.dumps(record) for record in running_transcript()]
+    assert subagent_exchange.final_message(lines) == NARRATION
+
+
+@pytest.mark.asyncio
+async def test_validation_of_a_running_transcript_answers_no_result_yet_without_escalation(
+        worker_tree, tmp_path, monkeypatch):
+    """#955: validated 20 seconds before its hand-back, a worker was judged on its narration and the
+    parent was told to escalate; ten seconds after it, the same call answered valid: true."""
+    monkeypatch.delenv("AGENTS_SUBAGENT_TIERING", raising=False)
+    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER", raising=False)
+    receipt = await call("get_subagent_context", request(complexity="low", client="claude"))
+    package = PreparedPackage.model_validate(await call("get_subagent_context", request(
+        complexity="low", client="claude", delivery="inline")))
+    revision = {"contract_revision": receipt["contract_revision"]}
+    narration = await call("validate_subagent_result", {**revision, "result": NARRATION})
+    assert [item["code"] for item in narration["errors"]] == ["invalid_header"] and "escalation" in narration
+    transcript = write_records(tmp_path / "agent-a1.jsonl", running_transcript())
+    by_reference = {**revision, "result_ref": str(transcript)}
+    assert await call("validate_subagent_result", by_reference) == {
+        "valid": False, "verification": "structural_only", "errors": [
+            {"path": "$.result_ref", "code": "result_ref_empty", "message": subagent_exchange.EMPTY_REFERENCE}]}
+    text = text_result(package)
+    with transcript.open("a", encoding="utf-8") as handle:  # the tool answers and the worker hands back
+        for record in (TOOL_ANSWER, assistant_record("m2", handback_call(text), stop_reason="tool_use")):
+            handle.write(json.dumps(record) + "\n")
+    handed_back = await call("validate_subagent_result", by_reference)
+    assert handed_back["valid"] and "escalation" not in handed_back
+    assert handed_back == await call("validate_subagent_result", {**revision, "result": text})
+    ended = write_records(tmp_path / "agent-a2.jsonl", running_transcript() + [
+        TOOL_ANSWER, assistant_record("m2", {"type": "text", "text": text}, stop_reason="end_turn")])
+    assert await call("validate_subagent_result", {**revision, "result_ref": str(ended)}) == handed_back
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("arguments,code", [
     ({"result": "x"}, "contract_required"),

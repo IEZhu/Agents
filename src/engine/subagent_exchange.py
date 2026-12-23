@@ -29,6 +29,7 @@ MAX_CONTRACT_BYTES = 256 * 1024
 MAX_RESULT_FILE_BYTES = MAX_RESULT_CHARS * 4  # UTF-8 bytes of at most MAX_RESULT_CHARS characters
 MAX_TRANSCRIPT_BYTES = 64 * 1024 * 1024
 TRANSCRIPT_SUFFIXES = (".jsonl", ".output")  # Claude Code agent transcripts and task outputs, Codex rollouts
+HANDBACK_TOOL = "SubagentHandback"  # the call a Claude Code worker ends its run with, carrying its result
 _REVISION = re.compile(r"[a-f0-9]{64}")
 
 
@@ -154,12 +155,26 @@ def _claude_text(record: dict) -> tuple[str | None, str | None, bool]:
             continue
         if block.get("type") == "text" and isinstance(block.get("text"), str):
             texts.append(block["text"])
-        elif (block.get("type") == "tool_use" and block.get("name") == "SubagentHandback"
+        elif (block.get("type") == "tool_use" and block.get("name") == HANDBACK_TOOL
               and isinstance(block.get("input"), dict) and isinstance(block["input"].get("message"), str)
               and block["input"]["message"].strip()):  # a blank hand-back carries no result
             handbacks.append(block["input"]["message"])
     parts = handbacks or texts
     return message.get("id"), ("\n".join(parts) if parts else None), bool(handbacks)
+
+
+def _waits_on_tool(message: dict) -> bool:
+    """Whether a Claude Code assistant message, as one record holds it, ends in a tool call
+    the worker waits on.
+
+    ``stop_reason`` ``tool_use`` closes a message that asked for a tool, and the run goes on
+    with that tool's answer, so the text before the call narrates a step. ``SubagentHandback``
+    is the one call that ends the run instead (#955).
+    """
+    content = message.get("content")
+    last = content[-1] if isinstance(content, list) and content else None
+    return (message.get("stop_reason") == "tool_use" and isinstance(last, dict)
+            and last.get("type") == "tool_use" and last.get("name") != HANDBACK_TOOL)
 
 
 def _codex_text(record: dict) -> str | None:
@@ -173,15 +188,18 @@ def _codex_text(record: dict) -> str | None:
     return "".join(parts) or None
 
 
-def final_message(lines) -> str | None:
-    """The last assistant message of a Claude Code or Codex transcript, given its lines.
+def _scan_transcript(lines) -> tuple[str | None, bool]:
+    """(the last assistant message, whether the worker still waits on a tool call) of a
+    Claude Code or Codex transcript, given its lines; `final_message` describes the first.
 
-    Claude Code writes one line per content block, so the text blocks of one message id are
-    joined; a later message without text leaves the earlier text as the final one. A
-    ``SubagentHandback`` message is the result of its own message: it replaces that message's
-    text blocks instead of joining them, whichever record carries them (#581).
+    The worker waits from a Claude Code record that ends in a tool call (`_waits_on_tool`)
+    until a later record carries text or a hand-back, or states a stop reason of its own.
+    The tool's answer changes nothing, and neither does a record with none of the three:
+    its message is still being written. A message that handed its result back waits on no
+    call beside the hand-back. A Codex rollout has no such record, so its worker never
+    waits here.
     """
-    final, final_id, final_handback = None, None, False
+    final, final_id, final_handback, waiting = None, None, False, False
     for line in lines:
         try:
             record = json.loads(line)
@@ -191,10 +209,15 @@ def final_message(lines) -> str | None:
             continue
         try:  # a record of any other shape is skipped whole, so a later valid one still counts
             message_id, text, handback = _claude_text(record)
+            closed = message_id is not None and record["message"].get("stop_reason") is not None
+            waits = (closed and not handback and _waits_on_tool(record["message"])
+                     and not (final_handback and message_id == final_id))
             if text is None:
                 text, message_id, handback = _codex_text(record), None, False
         except (AttributeError, KeyError, TypeError):
             continue
+        if closed or text is not None:
+            waiting = waits
         if text is None:
             continue
         if message_id is not None and message_id == final_id and final is not None:
@@ -204,7 +227,21 @@ def final_message(lines) -> str | None:
                 final += "\n" + text
                 continue
         final, final_id, final_handback = text, message_id, handback
-    return final.strip() if final and final.strip() else None
+    return (final.strip() if final and final.strip() else None), waiting
+
+
+def final_message(lines) -> str | None:
+    """The last assistant message of a Claude Code or Codex transcript, given its lines.
+
+    Claude Code writes one line per content block, so the text blocks of one message id are
+    joined; a later message without text leaves the earlier text as the final one. A
+    ``SubagentHandback`` message is the result of its own message: it replaces that message's
+    text blocks instead of joining them, whichever record carries them (#581).
+
+    That text is the last one whether or not the transcript goes on: the turn log reads the
+    answer given before a closing call through it. `read_result` asks whether a worker is done.
+    """
+    return _scan_transcript(lines)[0]
 
 
 # The one place this sentence is written: diagnostic() cuts a message at 240 characters, so the
@@ -217,7 +254,11 @@ EMPTY_REFERENCE = ("result_ref holds no result yet: the worker may be running, o
 def read_result(reference) -> str:
     """The worker's result named by ``result_ref``: a result file, or the final assistant
     message of a Claude Code agent transcript (``agent-<id>.jsonl``, a task ``.output``) or a
-    Codex rollout (``rollout-*.jsonl``)."""
+    Codex rollout (``rollout-*.jsonl``).
+
+    A Claude Code transcript whose worker still waits on a tool call holds no result yet: its
+    last text narrates a step, and judged as the result it answered ``invalid_header`` and an
+    escalation for work that was not finished (#955)."""
     if not isinstance(reference, str) or not reference or not Path(reference).is_absolute():
         raise ContractError("invalid_result_ref", "result_ref must be an absolute file path.", "$.result_ref")
     try:
@@ -244,7 +285,9 @@ def read_result(reference) -> str:
     if len(raw) > limit:
         raise too_large
     if transcript:  # undecodable bytes in unrelated records are tolerated, as the client wrote them
-        text = final_message(io.StringIO(raw.decode("utf-8", errors="replace")))
+        text, waiting = _scan_transcript(io.StringIO(raw.decode("utf-8", errors="replace")))
+        if waiting:
+            text = None  # narration of a step the worker has not finished, never its result
     else:
         try:
             text = raw.decode("utf-8")
