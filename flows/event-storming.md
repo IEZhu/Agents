@@ -96,7 +96,9 @@ decision nodes that concern it in `context`. A role package also carries the rol
 brief in `task` and `context`, copied from its `role-<slug>` node, which only the parent
 writes, and never from a worker result, which is drawn from the sources. After a context
 loss, read the `role-*` nodes with `workmap_view` and `node` to rebuild the role
-packages. Role and research workers report their own rule checks as
+packages. Number each node's attempts in `attempt_id` (1, 2, 3, …): a node's record shows
+only its current attempt, so these numbers give the count of attempts again after a
+context loss. Role and research workers report their own rule checks as
 checks of their result, so a passing result reaches V2 and settles without the parent's
 acceptance. A `generic` result holds at most 50 `items` of at most 4000 characters, so the
 packages of the merges and the timeline say that an item carries several stickies or
@@ -192,7 +194,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `workmap_view` and `node`: more `not run` checks than the marks that waive a rule for it
   or leave a role out means a check was skipped. Set the node back to `planned` and
   prepare it again with a new `attempt_id`, saying in `context` that every check is run
-  or cites the mark that waives it.
+  or cites the mark that waives it. After the second attempt that leaves a check unrun
+  without a mark, stop: for a role, ask the user as for a rule it cannot meet; for a
+  merge or the tally, report it to the user as a blocker.
 - **When it passes,** accept the round's nodes.
 - **Redo:** a role's result changes, or the brief or a report a role pinned is replaced.
 
@@ -260,8 +264,8 @@ Each stage names its goal, input, output and redo condition. A redo follows
   `mark-<n>`: the tally's next attempt reports that ballot's check as `not_run`, citing
   the mark, leaves it out of the count and settles, and the report names the role as not
   counted. When that `vote-<role>` holds no validated result, so that the tally could
-  neither become ready nor pin it, set it `blocked` with the mark as its reason, move the
-  tally's `depends_on` edge to it away with `remove_edge`, and leave it out of the
+  neither become ready nor pin it, set it `blocked` with the mark as its reason, remove the
+  tally's `depends_on` edge to it with `remove_edge`, and leave it out of the
   tally's `workmap_inputs`.
 - **Redo:** the timeline is replaced.
 
@@ -290,9 +294,11 @@ stale one. Never prepare again a node that later stages built on:
    so a ballot behind the old timeline still shows as ready. A node prepared on an old
    input before the redo began is replaced like a stale one, whatever it submits later.
    After a context loss, read the whole view with `budget` 8000, not only the nodes
-   changed since a revision; when it still ends in its note on more nodes, read the nodes
+   changed since a revision; when it still holds its note on more nodes, read the nodes
    after the replaced one with `node`. A node is stale when a node in its `after` list is
-   `superseded`, `refuted` or `disputed`; continue from the earliest stale node.
+   `superseded`, `refuted` or `disputed`; continue from the earliest stale node that is
+   not itself `superseded`, `refuted` or `blocked`, since a node already set aside has its
+   replacement or its reason.
 
 The fix of a failed merge or tally check before acceptance is not a redo: it is the new
 attempt that stage 4 describes.
@@ -332,10 +338,8 @@ character a file name cannot hold, such as a colon:
 3. The hot spots by votes, each with the roles that voted for it and their sentences, and
    any rejected ballot.
 4. The parent's marks, from the `mark-*` nodes.
-5. How many workers ran and what each was for, retries included. A node's record shows
-   only its current attempt, so number each node's attempts in `attempt_id` (1, 2, 3, …):
-   the records of the map's nodes, the superseded ones included, then give the count
-   again after a context loss.
+5. How many attempts ran and what each was for, retries included, from the attempt numbers
+   of the map's nodes, the superseded ones included.
 6. Not covered: Process Level (as-is and to-be on the top hot spot) and Design Level
    (aggregates, the roles' critique of them, a domain model) are later work.
 

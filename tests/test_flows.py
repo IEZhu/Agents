@@ -696,8 +696,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         assert found, pattern
         return numbers[found.group(1)]
 
-    # Every row's pins fit the limit: a pins cell names nodes only in backticks, as groups at their
-    # caps or through the one phrase below, and any other word in it fails the test.
+    # Every row's pins fit the limit: a pins cell names nodes only in backticks, each a node the map
+    # defines or a group at its cap, or through the one phrase below; any other word fails the test.
     roles = cap(r"A storm has at most (\w+) roles")
     caps = {"chaos-*": roles, "story-*": roles, "vote-*": roles}
     for nodes in (row[1] for row in rows):
@@ -705,11 +705,13 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         if group:
             caps[f"{group.group(1)}-*"] = numbers[re.search(r"at most (\w+)", nodes).group(1)]
     assert set(caps) == {"actors-*", "report-*", "chaos-*", "story-*", "vote-*"}, caps
+    singles = {name for name in (re.match(r"`([^`]+)`", row[1]).group(1) for row in rows)
+               if "<" not in name}
 
     def pin_count(pins):
         """The most nodes a pins cell can name: one per name, a group's cap per group."""
         names = re.findall(r"`([^`]+)`", pins)
-        assert all(name in caps for name in names if "*" in name or "<" in name), pins
+        assert all(name in caps or name in singles for name in names), (pins, singles)
         serving = caps["report-*"] if "the reports that serve the role" in pins else 0
         rest = re.sub(r"`[^`]+`|the reports that serve the role|\b(?:none|every|and)\b|,", "", pins)
         assert not rest.strip(), (pins, rest)
@@ -758,7 +760,8 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     # Staleness reaches only a replaced node's direct dependants, so a redo launches nothing behind one,
     # and a ballot the user leaves out is set aside so that the tally can still run.
     assert "Launch nothing that depends on a stale node, directly or through others" in flat
-    assert "set it `blocked` with the mark as its reason, move the tally's `depends_on` edge" in flat
+    assert "set it `blocked` with the mark as its reason, remove the tally's `depends_on` edge" in flat
+    assert "After the second attempt that leaves a check unrun without a mark, stop" in flat
 
 
 def test_protocol_runs_a_named_flow_before_improvising():
