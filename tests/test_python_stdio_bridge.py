@@ -42,10 +42,13 @@ def signature(workspace):
 
 
 class Daemon:
-    def __init__(self, registration=None, response=None):
+    def __init__(self, registration=None, response=None, renewal=None):
         self.registrations, self.calls, self.authorization = [], [], []
+        # `renewals` holds the lease keys posted to /cooperation/lease; `order` tells them from tool calls.
+        self.renewals, self.order = [], []
         self.registration = registration or self.bind
         self.response = response
+        self.renewal = renewal or (lambda _count: (200, {"renewed": 1, "renew_after": 0.05}))
         daemon = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -62,11 +65,16 @@ class Daemon:
                 if self.path == "/workspaces":
                     daemon.registrations.append(message)
                     status, payload = daemon.registration(message, len(daemon.registrations))
+                elif self.path == "/cooperation/lease":
+                    daemon.renewals.append(message.get("lease"))
+                    daemon.order.append("renewal")
+                    status, payload = daemon.renewal(len(daemon.renewals))
                 else:
                     event = {"message": message, "workspace": self.headers.get("X-Agents-Workspace"),
                         "claimed": self.headers.get("X-Agents-Claimed-Workspace"), "refused": self.headers.get("X-Agents-Workspace-Refused"),
-                        "protocol": self.headers.get("MCP-Protocol-Version")}
+                        "protocol": self.headers.get("MCP-Protocol-Version"), "lease": self.headers.get("X-Agents-Lease")}
                     daemon.calls.append(event)
+                    daemon.order.append((message.get("params") or {}).get("name") or message["method"])
                     if daemon.response:
                         custom = daemon.response(event)
                         if custom is None:
@@ -105,6 +113,13 @@ class Daemon:
 
     def event(self, identity):
         return next(event for event in self.calls if event["message"].get("id") == identity)
+
+    def renewed(self, count, timeout=8.0):
+        """Wait until `count` renewals have arrived; whether they did."""
+        deadline = time.monotonic() + timeout
+        while len(self.renewals) < count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return len(self.renewals) >= count
 
     def close(self):
         self.server.shutdown()
@@ -188,8 +203,8 @@ class Client:
 
 class PythonStdioBridgeTests(unittest.TestCase):
     @contextmanager
-    def session(self, registration=None, response=None, **options):
-        daemon = Daemon(registration, response)
+    def session(self, registration=None, response=None, renewal=None, **options):
+        daemon = Daemon(registration, response, renewal)
         try:
             with tempfile.TemporaryDirectory(prefix="python-bridge-") as directory:
                 client = Client(directory, daemon, **options)
@@ -211,6 +226,49 @@ class PythonStdioBridgeTests(unittest.TestCase):
                 self.assertIsNotNone(daemon.event(1)["workspace"])
                 self.assertEqual(client.roots_asked, 0)
                 self.assertEqual(daemon.event("init")["message"]["params"]["capabilities"], {})
+
+    def test_cooperation_call_starts_renewals_under_this_process_key(self):
+        """#900: the bridge vouches for its client between the model's own calls."""
+        # The daemon names the interval; an answer it cannot mean keeps the last one.
+        answers = [0.05, 10000, "soon", None, -1]
+        renewal = lambda count: (200, {"renewed": 1, "renew_after": answers[min(count, len(answers)) - 1]})
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1))
+            client.request(call(2, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(6), daemon.renewals)
+            lease = daemon.event(2)["lease"]
+            self.assertRegex(lease, r"\A[A-Za-z0-9_-]{43}\Z")
+            # One key for the whole process, on every renewal, and on no call but those that bind it.
+            self.assertEqual(set(daemon.renewals), {lease})
+            self.assertEqual([daemon.event(identity)["lease"] for identity in ("init", 1)], [None, None])
+            # Nothing is renewed for a session that has made no cooperation call.
+            self.assertEqual(daemon.order[:daemon.order.index("renewal")], ["initialize", "describe_repo", "cooperation_register"])
+            with self.session() as (other_daemon, other):
+                other.request(call(1, name="cooperation_apply"))
+                self.assertTrue(other_daemon.renewed(1))
+                self.assertNotEqual(other_daemon.renewals[0], lease)
+        self.assertNotIn(lease, "".join(client.stderr))
+
+    def test_a_refused_renewal_stops_until_the_next_cooperation_call(self):
+        with self.session(renewal=lambda _count: (409, {"error": "unauthorized_actor"})) as (daemon, client):
+            client.request(call(1, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(1))
+            # The loop has ended: another round trip and a wait of several intervals bring none.
+            client.request(call(2))
+            self.assertFalse(daemon.renewed(2, timeout=0.5), daemon.order)
+            client.request(call(3, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(2))
+            self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
+
+    def test_unanswered_renewals_end_after_three_in_a_row(self):
+        renewal = lambda count: (200, {"renewed": 1, "renew_after": 0.05}) if count == 1 else (503, {"error": "draining"})
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(4))
+            self.assertFalse(daemon.renewed(5, timeout=0.5), daemon.order)
+            # The lease has lapsed by then; the model's next cooperation call starts over.
+            client.request(call(2, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(5))
 
     def test_environment_override_decides_alone_and_strips_hook_signature(self):
         with self.session(settings={"workspace": "auto"}, env={"AGENTS_CLIENT_REPO_ROOT": "relative-folder", "CLAUDE_PROJECT_DIR": "/ignored"}, roots=["file:///other"]) as (daemon, client):

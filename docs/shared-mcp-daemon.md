@@ -21,6 +21,18 @@ intfloat/multilingual-e5-large` pins a cached e5-large snapshot instead. See
 environment, not from `.env`, so export a custom cache directory before running
 it; the service then always uses the path recorded at installation.
 
+A stdio bridge also names its own process to the daemon. It sends a random key in
+`X-Agents-Lease` with the `cooperation_register` and `cooperation_apply` calls it
+forwards and, once its session has made one, posts that key to
+`POST /cooperation/lease` (bearer token; not an MCP tool, so a model cannot call it)
+on a timer, so that the session's cooperation participants stay live while its model
+can make no call. The
+[cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
+states the rules and their bound. A daemon that runs no coordinator answers 404 and
+the bridge stops asking. A renewal does not reset the service's idle time, so a
+session that only renews does not keep an [automatic update](#automatic-updates-opt-in)
+waiting.
+
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when
 keeping, switching, restoring, or refreshing a role. Persona tools never sample the final

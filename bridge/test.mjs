@@ -51,9 +51,10 @@ test('stdio forwards concurrent IDs and notifications, suppresses callbacks, nev
   }
 });
 
-// A fake daemon: /workspaces answers from `answer`, /mcp records each request's workspace header.
-async function fakeDaemon(answer, onCall = undefined) {
-  const registrations = [], calls = [];
+// A fake daemon: /workspaces answers from `answer`, /mcp records each request's workspace header,
+// and /cooperation/lease records the lease key it is asked to renew and answers from `renewal`.
+async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { renewed: 1, renew_after: 0.05 }]) {
+  const registrations = [], calls = [], renewals = [], order = [];
   const server = createServer(async (request, response) => {
     let body = '';
     for await (const chunk of request) body += chunk;
@@ -66,19 +67,29 @@ async function fakeDaemon(answer, onCall = undefined) {
       response.end(JSON.stringify(reply));
       return;
     }
-    const call = { message, workspace: request.headers['x-agents-workspace'],
+    if (request.url === '/cooperation/lease') {
+      renewals.push(message.lease);
+      order.push('renewal');
+      const [status, reply] = renewal(renewals.length);
+      response.writeHead(status, { 'content-type': 'application/json' });
+      response.end(JSON.stringify(reply));
+      return;
+    }
+    const call = { message, workspace: request.headers['x-agents-workspace'], lease: request.headers['x-agents-lease'],
       claimed: request.headers['x-agents-claimed-workspace'], refused: request.headers['x-agents-workspace-refused'] };
     calls.push(call);
+    order.push(message.params?.name ?? message.method);
     await onCall?.(call);
     if (!Object.hasOwn(message, 'id')) { response.writeHead(202); response.end(); return; }
     response.writeHead(200, { 'content-type': 'application/json' });
     response.end(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: {} }));
   });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
-  return { server, registrations, calls, url: `http://127.0.0.1:${server.address().port}/mcp` };
+  return { server, registrations, calls, renewals, order, url: `http://127.0.0.1:${server.address().port}/mcp` };
 }
 
-// A client that declares roots and answers roots/list; nested message arrays run concurrently.
+// A client that declares roots and answers roots/list; nested message arrays run concurrently,
+// and a function among the messages is a step awaited between them.
 async function session(daemon, settings, messages, env = {}, cwd = undefined, capabilities = { roots: { listChanged: true } }, roots = [{ uri: ROOT_URI }]) {
   const dir = await mkdtemp(join(tmpdir(), 'agents-bridge-'));
   try {
@@ -109,6 +120,7 @@ async function session(daemon, settings, messages, env = {}, cwd = undefined, ca
     write({ id: 'init', method: 'initialize', params: { capabilities } });
     await answered('init');
     for (const entry of messages) {
+      if (typeof entry === 'function') { await entry(); continue; }
       const batch = Array.isArray(entry) ? entry : [entry];
       for (const message of batch) write(message);
       await Promise.all(batch.map(message => answered(message.id)));
@@ -131,6 +143,57 @@ const call = (id, workspace, workspace_signature = undefined) => ({
     name: 'log_interaction',
     arguments: { ...(workspace ? { workspace } : {}), ...(workspace_signature ? { workspace_signature } : {}) },
   },
+});
+
+// #900: only the model's own calls used to keep a cooperation participant live, and a model makes
+// none while one of its tools runs. The bridge lives as long as its client, so it renews instead.
+const cooperation = (id, name) => ({ id, method: 'tools/call', params: { name, arguments: {} } });
+async function renewed(daemon, count, timeout = 8_000) {
+  const deadline = Date.now() + timeout;
+  while (daemon.renewals.length < count && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  return daemon.renewals.length >= count;
+}
+const unbound = async () => [200, { workspace_id: 'unused' }];
+
+test('a cooperation call starts renewals under this process key', async () => {
+  // The daemon names the interval; an answer it cannot mean keeps the last one.
+  const answers = [0.05, 10000, 'soon', null, -1];
+  const daemon = await fakeDaemon(unbound, undefined,
+    count => [200, { renewed: 1, renew_after: answers[Math.min(count, answers.length) - 1] }]);
+  await session(daemon, {}, [call(1), cooperation(2, 'cooperation_register'),
+    async () => assert.ok(await renewed(daemon, 6), JSON.stringify(daemon.order))], {}, undefined, {});
+  const lease = daemon.calls.find(item => item.message.id === 2).lease;
+  assert.match(lease, /^[A-Za-z0-9_-]{43}$/);
+  // One key for the whole process, on every renewal, and on no call but those that bind it.
+  assert.deepEqual([...new Set(daemon.renewals)], [lease]);
+  assert.deepEqual(daemon.calls.filter(item => item.message.id !== 2).map(item => item.lease), [undefined, undefined]);
+  // Nothing is renewed for a session that has made no cooperation call.
+  assert.deepEqual(daemon.order.slice(0, daemon.order.indexOf('renewal')), ['initialize', 'log_interaction', 'cooperation_register']);
+  const other = await fakeDaemon(unbound);
+  await session(other, {}, [cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(other, 1))], {}, undefined, {});
+  assert.notEqual(other.renewals[0], lease);
+});
+
+test('a refused renewal stops until the next cooperation call', async () => {
+  const daemon = await fakeDaemon(unbound, undefined, () => [409, { error: 'unauthorized_actor' }]);
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_register'), async () => assert.ok(await renewed(daemon, 1)),
+    // The loop has ended: another round trip and a wait of several intervals bring none.
+    call(2), async () => assert.equal(await renewed(daemon, 2, 500), false, JSON.stringify(daemon.order)),
+    cooperation(3, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 2)),
+    async () => assert.equal(await renewed(daemon, 3, 500), false, JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
+test('unanswered renewals end after three in a row', async () => {
+  const daemon = await fakeDaemon(unbound, undefined,
+    count => count === 1 ? [200, { renewed: 1, renew_after: 0.05 }] : [503, { error: 'draining' }]);
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
+    async () => assert.equal(await renewed(daemon, 5, 500), false, JSON.stringify(daemon.order)),
+    // The lease has lapsed by then; the model's next cooperation call starts over.
+    cooperation(2, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 5)),
+  ], {}, undefined, {});
 });
 
 test('forwarded standalone hooks retain installation-scoped native authentication', async () => {

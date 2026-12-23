@@ -348,6 +348,8 @@ class Service:
             return await JSONResponse({"status": "cleared"})(scope, receive, send)
         if path == "/workspaces" and request.method == "POST":
             return await (await self.register_workspace(request))(scope, receive, send)
+        if path == "/cooperation/lease" and request.method == "POST":
+            return await (await self.renew_lease(request))(scope, receive, send)
         if path != "/mcp":
             return await JSONResponse({"error": "not_found"}, 404)(scope, receive, send)
         if self.state != "ready":
@@ -435,6 +437,42 @@ class Service:
         except (WorkspaceError, OSError) as error:
             return JSONResponse({"error": "workspace_invalid", "message": str(error)}, 400)
         return JSONResponse({"workspace_id": identity, "root": root})
+
+    async def renew_lease(self, request):
+        """Renew the cooperation leases that a session's bridge process holds (#900).
+
+        `{lease}` is the key the bridge sends as `X-Agents-Lease` with the cooperation
+        calls it forwards; the coordinator bound it to the participants whose accepted
+        calls came through that process. The bridge posts here on a timer while its
+        client is alive, so a participant stays live while its model can make no call.
+        The route takes the bearer token and is no MCP tool, so a model never reaches
+        it. It leaves the service's idle time alone, which an automatic update waits
+        for: a session that only renews does not keep the update away.
+
+        200 answers `{renewed, renew_after}`, the seconds to the next renewal. 409 says
+        this process holds no live participant, and 404 that this daemon runs no
+        coordinator: the bridge stops until its next cooperation call. 503 is a daemon
+        that is not ready or a busy journal, which the bridge retries.
+        """
+        coordinator = self.cooperation
+        if coordinator is None:
+            if self.state != "ready":
+                return JSONResponse({"error": self.state}, 503)
+            return JSONResponse({"error": "store_unavailable"}, 404)
+        try:
+            lease = (await request.json()).get("lease")
+        except (ValueError, AttributeError):
+            lease = None
+        try:
+            result = await asyncio.to_thread(coordinator.renew_lease, lease)
+        except Exception:
+            # As elsewhere, nothing from the private coordination store is logged.
+            logger.warning("Cooperation lease renewal failed")
+            return JSONResponse({"error": "store_unavailable"}, 503)
+        if result["status"] == "ok":
+            return JSONResponse({"renewed": result["renewed"], "renew_after": result["renew_after"]})
+        refused = result["error"] in ("unauthorized_actor", "invalid_request")
+        return JSONResponse({"error": result["error"]}, 409 if refused else 503)
 
     async def dispatch(self, request, scope, receive, send, app=None):
         identity = request.headers.get("x-agents-workspace")

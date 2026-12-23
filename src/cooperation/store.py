@@ -141,6 +141,17 @@ WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), generation INTEGER NOT NULL,
     checkpoint_due REAL NOT NULL)"""
 
+#: Which session process vouches for a participant, and when it last did
+#: (#900). ``holder`` is the SHA-256 of the lease key that process sends, never
+#: the key itself. It stays out of the participant body and carries no schema
+#: version for the reasons given for the window table: an older coordinator
+#: ignores it and applies the plain heartbeat deadline. A row names a process,
+#: not a work unit, so it outlives a recovery, and only a participant that is
+#: still active is ever renewed through it.
+LEASES_TABLE = """CREATE TABLE IF NOT EXISTS participant_leases (
+    participant_id TEXT PRIMARY KEY REFERENCES participants(id), holder TEXT NOT NULL,
+    renewed_at REAL NOT NULL)"""
+
 
 class Store:
     def __init__(self, directory, *, timeout=1.0):
@@ -201,6 +212,7 @@ class Store:
                         db.rollback()
                     raise
             db.execute(WINDOWS_TABLE)
+            db.execute(LEASES_TABLE)
         if os.name != "nt":
             self.path.chmod(0o600)
 

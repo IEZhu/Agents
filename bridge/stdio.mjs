@@ -3,7 +3,7 @@ import { readFileSync, statSync, lstatSync, realpathSync, openSync, fstatSync, r
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { Buffer } from 'node:buffer';
 import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
@@ -60,6 +60,55 @@ let clientRoots = false;
 let session; // the session's workspace UUID (workspace "auto"), or null
 let signedRequest = 0, boundSignedRequest = 0;
 let requests = 0;
+// A key of this process alone, which a model never sees (#900). The daemon stores its digest with
+// the participants whose cooperation calls this bridge carried, and renews them for this key only.
+const lease = randomBytes(32).toString('base64url');
+const leaseEndpoint = new URL('/cooperation/lease', endpoint);
+// The cooperation calls that bind a participant's lease to this process.
+const LEASE_TOOLS = new Set(['cooperation_register', 'cooperation_apply']);
+const LEASE_INTERVAL_MS = 40_000; // until the daemon's answer names its own
+const LEASE_FAILURES = 3; // unanswered renewals in a row after which the lease has lapsed anyway
+const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
+let armed = 0, renewing = false, renewTimer;
+// The model's own calls used to be the only proof of life, and a model makes none while one of its
+// tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
+// so it vouches instead; the daemon bounds how long that counts without a call of the model.
+// A refusal ends the renewals until the next cooperation call, so a session that never
+// coordinates sends none.
+function arm() {
+  armed++; // also carries the renewals across a refusal that is already on its way
+  if (!renewing) { renewing = true; renew(0, LEASE_INTERVAL_MS); }
+}
+async function renew(failures, interval) {
+  const seen = armed;
+  let status = 0;
+  try {
+    const response = await fetch(leaseEndpoint, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([leaving.signal, AbortSignal.timeout(10_000)]),
+      headers: { Authorization: config.headers.Authorization, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lease }),
+    });
+    status = response.status;
+    if (response.ok) {
+      // The daemon names the seconds to the next renewal; anything but 0.05 to 60 keeps the last interval.
+      const named = (await response.json().catch(() => ({})))?.renew_after;
+      if (typeof named === 'number' && named >= 0.05 && named <= 60) interval = named * 1000;
+    }
+  } catch {
+    status = 0;
+  }
+  if (leaving.signal.aborted) return;
+  if (status >= 400 && status < 500) {
+    // Nothing of this process's is live; the next cooperation call arms again. A call that
+    // finished meanwhile may have bound one, so then ask again at once.
+    if (seen === armed) { renewing = false; return; }
+    return renew(0, interval);
+  }
+  failures = status >= 200 && status < 300 ? 0 : failures + 1;
+  if (failures >= LEASE_FAILURES) { renewing = false; return; }
+  renewTimer = setTimeout(() => renew(failures, interval), interval);
+  renewTimer.unref();
+}
 let output = Promise.resolve();
 function send(value) {
   output = output.then(async () => {
@@ -263,7 +312,7 @@ async function forward(message) {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(120_000),
       headers: { ...config.headers, ...(workspace && { 'X-Agents-Workspace': workspace }),
         ...(claim && { 'X-Agents-Claimed-Workspace': claim }), ...(refused && { 'X-Agents-Workspace-Refused': refused }),
-        'Content-Type': 'application/json',
+        ...(LEASE_TOOLS.has(tool) && { 'X-Agents-Lease': lease }), 'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream', 'MCP-Protocol-Version': protocolVersion },
       body: JSON.stringify(message),
     });
@@ -293,6 +342,8 @@ async function forward(message) {
     } });
     process.stderr.write('Agents-Core bridge: upstream request failed; not replayed.\n');
   }
+  // Also after an uncertain answer: the call may have been accepted.
+  if (LEASE_TOOLS.has(tool)) arm();
 }
 const input = createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of input) {
@@ -325,4 +376,6 @@ for await (const line of input) {
   task.finally(() => pending.delete(task));
 }
 await Promise.allSettled(pending);
+leaving.abort();
+clearTimeout(renewTimer);
 await output;

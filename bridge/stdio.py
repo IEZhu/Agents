@@ -13,6 +13,7 @@ import http.client
 import json
 import os
 import re
+import secrets
 import socket
 import stat
 import sys
@@ -24,6 +25,12 @@ from urllib.request import url2pathname
 MAX_BYTES = 16 * 1024 * 1024
 MAX_PENDING = 32
 HISTORY_TOOLS = {"log_interaction", "read_history"}
+# The cooperation calls that bind a participant's lease to this process (#900). After one,
+# the bridge renews that lease for as long as its client keeps it running.
+LEASE_TOOLS = {"cooperation_register", "cooperation_apply"}
+LEASE_INTERVAL = 40.0  # seconds; the daemon's answer names its own
+LEASE_INTERVAL_BOUNDS = (0.05, 60.0)  # what an answer may set it to
+LEASE_FAILURES = 3  # unanswered renewals in a row after which the lease has lapsed anyway
 
 
 def load_config(path: str, *, allow_stdio: bool = False) -> tuple[dict, object]:
@@ -91,6 +98,11 @@ class Bridge:
         self.signed: dict[str, asyncio.Task] = {}
         self.answers: dict[str, asyncio.Future] = {}
         self.requests = self.signed_request = self.bound_signed_request = 0
+        # A key of this process alone, which a model never sees. The daemon stores its digest
+        # with the participants whose cooperation calls it carried, and renews them for this key only.
+        self.lease = secrets.token_urlsafe(32)
+        self.armed = 0
+        self.renewal = None
         overridden = os.environ.get("AGENTS_CLIENT_REPO_ROOT", "").strip()
         self.override = os.path.abspath(os.path.expanduser(overridden)) if config.get("workspace") == "auto" and overridden else None
         self.native_token = None
@@ -307,6 +319,46 @@ class Bridge:
             self.log(f"workspace refused ({error}); using this session's project.")
             return own
 
+    def arm(self):
+        """Renew this process's lease from now on, also across a refusal that is already on its way."""
+        self.armed += 1
+        if self.renewal is None or self.renewal.done():
+            self.renewal = asyncio.create_task(self.renew())
+
+    async def renew(self):
+        """Tell the daemon that this session's client is alive, until it has nothing to renew.
+
+        The model's own calls used to be the only proof of life, and a model makes none while
+        one of its tools runs or waits for an approval. This process lives exactly as long as
+        its client keeps it, so it vouches instead; the daemon bounds how long that counts
+        without a call of the model. A refusal ends the renewals until the next cooperation
+        call, so a session that never coordinates sends none.
+        """
+        failures, interval = 0, LEASE_INTERVAL
+        headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
+        while failures < LEASE_FAILURES:
+            armed = self.armed
+            try:
+                status, _, raw = await asyncio.to_thread(self.http, "/cooperation/lease", {"lease": self.lease}, headers, 10)
+            except Exception:
+                status, raw = 0, b""
+            if 200 <= status < 300:
+                failures = 0
+                try:
+                    named = json.loads(raw).get("renew_after")
+                except (ValueError, AttributeError):
+                    named = None
+                low, high = LEASE_INTERVAL_BOUNDS
+                if isinstance(named, (int, float)) and not isinstance(named, bool) and low <= named <= high:
+                    interval = named
+            elif 400 <= status < 500:
+                if armed == self.armed:
+                    return  # nothing of this process's is live; the next cooperation call arms again
+                continue  # a call that finished meanwhile may have bound one: ask again at once
+            else:
+                failures += 1
+            await asyncio.sleep(interval)
+
     def claim(self, message):
         params = message.get("params")
         args = params.get("arguments") if isinstance(params, dict) else None
@@ -362,6 +414,8 @@ class Bridge:
                 headers["X-Agents-Claimed-Workspace"] = claim
         if refused:
             headers["X-Agents-Workspace-Refused"] = refused
+        if tool in LEASE_TOOLS:
+            headers["X-Agents-Lease"] = self.lease  # only the calls that bind it carry the key
         if method == "initialize":
             params = dict(params) if isinstance(params, dict) else {}
             params["capabilities"] = {}
@@ -398,6 +452,9 @@ class Bridge:
         except Exception:
             error(-32000, "Agents-Core unavailable or response uncertain; no automatic retry. Read state before repeating a write.")
             self.log("upstream request failed; not replayed.")
+        if tool in LEASE_TOOLS:
+            # Also after an uncertain answer: the call may have been accepted.
+            self.arm()
 
     async def run(self):
         loop = asyncio.get_running_loop()
@@ -445,6 +502,8 @@ class Bridge:
             task.add_done_callback(pending.discard)
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
+        if self.renewal is not None:
+            self.renewal.cancel()  # the client is gone, and with it what this process vouched for
 
 
 def main():
