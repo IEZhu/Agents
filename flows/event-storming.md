@@ -98,7 +98,9 @@ writes, and never from a worker result, which is drawn from the sources. After a
 loss, read the `role-*` nodes with `workmap_view` and `node` to rebuild the role
 packages. Role and research workers report their own rule checks as
 checks of their result, so a passing result reaches V2 and settles without the parent's
-acceptance.
+acceptance. A `generic` result holds at most 50 `items` of at most 4000 characters, so the
+packages of the merges and the timeline say that an item carries several stickies or
+events and never splits one.
 
 ## Stages
 
@@ -123,7 +125,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
 - **Redo:** a new source group, or a role list the user changes. A changed list adds a
   `role-<slug>` node for each added role, replaces the node of each changed one, sets the
   node of a dropped one `superseded`, and adds or replaces the role stage nodes it
-  touches.
+  touches. Once stage 2 ran, it also replaces the brief as [Redo](#redo) says, and with
+  it every report and later stage: the brief and the reports' `roles:` lines were written
+  for the old list, and no edge ties them to a decision node, so nothing marks them stale.
 
 ### 2. Scope and shared context
 
@@ -157,24 +161,33 @@ Each stage names its goal, input, output and redo condition. A redo follows
   counts and the forbidden terms in `context`: the same list the roles were given, the
   user's or, when the user set none, the brief's. It returns the round: each
   sticky with an ID `<role>-<n>`, its role, text, mark, reference and flag; the count per
-  role; and one check per role and rule, a violation being a failed check. One of them,
-  per role, checks that every sticky of the role's pinned result appears exactly once
-  with its text, mark, reference and flag unchanged. Its summary
+  role; and one check per role and rule, a violation being a failed check. One of them
+  per role, named `preserved`, checks that every sticky of the role's pinned result
+  appears exactly once with its text, mark, reference and flag unchanged. Its summary
   names each role with a violation as `<slug>: <rule>`, shortest first, since a summary
   is cut at 300 characters.
-- **On a failed check** the node needs attention. Set each named `chaos-<role>` back to
-  `planned` and prepare it again with a new `attempt_id`, the broken rule in `context`;
-  once it is validated, prepare `merge-chaos` again with a new `attempt_id`. The new
-  merge attempt keeps its complexity and does not take the escalation the failed check
-  brings: the check reports a role's violation, not a shortfall of the merge worker. The
-  roles without a violation keep their results. Read the merge's result only when its
-  summary does not say enough, and say why.
+- **On a failed check** the node needs attention. When every failed check is a
+  `preserved` one, the merge worker lost or changed a sticky and the role results are
+  sound: keep them all and prepare `merge-chaos` again with a new `attempt_id`, passing
+  the escalation's complexity as orchestrate's step 4 says. `preserved` is never waived:
+  after the merge's second failed attempt at it, stop and report the merge to the user as
+  a blocker. Otherwise set each `chaos-<role>` named with another rule back to `planned`
+  and prepare it again with a new `attempt_id`, the broken rule in `context`; once it is
+  validated, prepare `merge-chaos` again with a new `attempt_id`. That merge attempt keeps
+  its complexity and does not take the escalation the failed check brings: the check
+  reports a role's violation, not a shortfall of the merge worker. The roles without a
+  violation keep their results. Read the merge's result only when its summary does not
+  say enough, and say why.
 - **A rule a role cannot meet.** After the second failed attempt of the same role on the
-  same rule, whether its own check or the merge's failed, stop retrying and ask the user
-  whether to waive that rule for that role or change the parameter. Record the answer as
-  a decision node `mark-<n>` and pass it in the `context` of the role's and the merge's
-  next packages: both report a waived check as `not_run`, citing the mark, instead of
-  failing it.
+  same rule, whether its own check or the merge's check of that rule failed, stop
+  retrying and ask the user whether to waive that rule for that role or change the
+  parameter. Record the answer as a decision node `mark-<n>` and pass it in the `context`
+  of the role's and the merge's next packages: both report a waived check as `not_run`,
+  citing the mark, instead of failing it.
+- **A check left unrun is not a waiver.** A result with a `not_run` check and no failed
+  one still reaches V2. So before the next stage uses a role, merge or tally node, read
+  its record with `workmap_view` and `node`: more `not run` checks than the marks that
+  waive a rule for it is a failed check, handled as above.
 - **When it passes,** accept the round's nodes.
 - **Redo:** a role's result changes, or the brief or a report a role pinned is replaced.
 
@@ -192,8 +205,9 @@ Each stage names its goal, input, output and redo condition. A redo follows
 - **Goal:** the events the stories show that the chaos round missed.
 - **Input:** for `story-<role>`, the role's brief, the brief, the stories and the merged
   chaos round.
-- **Output:** new stickies under the rules of stage 4, each naming the story it comes from.
-  The counts of stage 4 do not apply: a story shows what it shows.
+- **Output:** new stickies under the rules of stage 4, each naming the story it comes from;
+  a `fact` may cite that story `S<n>` as its reference. The counts of stage 4 do not
+  apply: a story shows what it shows.
 - **Merge:** `merge-stories` checks and merges them as `merge-chaos` does, every check
   but the counts, with IDs `<role>-s<n>`; a failed check is handled as in stage 4.
 - **Redo:** as stage 4, and when the stories or the merged chaos round are replaced.
@@ -211,7 +225,12 @@ Each stage names its goal, input, output and redo condition. A redo follows
   stickies. It reports each violation as a `high` finding and marks a check failed only
   when it could not run that check: only a review without a failed check gives a verdict.
   Without a `critical` or `high` finding the timeline is `verified`; with one it is
-  `disputed`, and you decide as orchestrate's step 5 says.
+  `disputed`, and you decide as orchestrate's step 5 says. The verdict is bound to the
+  timeline's result, not to the checks, so its package names the three checks in
+  `acceptance_criteria` and it reports each as a check of its result. Before launching a
+  ballot, read the verifier's node: with fewer than three passed checks the review did
+  not cover the timeline, whatever its verdict, so add a new verifier node with its own
+  `verifies` edge and launch the ballots once its node shows all three.
 - **Redo:** a merged round is replaced, or a new mark changes an event.
 
 ### 8. Hot spot vote
@@ -230,7 +249,10 @@ Each stage names its goal, input, output and redo condition. A redo follows
   sentence of each counted vote. Its summary names each rejected ballot.
 - **On a rejected ballot,** prepare that role's `vote-<role>` again as in stage 4, with
   the rule it broke, then `tally` again, keeping its complexity; the bound of stage 4
-  applies to a ballot too.
+  applies to a ballot too. When the user leaves that role out of the vote, record it as a
+  `mark-<n>`: the tally's next attempt reports that ballot's check as `not_run`, citing
+  the mark, leaves it out of the count and settles, and the report names the role as not
+  counted.
 - **Redo:** the timeline is replaced.
 
 ## Redo
@@ -252,6 +274,12 @@ stale one. Never prepare again a node that later stages built on:
    old node to the replacement with `remove_edge` and `add_edge`.
 4. A role added after a merge ran replaces that merge and every node after it, since no
    replaced input marks them stale.
+5. Launch nothing that depends on a stale node, directly or through others, until the
+   chain is replaced: the view marks only the direct dependants of a replaced node stale,
+   so a ballot behind the old timeline still shows as ready. A node prepared on an old
+   input before the redo began is replaced like a stale one, whatever it submits later.
+   After a context loss, read the whole view, not only the nodes changed since a
+   revision, and continue from the earliest stale node.
 
 The fix of a failed merge or tally check before acceptance is not a redo: it is the new
 attempt that stage 4 describes.
@@ -291,7 +319,8 @@ character a file name cannot hold, such as a colon:
 3. The hot spots by votes, each with the roles that voted for it and their sentences, and
    any rejected ballot.
 4. The parent's marks, from the `mark-*` nodes.
-5. How many workers ran and what each was for, from the map.
+5. How many workers ran and what each was for, retries included, from a count you keep
+   as you launch them: a node's record shows its current attempt, not how many ran.
 6. Not covered: Process Level (as-is and to-be on the top hot spot) and Design Level
    (aggregates, the roles' critique of them, a domain model) are later work.
 

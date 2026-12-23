@@ -696,7 +696,24 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         assert found, pattern
         return numbers[found.group(1)]
 
+    # Every row's pins fit the limit whatever words name them: a group counts at its cap.
+    roles = cap(r"A storm has at most (\w+) roles")
+    caps = {"chaos-*": roles, "story-*": roles, "vote-*": roles}
+    for nodes in (row[1] for row in rows):
+        group = re.match(r"`(actors|report)-", nodes)
+        if group:
+            caps[f"{group.group(1)}-*"] = numbers[re.search(r"at most (\w+)", nodes).group(1)]
+    assert set(caps) == {"actors-*", "report-*", "chaos-*", "story-*", "vote-*"}, caps
+
+    def pin_count(pins):
+        """The most nodes a pins cell can name: one per name, a group's cap per group."""
+        names = re.findall(r"`([^`]+)`", pins)
+        assert all(name in caps for name in names if name.endswith("-*")), pins
+        serving = caps["report-*"] if "the reports that serve the role" in pins else 0
+        return sum(caps.get(name, 1) for name in names) + serving
+
     for stage, nodes, worker, depends_on, pins in rows:
+        assert pin_count(pins) <= limit, (nodes, pins, pin_count(pins))
         names = re.findall(r"`([a-z_]+)`", worker)
         if names:
             agent, result_type = names if len(names) == 2 else (None, names[0])
@@ -719,7 +736,6 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         assert (agents / agent / "system_prompt.mdc").is_file(), agent
 
     # The tally pins the timeline and one ballot per role, so the role cap is one below the pin limit.
-    roles = cap(r"A storm has at most (\w+) roles")
     assert roles <= limit - 1 and cap(r"Propose at most (\w+) roles") == roles
     assert cap(r"pins at most (\w+) work-map nodes \(`workmap_inputs`\)") <= limit
     assert "Never draw a `depends_on` edge onto one" in flat
@@ -729,6 +745,15 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert "copied from its `role-<slug>` node, which only the parent writes" in flat
     assert "appears exactly once with its text, mark, reference and flag unchanged" in flat
     assert "After the second failed attempt of the same role on the same rule" in flat
+    assert "stop retrying and ask the user whether to waive that rule for that role" in flat
+    assert "both report a waived check as `not_run`, citing the mark, instead of failing it" in flat
+    # A lost sticky is the merge worker's fault: the merge is retried with the role results kept,
+    # its preservation check is never waived, and a check left unrun without a mark is no waiver.
+    assert "keep them all and prepare `merge-chaos` again with a new `attempt_id`" in flat
+    assert "`preserved` is never waived" in flat
+    assert "A check left unrun is not a waiver." in flat
+    # Staleness reaches only a replaced node's direct dependants, so a redo launches nothing behind one.
+    assert "Launch nothing that depends on a stale node, directly or through others" in flat
 
 
 def test_protocol_runs_a_named_flow_before_improvising():
