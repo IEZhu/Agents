@@ -146,8 +146,8 @@ WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
 #: the key itself. It stays out of the participant body and carries no schema
 #: version for the reasons given for the window table: an older coordinator
 #: ignores it and applies the plain heartbeat deadline. A row names a process,
-#: not a work unit, so it outlives a recovery, and only a participant that is
-#: still active is ever renewed through it.
+#: not a work unit, so it outlives a recovery and an owner's offline cleanup,
+#: and only a participant that is still live is ever renewed through it.
 LEASES_TABLE = """CREATE TABLE IF NOT EXISTS participant_leases (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), holder TEXT NOT NULL,
     renewed_at REAL NOT NULL)"""

@@ -28,8 +28,9 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: no call is possible: a wait of 28 minutes for an approval was recorded on
 #: 2026-12-12, and gaps of up to 44 minutes between one live session's own
 #: journal actions on 2026-11-26. A shorter value suspects such a session in
-#: the middle of its write; a longer one keeps a hung session's claims and
-#: allowances for longer.
+#: the middle of its write; a longer one keeps a hung session's file claims
+#: and agreements live for longer. An external allowance and a ready-queue
+#: place are never carried by a renewal at all (``_vouched``).
 LEASE_TTL_SECONDS = 3600
 #: What a renewal names as the time to the next one: a quarter of the deadline.
 #: A bridge waits that long after each answer and up to 10 seconds for one, so
@@ -1577,6 +1578,33 @@ class CooperationService:
         return {"released": [c["claim_id"] for c in claims], "reconciled": True,
                 "guidance": "Recovery leaves earlier consent behind: acknowledge a still-proposed agreement again; a committed one needs a fresh agreement before conflicting work"}
 
+    @staticmethod
+    def _vouched(db, participant):
+        """Whether a session process's renewal may keep this silent participant live (#900).
+
+        A process proves that its client runs, not that the model behind a
+        participant still works: a conversation that ended or lost its context
+        leaves its participant behind in a process that goes on renewing. So a
+        process vouches only where a wrong guess costs nobody else. That is a
+        participant inside a work unit that holds no external allowance, since
+        its claims exclude other sessions while quarantined anyway, and one
+        that holds nothing and waits for nothing. It never vouches for an
+        external allowance, held or assigned by an agreement that is still
+        open: an allowance excludes every other session only while its holder
+        is live, so an abandoned one has to lapse as it did before. Nor for a
+        declared next unit, whose place in the ready queue refuses the
+        acquires behind it.
+        """
+        repo, identifier = participant["repository_id"], participant["participant_id"]
+        held = [claim["resource"]["resource_type"] for claim in bodies(db, "claims", repo)
+                if claim["participant_id"] == identifier]
+        if EXTERNAL_QUOTA in held or (not held and participant.get("intent")):
+            return False
+        return not any(agreement["state"] not in TERMINAL_AGREEMENT_STATES
+                       and any(owned["owner"] == identifier and owned["resource_type"] == EXTERNAL_QUOTA
+                               for owned in agreement["terms"]["resources"])
+                       for agreement in bodies(db, "agreements", repo))
+
     def renew_lease(self, lease):
         """Extend the liveness of the participants that the session process sending ``lease`` holds (#900).
 
@@ -1586,10 +1614,10 @@ class CooperationService:
         for an approval. It is no model's act: it moves no revision, writes no
         event, changes no status and leaves ``last_seen`` alone, which is what
         ``LEASE_TTL_SECONDS`` is counted from. Only a participant that is still
-        live is extended. One that has lapsed, is suspected or is cancelled
-        comes back as before, by its own next action or ``recover``, and a
-        process that holds no live participant is refused, so a key that is not
-        the holder's renews nothing.
+        live, and that a process may vouch for (``_vouched``), is extended. One
+        that has lapsed, is suspected or is cancelled comes back as before, by
+        its own next action or ``recover``, and a process that extends none is
+        refused, so a key that is not the holder's renews nothing.
         """
         try:
             self._available()
@@ -1607,13 +1635,14 @@ class CooperationService:
                     repo = participant["repository_id"]
                     if repo not in windows:
                         windows[repo] = self._windows(db, repo)
-                    if not self._is_live(participant) or now > _live_until(participant, windows[repo]):
+                    if (not self._is_live(participant) or now > _live_until(participant, windows[repo])
+                            or not self._vouched(db, participant)):
                         continue
                     db.execute("UPDATE participant_leases SET renewed_at=? WHERE participant_id=?",
                                (now, participant["participant_id"]))
                     renewed += 1
                 if not renewed:
-                    raise CooperationError("unauthorized_actor", "This session process holds no live participant")
+                    raise CooperationError("unauthorized_actor", "This session process holds no participant to renew")
                 return {"protocol": PROTOCOL, "status": "ok", "renewed": renewed, "renew_after": LEASE_RENEW_SECONDS}
         except CooperationError as error:
             return _error(error)

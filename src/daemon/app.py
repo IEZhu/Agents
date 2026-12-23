@@ -450,7 +450,7 @@ class Service:
         for: a session that only renews does not keep the update away.
 
         200 answers `{renewed, renew_after}`, the seconds to the next renewal. 409 says
-        this process holds no live participant, and 404 that this daemon runs no
+        this process has no participant to renew, and 404 that this daemon runs no
         coordinator: the bridge stops until the next `cooperation_register` or
         `cooperation_apply` it forwards. 503 is a daemon that is not ready or a busy
         journal, which the bridge retries.

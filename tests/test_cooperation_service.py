@@ -3107,27 +3107,106 @@ def test_a_renewal_is_no_act_of_the_model(h):
     assert [tuple(row) for row in leases] == [(holder["participant_id"], hashlib.sha256(PROCESS.encode()).hexdigest(), start + 100)]
 
 
-def test_a_renewed_holders_allowance_keeps_excluding_until_the_renewals_stop(h):
+# A process proves that its client runs, not that the model behind a participant still works:
+# a conversation that ended, was cleared or lost its context leaves its participant behind in a
+# process that goes on renewing. So a renewal carries only what costs no other session anything.
+def test_a_session_process_never_vouches_for_an_external_allowance(h):
     allowance = _allowance(UNKNOWN_REVIEWER)
     with _through(h, PROCESS):
         holder = h.register("holder", scope=[allowance])
-        assert h.acquire(holder, allowance)["status"] == "ok"
+        due = h.acquire(holder, allowance)["claims"][0]["checkpoint_due"]
     other = h.register("other", scope=[allowance])
-    start = h.now
-    # Past the holder's window, where a silent holder's allowance used to free.
-    while h.now < start + 2 * WINDOW:
+    # The holder's conversation is gone, its process is not: every renewal is refused,
+    # and the reviewer frees when the holder's window closes, exactly as with no process.
+    while h.now + LEASE_RENEW_SECONDS <= due:
         h.now += LEASE_RENEW_SECONDS
-        assert h.service.renew_lease(PROCESS)["status"] == "ok"
+        assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
         assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
         assert h.acquire(other, allowance)["error"] == "claim_conflict"
-    last = h.now
-    for at in (LEASE_RENEW_SECONDS, 2 * LEASE_RENEW_SECONDS, HEARTBEAT_DEADLINE_SECONDS):
-        h.now = last + at
-        assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
-        assert h.acquire(other, allowance)["error"] == "claim_conflict"
-    h.now = last + HEARTBEAT_DEADLINE_SECONDS + 1
+    h.now = due + 1
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
     assert h.apply(other, {"kind": "heartbeat"})["status"] == "ok"
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
     assert h.acquire(other, allowance)["status"] == "ok"
+
+
+def test_an_abandoned_allowance_does_not_block_its_own_successor_in_the_same_process(h):
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        abandoned = h.register("abandoned", scope=[allowance, resource()])
+        # A unit on a file and an allowance together is no more carried than the allowance alone.
+        due = h.acquire(abandoned, allowance, resource())["claims"][0]["checkpoint_due"]
+        # The conversation starts over in the same client and registers again through the same process.
+        successor = h.register("successor", scope=[allowance, resource("next.py")])
+        assert h.acquire(successor, resource("next.py"))["status"] == "ok"
+    # The process's renewals carry the successor's unit and nothing of the abandoned participant.
+    while h.now + LEASE_RENEW_SECONDS <= due:
+        h.now += LEASE_RENEW_SECONDS
+        assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = due + 1
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    assert (_status(h, abandoned), _status(h, successor)) == (("suspect", "heartbeat_overdue"), ("active", None))
+    with _through(h, PROCESS):
+        assert h.checkpoint(successor)["status"] == "ok"
+        assert _release(h, successor)["status"] == "ok"
+        assert h.acquire(successor, allowance)["status"] == "ok"
+
+
+def test_a_session_process_does_not_vouch_for_an_allowance_an_open_agreement_assigns(h):
+    allowance = _allowance(UNKNOWN_REVIEWER)
+    with _through(h, PROCESS):
+        proposer, owner = h.register("proposer", scope=[allowance]), h.register("owner", scope=[allowance])
+        assert h.service.renew_lease(PROCESS)["renewed"] == 2
+        proposal = h.apply(proposer, h.proposal([proposer, owner], owner=owner,
+                                                resources=[{**allowance, "owner": owner["participant_id"]}]))["agreement"]
+        h.ack(proposer, proposal)
+        assert h.ack(owner, proposal)["agreement"]["state"] == "committed"
+    committed = h.now
+    # The owner holds nothing yet, but the agreement keeps the reviewer for it while it is
+    # live, so only the proposer, which holds and is assigned nothing, is carried.
+    h.now = committed + HEARTBEAT_DEADLINE_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = committed + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert (_status(h, owner), _status(h, proposer)) == (("suspect", "heartbeat_overdue"), ("active", None))
+    # Once the agreement binds nobody any more, the owner is like any idle participant again.
+    with _through(h, PROCESS):
+        assert h.recover(owner)["status"] == "ok"
+        assert h.apply(proposer, {"kind": "cancel", "agreement_id": "agreement", "reason": "round over"})["status"] == "ok"
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+
+
+def test_a_session_process_does_not_keep_a_place_in_the_ready_queue(h):
+    with _through(h, PROCESS):
+        waiting, idle = h.register("waiting"), h.register("idle")
+        assert h.apply(waiting, _intent([resource("wanted.py")]))["status"] == "ok"
+    start = h.now
+    # A declared next unit refuses the conflicting acquires queued behind it, so a
+    # participant that only waits is carried no longer than its own calls carry it.
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = start + HEARTBEAT_DEADLINE_SECONDS
+    assert h.service.renew_lease(PROCESS)["renewed"] == 1
+    h.now = start + HEARTBEAT_DEADLINE_SECONDS + 1
+    assert (_status(h, waiting), _status(h, idle)) == (("suspect", "heartbeat_overdue"), ("active", None))
+
+
+def test_a_unit_acquired_from_a_declared_intent_and_a_file_assignment_are_carried(h):
+    with _through(h, PROCESS):
+        holder, peer = h.register("holder"), h.register("peer")
+        # The intent stays on the participant while it works the unit it declared.
+        assert h.apply(holder, _intent([resource("wanted.py")]))["status"] == "ok"
+        assert h.acquire(holder, resource("wanted.py"))["status"] == "ok"
+        # An agreement that assigns a file keeps blocking whoever is live, so its owner is carried too.
+        proposal = h.apply(holder, h.proposal([holder, peer], owner=peer,
+                                              resources=[{**resource("assigned.py"), "owner": peer["participant_id"]}]))["agreement"]
+        h.ack(holder, proposal)
+        assert h.ack(peer, proposal)["agreement"]["state"] == "committed"
+    start = h.now
+    assert _participant(h, holder)["intent"]
+    _renewed_until(h, start + 2 * WINDOW)
+    assert h.service.renew_lease(PROCESS)["renewed"] == 2
+    assert _status(h, holder) == _status(h, peer) == ("active", None)
+    # Nobody lapsed, so the agreement was never suspended.
+    assert _agreement_state(h) == "committed"
 
 
 def test_a_relaying_process_holds_the_leases_of_the_parent_and_its_child(h):
