@@ -2434,6 +2434,15 @@ async def write_repo_summary(
         return json.dumps(payload, ensure_ascii=False)
 
 
+def _unsearched_note(oldest: str) -> str:
+    """What a bounded search says when its range reaches into archives the semantic index does not
+    hold: an empty or short page must not read as "nothing was recorded then" (#867). ``oldest`` is
+    the clock reading of the index's first entry, or "" when it holds none."""
+    held = f"whose entries start at {oldest}Z" if oldest else "which holds no entry now"
+    return (f"This search covers history.md alone, {held}: the range reaches further back, into entries that "
+            "rotation moved to history/ and no search covers. Repeat the call without query to list them.")
+
+
 def _server_clock() -> tuple[float, dict]:
     """The server's clock, read once per answer, and the ``now`` every answer of ``read_history``,
     ``read_shared_memory`` and ``claim_lookup`` carries, errors included: the time their rows'
@@ -2454,33 +2463,34 @@ async def read_history(
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
     tag: ta.opt_str("Optional tag; only entries carrying exactly this tag, with or without its leading #.") = None,
-    until: ta.opt_str("Optional ISO8601 prefix; only entries at or before it: 2026-12-07 keeps that whole day.") = None,
+    until: ta.opt_str("Optional ISO8601 prefix; only entries at or before it: 2026-12-07 keeps that whole day. "
+                      "A bounded answer repeats its bounds in range; one without range was not bounded.") = None,
 ) -> str:
     """Read recent history entries, search them, or read one entry whole.
 
     - Without ``query``: up to ``limit`` newest entries, archives included.
     - With ``query``: the semantically nearest entries with cosine distance; the index is built on first
-      use and rebuilt when history.md or the embedding configuration changes.
-    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them in both modes; a
-      semantic search counts those it left out in ``range_excluded``.
+      use and rebuilt when history.md or the embedding setup changes.
+    - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them in both modes (``range``
+      repeats them); a semantic search counts those it left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
     - ``offset`` skips that many of the newest (or nearest) entries first.
     - With ``entry_id``: that entry with its full text, also an archived one; the other arguments are ignored.
 
-    A listing stays under Claude Code's 50,000-character result limit: outcome up to 600 characters,
+    A listing stays under Claude Code's 50,000-character limit: outcome up to 600 characters,
     intent and action up to 300, files and tags up to 20 items, and ``truncated`` gives a shortened entry's
     full lengths. If that is still too long, previews shrink and the last entries are left out
     (``omitted``; ``instruction`` says how to read them).
 
-    With user library sync, the entries the user's machines shared for this repository are merged in, one
+    With user library sync, entries the user's machines shared for this repository are merged in, one
     per entry hash; ``machine`` keeps one machine label's entries, or ``local`` this checkout's own.
-    Without a project, it reads the installation's fallback journal (#292): the entries kept for the same
+    Without a project, it reads the installation's fallback journal (#292): entries kept for the same
     claimed directory, ``query`` as a text match.
 
     Returns JSON: {entries, total, mode (recency, semantic or entry), now (server clock, UTC), omitted?,
-    instruction?, range_excluded?, workspace, workspace_note? (a workspace argument outside the registered
+    instruction?, range?, range_excluded?, workspace, workspace_note? (a workspace argument outside the registered
     root was ignored), pid, history_last_error?}. An entry: {id, timestamp, intent, action, outcome, tags,
-    machine (null: this checkout's own), as_of (its time), as_of_source, age_days (age at now)}, plus
+    machine (null: this checkout's own), as_of (its time), as_of_source, age_days (at now)}, plus
     distance in a search and files and metadata otherwise; metadata.record is a turn's record (#584), whole.
     """
     client, unresolved = None, None
@@ -2512,19 +2522,25 @@ async def read_history(
         until = (until or "").strip() or None
         debug_log("read_history", "req", {"limit": limit, "since": since, "until": until, "query": query,
                                            "machine": machine, "offset": offset, "entry_id": entry_id, "tag": tag})
+        bounds = {}
         if not entry_id:
             try:
-                range_bounds(since, until)
+                first, last = range_bounds(since, until)
             except RangeError as error:  # a bound that names no date is refused, never guessed at
                 payload = {"status": "error", "error": str(error), **stamp, **workspace_report}
                 debug_log("read_history", "error", payload)
                 return to_json(payload)
+            if first or last:
+                # The range as it was read, in the spelling of now: a bound without a zone was taken as
+                # UTC, and an answer without this key (an older server drops ``until``) was not bounded.
+                bounds = {"range": {"since": first and first + "Z", "until": last and last + "Z"}}
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
 
         def page(mode, rows, **counts):
             """The listing of ``rows``, each with its dates, under the server clock they are counted against."""
-            return listing(mode, [dated(row, now) for row in rows], {**stamp, **counts, **workspace_report}, offset)
+            return listing(mode, [dated(row, now) for row in rows],
+                           {**stamp, **bounds, **counts, **workspace_report}, offset)
 
         if unresolved is not None and not entry_id:
             def unresolved_recent():
@@ -2569,7 +2585,12 @@ async def read_history(
                 with _history_stores.acquire(client) as store:
                     results = store.search(query, limit=offset + limit, machine=machine, tag=tag,
                                            since=since, until=until, counts=counts)
-                return page("semantic", results[offset:], **counts)
+                unsearched = counts.pop("unsearched_before", None)
+                answer = page("semantic", results[offset:], **counts)
+                if unsearched is not None:
+                    answer["instruction"] = " ".join(filter(None, (answer.get("instruction"),
+                                                                   _unsearched_note(unsearched))))
+                return answer
             payload = await loop.run_in_executor(None, search)
         else:
             def recent():
@@ -2630,7 +2651,7 @@ async def read_shared_memory(
     Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, now (server clock, UTC), omitted?,
     instruction?, scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
     the registered root was ignored)}. A fact: {id, name, description, type, modified, scope, sources, as_of
-    (``modified``, else its file time), as_of_source, age_days (age at now), text, truncated?, score?, match?,
+    (``modified``, else its oldest copy's time), as_of_source, age_days (age at now), text, truncated?, score?, match?,
     similar?}. A listing stays under Claude Code's 50,000-character limit: previews shrink, then the last
     facts are left out.
     """

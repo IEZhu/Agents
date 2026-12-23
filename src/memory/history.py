@@ -2216,7 +2216,7 @@ class HistoryStore:
         tag: Optional[str] = None,
         since: Optional[str] = None,
         until: Optional[str] = None,
-        counts: Optional[Dict[str, int]] = None,
+        counts: Optional[Dict[str, Any]] = None,
     ) -> List[Dict[str, Any]]:
         """Return top-``limit`` entries with semantic distance.
 
@@ -2225,17 +2225,29 @@ class HistoryStore:
         ONNX-backed defaults are loaded lazily. ``machine``, ``tag``, ``since``
         and ``until`` filter as in ``HistoryReader.read_recent``. With a bound,
         ``counts`` (when given) receives ``range_excluded``: how many entries
-        that ``machine`` and ``tag`` keep lie outside the range.
+        that ``machine`` and ``tag`` keep lie outside the range. It also
+        receives ``unsearched_before`` when the range reaches into archives
+        this index does not hold: without a merged history the index is
+        ``history.md`` alone, and the value is the clock reading of its oldest
+        entry, or "" when it holds none.
         """
         from src.engine.embedder import model_fingerprint
-        within = _range_filter(*range_bounds(since, until))
+        first, last = range_bounds(since, until)
+        within = _range_filter(first, last)
         if within is not None and counts is not None:
             counts["range_excluded"] = 0  # an empty index excludes nothing
         with self._index_lock:
             machines = _machine_history(self.history_path)
+            archived = within is not None and counts is not None and machines is None and self._has_archives()
+
+            def unsearched(oldest: str) -> None:
+                if archived and (not first or not oldest or first < oldest):
+                    counts["unsearched_before"] = oldest
+
             checked = model_fingerprint()
             store = self._ensure(machines, embed_texts)
             if store.count() == 0:
+                unsearched("")
                 return []
             if embed_query is None:
                 from src.engine.embedder import embed_query as _eq
@@ -2246,14 +2258,19 @@ class HistoryStore:
                 # checked against: check it again for the loaded snapshot.
                 store = self._ensure(machines, embed_texts)
                 if store.count() == 0:
+                    unsearched("")
                     return []
             keep = _machine_filter(machine, machines)
             tags = _tag_filter(tag)
             result = store.query(vec, n_results=store.count() if keep or tags or within else limit)
             out: List[Dict[str, Any]] = []
             excluded = 0
+            oldest = ""  # the earliest clock reading in the index; a bounded search sees every entry
             for i, eid in enumerate(result.ids):
                 meta = result.metadatas[i] or {}
+                clock = (meta.get("timestamp") or "")[:19]
+                if clock and (not oldest or clock < oldest):
+                    oldest = clock
                 if keep is not None and not keep(HistoryEntry(eid, "", "", "", "", machine=meta.get("machine"))):
                     continue
                 if tags is not None and not tags(meta.get("tags")):
@@ -2275,7 +2292,16 @@ class HistoryStore:
                     break  # with a range the loop goes on, to count what the range left out
             if within is not None and counts is not None:
                 counts["range_excluded"] = excluded
+                unsearched(oldest)
             return out
+
+    def _has_archives(self) -> bool:
+        """Whether rotation has moved entries to ``history/YYYY-MM.md``; an archive directory that
+        cannot be listed counts as none, since a search never reads it."""
+        try:
+            return bool(_archive_names(self.archive_dir))
+        except OSError:
+            return False
 
     def ensure_index(self, embed_texts=None):
         """Build / refresh the vector index when its content fingerprint changes.

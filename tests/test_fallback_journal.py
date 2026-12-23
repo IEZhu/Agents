@@ -59,6 +59,7 @@ async def test_the_fallback_listing_is_dated_and_bounded_like_a_projects(monkeyp
     everything = await read(monkeypatch, "/work/one", since="2000", until="9999")
     assert {entry["intent"] for entry in everything["entries"]} == {"first question", "second question"}
     assert everything["now"].endswith("Z") and everything["workspace"]["source"] == "fallback"
+    assert everything["range"] == {"since": "2000-01-01T00:00:00Z", "until": "9999-12-31T23:59:59Z"}
     for entry in everything["entries"]:
         assert (entry["as_of_source"], entry["age_days"]) == ("entry_time", 0.0)
         assert entry["as_of"][:19] == entry["timestamp"][:19] and entry["as_of"] <= everything["now"]

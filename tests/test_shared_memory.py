@@ -254,6 +254,27 @@ def test_every_fact_says_what_time_it_speaks_of_and_how_old_that_is(world, tmp_p
     assert (missing["total"], missing["now"]) == (0, payload["now"])
 
 
+def test_an_undated_fact_is_as_old_as_its_oldest_visible_copy(world, tmp_path):
+    """The pre-mortem of #867: a copy a script, a checkout or a restore wrote an hour ago must not
+    make a month-old note read as written today."""
+    text = "a note that was copied into the user-level memory an hour ago\n"
+    older = write(world["own"] / "copied.md", text)
+    newer = write(world["claude"] / "memory" / "copied.md", text)
+    os.utime(older, (NOON - 30 * DAY, NOON - 30 * DAY))
+    os.utime(newer, (NOON - 3600, NOON - 3600))
+    payload = shared.read(root=world["root"], stores=world["stores"], limit=50, now=NOON,
+                          index=shared.SharedMemoryIndex(str(tmp_path / "index")))
+    fact = next(fact for fact in payload["facts"] if fact["sources"][0]["file"] == "copied.md")
+    assert len(fact["sources"]) == 2
+    assert (fact["as_of"], fact["as_of_source"], fact["age_days"]) == ("2026-11-23T12:00:00Z", "file_mtime", 30.0)
+    assert fact["modified"] == "2026-12-23T11:00:00+00:00"  # the newest copy still orders the listing
+    # A caller that may see only the newer copy cannot learn the older one's time from the age.
+    user = shared.read(root=world["root"], scope="user", stores=world["stores"], limit=50, now=NOON,
+                       index=shared.SharedMemoryIndex(str(tmp_path / "index")))
+    seen = next(fact for fact in user["facts"] if fact["sources"][0]["file"] == "copied.md")
+    assert (len(seen["sources"]), seen["as_of"], seen["age_days"]) == (1, "2026-12-23T11:00:00Z", 0.0)
+
+
 def test_a_fact_dated_ahead_of_the_clock_has_no_age_yet(world, tmp_path):
     write(world["own"] / "ahead.md", "---\nname: ahead\nmodified: 2027-01-01\n---\n\nplanned\n")
     payload = shared.read(root=world["root"], stores=world["stores"], limit=50, now=NOON,
@@ -585,6 +606,7 @@ def test_hidden_copies_leave_no_trace_in_time_or_counts(world, tmp_path):
                           limit=50)
     fact = next(fact for fact in payload["facts"] if fact["sources"][0]["file"] == "undated.md")
     assert fact["modified"].startswith("2001-09-09")
+    assert (fact["as_of"], fact["as_of_source"]) == ("2001-09-09T01:46:40Z", "file_mtime")  # the visible copy's
     assert payload["skipped"]["secret"] == 3  # the other project's key is not counted here
 
 

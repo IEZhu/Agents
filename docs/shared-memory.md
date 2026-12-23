@@ -28,7 +28,7 @@ A fact carries `id`, `name`, `description`, `type`, `modified`, `scope`, `source
 
 `modified` is the frontmatter `modified` when it parses, otherwise the newest modification time of the fact's files. `type` and `modified` are read from the top level of the frontmatter or from `metadata`.
 
-Every answer carries `now`, the server's clock in UTC, and every fact states the same moment as `modified` in a form a model can reason with: `as_of` in the spelling of `now`, `as_of_source` (`frontmatter_modified` or `file_mtime`) and `age_days`, the days from `as_of` to `now`. See [dates in answers](memory.md#dates-in-answers).
+Every answer carries `now`, the server's clock in UTC, and every fact its date in a form a model can reason with: `as_of` in the spelling of `now`, `as_of_source` (`frontmatter_modified` or `file_mtime`) and `age_days`, the days from `as_of` to `now`. For a fact with a frontmatter `modified` that is the same moment as `modified`. For any other fact `as_of` is the oldest modification time among the copies the caller may see, because a file's time says when that copy was written and the content has existed at least since its first copy; `modified` stays the newest. See [dates in answers](memory.md#dates-in-answers).
 
 A source is `{client, store, project, file, path}`: the client, the configuration directory's label such as `~/.claude`, the project (empty outside projects), the file name and its path under the store's label.
 

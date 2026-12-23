@@ -146,9 +146,14 @@ class Fact:
 
     def dates(self, now: float) -> dict:
         """``as_of``, ``as_of_source`` and ``age_days`` against ``now`` (``src/actuality.py``): the
-        frontmatter's ``modified`` when the fact carries one, else its newest file time."""
-        source = actuality.FRONTMATTER_MODIFIED if self.dated else actuality.FILE_MTIME
-        return actuality.dates(self.timestamp, source, now)
+        frontmatter's ``modified`` when the fact carries one, else the oldest file time among its
+        sources. A file's time says when that copy was written, and the content has existed at
+        least since its first copy: the newest one, which orders the listing and is ``modified``,
+        would make a note that a script, a checkout or a restore copied today look written today."""
+        if self.dated:
+            return actuality.dates(self.timestamp, actuality.FRONTMATTER_MODIFIED, now)
+        return actuality.dates(min((source.mtime for source in self.sources), default=self.timestamp),
+                               actuality.FILE_MTIME, now)
 
     def summary(self) -> dict:
         """The fact without its text; long fields are cut so one fact always fits a listing."""

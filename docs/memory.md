@@ -139,6 +139,12 @@ search ignored `since`: a probe with `since=2026-12-07` returned entries from 14
   accepted forms, in every mode. Before #867 `since` compared such a value as the
   text it was, which silently kept nothing or everything.
   `read_history(entry_id=...)` ignores the bounds, as it ignores its other arguments.
+- Every bounded answer repeats the range as it was read, in `range`:
+  `{"since": "2026-12-07T00:00:00Z", "until": null}`, in the spelling of `now`. A
+  bound without a zone shows there as the UTC period it was taken for, which is how
+  a caller who thinks in local time sees the shift. An answer to a bounded call that
+  carries no `range` was not bounded: a server older than this change drops an
+  `until` it does not know and lists the newest entries.
 - A semantic search ranks every indexed entry and then drops those outside the
   range, as it does for `machine` and `tag`, so a bound never shortens the page while
   enough entries lie inside it. Its answer reports in `range_excluded` how many
@@ -146,10 +152,21 @@ search ignored `since`: a probe with `since=2026-12-07` returned entries from 14
   the semantic index holds, which without [library sync](user-sync.md#repository-history)
   is `history.md` alone: a bound that lies wholly in months that rotation already
   moved to `history/YYYY-MM.md` finds nothing there, while a recency read reaches
-  them.
+  them. So that an empty page does not read as an empty period, such an answer says
+  so in its `instruction`: when archives exist and the range starts before the oldest
+  indexed entry, it names that entry's time and tells the caller to repeat the call
+  without `query` for the older part.
 - A recency read stops reading older months once its page is full and therefore
   does not count what the range left out. The fallback journal's text match is such
   a read as well.
+- The range is applied to the entries a read would show without it. A read shows
+  one entry per id, the latest copy, and a turn logged without an idempotency key
+  takes its id from its content, so the same short exchange logged again much later
+  shares the id of its first occurrence: a range that holds only the earlier one
+  lists neither. The bounds are compared with the first 19 characters of an entry's
+  heading, which the writer spells in UTC; a heading edited by hand into another
+  zone, or into something that is no time, is compared as the text it is and can
+  fall on either side of a bound.
 
 ## Dates in answers
 
@@ -167,7 +184,7 @@ state the time themselves ([src/actuality.py](../src/actuality.py)):
 |---|---|---|
 | A journal entry | The time in its heading, when the turn was logged | `entry_time` |
 | A shared-memory fact with a frontmatter `modified` that parses | That date | `frontmatter_modified` |
-| Any other shared-memory fact | The newest modification time among the copies the caller may see | `file_mtime` |
+| Any other shared-memory fact | The oldest modification time among the copies the caller may see | `file_mtime` |
 | A claim | Its newest verdict, the same moment as `last_checked` | `last_verdict` |
 
 A row whose moment is unknown, such as a journal entry whose heading was edited into
@@ -178,8 +195,13 @@ they were, in their own spellings. The verdicts listed under one claim keep thei
 A claim also carries `freshness`, described with [its due date](validated-claims.md#the-model).
 
 `as_of` is the best date the store has, not proof of when the content was true: a
-journal entry speaks of the turn it logged, and a memory file's time is when it was
-last written. Evidence dated earlier than its verdict is the subject of #875.
+journal entry speaks of the turn it logged, and a memory file's time is when that
+copy was written. A fact without a frontmatter date is therefore dated by its oldest
+visible copy, since the content has existed at least since then, while `modified`
+and the order of a listing keep the newest; a single copy that a setup script, a
+checkout or a restore laid down today still reads as written today, which
+`as_of_source` `file_mtime` is there to flag. Evidence dated earlier than its
+verdict is the subject of #875.
 
 ## Turn logging by a Stop hook
 

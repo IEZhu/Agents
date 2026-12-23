@@ -323,6 +323,16 @@ async def test_a_recency_read_honours_until(client_root, at_noon):
     window = json.loads(await server.read_history(since="2026-11-24", until="2026-12-07T00:00:00Z"))
     assert [entry["id"] for entry in window["entries"]] == ["ccccccccccc3", "bbbbbbbbbbb2"]
     assert "range_excluded" not in until and "range_excluded" not in window  # a recency read does not count them
+    # Every bounded answer repeats the range as it was read: a bound without a zone was taken as UTC.
+    assert probe["range"] == {"since": "2026-12-07T00:00:00Z", "until": None}
+    assert until["range"] == {"since": None, "until": "2026-11-24T23:59:59Z"}
+    assert window["range"] == {"since": "2026-11-24T00:00:00Z", "until": "2026-12-07T00:00:00Z"}
+    zoned = json.loads(await server.read_history(since="2026-12-07T03:00+03:00", until="2026-12-09T15+03:00"))
+    assert zoned["range"] == {"since": "2026-12-07T00:00:00Z", "until": "2026-12-09T12:59:59Z"}
+    assert [entry["id"] for entry in zoned["entries"]] == ["ddddddddddd4", "ccccccccccc3"]
+    # An unbounded read, and an entry read by its id (which ignores the bounds), carry no range.
+    assert "range" not in json.loads(await server.read_history())
+    assert "range" not in json.loads(await server.read_history(entry_id="ccccccccccc3", until="2026-11-24"))
 
 
 @pytest.mark.asyncio
@@ -385,10 +395,39 @@ async def test_a_search_honours_since_and_reports_what_the_range_left_out(client
     assert [entry["id"] for entry in probe["entries"]] == ["ddddddddddd4", "ccccccccccc3"]
     assert all(entry["timestamp"] >= "2026-12-07" for entry in probe["entries"])
     assert probe["range_excluded"] == 2 and probe["now"] == "2026-12-23T12:00:00Z"
+    assert probe["range"] == {"since": "2026-12-07T00:00:00Z", "until": None} and "range" not in unbounded
+    assert "instruction" not in probe  # nothing was rotated away, so the search covered the whole journal
     assert [entry["age_days"] for entry in probe["entries"]] == [14.0, 16.5]
     assert all(entry["as_of_source"] == "entry_time" and "distance" in entry for entry in probe["entries"])
     until = json.loads(await server.read_history(query="release plan", until="2026-11-30", offset=1))
     assert until["total"] == 1 and until["entries"][0]["timestamp"] < "2026-12" and until["range_excluded"] == 2
+
+
+@pytest.mark.asyncio
+async def test_a_search_whose_range_reaches_into_rotated_months_says_what_it_did_not_cover(client_root, at_noon,
+                                                                                         fake_model):
+    """The pre-mortem of #867: without library sync a search covers history.md alone, and a bounded
+    search that finds nothing in rotated months must say so, not read as an empty period."""
+    import src.server as server
+
+    journal(client_root, *PROBE[2:])  # December in history.md
+    (client_root / "history").mkdir()
+    (client_root / "history" / "2026-11.md").write_text("".join(
+        f"\n## {timestamp} | {entry_id}\n**Intent:** {intent}\n**Action:** a\n**Outcome:** o\n"
+        for entry_id, timestamp, intent in PROBE[:2]), encoding="utf-8")
+    searched = json.loads(await server.read_history(query="release plan", until="2026-11-30"))
+    assert (searched["total"], searched["range_excluded"]) == (0, 2)
+    assert "history.md alone, whose entries start at 2026-12-07T00:00:00Z" in searched["instruction"]
+    assert "without query" in searched["instruction"] and "unsearched_before" not in searched
+    listed = json.loads(await server.read_history(until="2026-11-30"))  # what the note tells the caller to do
+    assert [entry["id"] for entry in listed["entries"]] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"] and "instruction" not in listed
+    inside = json.loads(await server.read_history(query="release plan", since="2026-12-07"))
+    assert inside["total"] == 2 and "instruction" not in inside
+    # The note joins the listing's own instruction instead of replacing it.
+    journal(client_root, PROBE[2], ("ddddddddddd4", "2026-12-09T12:00:00+00:00", "release plan " + "x" * 2_000))
+    long = json.loads(await server.read_history(query="release plan", since="2026-11-01"))
+    assert "truncated gives each cut field's full length" in long["instruction"]
+    assert "history.md alone" in long["instruction"] and long["total"] == 2
 
 
 def test_dated_rows_keep_a_listing_within_its_budget():
