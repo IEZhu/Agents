@@ -518,6 +518,40 @@ def test_pr_review_autodev_blocks_a_final_head_no_second_review_covers():
             "`complete_with_followups`.") in autodev
 
 
+def test_pr_review_autodev_blocks_at_the_round_limit_while_a_required_review_is_missing():
+    """CodeRabbit on #1030: at the bot-round limit item 8 reported complete_with_followups, which item 10
+    forbids while a required review is missing, and the gate resumes no run at the limit, so the owner who
+    brought the missing review could not finish the pull request through autodev."""
+    from datetime import datetime, timezone
+
+    from src.schedules import gate
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    for phrase in ("A review that the owner's merge rule requires and that the final head still lacks at the limit, "
+                   "CodeRabbit's or the second one of item 10, ends the run the same way: `review_status: blocked` "
+                   "with that missing review as the reason, never `complete_with_followups`.",
+                   "The gate resumes no run once the limit is reached, not even one the owner requests "
+                   "([gate rule 1](autodev-gate.md#rules)), so the owner continues the pull request interactively "
+                   "from there ([autodev](autodev.md#run-it-interactively))."):
+        assert phrase in autodev, phrase
+    # The gate behaves as the flow says: at the limit a requested resume waits, below it the same request resumes.
+    head = "b" * 40
+    pull = {"number": 7, "state": "open", "labels": [{"name": "autodev"}],
+            "head": {"ref": "claude/autodev-1-fix", "sha": head, "repo": {"full_name": "OWNER/REPO"}}}
+
+    def decide(rounds):
+        state = ('<!-- autodev -->\n<!-- autodev:state {"head": "%s", "next_attempt": null, "rounds": %d, '
+                 '"review_status": "blocked", "findings": []} -->' % (head, rounds))
+        snapshot = {"repository": "OWNER/REPO", "pulls": [pull], "pull_details": {"7": pull},
+                    "issue_comments": {"7": [{"id": 11, "body": state}]}, "reviews": {"7": []},
+                    "review_comments": {"7": []}}
+        return gate.gate(snapshot, [11], max_bot_rounds=3, now=datetime(2026, 12, 23, tzinfo=timezone.utc), pr=7)
+
+    limit = decide(3)
+    assert limit.decision == "wait" and "bot-round limit (3) is exhausted" in limit.reason
+    assert decide(2).decision == "resume"
+
+
 def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
     """The issue flows, the queue and the playbook said that a push started the bots' reviews."""
     catalog = FlowCatalog()

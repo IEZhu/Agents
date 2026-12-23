@@ -1252,7 +1252,15 @@ covered (item 1). Merging, closing and deleting stay with the owner
    `review_status: complete_with_followups`; the runner notifies the owner. A
    remaining finding that needs a fix (security, or `critical`/`high` from a
    trusted bot) is not a follow-up: the result is `review_status: blocked`
-   with a neutral reason, for the owner.
+   with a neutral reason, for the owner. A review that the owner's merge rule
+   requires and that the final head still lacks at the limit, CodeRabbit's or
+   the second one of item 10, ends the run the same way:
+   `review_status: blocked` with that missing review as the reason, never
+   `complete_with_followups`. The gate resumes no run once the limit is
+   reached, not even one the owner requests
+   ([gate rule 1](autodev-gate.md#rules)), so the owner continues the pull
+   request interactively from there
+   ([autodev](autodev.md#run-it-interactively)).
 9. **No waiting inside the session.** On a head with the setting of item 5 a
    push alone gives CodeRabbit nothing to run, so the head waits for it only
    after a request that counts for that head under item 5, until a CodeRabbit
