@@ -1174,7 +1174,8 @@ class Broker:
         reply in it is a finding (item 3): read the same way, such a thread gates only while one of
         those replies waits for an answer, resolved or not. The other open threads do not gate; they
         are listed for the owner. Both lists name a thread by its first comment. A thread longer than
-        `MAX_THREAD_COMMENTS`, like any listing the broker cannot read whole, refuses the check."""
+        `MAX_THREAD_COMMENTS` that could gate, like any listing the broker cannot read whole, refuses the
+        check; a longer one that cannot gate is only listed for the owner."""
         self._bound("check_complete")
         handled = {int(item.partition(":")[2]) for item in (args.get("findings") or "").split(",")
                    if item.startswith("comment:")}
@@ -1184,9 +1185,17 @@ class Broker:
             if (not isinstance(comments, dict) or not isinstance(comments.get("nodes"), list)
                     or not isinstance(comments.get("pageInfo"), dict)):
                 raise BrokerRefused("check_complete: a review thread came back without its comments")
+            if not all(isinstance(node, dict) for node in comments["nodes"]):
+                raise BrokerRefused("check_complete: a review thread came back with a comment left out")
+            nodes = comments["nodes"]
             if comments["pageInfo"].get("hasNextPage"):
-                raise BrokerRefused(f"check_complete: a thread has more than {MAX_THREAD_COMMENTS} comments")
-            nodes = [node for node in comments["nodes"] if isinstance(node, dict)]
+                if _resolvable(thread) or _owner_started(thread):
+                    raise BrokerRefused(f"check_complete: a thread has more than {MAX_THREAD_COMMENTS} comments")
+                # A thread neither the agent may resolve nor the owner started never gates, however long.
+                if not thread.get("isResolved"):
+                    owner.append({"thread": thread["id"], "path": thread.get("path"), "line": thread.get("line"),
+                                  "comment": nodes[0].get("databaseId") if nodes else None})
+                continue
             answerable = [node for node in nodes if _trusted(node) or _agents(node)]
             first = nodes[0].get("databaseId") if nodes else None
             # The owner resolves a thread it started, so only a trusted reply that waits makes it gate.

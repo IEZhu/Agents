@@ -863,6 +863,8 @@ def _connection(data):
     (lambda data: _connection(data).update(pageInfo={"hasNextPage": True, "endCursor": None}),
      "a next page of review threads without its cursor"),
     (lambda data: _connection(data)["nodes"][0].pop("comments"), "a review thread came back without its comments"),
+    (lambda data: _connection(data)["nodes"][0]["comments"]["nodes"].append(None),
+     "a review thread came back with a comment left out"),
 ])
 def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, credentials, change, error):
     """#1021 review: GitHub declares ``Repository.pullRequest`` nullable, so an answer without errors
@@ -873,6 +875,24 @@ def test_check_complete_refuses_an_answer_that_leaves_the_threads_out(tmp_path, 
     _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
     refused(ask(registry, "gh.check_complete", {"findings": "comment:11"}), error)
     assert api.writes() == []
+
+
+def test_check_complete_lists_a_long_thread_that_cannot_gate_for_the_owner(tmp_path, credentials):
+    """#1021 review: a thread longer than one page refuses the check only when it could gate, that is
+    when the agent may resolve it or the owner started it; one a stranger started is listed for the
+    owner and the check still decides on the rest."""
+    threads = [checked("PRRT_long", note(11, STRANGER), resolved=False, more=True),
+               checked("PRRT_bot", note(21, CODERABBIT), note(22, OWNER, f"{MARKER}\nFixed."))]
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=FakeGitHub(threads))
+    result = ask(registry, "gh.check_complete")["result"]
+    assert result["passed"] is True and result["blocking"] == []
+    assert [(item["thread"], item["comment"]) for item in result["for_owner"]] == [("PRRT_long", 11)]
+
+
+def test_check_complete_refuses_a_long_thread_the_owner_started(tmp_path, credentials):
+    api = FakeGitHub([checked("PRRT_owner_long", note(11, OWNER), more=True)])
+    _, registry, _ = make(tmp_path, credentials, pr=501, api=api)
+    refused(ask(registry, "gh.check_complete"), "has more than 100 comments")
 
 
 def test_check_complete_passes_on_a_pull_request_with_no_threads(tmp_path, credentials):
