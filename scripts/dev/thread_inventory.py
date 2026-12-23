@@ -60,6 +60,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
+import ntpath
 import os
 import posixpath
 import re
@@ -1892,8 +1893,10 @@ def _entry(entry: dict, sink: dict, actor: str) -> None:
     elif kind == "file-history-delta" and entry.get("trackingPath"):
         parent = (entry.get("backup") or {}).get("realParentDir")
         path = entry["trackingPath"]
-        full = path if path.startswith("/") or not parent else str(Path(parent) / Path(path).name)
-        _file(sink, full, ts, actor)
+        if parent and not path.startswith("/") and not WINDOWS_PATH.match(path):
+            flavour = ntpath if WINDOWS_PATH.match(parent) else posixpath
+            path = flavour.join(parent, flavour.basename(path))
+        _file(sink, _resolve(path, cwd) or path, ts, actor)  # the spelling the edit call has
 
     top = entry.get("content")
     if isinstance(top, str) and "<task-id>" in top:
