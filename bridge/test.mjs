@@ -70,7 +70,7 @@ async function fakeDaemon(answer, onCall = undefined, renewal = () => [200, { re
     if (request.url === '/cooperation/lease') {
       renewals.push(message.lease);
       order.push('renewal');
-      const [status, reply] = renewal(renewals.length);
+      const [status, reply] = await renewal(renewals.length);
       response.writeHead(status, { 'content-type': 'application/json' });
       response.end(JSON.stringify(reply));
       return;
@@ -119,14 +119,20 @@ async function session(daemon, settings, messages, env = {}, cwd = undefined, ca
     const answered = id => responses.has(id) ? Promise.resolve() : new Promise(resolve => waiters.set(id, resolve));
     write({ id: 'init', method: 'initialize', params: { capabilities } });
     await answered('init');
-    for (const entry of messages) {
-      if (typeof entry === 'function') { await entry(); continue; }
-      const batch = Array.isArray(entry) ? entry : [entry];
-      for (const message of batch) write(message);
-      await Promise.all(batch.map(message => answered(message.id)));
+    let failed;
+    try {
+      for (const entry of messages) {
+        if (typeof entry === 'function') { await entry(); continue; }
+        const batch = Array.isArray(entry) ? entry : [entry];
+        for (const message of batch) write(message);
+        await Promise.all(batch.map(message => answered(message.id)));
+      }
+    } catch (error) {
+      failed = error; // a step's assertion: end the bridge first, or the test would hang instead of failing
     }
     child.stdin.end();
     const [code] = await once(child, 'exit');
+    if (failed) throw failed;
     assert.equal(code, 0);
     const header = id => daemon.calls.find(call => call.message.id === id)?.workspace;
     const claimed = id => daemon.calls.find(call => call.message.id === id)?.claimed;
@@ -193,6 +199,35 @@ test('unanswered renewals end after three in a row', async () => {
     async () => assert.equal(await renewed(daemon, 5, 500), false, JSON.stringify(daemon.order)),
     // The lease has lapsed by then; the model's next cooperation call starts over.
     cooperation(2, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 5)),
+  ], {}, undefined, {});
+});
+
+test('a cooperation call right after the last unanswered renewal starts over', async () => {
+  // A long interval: a loop that still waited it out after its last failure would swallow the call.
+  const daemon = await fakeDaemon(unbound, undefined,
+    count => count === 1 ? [200, { renewed: 1, renew_after: 1 }] : [503, { error: 'draining' }]);
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_apply'), async () => assert.ok(await renewed(daemon, 4)),
+    cooperation(2, 'cooperation_apply'),
+    async () => assert.ok(await renewed(daemon, 5, 600), JSON.stringify(daemon.order)),
+  ], {}, undefined, {});
+});
+
+test('a refusal that crosses a cooperation call asks again at once', async () => {
+  // The daemon decided the refusal before the second call bound a participant, and answers
+  // it only after that call: the bridge must not take it as the last word.
+  let cross;
+  const crossed = new Promise(resolve => { cross = resolve; });
+  const daemon = await fakeDaemon(unbound, undefined, async count => {
+    if (count === 1) await crossed;
+    return [409, { error: 'unauthorized_actor' }];
+  });
+  await session(daemon, {}, [
+    cooperation(1, 'cooperation_register'), async () => assert.ok(await renewed(daemon, 1)),
+    cooperation(2, 'cooperation_apply'), async () => cross(),
+    async () => assert.ok(await renewed(daemon, 2), JSON.stringify(daemon.order)),
+    // That second refusal crossed nothing, so it ends the renewals.
+    async () => assert.equal(await renewed(daemon, 3, 500), false, JSON.stringify(daemon.order)),
   ], {}, undefined, {});
 });
 

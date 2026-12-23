@@ -2917,6 +2917,11 @@ def _status(h, actor):
     return participant["status"], participant.get("reason")
 
 
+#: How long a bridge waits for the answer to one renewal before it counts it as lost
+#: (LEASE_TIMEOUT in bridge/stdio.py, LEASE_TIMEOUT_MS in bridge/stdio.mjs).
+RENEWAL_TIMEOUT = 10.0
+
+
 def test_a_renewing_session_process_keeps_a_silent_participant_live(h):
     holder, start = _held_through(h)
     # Twenty minutes with no call of the model: four times its unit's window.
@@ -2935,6 +2940,21 @@ def test_a_participant_goes_overdue_at_the_deadline_once_its_process_stops_renew
     h.now = last + HEARTBEAT_DEADLINE_SECONDS + 1
     assert _status(h, holder) == ("suspect", "heartbeat_overdue")
     assert _suspected(h.checkpoint(holder), holder)
+
+
+def test_two_renewals_lost_in_a_row_do_not_lapse_the_lease(h):
+    holder, start = _held_through(h)
+    # Past the unit's window, where only the lease keeps the silent holder live.
+    last = _renewed_until(h, start + 2 * WINDOW)
+    # The bridge waits the named time after each answer and the whole timeout for the two
+    # that never come, so the third renewal arrives this long after the last accepted one.
+    h.now = last + 3 * LEASE_RENEW_SECONDS + 2 * RENEWAL_TIMEOUT
+    assert h.service.renew_lease(PROCESS)["status"] == "ok"
+    assert _status(h, holder) == ("active", None)
+    # A third lost renewal is one too many.
+    h.now += 4 * LEASE_RENEW_SECONDS + 3 * RENEWAL_TIMEOUT
+    assert h.service.renew_lease(PROCESS)["error"] == "unauthorized_actor"
+    assert _status(h, holder) == ("suspect", "heartbeat_overdue")
 
 
 def test_a_participant_still_renewed_past_the_absolute_ttl_is_suspected(h):

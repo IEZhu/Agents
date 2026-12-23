@@ -28,8 +28,9 @@ HISTORY_TOOLS = {"log_interaction", "read_history"}
 # The cooperation calls that bind a participant's lease to this process (#900). After one,
 # the bridge renews that lease for as long as its client keeps it running.
 LEASE_TOOLS = {"cooperation_register", "cooperation_apply"}
-LEASE_INTERVAL = 40.0  # seconds; the daemon's answer names its own
+LEASE_INTERVAL = 30.0  # seconds; the daemon's answer names its own
 LEASE_INTERVAL_BOUNDS = (0.05, 60.0)  # what an answer may set it to
+LEASE_TIMEOUT = 10  # seconds to wait for one renewal's answer
 LEASE_FAILURES = 3  # unanswered renewals in a row after which the lease has lapsed anyway
 
 
@@ -331,17 +332,20 @@ class Bridge:
         The model's own calls used to be the only proof of life, and a model makes none while
         one of its tools runs or waits for an approval. This process lives exactly as long as
         its client keeps it, so it vouches instead; the daemon bounds how long that counts
-        without a call of the model. A refusal ends the renewals until the next cooperation
-        call, so a session that never coordinates sends none.
+        without a call of the model. A refusal, or the third renewal in a row without an
+        answer, ends the renewals until the next cooperation_register or cooperation_apply,
+        so a session that never coordinates sends none.
         """
         failures, interval = 0, LEASE_INTERVAL
         headers = {"Authorization": self.config["headers"]["Authorization"], "Content-Type": "application/json"}
-        while failures < LEASE_FAILURES:
+        while True:
             armed = self.armed
             try:
-                status, _, raw = await asyncio.to_thread(self.http, "/cooperation/lease", {"lease": self.lease}, headers, 10)
+                status, _, raw = await asyncio.to_thread(
+                    self.http, "/cooperation/lease", {"lease": self.lease}, headers, LEASE_TIMEOUT)
             except Exception:
                 status, raw = 0, b""
+            refused = 400 <= status < 500
             if 200 <= status < 300:
                 failures = 0
                 try:
@@ -351,12 +355,17 @@ class Bridge:
                 low, high = LEASE_INTERVAL_BOUNDS
                 if isinstance(named, (int, float)) and not isinstance(named, bool) and low <= named <= high:
                     interval = named
-            elif 400 <= status < 500:
-                if armed == self.armed:
-                    return  # nothing of this process's is live; the next cooperation call arms again
-                continue  # a call that finished meanwhile may have bound one: ask again at once
-            else:
+            elif not refused:
                 failures += 1
+            if refused or failures >= LEASE_FAILURES:
+                # Nothing of this process's is live, or its lease has lapsed unanswered: end here,
+                # with no further wait, so that the next cooperation call starts over at once. One
+                # that finished while this renewal was on its way may have bound a participant
+                # after the daemon answered, so then ask again now, counting from zero.
+                if armed == self.armed:
+                    return
+                failures = 0
+                continue
             await asyncio.sleep(interval)
 
     def claim(self, message):

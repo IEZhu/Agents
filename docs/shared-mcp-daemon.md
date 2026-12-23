@@ -29,9 +29,9 @@ on a timer, so that the session's cooperation participants stay live while its m
 can make no call. The
 [cooperation runtime guide](agent-cooperation/runtime.md#priority-and-host-limitations)
 states the rules and their bound. A daemon that runs no coordinator answers 404 and
-the bridge stops asking. A renewal does not reset the service's idle time, so a
-session that only renews does not keep an [automatic update](#automatic-updates-opt-in)
-waiting.
+the bridge stops asking until the next of those two calls. A renewal does not reset
+the service's idle time, so a session that only renews does not keep an
+[automatic update](#automatic-updates-opt-in) waiting.
 
 The daemon supports persona protocol 2 only. Transport migration does not
 rewrite client instructions. Follow [the routing protocol](routing_flow.md) when

@@ -66,15 +66,16 @@ const lease = randomBytes(32).toString('base64url');
 const leaseEndpoint = new URL('/cooperation/lease', endpoint);
 // The cooperation calls that bind a participant's lease to this process.
 const LEASE_TOOLS = new Set(['cooperation_register', 'cooperation_apply']);
-const LEASE_INTERVAL_MS = 40_000; // until the daemon's answer names its own
+const LEASE_INTERVAL_MS = 30_000; // until the daemon's answer names its own
+const LEASE_TIMEOUT_MS = 10_000; // to wait for one renewal's answer
 const LEASE_FAILURES = 3; // unanswered renewals in a row after which the lease has lapsed anyway
 const leaving = new AbortController(); // the client closed this bridge: stop vouching at once
 let armed = 0, renewing = false, renewTimer;
 // The model's own calls used to be the only proof of life, and a model makes none while one of its
 // tools runs or waits for an approval. This process lives exactly as long as its client keeps it,
 // so it vouches instead; the daemon bounds how long that counts without a call of the model.
-// A refusal ends the renewals until the next cooperation call, so a session that never
-// coordinates sends none.
+// A refusal, or the third renewal in a row without an answer, ends the renewals until the next
+// cooperation_register or cooperation_apply, so a session that never coordinates sends none.
 function arm() {
   armed++; // also carries the renewals across a refusal that is already on its way
   if (!renewing) { renewing = true; renew(0, LEASE_INTERVAL_MS); }
@@ -84,7 +85,7 @@ async function renew(failures, interval) {
   let status = 0;
   try {
     const response = await fetch(leaseEndpoint, {
-      method: 'POST', redirect: 'error', signal: AbortSignal.any([leaving.signal, AbortSignal.timeout(10_000)]),
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([leaving.signal, AbortSignal.timeout(LEASE_TIMEOUT_MS)]),
       headers: { Authorization: config.headers.Authorization, 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease }),
     });
@@ -98,14 +99,17 @@ async function renew(failures, interval) {
     status = 0;
   }
   if (leaving.signal.aborted) return;
-  if (status >= 400 && status < 500) {
-    // Nothing of this process's is live; the next cooperation call arms again. A call that
-    // finished meanwhile may have bound one, so then ask again at once.
+  const refused = status >= 400 && status < 500;
+  if (status >= 200 && status < 300) failures = 0;
+  else if (!refused) failures++;
+  if (refused || failures >= LEASE_FAILURES) {
+    // Nothing of this process's is live, or its lease has lapsed unanswered: end here, with no
+    // further wait, so that the next cooperation call starts over at once. One that finished
+    // while this renewal was on its way may have bound a participant after the daemon answered,
+    // so then ask again now, counting from zero.
     if (seen === armed) { renewing = false; return; }
     return renew(0, interval);
   }
-  failures = status >= 200 && status < 300 ? 0 : failures + 1;
-  if (failures >= LEASE_FAILURES) { renewing = false; return; }
   renewTimer = setTimeout(() => renew(failures, interval), interval);
   renewTimer.unref();
 }

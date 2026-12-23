@@ -366,7 +366,7 @@ async def test_a_real_journal_renews_only_for_the_process_that_carried_the_calls
             registered = await call(http, "cooperation_register", {"request": registration(main), "workspace": str(main)},
                                     identity, LEASE)
             assert registered["status"] == "ok", registered
-            assert await renew(LEASE) == (200, {"renewed": 1, "renew_after": 40})
+            assert await renew(LEASE) == (200, {"renewed": 1, "renew_after": 30})
             assert await renew("M" * 43) == (409, {"error": "unauthorized_actor"})
             assert await renew("not a key") == (409, {"error": "invalid_request"})
             # Neither the key nor its participant's capability is in the answer of the route.

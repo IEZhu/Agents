@@ -451,8 +451,9 @@ class Service:
 
         200 answers `{renewed, renew_after}`, the seconds to the next renewal. 409 says
         this process holds no live participant, and 404 that this daemon runs no
-        coordinator: the bridge stops until its next cooperation call. 503 is a daemon
-        that is not ready or a busy journal, which the bridge retries.
+        coordinator: the bridge stops until the next `cooperation_register` or
+        `cooperation_apply` it forwards. 503 is a daemon that is not ready or a busy
+        journal, which the bridge retries.
         """
         coordinator = self.cooperation
         if coordinator is None:

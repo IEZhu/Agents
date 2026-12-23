@@ -270,6 +270,34 @@ class PythonStdioBridgeTests(unittest.TestCase):
             client.request(call(2, name="cooperation_apply"))
             self.assertTrue(daemon.renewed(5))
 
+    def test_a_cooperation_call_right_after_the_last_unanswered_renewal_starts_over(self):
+        # A long interval: a loop that still waited it out after its last failure would swallow the call.
+        renewal = lambda count: (200, {"renewed": 1, "renew_after": 1.0}) if count == 1 else (503, {"error": "draining"})
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(4))
+            client.request(call(2, name="cooperation_apply"))
+            self.assertTrue(daemon.renewed(5, timeout=0.6), daemon.order)
+
+    def test_a_refusal_that_crosses_a_cooperation_call_asks_again_at_once(self):
+        # The daemon decided the refusal before the second call bound a participant, and
+        # answers it only after that call: the bridge must not take it as the last word.
+        crossed = threading.Event()
+
+        def renewal(count):
+            if count == 1:
+                crossed.wait(8)
+            return 409, {"error": "unauthorized_actor"}
+
+        with self.session(renewal=renewal) as (daemon, client):
+            client.request(call(1, name="cooperation_register"))
+            self.assertTrue(daemon.renewed(1))
+            client.request(call(2, name="cooperation_apply"))
+            crossed.set()
+            self.assertTrue(daemon.renewed(2), daemon.order)
+            # That second refusal crossed nothing, so it ends the renewals.
+            self.assertFalse(daemon.renewed(3, timeout=0.5), daemon.order)
+
     def test_environment_override_decides_alone_and_strips_hook_signature(self):
         with self.session(settings={"workspace": "auto"}, env={"AGENTS_CLIENT_REPO_ROOT": "relative-folder", "CLAUDE_PROJECT_DIR": "/ignored"}, roots=["file:///other"]) as (daemon, client):
             client.request(call(1, "/signed", signature("/signed")))

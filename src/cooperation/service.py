@@ -31,9 +31,10 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: the middle of its write; a longer one keeps a hung session's claims and
 #: allowances for longer.
 LEASE_TTL_SECONDS = 3600
-#: What a renewal names as the time to the next one: a third of the deadline,
-#: so that two renewals in a row can be lost before the lease lapses.
-LEASE_RENEW_SECONDS = HEARTBEAT_DEADLINE_SECONDS // 3
+#: What a renewal names as the time to the next one: a quarter of the deadline.
+#: A bridge waits that long after each answer and up to 10 seconds for one, so
+#: two renewals in a row can be lost and the third still arrives in time.
+LEASE_RENEW_SECONDS = HEARTBEAT_DEADLINE_SECONDS // 4
 #: A lease key as a session process sends it: URL-safe text of at least 32
 #: characters, which 24 random bytes encode to; the bridges send 43.
 LEASE_KEY = re.compile(r"[A-Za-z0-9_-]{32,128}")
@@ -250,9 +251,8 @@ def _concerning_allowances(snapshots, keys, now, holders, windows):
     until that holder lapses, so it is the current blocker. Liveness reads the
     holder's last_seen, which an accepted send, delivery acknowledgement or
     request update of a suspected holder, or of its parent relaying for it,
-    refreshes without advancing the revision, as a renewal of an active
-    holder's lease by its session process moves the time that lease gives
-    (#900), so ``live`` can change between two pages read at one revision. The read therefore returns the claims whole
+    refreshes without advancing the revision, so ``live`` can change between
+    two pages read at one revision. The read therefore returns the claims whole
     on every page rather than paging them, live ones first: the claims on a few
     keys are few, and the blocker cannot be paged away. The participants are
     paged, so their order uses nothing that moves without a revision: newest
