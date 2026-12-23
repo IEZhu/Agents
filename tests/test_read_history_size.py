@@ -315,11 +315,38 @@ async def test_a_recency_read_honours_until(client_root, at_noon):
     import src.server as server
 
     journal(client_root, *PROBE)
+    # The probe of #867 in a recency read: nothing from November.
+    probe = json.loads(await server.read_history(since="2026-12-07"))
+    assert [entry["id"] for entry in probe["entries"]] == ["ddddddddddd4", "ccccccccccc3"]
     until = json.loads(await server.read_history(until=" 2026-11-24 "))
     assert [entry["id"] for entry in until["entries"]] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
     window = json.loads(await server.read_history(since="2026-11-24", until="2026-12-07T00:00:00Z"))
     assert [entry["id"] for entry in window["entries"]] == ["ccccccccccc3", "bbbbbbbbbbb2"]
     assert "range_excluded" not in until and "range_excluded" not in window  # a recency read does not count them
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [{"until": "yesterday"}, {"since": "20261207"}, {"since": "2026-12-07", "until": "now"},
+                                       {"query": "release plan", "until": "Dec 7"}])
+async def test_a_bound_that_names_no_date_is_refused_in_every_mode(client_root, at_noon, monkeypatch, arguments):
+    import src.server as server
+
+    journal(client_root, *PROBE)
+    monkeypatch.setattr(server, "_readiness_problem", pytest.fail)  # refused before a search is prepared
+    refused = json.loads(await server.read_history(**arguments))
+    wrong = "since" if arguments.get("since") == "20261207" else "until"
+    assert refused["status"] == "error" and refused["error"].startswith(f"{wrong} is an ISO 8601 date or time")
+    assert arguments[wrong] in refused["error"] and "entries" not in refused
+    assert refused["now"] == "2026-12-23T12:00:00Z" and refused["workspace"]["root"] == str(client_root)
+
+
+@pytest.mark.asyncio
+async def test_an_entry_read_by_its_id_ignores_the_bounds_like_every_other_argument(client_root, at_noon):
+    import src.server as server
+
+    journal(client_root, *PROBE)
+    whole = json.loads(await server.read_history(entry_id="ccccccccccc3", since="yesterday", until="2020"))
+    assert whole["mode"] == "entry" and [entry["id"] for entry in whole["entries"]] == ["ccccccccccc3"]
 
 
 @pytest.fixture

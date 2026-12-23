@@ -15,6 +15,8 @@ from src.memory.history import (
     HistoryReader,
     HistoryStore,
     HistoryWriter,
+    RangeError,
+    range_bounds,
 )
 
 
@@ -236,15 +238,44 @@ class TestRange:
         assert [e.id for e in months.read_recent(since=moment)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
         assert [e.id for e in months.read_recent(until=moment)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
 
-    @pytest.mark.parametrize("moment", ["2026-09-10T10:00:00", "2026-09-10 10:00:00", "2026-09-10 10:00", "2026-09-10T10"])
-    def test_a_time_without_a_zone_is_a_utc_prefix(self, months, moment):
+    @pytest.mark.parametrize("moment", ["2026-09-10T10:00:00", "2026-09-10 10:00:00", "2026-09-10 10:00", "2026-09-10T10",
+                                        "2026-09-10t10:00"])
+    def test_a_time_without_a_zone_is_utcs(self, months, moment):
         assert [e.id for e in months.read_recent(since=moment)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
         assert [e.id for e in months.read_recent(until=moment)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
 
-    def test_a_bound_that_is_no_time_is_compared_as_the_text_it_is(self, months):
-        # What ``since`` always did with such a value; nothing is guessed from it.
-        assert months.read_recent(since="yesterday") == []
+    @pytest.mark.parametrize("period", ["2026-09-10T10Z", "2026-09-10T10:00z", "2026-09-10T13+03:00", "2026-09-10T15:30+0530",
+                                        "2026-09-10T05-05"])
+    def test_a_zone_keeps_the_precision_the_bound_was_given(self, months, period):
+        # An hour or a minute named with its zone is still that whole hour or minute, not its first second.
+        assert [e.id for e in months.read_recent(since=period)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(until=period)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+
+    def test_a_bound_reads_as_the_first_or_the_last_second_of_its_period(self):
+        assert range_bounds("2026-12", "2026-12") == ("2026-12-01T00:00:00", "2026-12-31T23:59:59")
+        assert range_bounds("2024", "2024-02") == ("2024-01-01T00:00:00", "2024-02-29T23:59:59")
+        assert range_bounds("2026-12-07T10", "2026-12-07T10:30") == ("2026-12-07T10:00:00", "2026-12-07T10:30:59")
+        assert range_bounds("2026-12-07T10:00:00.9Z", "2026-12-07T10+05:30") == ("2026-12-07T10:00:00", "2026-12-07T05:29:59")
+        assert range_bounds(" 9999 ", "9999") == ("9999-01-01T00:00:00", "9999-12-31T23:59:59")
+        assert range_bounds(None, "  ") == (None, None)
+
+    @pytest.mark.parametrize("value", ["yesterday", "now", "Dec 7", "20261207", "2026-13", "2026-02-30", "2026-12-07Z",
+                                       "2026-12-07T24:00", "0000", "2026-12-07T10:00:00+99:00", "2026-12-07T10:00:00 UTC"])
+    def test_a_bound_that_names_no_date_is_refused_not_compared_as_text(self, months, value):
+        # Compared as the text it is, such an until kept every entry and such a since kept none or all.
+        for argument in ("since", "until"):
+            with pytest.raises(RangeError) as refused:
+                months.read_recent(**{argument: value})
+            assert str(refused.value).startswith(f"{argument} is an ISO 8601 date or time") and value in str(refused.value)
+
+    def test_a_refused_bound_is_repeated_only_in_part(self, months):
+        with pytest.raises(RangeError) as refused:
+            months.read_recent(until="x" * 5_000)
+        assert len(str(refused.value)) < 300
+
+    def test_a_year_alone_is_a_bound(self, months):
         assert len(months.read_recent(since="2026")) == 4 and len(months.read_recent(until="2026")) == 4
+        assert months.read_recent(since="2027") == [] and months.read_recent(until="2025") == []
 
 
 class TestRotation:
@@ -439,6 +470,14 @@ class TestSemanticStore:
         assert len(ids) == 1 and ids[0] in ("aaaaaaaaaaa1", "bbbbbbbbbbb2") and counts == {"range_excluded": 1}
         ids, counts = november_and_december(limit=5, since="2026-12-07", tag="probe")
         assert ids == ["ccccccccccc3"] and counts == {"range_excluded": 1}
+
+    def test_a_search_refuses_a_bound_that_names_no_date_before_it_reads_anything(self, tmp_path, history_path):
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        counts = {}
+        with pytest.raises(RangeError):
+            store.search("anything", until="yesterday", counts=counts, embed_query=pytest.fail,
+                         embed_texts=pytest.fail)
+        assert counts == {} and not (tmp_path / "memory_data").exists()
 
     def test_an_empty_index_excludes_nothing(self, tmp_path, history_path):
         Path(history_path).write_text("---\nrepo: r\n---\n")

@@ -29,6 +29,7 @@ from __future__ import annotations
 
 from src.file_lock import file_lock
 
+import calendar
 import contextlib
 import datetime as _dt
 from datetime import datetime as _datetime, timedelta as _timedelta  # reading times; _dt.datetime.now gives them
@@ -1125,44 +1126,88 @@ def _both(first, second):
     return lambda entry: first(entry) and second(entry)
 
 
-def _bound(value: Optional[str]) -> Optional[str]:
-    """A ``since`` or ``until`` of ``read_history`` as the journal spells its times, or None for no bound.
+class RangeError(ValueError):
+    """A ``since`` or ``until`` of ``read_history`` that names no date or time."""
 
-    A bound is a prefix of an ISO 8601 time, compared as text with the entries' timestamps,
-    which the writer spells in UTC (``2026-12-07T10:00:00+00:00``): ``2026-12`` is a month and
-    ``2026-12-07`` a day. A whole time that names its zone (``Z`` or an offset) is rewritten
-    to that spelling first, so it means the same moment whatever its zone, and a space
-    between a date and a time becomes the journal's ``T``.
+
+# A date or a time of ISO 8601 in its extended form, whole or cut after any of its parts: a year,
+# a month, a day, an hour, a minute or a second. Only a time can name its zone.
+_PERIOD = re.compile(
+    r"(?P<year>\d{4})(?:-(?P<month>\d{2})(?:-(?P<day>\d{2})"
+    r"(?:[Tt ](?P<hour>\d{2})(?::(?P<minute>\d{2})(?::(?P<second>\d{2})(?:\.\d+)?)?)?"
+    r"(?P<zone>[Zz]|[+-]\d{2}(?::?\d{2})?)?)?)?)?")
+_SHOWN_BOUND = 40  # characters of a refused bound that its error repeats
+
+
+def _period(name: str, value: str) -> Tuple[_datetime, _datetime]:
+    """The first and the last second, in UTC, of the period that the bound ``value`` names.
+
+    ``2026-12`` is a month, ``2026-12-07`` a day, ``2026-12-07T10`` an hour and a time to the
+    second is that second; a fraction of a second is dropped. Without a zone the period is
+    UTC's, as the journal's times are; with ``Z`` or an offset it is that zone's. ``name`` is
+    the argument, for the error of a value that is no such date or time.
     """
-    text = (value or "").strip()
-    if not text:
-        return None
-    if len(text) > 10 and text[10] == " ":
-        text = f"{text[:10]}T{text[11:]}"
+    match = _PERIOD.fullmatch(value)
     try:
-        moment = _datetime.fromisoformat(text)
-    except ValueError:
-        return text
-    if moment.tzinfo is None:
-        return text  # a date or a time without a zone: a UTC prefix as it stands
-    try:
-        return moment.astimezone(_dt.timezone.utc).isoformat(timespec="seconds")
-    except (OverflowError, ValueError):
-        return text  # the first or last day of the calendar, moved off it by its offset
+        if match is None:
+            raise ValueError(value)
+        year, month, day, hour, minute, second = (
+            None if match[part] is None else int(match[part])
+            for part in ("year", "month", "day", "hour", "minute", "second"))
+        zone = match["zone"]
+        if zone is None or zone in "Zz":
+            tzinfo = _dt.timezone.utc
+        else:
+            offset = _timedelta(hours=int(zone[1:3]), minutes=int(zone[-2:]) if len(zone) > 3 else 0)
+            tzinfo = _dt.timezone(-offset if zone[0] == "-" else offset)
+        first = _datetime(year, month or 1, day or 1, hour or 0, minute or 0, second or 0, tzinfo=tzinfo)
+        if month is None:
+            last = first.replace(month=12, day=31, hour=23, minute=59, second=59)
+        elif day is None:
+            last = first.replace(day=calendar.monthrange(year, month)[1], hour=23, minute=59, second=59)
+        elif hour is None:
+            last = first.replace(hour=23, minute=59, second=59)
+        elif minute is None:
+            last = first.replace(minute=59, second=59)
+        elif second is None:
+            last = first.replace(second=59)
+        else:
+            last = first
+        return first.astimezone(_dt.timezone.utc), last.astimezone(_dt.timezone.utc)
+    except (ValueError, OverflowError):  # no such date, or one its offset moves off the calendar
+        shown = value if len(value) <= _SHOWN_BOUND else value[:_SHOWN_BOUND] + "..."
+        raise RangeError(f"{name} is an ISO 8601 date or time, whole or cut after a part of it, such as 2026-12, "
+                         f"2026-12-07 or 2026-12-07T10:00:00Z; got {shown!r}") from None
+
+
+def range_bounds(since: Optional[str], until: Optional[str]) -> Tuple[Optional[str], Optional[str]]:
+    """The two bounds of ``read_history(since=..., until=...)`` as the journal's clock reads them.
+
+    ``since`` becomes the first second of the period it names and ``until`` the last second of
+    its own, each as the 19 characters ``YYYY-MM-DDTHH:MM:SS`` in UTC that every timestamp the
+    writer spells starts with; a blank bound is None. So ``until="2026-12-07"`` reaches the end
+    of that day, and ``13:00+03:00`` and ``10:00Z`` are one moment. A bound that names no date
+    or time raises ``RangeError``: it is refused, never compared as the text it happens to be.
+    """
+    since, until = (since or "").strip(), (until or "").strip()
+    first = _period("since", since)[0] if since else None
+    last = _period("until", until)[1] if until else None
+    return (None if first is None else first.isoformat(timespec="seconds")[:19],
+            None if last is None else last.isoformat(timespec="seconds")[:19])
 
 
 def _range_filter(since: Optional[str], until: Optional[str]):
-    """A predicate on an entry's timestamp for ``read_history(since=..., until=...)``, or None for every entry.
+    """A predicate on an entry's timestamp for the bounds ``range_bounds`` returned, or None for every entry.
 
-    Both bounds come from ``_bound`` and both are inclusive: ``since`` keeps what is at or
-    after it, ``until`` what its own length of the timestamp does not pass, so
-    ``until="2026-12-07"`` keeps the whole of that day.
+    Both bounds are inclusive and are compared with the timestamp's own first 19 characters, its
+    clock reading without the zone the writer appends.
     """
     if not since and not until:
         return None
 
     def within(timestamp: str) -> bool:
-        return (not since or timestamp >= since) and (not until or timestamp[:len(until)] <= until)
+        clock = timestamp[:19]
+        return (not since or clock >= since) and (not until or clock <= until)
     return within
 
 
@@ -1989,13 +2034,13 @@ class HistoryReader:
         the synced segments too, one entry per id (see ``merge_entries``), read
         newest month first until ``limit`` is filled. ``machine`` filters as
         ``_machine_filter`` says, ``tag`` as ``_tag_filter``, and the two bounds as
-        ``_bound`` and ``_range_filter``.
+        ``range_bounds`` reads them, which raises ``RangeError`` for one that is no date.
         """
         limit = max(1, limit) if limit > 0 else 20
         machines = _machine_history(self.history_path)
         tags = _tag_filter(tag)
-        since = _bound(since)
-        within = _range_filter(since, _bound(until))
+        since, until = range_bounds(since, until)
+        within = _range_filter(since, until)
         keep = _both(_both(_machine_filter(machine, machines), tags and (lambda entry: tags(entry.tags))),
                      within and (lambda entry: within(entry.timestamp)))
         # Without sync, the archives alone: a record a later run looks for may have been rotated (#584).
@@ -2179,7 +2224,7 @@ class HistoryStore:
         that ``machine`` and ``tag`` keep lie outside the range.
         """
         from src.engine.embedder import model_fingerprint
-        within = _range_filter(_bound(since), _bound(until))
+        within = _range_filter(*range_bounds(since, until))
         if within is not None and counts is not None:
             counts["range_excluded"] = 0  # an empty index excludes nothing
         with self._index_lock:
@@ -2429,11 +2474,13 @@ __all__ = [
     "HistoryStore",
     "HistoryWriter",
     "MachineHistory",
+    "RangeError",
     "delete_entry",
     "entry_blocks",
     "journal_blocks",
     "merge_entries",
     "parsed_file",
+    "range_bounds",
     "set_sync",
     "without_entry",
 ]

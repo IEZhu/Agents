@@ -152,6 +152,7 @@ async def test_a_roots_client_is_asked_to_name_its_workspace_when_reading(monkey
         "client": "local-agent-mode-x", "roots": True})
     result = json.loads(await server.read_history())
     assert result["status"] == "error" and "pass workspace" in result["error"]
+    assert result["now"].endswith("Z")  # an answer without a workspace still says what time it is (#867)
 
 
 @pytest.mark.asyncio

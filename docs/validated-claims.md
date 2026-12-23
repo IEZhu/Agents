@@ -114,7 +114,9 @@ dates: it is the share of the time from the last verdict to `revalidate_at` that
 still ahead, 1.0 at the verdict, falling in a straight line to 0.0 at the due date
 and staying there. A claim that is due immediately has 0.0 from the start. It is a
 reading of `revalidate_at`, not a second confidence: `confidence` and `usable_for`
-still decide whether the claim can be reused.
+still decide whether the claim can be reused. The `claim` that `claim_record` returns
+is the same view, dated against the moment of the verdict just recorded, so its
+`age_days` is 0.0; that answer carries no `now` of its own.
 
 **Contradiction.** Before each verdict the filter knows how likely that verdict was.
 A verdict whose predictive probability is below `1 / (1 + 6.63) ≈ 0.131`, the

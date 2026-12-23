@@ -68,7 +68,8 @@ from src.utils import debug_logger
 from src.memory.describer import RepoDescriber, describable_project
 from src.memory import fallback
 from src.memory import record as turn_record
-from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
+from src.memory.history import (ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected, RangeError,
+                                range_bounds)
 from src.memory.history_results import dated, listing, to_json
 from src.memory import shared as shared_memory
 from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
@@ -2461,7 +2462,7 @@ async def read_history(
     - With ``query``: the semantically nearest entries with cosine distance; the index is built on first
       use and rebuilt when history.md or the embedding configuration changes.
     - ``since`` and ``until`` (ISO8601 prefixes, UTC) keep the entries between them in both modes; a
-      search counts those it left out in ``range_excluded``.
+      semantic search counts those it left out in ``range_excluded``.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
     - ``offset`` skips that many of the newest (or nearest) entries first.
     - With ``entry_id``: that entry with its full text, also an archived one; the other arguments are ignored.
@@ -2511,6 +2512,13 @@ async def read_history(
         until = (until or "").strip() or None
         debug_log("read_history", "req", {"limit": limit, "since": since, "until": until, "query": query,
                                            "machine": machine, "offset": offset, "entry_id": entry_id, "tag": tag})
+        if not entry_id:
+            try:
+                range_bounds(since, until)
+            except RangeError as error:  # a bound that names no date is refused, never guessed at
+                payload = {"status": "error", "error": str(error), **stamp, **workspace_report}
+                debug_log("read_history", "error", payload)
+                return to_json(payload)
         loop = asyncio.get_running_loop()
         reader = HistoryReader(str(root / "history.md"), str(root / "history"))
 

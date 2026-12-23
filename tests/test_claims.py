@@ -574,6 +574,27 @@ async def test_the_lookup_tool_refuses_bad_arguments(served, arguments):
 
 
 @pytest.mark.asyncio
+async def test_a_lookup_that_fails_still_carries_the_server_clock(served, monkeypatch):
+    """#867: the workspace and the internal error answers say what time it is, like every other."""
+    from unittest.mock import AsyncMock
+
+    from src import actuality
+    from src.daemon.workspaces import ClientContext
+    monkeypatch.setattr(actuality, "clock", lambda: START)
+
+    def broken(self, **arguments):
+        raise RuntimeError("the store cannot be read")
+
+    monkeypatch.setattr(ClaimStore, "search", broken)
+    internal = json.loads(await server.claim_lookup(query="anything"))
+    assert (internal["status"], internal["code"], internal["now"]) == ("error", "internal", "2027-01-15T08:00:00Z")
+    monkeypatch.setattr(server, "resolve_client_context", AsyncMock(return_value=ClientContext(
+        "request", "http", error="workspace_required", client="claude-code", claimed="/work/one")))
+    unresolved = json.loads(await server.claim_lookup(query="anything"))
+    assert (unresolved["status"], unresolved["code"], unresolved["now"]) == ("error", "workspace", "2027-01-15T08:00:00Z")
+
+
+@pytest.mark.asyncio
 async def test_json_looking_text_is_looked_up_as_it_was_recorded(served):
     recorded = json.loads(await server.claim_record(subject="config", claim='{"timeout":30}',
                                                     verdict="confirmed", level="V2"))

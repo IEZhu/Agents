@@ -122,23 +122,34 @@ recency read, in a semantic search and in the fallback journal alike. Before #86
 search ignored `since`: a probe with `since=2026-12-07` returned entries from 14 to
 24 November.
 
-- A bound is a prefix of an ISO 8601 time, compared as text with the entries'
-  timestamps, which the journal writes in UTC. `2026-12` is a month, `2026-12-07` a
-  day, `2026-12-07T10` an hour.
-- Both bounds are inclusive. `since` keeps what is at or after it; `until` keeps what
-  its own length of the timestamp does not pass, so `until=2026-12-07` keeps the whole
-  of 7 December and `since=2026-12-07` with `until=2026-12-07` is that one day.
-- A whole time that names its zone, `2026-12-07T13:00:00+03:00` or
-  `2026-12-07T10:00:00Z`, is first rewritten to the journal's UTC spelling, so it
-  means the same moment in any zone. A date or a time without a zone is read as UTC,
-  with a space between the date and the time accepted in place of the `T`.
-  A value that is no time at all is compared as the text it is, as `since` always
-  was, and usually matches nothing.
-- A search ranks every indexed entry and then drops those outside the range, as it
-  does for `machine` and `tag`, so a bound never shortens the page while enough
-  entries lie inside it. Its answer reports in `range_excluded` how many entries that
-  `machine` and `tag` keep fall outside the range. A recency read stops reading older
-  months once its page is full and therefore does not count them.
+- A bound is a date or a time of ISO 8601 in its extended form, whole or cut after
+  any of its parts: `2026` is a year, `2026-12` a month, `2026-12-07` a day,
+  `2026-12-07T10` an hour and `2026-12-07T10:30` a minute. A `T` or a space joins the
+  date and the time, and a fraction of a second is dropped.
+- Each bound names a period and both are inclusive: `since` starts at the first
+  second of its period and `until` ends at the last second of its own. So
+  `until=2026-12-07` keeps the whole of 7 December, and `since=2026-12-07` with
+  `until=2026-12-07` is that one day.
+- Without a zone a bound is UTC's, as the journal's timestamps are. With `Z` or an
+  offset it is that zone's, at whatever precision it has:
+  `2026-12-07T13:00:00+03:00` and `2026-12-07T10:00:00Z` are one moment, and
+  `2026-12-07T10Z` is still a whole hour.
+- A value that names no such date or time, such as `yesterday`, `20261207` or
+  `2026-02-30`, is refused: the answer is an error that names the argument and the
+  accepted forms, in every mode. Before #867 `since` compared such a value as the
+  text it was, which silently kept nothing or everything.
+  `read_history(entry_id=...)` ignores the bounds, as it ignores its other arguments.
+- A semantic search ranks every indexed entry and then drops those outside the
+  range, as it does for `machine` and `tag`, so a bound never shortens the page while
+  enough entries lie inside it. Its answer reports in `range_excluded` how many
+  entries that `machine` and `tag` keep fall outside the range. A search covers what
+  the semantic index holds, which without [library sync](user-sync.md#repository-history)
+  is `history.md` alone: a bound that lies wholly in months that rotation already
+  moved to `history/YYYY-MM.md` finds nothing there, while a recency read reaches
+  them.
+- A recency read stops reading older months once its page is full and therefore
+  does not count what the range left out. The fallback journal's text match is such
+  a read as well.
 
 ## Dates in answers
 
