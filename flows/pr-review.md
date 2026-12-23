@@ -1204,8 +1204,14 @@ covered (item 1). Merging, closing and deleting stay with the owner
    `@coderabbitai full review`. An earlier `@coderabbitai review` comment
    among the pull request's comments
    (`{gh_cmd} read '{"endpoint": "issue_comments", "number": <PR>, "page": 1}'`
-   and its later pages while `next_page` is true) counts for the head only
-   when it is newer than the head's arrival on the pull request, which is the
+   and its later pages while `next_page` is true) counts only when the owner
+   account or the pull request's author wrote it, matched by its numeric
+   `user.id` (the owner's is `OWNER_ID` in `src/schedules/gate.py`, the
+   author's the `user.id` that the `pull` read gives), as item 3 counts a
+   bot's reply only to a comment by the agent or the owner: anyone who can
+   comment can post the same words, and such a comment would use up the head's
+   requests. Such a comment counts for the head only when it is newer than the
+   head's arrival on the pull request, which is the
    time of your own push of it or else the earliest of the `started_at` of
    its check runs and the `created_at` of its commit statuses, or when
    CodeRabbit answered it on that head: on a head with the setting, a

@@ -639,12 +639,14 @@ def test_pr_review_autodev_counts_a_request_by_the_heads_arrival_and_bounds_the_
     autodev = review[review.index("## Autodev mode"):]
     for phrase in ("An earlier `@coderabbitai review` comment among the pull request's comments "
                    "(`{gh_cmd} read '{\"endpoint\": \"issue_comments\", \"number\": <PR>, \"page\": 1}'` and its "
-                   "later pages while `next_page` is true) counts for the head only when it is newer than the "
-                   "head's arrival on the pull request, which is the time of your own push of it or else the "
-                   "earliest of the `started_at` of its check runs and the `created_at` of its commit statuses, or "
-                   "when CodeRabbit answered it on that head: on a head with the setting, a CodeRabbit run of the "
-                   "head that started after the request (a status by its `created_at`); on a head without it no "
-                   "run shows that, since the push's own pass starts one too.",
+                   "later pages while `next_page` is true) counts only when the owner account or the pull request's "
+                   "author wrote it,",
+                   "Such a comment counts for the head only when it is newer than the head's arrival on the pull "
+                   "request, which is the time of your own push of it or else the earliest of the `started_at` of "
+                   "its check runs and the `created_at` of its commit statuses, or when CodeRabbit answered it on "
+                   "that head: on a head with the setting, a CodeRabbit run of the head that started after the "
+                   "request (a status by its `created_at`); on a head without it no run shows that, since the "
+                   "push's own pass starts one too.",
                    "A commit's own date is not its arrival: a head pushed after a request for the head before it "
                    "gets its own request.",
                    # The wait for an answer is bounded: one more request, then the owner decides.
@@ -654,6 +656,23 @@ def test_pr_review_autodev_counts_a_request_by_the_heads_arrival_and_bounds_the_
                    "After a second unanswered request it waits no more: item 5 ends the run blocked."):
         assert phrase in autodev, phrase
     assert "one newer than the head commit" not in autodev
+
+
+def test_pr_review_autodev_counts_only_a_trusted_accounts_request_for_coderabbit():
+    """CodeRabbit on #1030: item 5 counted any earlier `@coderabbitai review` comment by its words and its time, so a
+    comment from anyone who can comment on the pull request could use up the head's requests and leave the run
+    waiting, or blocked after a second unanswered one."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    # On to the sentence's end, so a third account added to the two fails the pin.
+    assert ("counts only when the owner account or the pull request's author wrote it, matched by its numeric "
+            "`user.id` (the owner's is `OWNER_ID` in `src/schedules/gate.py`, the author's the `user.id` that the "
+            "`pull` read gives), as item 3 counts a bot's reply only to a comment by the agent or the owner: anyone "
+            "who can comment can post the same words, and such a comment would use up the head's requests.") in autodev
+    assert "is true) counts for the head only when it is newer than" not in autodev
+    # The flow names the constant, so a rename leaves it pointing at nothing.
+    from src.schedules import gate
+    assert isinstance(gate.OWNER_ID, int) and not isinstance(gate.OWNER_ID, bool)
 
 
 def test_pr_review_reads_a_coderabbit_run_as_a_check_run_or_a_commit_status():
