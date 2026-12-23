@@ -66,6 +66,14 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           persist-credentials: false
+      # The scan this job needs can pass before an exception expires, and a rerun of
+      # this job alone keeps that result and any tag an earlier attempt created, while
+      # Trivy stops ignoring an entry from 00:00 UTC on its expired_at date. So every
+      # attempt checks the merge commit's exceptions again before anything is written.
+      # The runner image's python3 provides PyYAML, so this job, which can write to the
+      # repository, installs nothing; without it the step fails before any write.
+      - name: Refuse publication while a scan exception has expired
+        run: python3 .github/scripts/check_scan_exceptions.py --unexpired .trivyignore.yaml
       - name: Publish the calendar tag and GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
