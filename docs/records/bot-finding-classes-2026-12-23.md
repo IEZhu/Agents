@@ -81,20 +81,27 @@ on #762. Their two classes hold at least 17 findings (3%). The measure for the p
 that follow is the share of bot findings in those two forms, against this baseline of 4 in 530.
 Two of the four, on #748 and #850, are of a form that cannot recur: both pull requests merged
 before `full-suite.yml` existed (added 2026-12-07), and since then every test file is collected
-by its `pytest tests/` step. The measure therefore rests on the other two forms, a focused step
-that leaves out a file its workflow starts for (#935) and a stale link label (#762).
+by its `pytest tests/` step. The measure therefore rests on the forms that can still occur: a
+focused step that leaves out a file its workflow starts for (#935), a step that names a file
+its workflow's filter does not start for (the other half of the finding on #748) and a stale
+link label (#762).
 
 That share is small, and the record should be read that way: in these four weeks the bots
 repeated classes that need a reader, so a local deterministic check removes few review rounds.
 The wiring check also found 26 test files that a path-filtered workflow starts for and does not
-run (10 in `shared-runtime.yml`, 16 in `workspace-bindings.yml`); the full suite runs them, and
-`KNOWN_TRIGGER_ONLY` in the test module records them so that only a new gap fails.
+run (10 in `shared-runtime.yml`, 16 in `workspace-bindings.yml`); the full suite runs them.
+`KNOWN_PARTLY_RUN` in the test module records the six filter patterns they fall under, so the
+check fails only for a file that a pattern outside that record matches: a family that is
+already partly run takes a new file without a change, and two pull requests that each add one
+stay green together.
 
 ## Repeat the measurement
 
 Read the same three endpoints for the new window, keep the bot comments without
-`in_reply_to_id`, and count the findings that name a test file no workflow step runs or a link
-label that differs from its destination. The class table above needs the titles read again; the
+`in_reply_to_id`, and count the findings in the three forms the checks decide today: a test file
+that a workflow starts for and none of its steps names, a test file that a step names and the
+workflow's `paths:` filter does not start for, and a link label that differs from its
+destination. The class table above needs the titles read again; the
 phrase searches behind the "at least" counts were "still says" with its variants (describes,
 states, tells, names, lists, omits, links, points) and "compact profile", "standard tier" and
 "`compiled`".

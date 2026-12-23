@@ -25,6 +25,7 @@ the content checks, by executing the step). The label check reads inline links o
 from __future__ import annotations
 
 import fnmatch
+import os
 import re
 import subprocess
 from collections.abc import Iterable, Iterator, Mapping, Sequence
@@ -41,44 +42,29 @@ WORKFLOW_DIRECTORY = Path(".github/workflows")
 # Workflow wiring of test files
 # ----------------------------------------------------------------------------------------------
 
-# Test files a workflow's `paths:` filter matches while none of its steps names them, as of this
-# module's first commit: the workflow starts for a change to the file and does not run it (the
-# full suite still does). The comparison is exact in both directions. A new gap fails until a step
-# of that workflow names the file, or it is recorded here by a session that may not edit
-# workflows; an entry whose gap is closed fails until it is removed, so the list only describes
-# the tree.
-KNOWN_TRIGGER_ONLY: dict[str, tuple[str, ...]] = {
+# Filter patterns that start a workflow for test files of which its steps name only some; the
+# full suite runs the rest. Patterns are recorded, not files: a new test file in a family that
+# is already partly run changes nothing here, while an exact list of files would turn the
+# integration branch red whenever two pull requests that are each green merge one after the
+# other. A pattern that is not recorded has every file it matches named by a step, and a new
+# file it matches fails until a step names it or, where the workflow may not be edited, until
+# the pattern is recorded here. A recorded pattern fails once that no longer describes its
+# workflow, so the record only describes the tree.
+KNOWN_PARTLY_RUN: dict[str, tuple[str, ...]] = {
     "shared-runtime.yml": (
-        "tests/test_cooperation_admin.py",
-        "tests/test_cooperation_identity.py",
-        "tests/test_cooperation_policy.py",
-        "tests/test_cooperation_quota.py",
-        "tests/test_cooperation_retention_daemon.py",
-        "tests/test_subagent.py",
-        "tests/test_subagent_tiers.py",
-        "tests/test_subagent_tiers_mcp.py",
-        "tests/test_workmap_context.py",
-        "tests/test_workmap_ui.py",
+        "tests/test_cooperation*.py",
+        "tests/test_subagent*.py",
+        "tests/test_workmap_*.py",
     ),
     "workspace-bindings.yml": (
-        "tests/test_daemon_audit.py",
-        "tests/test_daemon_autoupdate.py",
-        "tests/test_daemon_baseline.py",
-        "tests/test_daemon_control.py",
-        "tests/test_daemon_diagnostics.py",
-        "tests/test_daemon_migration_guards.py",
-        "tests/test_daemon_peer.py",
-        "tests/test_daemon_profiles.py",
-        "tests/test_daemon_rotation.py",
-        "tests/test_daemon_service.py",
-        "tests/test_daemon_state.py",
-        "tests/test_daemon_update.py",
-        "tests/test_daemon_update_dependencies.py",
-        "tests/test_daemon_user_sync.py",
+        "tests/test_daemon*.py",
         "tests/test_user_sync.py",
         "tests/test_user_sync_history.py",
     ),
 }
+WIRING_ADVICE = ("name the file in a pytest step that runs on every platform the test needs, or, where the "
+                 "workflow may not be edited, record the pattern in KNOWN_PARTLY_RUN in tests/test_prepush_checks.py")
+RECORD_ADVICE = "remove it from KNOWN_PARTLY_RUN in tests/test_prepush_checks.py"
 
 # The triggers whose `paths:` list decides whether a change starts the workflow.
 FILTERED_EVENTS = ("pull_request", "pull_request_target", "push")
@@ -175,9 +161,20 @@ def workflow_scripts(document: Mapping) -> list[str]:
     return scripts
 
 
-def _matching(value: str, test_files: Sequence[str]) -> set[str]:
-    """The test files that a path, a glob or the tests directory stands for."""
-    path = value.strip("'\"()").removeprefix("./")
+def pytest_commands(script: str) -> list[list[str]]:
+    """The words of each command of a step's script that invokes pytest; comment lines are dropped."""
+    lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+    commands = (command.split() for command in _COMMAND_BREAK.split("\n".join(lines).replace("\\\n", " ")))
+    return [words for words in commands if any(_PYTEST.search(word) for word in words)]
+
+
+def _path_of(word: str) -> str:
+    """A command word as the path it spells: without quotes, parentheses, a node ID or a leading ./."""
+    return word.strip("'\"()").split("::", 1)[0].removeprefix("./")
+
+
+def _files(path: str, test_files: Sequence[str]) -> set[str]:
+    """The test files a path stands for: itself, what its glob matches, or the whole tests directory."""
     if path.rstrip("/") == "tests":
         return set(test_files)
     return {name for name in test_files if fnmatch.fnmatchcase(name, path)}
@@ -187,20 +184,18 @@ def named_test_files(script: str, test_files: Sequence[str]) -> set[str]:
     """The test files a step's script hands to pytest: by path, by shell glob or as the directory.
 
     The script is read one command at a time, and only a command that invokes pytest counts. A
-    comment line names nothing. Within a command, what ``--ignore``, ``--ignore-glob`` or a
-    whole-file ``--deselect`` leaves out is taken from what the other words name, the word after
-    an option that takes a value is not a path, and a quoted glob names nothing, because the
-    shell hands it to pytest unexpanded. A node ID (``tests/test_x.py::test_name``) counts as
-    its file.
+    node ID (``tests/test_x.py::test_name``) counts as its file, the word after an option that
+    takes a value is not a path, and a quoted glob names nothing, because the shell hands it to
+    pytest unexpanded. What a command leaves out follows pytest: ``--ignore`` and
+    ``--ignore-glob`` take a file out of a directory that pytest walks and leave a file that the
+    command names itself, while a whole-file ``--deselect`` takes it out either way.
     """
-    lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
     named: set[str] = set()
-    for command in _COMMAND_BREAK.split("\n".join(lines).replace("\\\n", " ")):
-        words = command.split()
-        if not any(_PYTEST.search(word) for word in words):
-            continue
-        collected: set[str] = set()
-        excluded: set[str] = set()
+    for words in pytest_commands(script):
+        explicit: set[str] = set()
+        walked: set[str] = set()
+        ignored: set[str] = set()
+        deselected: set[str] = set()
         position = 0
         while position < len(words):
             word = words[position]
@@ -210,25 +205,34 @@ def named_test_files(script: str, test_files: Sequence[str]) -> set[str]:
                 if not joined and position < len(words):
                     value = words[position]
                     position += 1
-                if "::" not in value:
-                    excluded |= _matching(value, test_files)
+                if option != "--deselect":
+                    ignored |= _files(_path_of(value), test_files)
+                elif "::" not in value:
+                    deselected |= _files(_path_of(value), test_files)
             elif word in VALUE_OPTIONS:
                 position += 1
-            elif not (word[:1] in ("'", '"') and _GLOB_CHARACTERS.intersection(word)):
-                collected |= _matching(word.split("::", 1)[0], test_files)
-        named |= collected - excluded
+            else:
+                path = _path_of(word)
+                if word[:1] in ("'", '"') and _GLOB_CHARACTERS.intersection(path):
+                    continue
+                (walked if path.rstrip("/") == "tests" else explicit).update(_files(path, test_files))
+        named |= (explicit | (walked - ignored)) - deselected
     return named
 
 
-def check_test_wiring(root: Path, known_trigger_only: Mapping[str, Iterable[str]]) -> list[str]:
-    """One line per test file that the workflows do not run the way their own lists say.
+def check_test_wiring(root: Path, known_partly_run: Mapping[str, Iterable[str]]) -> list[str]:
+    """One line per place where the workflows do not run the test files the way their own lists say.
 
-    Three rules, each a finding a review bot raised in the baseline:
+    Three rules, each a form of a finding that a review bot raised in the baseline:
 
     - every ``tests/test_*.py`` file is named by a pytest step of at least one workflow;
-    - a workflow whose `paths:` filter starts it for a test file names that file in a step, or
-      the gap is recorded in ``known_trigger_only`` (and a recorded gap still exists);
+    - a `paths:` pattern that starts a workflow for test files has all of them named by that
+      workflow's steps, or is recorded in ``known_partly_run`` (and a recorded pattern still
+      describes its workflow);
     - a workflow with a `paths:` filter is started by each test file its steps name.
+
+    The last two read only a workflow that invokes pytest: a lint job filtered on ``**.py``
+    starts for every test file and is not meant to run one.
     """
     test_files = sorted(path.relative_to(root).as_posix() for path in (root / "tests").glob("test_*.py"))
     errors: list[str] = []
@@ -238,29 +242,35 @@ def check_test_wiring(root: Path, known_trigger_only: Mapping[str, Iterable[str]
         label = (WORKFLOW_DIRECTORY / workflow.name).as_posix()
         workflows.add(workflow.name)
         document = read_workflow(workflow)
+        scripts = workflow_scripts(document)
         named: set[str] = set()
-        for script in workflow_scripts(document):
+        for script in scripts:
             named |= named_test_files(script, test_files)
         named_anywhere |= named
-        try:
-            starting = {event: {name for name in test_files if filter_matches(patterns, name)}
-                        for event, patterns in workflow_filters(document).items()}
-        except ValueError as error:
-            errors.append(f"{label}: {error}; extend the reader in tests/test_prepush_checks.py")
-            continue
-        trigger_only = set().union(*starting.values()) - named
-        recorded = set(known_trigger_only.get(workflow.name, ()))
-        errors.extend(f"{label}: its paths filter starts it for {name}, which none of its steps names; "
-                      "add the file to a pytest step that runs on every platform the test needs"
-                      for name in sorted(trigger_only - recorded))
-        errors.extend(f"{label}: {name} is recorded as started for but not run, and that is no longer so; "
-                      "remove it from KNOWN_TRIGGER_ONLY in tests/test_prepush_checks.py"
-                      for name in sorted(recorded - trigger_only))
+        starting: dict[str, set[str]] = {}
+        unnamed: dict[str, set[str]] = {}
+        if any(pytest_commands(script) for script in scripts):
+            try:
+                for event, patterns in workflow_filters(document).items():
+                    starting[event] = {name for name in test_files if filter_matches(patterns, name)}
+                    for pattern in patterns:
+                        if not pattern.startswith("!"):
+                            matched = {name for name in starting[event] if filter_pattern(pattern).fullmatch(name)}
+                            unnamed.setdefault(pattern, set()).update(matched - named)
+            except ValueError as error:
+                errors.append(f"{label}: {error}; extend the reader in tests/test_prepush_checks.py")
+                continue
+        recorded = set(known_partly_run.get(workflow.name, ()))
+        errors.extend(f"{label}: its paths filter `{pattern}` starts it for {', '.join(sorted(files))}, which none "
+                      f"of its steps names; {WIRING_ADVICE}"
+                      for pattern, files in sorted(unnamed.items()) if files and pattern not in recorded)
+        errors.extend(f"{label}: `{pattern}` is recorded as partly run, and that is no longer so; {RECORD_ADVICE}"
+                      for pattern in sorted(recorded) if not unnamed.get(pattern))
         errors.extend(f"{label}: a step names {name}, but its {event} paths filter does not start it for that file"
                       for event, started in sorted(starting.items()) for name in sorted(named - started))
-    errors.extend(f"{(WORKFLOW_DIRECTORY / name).as_posix()}: recorded in KNOWN_TRIGGER_ONLY in "
+    errors.extend(f"{(WORKFLOW_DIRECTORY / name).as_posix()}: recorded in KNOWN_PARTLY_RUN in "
                   "tests/test_prepush_checks.py, but there is no such workflow; remove the entry"
-                  for name in sorted(set(known_trigger_only) - workflows))
+                  for name in sorted(set(known_partly_run) - workflows))
     errors.extend(f"{name}: no workflow step names it, so CI never runs it"
                   for name in test_files if name not in named_anywhere)
     return errors
@@ -271,6 +281,8 @@ def check_test_wiring(root: Path, known_trigger_only: Mapping[str, Iterable[str]
 # ----------------------------------------------------------------------------------------------
 
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+# A fence may open on the line of a list item's marker; it never closes on one.
+_FENCE_OPENING = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$")
 _INLINE_LINK = re.compile(r"(?<!!)\[([^\[\]]+)\]\(\s*<?([^()\s<>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 _CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)")
 _LINE_REFERENCE = re.compile(r":\d+(?:-\d+)?$")
@@ -287,23 +299,25 @@ def tracked_markdown(root: Path) -> list[Path]:
 
     A file that git still lists after it was moved away without staging is left out: the label
     that still spells its old path is the finding, and a path that cannot be read would end the
-    check before reporting it. Outside a git checkout the call raises.
+    check before reporting it. The call ignores the caller's ``GIT_*`` variables, which could
+    point it at another repository, and raises where git cannot list the tree.
     """
-    listing = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=root,
-                                      stderr=subprocess.DEVNULL)
+    environment = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    listing = subprocess.check_output(["git", "ls-files", "-z", "--", "*.md"], cwd=root, env=environment,
+                                      stderr=subprocess.PIPE)
     return [path for name in listing.decode("utf-8").split("\0") if name and (path := root / name).is_file()]
 
 
 def prose_lines(text: str) -> Iterator[tuple[int, str]]:
     """The numbered lines of a Markdown text that are outside its fenced code blocks.
 
-    A fence closes on a line of its own character that is at least as long and holds nothing
-    else, so a longer fence can show a shorter one. A line that only opens with an inline code
-    span of three backticks is prose.
+    A fence may open after a list item's marker. It closes on a line of its own character that
+    is at least as long and holds nothing else, so a longer fence can show a shorter one. A line
+    that only opens with an inline code span of three backticks is prose.
     """
     opened: tuple[str, int] | None = None
     for number, line in enumerate(text.splitlines(), 1):
-        marker = _FENCE.match(line)
+        marker = (_FENCE_OPENING if opened is None else _FENCE).match(line)
         if opened is None:
             if marker and not (marker.group(1)[0] == "`" and "`" in marker.group(2)):
                 opened = (marker.group(1)[0], len(marker.group(1)))
@@ -372,15 +386,22 @@ def check_link_labels(root: Path, documents: Iterable[Path]) -> list[str]:
 # ----------------------------------------------------------------------------------------------
 
 def test_the_workflows_run_every_test_file_the_way_their_lists_say():
-    assert check_test_wiring(ROOT, KNOWN_TRIGGER_ONLY) == []
+    assert check_test_wiring(ROOT, KNOWN_PARTLY_RUN) == []
 
 
 def tracked_markdown_or_skip(root: Path) -> list[Path]:
-    """The tracked Markdown of a checkout; a tree without git or its history skips the test."""
+    """The tracked Markdown of a checkout.
+
+    A tree without a ``.git`` entry, such as an unpacked archive, skips the test. A checkout that
+    git cannot list fails it: a skip there would read as a pass of a check that never ran.
+    """
+    if not (root / ".git").exists():
+        pytest.skip("not a git checkout")
     try:
         return tracked_markdown(root)
-    except (OSError, subprocess.CalledProcessError):
-        pytest.skip("not a git checkout")
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = (getattr(error, "stderr", None) or b"").decode("utf-8", "replace").strip()
+        pytest.fail(f"git cannot list the Markdown of this checkout: {error} {detail}".rstrip())
 
 
 def test_every_path_shaped_link_label_names_its_destination():
@@ -445,22 +466,55 @@ def test_a_step_that_omits_a_file_its_workflow_starts_for_is_reported(tmp_path):
     """The finding on #935: the focused step names the family's files and leaves one out."""
     root = _tree(tmp_path, {"focused.yml": FOCUSED, "full.yml": FULL_SUITE},
                  ["test_queue_store.py", "test_queue_tools.py", "test_queue_integrity.py"])
-    errors = check_test_wiring(root, {})
-    assert len(errors) == 1
-    assert errors[0].startswith(".github/workflows/focused.yml: its paths filter starts it for "
-                                "tests/test_queue_integrity.py, which none of its steps names")
-    assert check_test_wiring(root, {"focused.yml": ["tests/test_queue_integrity.py"]}) == []
+    assert check_test_wiring(root, {}) == [
+        ".github/workflows/focused.yml: its paths filter `tests/test_queue*.py` starts it for "
+        "tests/test_queue_integrity.py, which none of its steps names; name the file in a pytest step that runs "
+        "on every platform the test needs, or, where the workflow may not be edited, record the pattern in "
+        "KNOWN_PARTLY_RUN in tests/test_prepush_checks.py"]
+    assert check_test_wiring(root, {"focused.yml": ["tests/test_queue*.py"]}) == []
 
 
-def test_a_recorded_gap_that_is_closed_must_leave_the_record(tmp_path):
+def test_a_new_file_in_a_family_that_is_recorded_as_partly_run_changes_nothing(tmp_path):
+    """Two pull requests that each add a file to such a family stay green together, in either order."""
+    root = _tree(tmp_path, {"focused.yml": FOCUSED, "full.yml": FULL_SUITE},
+                 ["test_queue_store.py", "test_queue_tools.py", "test_queue_integrity.py"])
+    record = {"focused.yml": ["tests/test_queue*.py"]}
+    for later in ("test_queue_leases.py", "test_queue_windows.py"):
+        (root / "tests" / later).write_text("def test_it():\n    pass\n", encoding="utf-8")
+        assert check_test_wiring(root, record) == []
+
+
+def test_a_record_that_no_longer_describes_its_workflow_must_go(tmp_path):
     root = _tree(tmp_path, {"focused.yml": FOCUSED, "full.yml": FULL_SUITE},
                  ["test_queue_store.py", "test_queue_tools.py"])
-    errors = check_test_wiring(root, {"focused.yml": ["tests/test_queue_tools.py"], "gone.yml": ["tests/test_x.py"]})
-    assert errors == [
-        ".github/workflows/focused.yml: tests/test_queue_tools.py is recorded as started for but not "
-        "run, and that is no longer so; remove it from KNOWN_TRIGGER_ONLY in tests/test_prepush_checks.py",
-        ".github/workflows/gone.yml: recorded in KNOWN_TRIGGER_ONLY in tests/test_prepush_checks.py, "
+    stale = ".github/workflows/{}: `{}` is recorded as partly run, and that is no longer so; " + RECORD_ADVICE
+    # Every file the pattern matches is named by a step; the pattern is in no filter; the workflow is gone.
+    assert check_test_wiring(root, {"focused.yml": ["tests/test_queue*.py", "tests/test_gone*.py"],
+                                    "gone.yml": ["tests/test_x.py"]}) == [
+        stale.format("focused.yml", "tests/test_gone*.py"), stale.format("focused.yml", "tests/test_queue*.py"),
+        ".github/workflows/gone.yml: recorded in KNOWN_PARTLY_RUN in tests/test_prepush_checks.py, "
         "but there is no such workflow; remove the entry"]
+    assert RECORD_ADVICE == "remove it from KNOWN_PARTLY_RUN in tests/test_prepush_checks.py"
+    # A workflow that stopped invoking pytest runs none of the files it is recorded for.
+    (root / WORKFLOW_DIRECTORY / "focused.yml").write_text(FOCUSED.replace("python -B -m pytest", "ls"),
+                                                         encoding="utf-8")
+    assert check_test_wiring(root, {"focused.yml": ["tests/test_queue*.py"]}) == [
+        stale.format("focused.yml", "tests/test_queue*.py")]
+
+
+def test_a_workflow_that_invokes_no_pytest_is_not_asked_about_its_filters(tmp_path):
+    lint = ("on:\n  pull_request:\n    paths: ['**.py']\njobs:\n  lint:\n    steps:\n"
+            "      - run: |\n          # pytest runs in the full suite\n          ruff check .\n")
+    scan = "on:\n  push:\n    paths-ignore: [docs/**]\njobs:\n  scan:\n    steps:\n      - run: echo scan\n"
+    root = _tree(tmp_path, {"lint.yml": lint, "scan.yml": scan, "full.yml": FULL_SUITE},
+                 ["test_queue_store.py", "test_queue_tools.py"])
+    assert check_test_wiring(root, {}) == []
+    # The same filter on a workflow that does run pytest is read, and its files have to be named.
+    (root / WORKFLOW_DIRECTORY / "lint.yml").write_text(
+        lint.replace("ruff check .", "python -m pytest tests/test_queue_store.py"), encoding="utf-8")
+    errors = check_test_wiring(root, {})
+    assert len(errors) == 1 and errors[0].startswith(
+        ".github/workflows/lint.yml: its paths filter `**.py` starts it for tests/test_queue_tools.py, which")
 
 
 def test_a_step_whose_file_does_not_start_its_workflow_is_reported(tmp_path):
@@ -483,6 +537,8 @@ def test_only_a_path_handed_to_pytest_counts_as_named():
     assert named_test_files("python -B -m pytest tests -p tests.ci_shard", tests) == set(tests)
     assert named_test_files("pytest tests/test_a.py \\\n  tests/test_b.py; (pytest tests/test_c.py)",
                             tests) == set(tests)
+    # A parametrized node ID is quoted for its brackets and still names its file.
+    assert named_test_files("pytest \"tests/test_a.py::test_one[case-1]\" -q", tests) == {"tests/test_a.py"}
     # A comment and a command that does not invoke pytest name nothing.
     assert named_test_files("# pytest tests/test_a.py\npytest tests/test_b.py", tests) == {"tests/test_b.py"}
     assert named_test_files("git diff --stat -- tests/test_a.py", tests) == set()
@@ -491,21 +547,34 @@ def test_only_a_path_handed_to_pytest_counts_as_named():
     assert named_test_files("lint-pytest tests/test_a.py", tests) == set()
 
 
-def test_what_a_command_excludes_or_only_passes_as_a_value_is_not_named():
+def test_what_a_command_leaves_out_follows_pytest():
+    """Checked against pytest 9.2.0: --ignore applies to a directory it walks, --deselect to any file."""
     tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
-    # A node ID leaves the rest of its file in the run; a whole file, a glob and a directory do not.
-    assert named_test_files("pytest tests/ --deselect tests/test_b.py::test_one", tests) == set(tests)
-    assert named_test_files("pytest tests/test_*.py --ignore-glob 'tests/test_[bc].py'", tests) == {"tests/test_a.py"}
-    assert named_test_files("pytest tests/test_*.py --ignore-glob='tests/test_[bc].py'", tests) == {"tests/test_a.py"}
-    assert named_test_files("pytest tests/test_a.py --ignore tests", tests) == set()
-    # The shell hands a quoted glob to pytest as it is, and pytest finds no such file.
-    assert named_test_files("pytest 'tests/test_[ab].py' \"tests/test_*.py\"", tests) == set()
+    rest = {"tests/test_a.py", "tests/test_b.py"}
     # The options are spelled out here: a loop over the module's own tuples would not miss a dropped one.
-    for option in ("--basetemp", "--confcutdir", "--rootdir", "-W", "-c", "-k", "-m", "-o", "-p"):
-        assert named_test_files(f"pytest {option} tests tests/test_a.py", tests) == {"tests/test_a.py"}, option
     for option in ("--deselect", "--ignore", "--ignore-glob"):
         for command in (f"pytest tests/ {option} tests/test_c.py", f"pytest {option}=tests/test_c.py tests/"):
-            assert named_test_files(command, tests) == {"tests/test_a.py", "tests/test_b.py"}, command
+            assert named_test_files(command, tests) == rest, command
+    assert named_test_files("pytest tests/ --ignore-glob 'tests/test_[c].py'", tests) == rest
+    # A file the command names itself runs whatever --ignore says; a whole-file --deselect removes it.
+    assert named_test_files("pytest tests/test_a.py tests/test_c.py --ignore tests/test_c.py", tests) == {
+        "tests/test_a.py", "tests/test_c.py"}
+    assert named_test_files("pytest tests/test_*.py --ignore-glob='tests/test_[bc].py'", tests) == set(tests)
+    assert named_test_files("pytest tests/test_a.py --ignore tests", tests) == {"tests/test_a.py"}
+    assert named_test_files("pytest tests/test_a.py tests/test_c.py --deselect tests/test_c.py", tests) == {
+        "tests/test_a.py"}
+    # A node ID leaves the rest of its file in the run.
+    assert named_test_files("pytest tests/ --deselect tests/test_b.py::test_one", tests) == set(tests)
+    # What one command leaves out, another command of the same script may still run.
+    assert named_test_files("pytest tests/test_c.py\npytest tests/ --ignore tests/test_c.py", tests) == set(tests)
+
+
+def test_a_quoted_glob_and_the_value_of_an_option_name_nothing():
+    tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    # The shell hands a quoted glob to pytest as it is, and pytest finds no such file.
+    assert named_test_files("pytest 'tests/test_[ab].py' \"tests/test_*.py\" 'tests/test_?.py'", tests) == set()
+    for option in ("--basetemp", "--confcutdir", "--rootdir", "-W", "-c", "-k", "-m", "-o", "-p"):
+        assert named_test_files(f"pytest {option} tests tests/test_a.py", tests) == {"tests/test_a.py"}, option
 
 
 def test_a_paths_filter_is_read_the_way_github_documents_it():
@@ -528,11 +597,14 @@ def test_filter_syntax_the_reader_does_not_know_is_reported_not_guessed(tmp_path
         FOCUSED.replace("    branches: [main]\n", "    paths-ignore: [docs/**]\n"), encoding="utf-8")
     assert check_test_wiring(root, {}) == [".github/workflows/focused.yml: unsupported filter key: "
                                            "push.paths-ignore; extend the reader in tests/test_prepush_checks.py"]
-    (root / WORKFLOW_DIRECTORY / "focused.yml").write_text(
-        "on:\n  push:\n    paths: tests/**\njobs: {}\n", encoding="utf-8")
-    assert check_test_wiring(root, {}) == [
-        ".github/workflows/focused.yml: unsupported filter value: push.paths is not a list; "
-        "extend the reader in tests/test_prepush_checks.py"]
+    for value in (" tests/**", ""):
+        (root / WORKFLOW_DIRECTORY / "focused.yml").write_text(
+            FOCUSED.replace("    branches: [main]\n", "").replace(
+                "    paths:\n      - src/queue/**\n      - tests/test_queue*.py\njobs:", f"    paths:{value}\njobs:"),
+            encoding="utf-8")
+        assert check_test_wiring(root, {}) == [
+            ".github/workflows/focused.yml: unsupported filter value: push.paths is not a list; "
+            "extend the reader in tests/test_prepush_checks.py"], repr(value)
 
 
 def test_a_workflow_is_read_under_either_extension_trigger_and_spelling_of_on(tmp_path):
@@ -541,14 +613,19 @@ def test_a_workflow_is_read_under_either_extension_trigger_and_spelling_of_on(tm
     root = _tree(tmp_path, {"focused.yaml": workflow, "full.yml": FULL_SUITE},
                  ["test_queue_store.py", "test_queue_tools.py"])
     assert check_test_wiring(root, {}) == [
-        ".github/workflows/focused.yaml: its paths filter starts it for tests/test_queue_tools.py, which none of "
-        "its steps names; add the file to a pytest step that runs on every platform the test needs"]
+        ".github/workflows/focused.yaml: its paths filter `tests/test_queue*.py` starts it for "
+        f"tests/test_queue_tools.py, which none of its steps names; {WIRING_ADVICE}"]
 
 
 def test_only_the_lines_outside_fenced_blocks_are_prose():
     text = ("before\n```python\ninside\n``` not a closing line\nstill inside\n```\nbetween\n"
             "~~~~\n~~~\ninside the longer fence\n~~~~~\nafter\n``` `span` and prose\n")
     assert list(prose_lines(text)) == [(1, "before"), (7, "between"), (12, "after"), (13, "``` `span` and prose")]
+    # A fence that opens on a list item's line, an indented one, and a closing line with trailing spaces.
+    listed = "- ```python\n  inside the item\n  ```\nafter the item\n1. ~~~\n   inside\n   ~~~\nlast\n"
+    assert list(prose_lines(listed)) == [(4, "after the item"), (8, "last")]
+    indented = "   ```\n   inside\n   ```  \nafter\n"
+    assert list(prose_lines(indented)) == [(4, "after")]
 
 
 def _mismatch(location: str, label: str, destination: str) -> str:
@@ -641,12 +718,33 @@ def test_a_document_git_lists_but_the_tree_no_longer_holds_is_left_out(tmp_path,
         _mismatch("docs/kept.md:1", "docs/moved.md", "docs/records/moved.md")]
 
 
-@pytest.mark.parametrize("failure", [subprocess.CalledProcessError(128, ["git", "ls-files"]),
-                                     FileNotFoundError("git")], ids=["no-repository", "no-git"])
-def test_a_tree_git_cannot_list_skips_the_label_check_instead_of_failing(tmp_path, monkeypatch, failure):
+def test_the_listing_does_not_follow_the_callers_git_variables(tmp_path, monkeypatch):
+    seen = {}
+
+    def listing(command, **options):
+        seen.update(options["env"])
+        return b""
+
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    monkeypatch.setattr(subprocess, "check_output", listing)
+    assert tracked_markdown(tmp_path) == []
+    assert "PATH" in seen and not [name for name in seen if name.upper().startswith("GIT_")]
+
+
+def test_a_tree_without_a_repository_skips_the_label_check(tmp_path):
+    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
+        tracked_markdown_or_skip(tmp_path)
+
+
+@pytest.mark.parametrize("failure", [subprocess.CalledProcessError(128, ["git", "ls-files"], stderr=b"fatal: bad"),
+                                     FileNotFoundError("git")], ids=["git-refuses", "no-git"])
+def test_a_checkout_git_cannot_list_fails_the_label_check_instead_of_skipping(tmp_path, monkeypatch, failure):
+    """A skip here would read as a pass of a check that never ran."""
     def refuse(*args, **kwargs):
         raise failure
 
+    (tmp_path / ".git").mkdir()
     monkeypatch.setattr(subprocess, "check_output", refuse)
-    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
+    with pytest.raises(pytest.fail.Exception, match="git cannot list the Markdown of this checkout"):
         tracked_markdown_or_skip(tmp_path)

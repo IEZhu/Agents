@@ -150,11 +150,13 @@ It takes a couple of seconds and needs neither the embedding model nor `markdown
   a pytest step of some workflow; a workflow whose `paths:` filter starts it for a test file
   also names that file in a step; and a path-filtered workflow is started by each test file its
   steps name. This is the grep that [AGENTS.md](../AGENTS.md#make-changes) asks for after
-  adding a test. The 26 files
-  that a workflow started for without running them when the check was written are recorded in
-  `KNOWN_TRIGGER_ONLY`; a new gap fails until a step names the file or, for a session that may
-  not edit workflows, until the gap is recorded there, and an entry whose gap is closed fails
-  until it is removed. The check reads which files a step's script hands to pytest; it does not
+  adding a test. Six filter patterns start a workflow for a family of test files of which its
+  steps name only some (26 files when the check was written); they are recorded in
+  `KNOWN_PARTLY_RUN`, by pattern and not by file, so a new file in such a family changes
+  nothing. A new file that any other pattern matches fails until a step names it or, for a
+  session that may not edit workflows, until the pattern is recorded there, and a recorded
+  pattern fails once it no longer describes its workflow. The filter rules read only a workflow
+  that invokes pytest. The check reads which files a step's script hands to pytest; it does not
   execute the step, which only the [content guard](#the-content-guards-executing-leg) does.
 - **Link labels**, raised once. An inline Markdown link whose visible text is a repository path
   names the file the link leads to: the path from the repository root, a trailing part of it or
