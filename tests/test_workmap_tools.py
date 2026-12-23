@@ -1,6 +1,7 @@
 """The work-map tools over the registered workspace."""
 import hashlib
 import json
+import sys
 
 import pytest
 
@@ -53,7 +54,7 @@ async def test_a_carry_starts_a_map_from_another_one_and_answers_with_counts(ser
         "from": TASK, "revision": 6, "nodes": 2, "edges": 0, "edges_left_out": 1,
         "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 0, "ids": []},
                      "refuted": {"count": 0, "ids": []}, "superseded": {"count": 1, "ids": ["old-plan"]}},
-        "was_stale": {"count": 1, "ids": ["map-code"]}}
+        "lost_dependencies": {"count": 1, "ids": ["map-code"]}}
     node = json.loads(await server.workmap_view(task_id="task-2", node="map-code"))
     assert "carried from task-1 at revision 6, where it was planned" in node["view"].splitlines()
     # The map it came from still reads as it did.
@@ -106,11 +107,21 @@ def test_the_tool_texts_state_the_goal_dependency_refusal_and_the_registered_wor
 
     docstring = " ".join(server.workmap_update.__doc__.split())
     assert "and so is a depends_on edge onto a goal" in docstring
-    assert "carry {from, except?}" in docstring and "which it reads and never writes" in docstring
+    assert "carry {from, except?}" in docstring and "which is only read" in docstring
     assert "No contract or result comes along" in docstring and "One carry per call" in docstring
     assert "unknown_map" in docstring
     tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
     assert "workspace" in tools["get_subagent_context"].inputSchema["properties"]
+
+
+@pytest.mark.asyncio
+async def test_the_update_description_fits_claude_codes_limit():
+    """The bound of tests/test_read_history_size.py: Claude Code cuts a description at 2,048 characters,
+    and the last sentence of this one names the error codes."""
+    description = {tool.name: tool for tool in await server.mcp.list_tools()}["workmap_update"].description
+    stripped_indent = 4 * description.count("\n") if sys.version_info >= (3, 13) else 0
+    assert len(description) + stripped_indent < 2_048
+    assert description.rstrip().endswith("unsafe_store, workspace), error}.")
 
 
 @pytest.mark.asyncio

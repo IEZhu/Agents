@@ -127,12 +127,13 @@ def test_a_node_record_shows_its_relations(store):
 
 
 def test_a_node_record_says_where_a_carry_copied_it_from(store):
-    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity="high")
     store.apply(TASK, [{"op": "update_node", "id": "write", "status": "blocked", "reason": "Waiting for the map"}])
     store.apply("task-2", [{"op": "carry", "from": TASK}, {"op": "add_node", "id": "new", "title": "Added here"}])
     carried = store.load("task-2")
+    # Prepared as high where it came from, the node still needs V3 here.
     assert render_node(carried, "map-code").splitlines()[:3] == [
-        "node map-code (stage, risk routine, needs V2) [planned V0]", "title: Map the code",
+        "node map-code (stage, risk routine, needs V3) [planned V0]", "title: Map the code",
         "carried from task-1 at revision 7, where it was prepared"]
     assert render_node(carried, "write").splitlines()[2:5] == [
         "summary: The change itself", "reason: Waiting for the map",

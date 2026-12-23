@@ -1644,6 +1644,9 @@ def worked(store):
         {"op": "add_node", "id": "spike", "title": "Try the other design"},
         {"op": "add_node", "id": "legacy", "title": "Port the old path"},
         {"op": "add_node", "id": "notes", "title": "Write the notes"},
+        {"op": "add_node", "id": "api", "title": "Shape the API"},
+        {"op": "add_node", "id": "api-check", "title": "Review the API"},
+        {"op": "add_node", "id": "gate", "title": "Check the gate", "risk": "routine"},
         {"op": "add_edge", "from": "write", "to": "map-code", "type": "depends_on"},
         {"op": "add_edge", "from": "docs", "to": "write", "type": "depends_on"},
         {"op": "add_edge", "from": "release", "to": "docs", "type": "depends_on"},
@@ -1652,8 +1655,20 @@ def worked(store):
         {"op": "add_edge", "from": "bench", "to": "survey", "type": "verifies"},
         {"op": "add_edge", "from": "write", "to": "spike", "type": "contradicts"},
         {"op": "add_edge", "from": "write", "to": "legacy", "type": "supersedes"},
+        {"op": "add_edge", "from": "release", "to": "notes", "type": "contradicts"},
+        {"op": "add_edge", "from": "notes", "to": "bench", "type": "supersedes"},
+        {"op": "add_edge", "from": "docs", "to": "api", "type": "depends_on"},
+        {"op": "add_edge", "from": "api-check", "to": "api", "type": "verifies"},
     ])
     record(store, "map-code", FIRST, OUTCOME, "mapped code")  # validated V2 on a routine node: settled
+    record(store, "api", "e" * 64, OUTCOME, "api shape")
+    # A review with a high finding: it settles itself and disputes the node it verifies.
+    store.record_prepared(TASK, "api-check", contract_revision="f" * 64, attempt_id="1", complexity=None,
+                          inputs={"api": digest("api shape")})
+    store.record_result(TASK, "api-check", contract_revision="f" * 64, attempt_id="1", text="review",
+                        sha256=digest("review"), handback="line",
+                        outcome={**OUTCOME, "summary": "Reviewed", "findings": {"high": 1}})
+    record(store, "gate", "9" * 64, OUTCOME, "gate checked")
     record(store, "survey", SECOND, UNCHECKED, "surveyed")  # validated V1: below what a dependant needs
     record(store, "bench", "b" * 64, NEEDS_ATTENTION, "half a benchmark")
     store.record_prepared(TASK, "write", contract_revision="c" * 64, attempt_id="1", complexity="high")
@@ -1661,42 +1676,56 @@ def worked(store):
         {"op": "update_node", "id": "docs", "status": "blocked", "reason": "Waiting for the wording"},
         {"op": "update_node", "id": "spike", "status": "refuted", "reason": "Slower in every run"},
         {"op": "update_node", "id": "legacy", "status": "superseded", "reason": "Dropped with the old path"},
+        # Accepted at V2, then found to be critical: accepted, and still not what a dependant may build on.
+        {"op": "update_node", "id": "gate", "status": "accepted"},
+        {"op": "update_node", "id": "gate", "risk": "critical"},
     ])
-    return store.load(TASK)
+    workmap = store.load(TASK)
+    assert workmap.nodes["api"]["status"] == "disputed" and settled(workmap.nodes["api-check"])
+    assert workmap.nodes["gate"]["status"] == "accepted" and not settled(workmap.nodes["gate"])
+    return workmap
 
 
 def test_a_carry_copies_the_open_nodes_and_the_edges_between_them(store, tmp_path):
     source = worked(store)
     before = map_file(tmp_path).read_bytes()
     answer = store.apply(NEXT, [{"op": "carry", "from": TASK}], expected_revision=0)
-    # One open event, seven nodes, the blocked node's status and three edges.
-    assert answer == {"status": "applied", "task_id": NEXT, "revision": 12, "changed": [], "carried": {
-        "from": TASK, "revision": source.revision, "nodes": 7, "edges": 3, "edges_left_out": 5,
-        "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 1, "ids": ["map-code"]},
+    # One open event, nine nodes, the blocked node's status and six edges.
+    assert answer == {"status": "applied", "task_id": NEXT, "revision": 17, "changed": [], "carried": {
+        "from": TASK, "revision": source.revision, "nodes": 9, "edges": 6, "edges_left_out": 6,
+        "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 2, "ids": ["map-code", "api-check"]},
                      "refuted": {"count": 1, "ids": ["spike"]}, "superseded": {"count": 1, "ids": ["legacy"]}},
-        "was_stale": {"count": 2, "ids": ["release", "notes"]}}}
+        # write lost only a finished dependency and docs still waits for the disputed api: neither is named.
+        "lost_dependencies": {"count": 2, "ids": ["release", "notes"]}}}
     workmap = store.load(NEXT)
-    assert list(workmap.nodes) == ["goal", "write", "docs", "release", "survey", "bench", "notes"]
+    assert list(workmap.nodes) == ["goal", "write", "docs", "release", "survey", "bench", "notes", "api", "gate"]
+    # Edges of every type come along when both their ends do.
     assert workmap.edges == [("docs", "write", "depends_on"), ("release", "docs", "depends_on"),
-                             ("bench", "survey", "verifies")]
+                             ("bench", "survey", "verifies"), ("release", "notes", "contradicts"),
+                             ("notes", "bench", "supersedes"), ("docs", "api", "depends_on")]
     # The parent's own fields come along; nothing of a worker's attempt does.
     for node_id, node in workmap.nodes.items():
         old = source.nodes[node_id]
         assert all(node[key] == old[key] for key in ("kind", "title", "risk"))
         assert node["summary"] == node["planned_summary"] == old["planned_summary"]
-        assert node["level"] == "V0" and node["refs"] == {} and node["complexity"] is None
+        assert node["level"] == "V0" and node["refs"] == {} and node["complexity"] == old["complexity"]
         assert {key: node[key] for key in store_module.NO_RESULT} == store_module.NO_RESULT
-        assert node["carried"] == {"from": TASK, "revision": source.revision, "status": old["status"]}
+        assert node["carried"] == {"from": TASK, "revision": source.revision, "status": old["status"],
+                                   "complexity": old["complexity"]}
     assert {node_id: node["status"] for node_id, node in workmap.nodes.items()} == {
         "goal": "planned", "write": "planned", "docs": "blocked", "release": "planned", "survey": "planned",
-        "bench": "planned", "notes": "planned"}
+        "bench": "planned", "notes": "planned", "api": "planned", "gate": "planned"}
     assert {node_id: node["carried"]["status"] for node_id, node in workmap.nodes.items()} == {
         "goal": "planned", "write": "prepared", "docs": "blocked", "release": "planned", "survey": "validated",
-        "bench": "needs_attention", "notes": "planned"}
+        "bench": "needs_attention", "notes": "planned", "api": "disputed", "gate": "accepted"}
+    # What a node needs stays: once prepared as high, it needs V3 here too.
+    assert workmap.nodes["write"]["complexity"] == "high" and required_level(workmap.nodes["write"]) == "V3"
+    assert [node_id for node_id, node in workmap.nodes.items() if node["complexity"]] == ["write"]
     assert workmap.nodes["docs"]["reason"] == "Waiting for the wording" and workmap.nodes["write"]["reason"] is None
     assert workmap.nodes["survey"]["summary"] == "Every caller, by module"  # not the result's "Done, nothing run"
     # Its finished dependency stayed behind, so the prepared node is ready to be prepared here.
-    assert [node["id"] for node in workmap.nodes.values() if is_ready(workmap, node)] == ["write", "survey", "notes"]
+    assert [node["id"] for node in workmap.nodes.values() if is_ready(workmap, node)] == [
+        "write", "survey", "notes", "api", "gate"]
     assert not any(is_stale(workmap, node) for node in workmap.nodes.values())
     # The map it came from is as it was, and no result text was copied.
     assert map_file(tmp_path).read_bytes() == before
@@ -1710,8 +1739,8 @@ def test_a_carry_is_one_commit_of_events_every_reader_knows(store, tmp_path):
     path = tmp_path / "data" / "workmap" / f"{map_key(NEXT)}.jsonl"
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     assert [event["op"] for event in events] == ["open"] + ["add_node"] * 2 + ["add_node", "update_node"] + [
-        "add_node"] * 4 + ["add_edge"] * 3
-    assert {event["commit"] for event in events} == {12} and {event["by"] for event in events} == {"parent"}
+        "add_node"] * 6 + ["add_edge"] * 6
+    assert {event["commit"] for event in events} == {17} and {event["by"] for event in events} == {"parent"}
     # A write torn anywhere applies none of it: the map is not there at all.
     assert store_module.fold(events[:-1]) is None
     steps = store.history(NEXT).steps["docs"]
@@ -1722,12 +1751,15 @@ def test_a_carry_leaves_out_the_nodes_it_is_told_to(store):
     source = worked(store)
     answer = store.apply(NEXT, [{"op": "carry", "from": TASK, "except": ["write", "map-code", "write"]}])
     carried = answer["carried"]
-    assert carried["nodes"] == 6 and carried["edges"] == 2 and carried["edges_left_out"] == len(source.edges) - 2
+    assert carried["nodes"] == 8 and carried["edges"] == 5 and carried["edges_left_out"] == len(source.edges) - 5
     # A node named in except is counted there, whatever else would have left it out.
     assert carried["left_out"]["except"] == {"count": 2, "ids": ["map-code", "write"]}
-    assert carried["left_out"]["settled"] == {"count": 0, "ids": []}
+    assert carried["left_out"]["settled"] == {"count": 1, "ids": ["api-check"]}
     workmap = store.load(NEXT)
-    assert "write" not in workmap.nodes and workmap.targets("docs", "depends_on") == []
+    assert "write" not in workmap.nodes and workmap.targets("docs", "depends_on") == ["api"]
+    # docs waited for write, which stays behind unfinished: the answer names it with the two nodes whose
+    # dependency was refuted or superseded. The settled map-code costs nobody a dependency.
+    assert carried["lost_dependencies"] == {"count": 3, "ids": ["docs", "release", "notes"]}
 
 
 def test_a_carry_answers_within_bounds_however_many_nodes_it_left_out(store, monkeypatch):
@@ -1739,7 +1771,7 @@ def test_a_carry_answers_within_bounds_however_many_nodes_it_left_out(store, mon
                    for index in range(5)])
     carried = store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]
     assert carried["left_out"]["superseded"] == {"count": 5, "ids": ["old-0", "old-1"]}
-    assert carried["nodes"] == 1 and carried["was_stale"] == {"count": 1, "ids": ["keep"]}
+    assert carried["nodes"] == 1 and carried["lost_dependencies"] == {"count": 1, "ids": ["keep"]}
 
 
 def test_a_carry_with_other_operations_is_all_or_nothing(store):
@@ -1753,7 +1785,7 @@ def test_a_carry_with_other_operations_is_all_or_nothing(store):
                                 {"op": "add_edge", "from": "today", "to": "write", "type": "depends_on"},
                                 {"op": "update_node", "id": "docs", "status": "planned"}])
     # changed names what the other operations touched, never the carried nodes as such.
-    assert answer["changed"] == ["docs", "today", "write"] and answer["carried"]["nodes"] == 7
+    assert answer["changed"] == ["docs", "today", "write"] and answer["carried"]["nodes"] == 9
     workmap = store.load(NEXT)
     assert list(workmap.nodes)[0] == "today" and workmap.nodes["docs"]["status"] == "planned"
     assert workmap.nodes["today"]["carried"] is None
@@ -1766,7 +1798,9 @@ def test_a_carried_node_names_the_map_it_was_copied_from_last(store):
     second = store.load(NEXT)
     store.apply("task-3", [{"op": "carry", "from": NEXT}])
     node = store.load("task-3").nodes["docs"]
-    assert node["carried"] == {"from": NEXT, "revision": second.revision, "status": "blocked"}
+    assert node["carried"] == {"from": NEXT, "revision": second.revision, "status": "blocked", "complexity": None}
+    # The complexity travels map by map, although nothing prepared the node in the second one.
+    assert second.nodes["write"]["status"] == "planned" and store.load("task-3").nodes["write"]["complexity"] == "high"
     assert node["status"] == "blocked" and node["reason"] == "Waiting for the wording"
     assert second.nodes["docs"]["carried"]["from"] == TASK and second.revision != source.revision
 
@@ -1786,14 +1820,16 @@ def test_a_carried_node_names_the_map_it_was_copied_from_last(store):
     ([{"op": "add_node", "id": "write", "title": "Mine"}, {"op": "add_node", "id": "docs", "title": "Mine too"},
       {"op": "carry", "from": TASK}], "invalid_request",
      "ops[2]: this map already has write, docs; name them in except"),
-    ([{"op": "carry", "from": TASK, "except": ["goal", "write", "docs", "release", "survey", "bench", "notes"]}],
-     "invalid_request", f"ops[0]: map {TASK} has no node to carry (7 except, 1 settled, 1 refuted, 1 superseded)"),
+    ([{"op": "carry", "from": TASK,
+       "except": ["goal", "write", "docs", "release", "survey", "bench", "notes", "api", "gate"]}],
+     "invalid_request", f"ops[0]: map {TASK} has no node to carry (9 except, 2 settled, 1 refuted, 1 superseded)"),
     ([{"op": "close"}, {"op": "carry", "from": TASK}], "map_closed", "the map is closed"),
     # The parent cannot write an origin itself: only a carry records one.
     ([{"op": "add_node", "id": "forged", "title": "Forged",
-       "carried": {"from": TASK, "revision": 1, "status": "validated"}}], "invalid_request", "unknown fields: carried"),
+       "carried": {"from": TASK, "revision": 1, "status": "validated", "complexity": None}}], "invalid_request",
+     "unknown fields: carried"),
 ])
-def test_a_carry_the_map_cannot_take_is_refused_and_writes_nothing(store, tmp_path, ops, code, said):
+def test_a_carry_the_map_cannot_take_is_refused_and_changes_no_map(store, tmp_path, ops, code, said):
     worked(store)
     before = map_file(tmp_path).read_bytes()
     with pytest.raises(WorkmapError) as raised:
@@ -1816,20 +1852,31 @@ def test_a_refused_carry_names_ten_of_the_ids_the_map_already_has(store):
     assert "no node to carry (12 except, 0 settled, 0 refuted, 0 superseded)" in str(raised.value)
 
 
-ORIGIN = {"from": "task-0", "revision": 7, "status": "validated"}
+ORIGIN = {"from": "task-0", "revision": 7, "status": "validated", "complexity": None}
 
 
 @pytest.mark.parametrize("origin", [
-    None, [], "task-0", {}, {"from": "task-0", "revision": 7},
+    None, [], "task-0", {}, {"from": "task-0", "revision": 7, "status": "validated"},
     {**ORIGIN, "note": "extra"},
     {**ORIGIN, "from": "two\nlines"}, {**ORIGIN, "from": 3},
     {**ORIGIN, "revision": 0}, {**ORIGIN, "revision": True}, {**ORIGIN, "revision": "7"}, {**ORIGIN, "revision": 7.5},
+    # No log reaches such a revision, and a number long enough would fill the node's record.
+    {**ORIGIN, "revision": store_module.ORIGIN_REVISION_MAX + 1}, {**ORIGIN, "revision": 10 ** 2500},
     # A carry copies no refuted or superseded node, and no status the map does not know.
     {**ORIGIN, "status": "refuted"}, {**ORIGIN, "status": "superseded"}, {**ORIGIN, "status": "finished"},
     {**ORIGIN, "status": ["validated"]},
+    {**ORIGIN, "complexity": "extreme"}, {**ORIGIN, "complexity": ["high"]}, {**ORIGIN, "complexity": ""},
 ])
 def test_a_committed_node_with_an_origin_no_carry_writes_is_skipped(origin):
     workmap = store_module.fold(OPENED + [{**NODE_B, "carried": origin, "rev": 3}])
     assert workmap.revision == 2 and set(workmap.nodes) == {"a"}
     kept = store_module.fold(OPENED + [{**NODE_B, "carried": ORIGIN, "rev": 3}])
     assert kept.revision == 3 and kept.nodes["b"]["carried"] == ORIGIN and kept.nodes["a"]["carried"] is None
+    assert kept.nodes["b"]["complexity"] is None and render_map(kept)
+
+
+def test_a_committed_origin_gives_its_node_the_complexity_it_names():
+    assert store_module.ORIGIN_REVISION_MAX > store_module.MAX_STORE_BYTES  # above any revision a log holds
+    origin = {**ORIGIN, "revision": store_module.ORIGIN_REVISION_MAX, "complexity": "high"}
+    node = store_module.fold(OPENED + [{**NODE_B, "carried": origin, "rev": 3}]).nodes["b"]
+    assert node["complexity"] == "high" and required_level(node) == "V3" and node["carried"] == origin

@@ -106,7 +106,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
-| `carried` | Only on a node a `carry` copied from another map: that map's `task_id`, its revision at the copy and the node's status there |
+| `carried` | Only on a node a `carry` copied from another map: that map's `task_id`, its revision at the copy, and the node's status and complexity there |
 
 An edge is `{from, to, type}` with `type` one of `depends_on`, `verifies`, `supersedes`
 and `contradicts`. A `depends_on` cycle is refused, and so is a `depends_on` edge onto a
@@ -191,23 +191,30 @@ open or closed, and never writes it.
   nodes were created, and with every edge of any type between two copied nodes.
 - **What it leaves.** No contract, result or level, and nothing a result set: the worker
   of an attempt belongs to the map it ran in. A `blocked` node keeps its status and
-  reason; every other copied node is `planned` at V0, whatever it was. An edge with an end
-  left behind is not copied, so a copied node no longer waits for a dependency that was
-  settled, and no longer shows `stale` for one that was refuted or superseded.
+  reason; every other copied node is `planned` at V0, whatever it was. What a node needs
+  stays: its risk, and the highest complexity it was prepared with, so a node that needed
+  V3 because it was once prepared as `high` still does. A result left behind stays in the
+  other map: `workmap_inputs` cannot pin it here, so read it there with
+  `workmap_view(node=..., detail="result")`, or finish the stage that needs it there.
+- **Edges that are cut.** An edge with an end left behind is not copied. A copied node
+  therefore no longer waits for a dependency that was settled, which is the point; it also
+  no longer waits for one that was left behind unsettled, because it was refuted,
+  superseded or named in `except`, and no longer shows `stale`. The answer names those
+  nodes in `lost_dependencies`: re-plan them, or add the dependency again with `add_edge`
+  when this map has the node.
 - **What it records.** Each copied node holds `carried`: the map it came from, that map's
-  revision and the node's status there, which `workmap_view` shows on the node's record.
-  A node carried again names the map it was copied from last, so a reader follows it back
-  one map at a time.
+  revision, and the node's status and complexity there; `workmap_view` shows the first
+  three on the node's record. A node carried again names the map it was copied from last,
+  so a reader follows it back one map at a time.
 - **What it answers.** `carried` beside `revision`: `{from, revision, nodes, edges,
-  edges_left_out, left_out: {except, settled, refuted, superseded}, was_stale}`. Each list
-  is `{count, ids}` with every id counted and the first 100 named. `was_stale` names the
-  copied nodes that were stale in the other map, whose mark the copy drops. The copied
+  edges_left_out, left_out: {except, settled, refuted, superseded}, lost_dependencies}`.
+  Each list is `{count, ids}` with every id counted and the first 100 named. The copied
   nodes are not listed, and `changed` names only what the call's other operations touched.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
   `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
   a copied id this map already has (name it in `except`), and a carry that would copy
-  nothing: all `invalid_request` unless a code is given. As with every operation, a refusal
-  writes nothing.
+  nothing: all `invalid_request` unless a code is given. As with every operation, a
+  refused call changes no map.
 
 The store writes a carry as the events the parent's own operations write (`add_node` with
 the origin, `update_node` for a blocked node, `add_edge`) in one commit, so a torn write
@@ -701,6 +708,9 @@ this version returns.
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
   with the context-size audit before merging.
+  `carry` took the `workmap_update` description to just under 2,000 characters, counted
+  with the docstring indent an interpreter before Python 3.13 keeps; a test holds it below
+  the 2,048 at which Claude Code cuts a description.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
