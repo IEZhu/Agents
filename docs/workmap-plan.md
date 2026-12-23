@@ -213,10 +213,13 @@ never the raw event log.
   references are cut to 500 characters, descriptions to 300 and citing texts to 400. The
   items are the evidence ids ordered by the SHA-256 of `<result_sha256>:<id>`, the first
   ten, so the same result always gives the same sample and the parent cannot pick the easy
-  ones. The answer adds `result_sha256` and `evidence_total`; a result without evidence
-  answers an empty `sample` with a `note`, a node without a result `no_result`, and a stored
-  text the worker-result parser no longer reads `unreadable_result`. The sample is read
-  from the stored text alone, so it outlives the prepared contract, and nothing is stored.
+  ones; the worker writes the text that hash is taken of, so the order guards against the
+  parent's choice, not against a worker that shapes its own text. The answer adds
+  `result_type` (which the map does not keep), `result_sha256` and `evidence_total`; a
+  result without evidence answers an empty `sample` with a `note` that it cannot pass the
+  check, a node without a result `no_result`, and a stored text the worker-result parser no
+  longer reads whole `unreadable_result`. The sample is read from the stored text alone, so
+  it outlives the prepared contract, and nothing is stored.
 
 **`get_subagent_context`** gains two optional arguments, both requiring `task_id` to name
 the map, and a bound package uses `result_format` text.
@@ -678,7 +681,8 @@ this version returns.
 - **Tool list.** Every tool's description is loaded into every session. Reviewers
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
-  with the context-size audit before merging.
+  with the context-size audit before merging; `detail="evidence"` (#999) took
+  `workmap_view`'s to about 1,800, the field list and the order staying in this document.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move

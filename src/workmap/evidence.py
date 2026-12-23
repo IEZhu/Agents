@@ -24,7 +24,8 @@ REFERENCE_MAX = 500  # what the parent opens: long enough for a path with lines 
 DESCRIPTION_MAX = 300
 CITING_MAX = 400  # one conclusion, finding or check that cites the item
 CITING_SHOWN = 3  # citing texts shown per item; the rest are counted
-NO_EVIDENCE = "the result lists no evidence, so there is nothing to spot-check"
+NO_EVIDENCE = ("the result lists no evidence, so it cannot pass a spot check: send the node to a new attempt "
+               "or a verifier")
 
 
 def sample_key(result_sha256: str, evidence_id: str) -> str:
@@ -37,11 +38,13 @@ def _cut(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
 
-def _parsed_text(text: str, contract_revision: str) -> dict:
-    """A text result in the JSON shape validation read it in, without the contract that validated it.
+def _parsed_text(text: str, contract_revision: str) -> tuple[str, dict]:
+    """A text result's type and its JSON shape as validation read it, without the contract that validated it.
 
     The contract is not kept for as long as the map: the exchange prunes it. A result's payload
-    section names its result type, so each type is tried until one takes that section.
+    section names its result type, so each type is tried until one takes that section. A line
+    the parser would skip is refused here, as validation refused it: a sample drawn from what is
+    left would miss the items of that line.
     """
     unknown = None
     for result_type in PAYLOAD_KEYS:
@@ -49,12 +52,25 @@ def _parsed_text(text: str, contract_revision: str) -> dict:
         expected = TaskContract.model_construct(result_type=result_type, contract_revision=contract_revision,
                                                 bundle_revision="")
         try:
-            return parse_result(text, expected)[0]
+            payload, problems, _sources = parse_result(text, expected)
         except TextFormatError as error:
             if error.code != "unknown_section":
                 raise
             unknown = error
+            continue
+        if problems:
+            raise problems[0]
+        return result_type, payload
     raise unknown
+
+
+def _parsed_json(text: str) -> tuple[str, dict]:
+    """A JSON result's type, named by the one payload key its result holds, and the result itself."""
+    payload = json.loads(text)
+    types = [result_type for result_type, key in PAYLOAD_KEYS.items() if key in payload["result"]]
+    if len(types) != 1:
+        raise ValueError("a JSON result holds exactly one payload key")
+    return types[0], payload
 
 
 def _citing(payload: dict) -> dict[str, list[str]]:
@@ -77,11 +93,13 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
     """Up to ``SAMPLE_SIZE`` evidence items of a stored result, the first by ``sample_key``.
 
     Each item is {id, reference, description, cited_by, cited_by_total}: ``cited_by`` holds the
-    first ``CITING_SHOWN`` texts that cite the item, an empty list when nothing does. A result
-    that the parser no longer reads is refused with ``unreadable_result``.
+    first ``CITING_SHOWN`` texts that cite the item, an empty list when nothing does. The answer
+    names the result's type, which the map does not keep. A result that the parser no longer
+    reads whole is refused with ``unreadable_result``.
     """
     try:
-        payload = _parsed_text(text, contract_revision) if is_text_result(text) else json.loads(text)
+        result_type, payload = (_parsed_text(text, contract_revision) if is_text_result(text)
+                                else _parsed_json(text))
         evidence: dict[str, dict] = {}
         for item in payload["evidence"]:
             evidence.setdefault(item["id"], item)  # validation refuses a repeated id; the first would win
@@ -95,7 +113,8 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
               "cited_by": [_cut(citing, CITING_MAX) for citing in cited.get(evidence_id, [])[:CITING_SHOWN]],
               "cited_by_total": len(cited.get(evidence_id, []))}
              for evidence_id in chosen]
-    answer = {"result_sha256": result_sha256, "evidence_total": len(evidence), "sample": items}
+    answer = {"result_type": result_type, "result_sha256": result_sha256, "evidence_total": len(evidence),
+              "sample": items}
     if not evidence:
         answer["note"] = NO_EVIDENCE
     return answer

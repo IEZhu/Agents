@@ -61,6 +61,7 @@ async def test_a_sample_is_the_same_ten_items_on_every_call_each_with_its_citing
     first = await view_evidence("research")
     assert first["status"] == "ok" and first["mode"] == "evidence" and first["node"] == "research"
     assert first["result_sha256"] == sha256 and first["evidence_total"] == 25 and "note" not in first
+    assert first["result_type"] == "research"
     ids = [item["id"] for item in first["sample"]]
     every = [f"e{index:02d}" for index in range(25)]
     assert ids == sorted(every, key=lambda evidence_id: hashlib.sha256(
@@ -122,6 +123,19 @@ async def test_a_stored_text_that_is_no_worker_result_is_unreadable_not_an_empty
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("damage", [
+    ("[^e00]: src/file_0.py:1 — line 0 says so", "[^e00]: src/file_0.py:1 has no separator"),
+    ("## evidence", "## findings\n- high a.py:1 — Wrong.[^e00]\n  fix: Right.\n\n## evidence"),
+], ids=["a skipped evidence line", "a section no result type takes beside its own"])
+async def test_a_header_valid_text_the_parser_reads_only_in_part_is_unreadable(served, damage):
+    """A sample drawn from what the parser kept would miss the items of the line it skipped."""
+    old, new = damage
+    store_result(served, "research", research_text(4).replace(old, new))
+    refused = await view_evidence("research")
+    assert refused["status"] == "error" and refused["code"] == "unreadable_result"
+
+
+@pytest.mark.asyncio
 async def test_long_texts_are_cut_and_further_citations_counted(served):
     lines = [f"task: {TASK}", "attempt: 1", f"contract: {CONTRACT[:CONTRACT_PREFIX_CHARS]}", "status: completed",
              "", "## summary", "Long.", "", "## conclusions"]
@@ -153,7 +167,7 @@ async def test_a_submitted_result_of_every_type_is_sampled_after_its_contract_is
     assert pruned
     shown = await view_evidence("research")
     cited = {item["id"]: item["cited_by"] for item in shown["sample"]}
-    assert shown["evidence_total"] == 2 and set(cited) == {"e1", "e2"}
+    assert shown["result_type"] == kind and shown["evidence_total"] == 2 and set(cited) == {"e1", "e2"}
     expected = {"generic": [], "implementation": [],
                 "research": ["conclusion 1: The cache is cold.", "conclusion 2: Restart helps."],
                 "review": ["finding 1 (high src/app.py:12): The token is logged."]}[kind]
@@ -172,5 +186,15 @@ async def test_a_json_result_is_sampled_like_a_text_result(served):
                        "artifacts": [], "checks": [], "limitations": [], "remaining_work": [], "question": None})
     store_result(served, "research", text)
     shown = await view_evidence("research")
+    assert shown["result_type"] == "review"
     assert shown["sample"] == [{"id": "x", "reference": "src/a.py:3", "description": "two reads",
                                 "cited_by": ["finding 1 (medium src/a.py:3): Reads twice."], "cited_by_total": 1}]
+
+
+@pytest.mark.asyncio
+async def test_a_json_result_without_exactly_one_payload_is_unreadable(served):
+    store_result(served, "research", json.dumps({"result": {"summary": "None."}, "evidence": [], "checks": []}))
+    store_result(served, "other", json.dumps({"result": {"findings": [], "conclusions": []}, "evidence": [],
+                                              "checks": []}), contract="b" * 64)
+    for node in ("research", "other"):
+        assert (await view_evidence(node))["code"] == "unreadable_result"
