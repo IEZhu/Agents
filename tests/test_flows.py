@@ -639,29 +639,41 @@ def test_readme_catalog_lists_every_builtin_flow():
 
 @pytest.mark.asyncio
 async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
-    """Issue #1004: the storm uses only today's tools and agents, and its role cap follows the pin limit."""
+    """Issue #1004: the storm uses only today's tools and agents, and its caps follow the pin limit."""
     import re
 
     import src.server as server
     from src import flow_persona
     from src.schemas.subagent import PreparationRequest
+    from src.workmap import store
 
     catalog = FlowCatalog()
     text = catalog.load("event-storming").content
     flat = " ".join(text.split())
     assert flow_persona.declared(text)["agent"] == "system_architect"
+    agents = catalog.directory.parent / "agents"
 
-    registered = {tool.name for tool in await server.mcp.list_tools()}
-    named = set(re.findall(r"`((?:workmap|get_subagent|validate_subagent)_[a-z_]+)`", text))
-    assert {"workmap_update", "get_subagent_context"} <= named
-    assert sorted(named - {"workmap_inputs", "workmap_node"} - registered) == []
+    # Every backticked snake_case name is a registered tool, one of its parameters, an agent,
+    # or a work-map operation, edge type, risk or status: nothing the flow names is invented.
+    tools = await server.mcp.list_tools()
+    registered = {tool.name for tool in tools}
+    parameters = {name for tool in tools for name in tool.inputSchema.get("properties", {})}
+    known = (registered | parameters | set(store.OPERATIONS) | set(store.EDGE_TYPES) | set(store.RISKS)
+             | set(store.PARENT_STATUSES) | set(store.SERVER_STATUSES)
+             | {path.name for path in agents.iterdir() if (path / "system_prompt.mdc").is_file()})
+    named = set(re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text))
+    assert {"workmap_update", "workmap_view", "get_subagent_context"} <= named & registered
+    assert sorted(named - known) == []
 
     # Every worker's agent exists and its result type is one the exchange accepts; a verifier is a review.
     table = text.split("## The map", 1)[1].split("\n**", 1)[0]
     rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in table.splitlines()
             if line.startswith("| ") and not line.startswith("| Stage") and "---" not in line]
-    agents = catalog.directory.parent / "agents"
-    for stage, nodes, worker, *_ in rows:
+    assert len(rows) == 13, [row[1] for row in rows]
+    limit = PreparationRequest.model_json_schema()["properties"]["workmap_inputs"]["anyOf"][0]["maxItems"]
+    words = {9: "nine", 10: "ten"}
+    assert limit in words and limit - 1 in words, f"pin limit {limit}: update the flow's caps"
+    for stage, nodes, worker, depends_on, pins in rows:
         names = re.findall(r"`([a-z_]+)`", worker)
         if names:
             agent, result_type = names if len(names) == 2 else (None, names[0])
@@ -669,17 +681,21 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
             assert result_type in {"generic", "review", "implementation", "research"}, (stage, result_type)
         if "`verifies`" in nodes:
             assert worker.endswith("`review`"), nodes
+        # A decision never settles without a worker result: nothing depends on one or pins one.
+        assert not re.search(r"`(?:roles|mark-[^`]*)`", depends_on + pins), (nodes, depends_on, pins)
+        # The brief pins every actors node, and a role package pins the brief and its reports.
+        if nodes.startswith("`actors-"):
+            assert f"at most {words[limit]}" in nodes, nodes
+        if nodes.startswith("`report-"):
+            assert f"at most {words[limit - 1]}" in nodes, nodes
     examples = flat.split("**The closest canonical agent per role,**", 1)[1].split("with the role's brief", 1)[0]
     for agent in re.findall(r"`([a-z_]+)`", examples):
         assert (agents / agent / "system_prompt.mdc").is_file(), agent
 
-    # The tally pins the timeline and one ballot per role, so the cap is one below the pin limit.
-    limit = PreparationRequest.model_json_schema()["properties"]["workmap_inputs"]["anyOf"][0]["maxItems"]
-    words = {9: "nine", 10: "ten"}
-    assert limit in words and limit - 1 in words, f"pin limit {limit}: update the flow's role cap"
+    # The tally pins the timeline and one ballot per role, so the role cap is one below the pin limit.
     assert f"A storm has at most {words[limit - 1]} roles" in flat
+    assert f"Propose at most {words[limit - 1]} roles" in flat
     assert f"pins at most {words[limit]} work-map nodes (`workmap_inputs`)" in flat
-    # A decision node never settles without a worker result, so nothing may depend on it.
     assert "Never draw a `depends_on` edge onto one" in flat
 
 
