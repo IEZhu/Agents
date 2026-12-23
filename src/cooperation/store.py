@@ -136,7 +136,9 @@ CREATE INDEX participants_repository ON participants(repository_id);
 #: reads this table, so it carries no schema version: a downgrade keeps the
 #: journal readable and only falls back to the plain heartbeat deadline. A row
 #: counts only for the generation it names, because older code recovers and
-#: cleans up participants without deleting it.
+#: cleans up participants without deleting it. A coordinator start writes the
+#: reconnection deadline of each participant it finds active to the same row,
+#: never an earlier time than the row already holds (#901).
 WINDOWS_TABLE = """CREATE TABLE IF NOT EXISTS participant_windows (
     participant_id TEXT PRIMARY KEY REFERENCES participants(id), generation INTEGER NOT NULL,
     checkpoint_due REAL NOT NULL)"""

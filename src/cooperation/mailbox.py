@@ -110,7 +110,9 @@ class Mailbox:
         Passive polls keep their documented promise not to renew a heartbeat,
         because a host-side listener could issue them with no model running.
         This bumps no repository revision, so peers keep their ownership
-        decisions, and it never changes ``status``: only ``cooperation_apply``
+        decisions. For an active participant that a coordinator restart left
+        waiting to reconnect, the act also confirms it in the new epoch
+        (``CooperationService._refresh``, #901). It never changes ``status``: only ``cooperation_apply``
         clears a suspicion, by ``recover``, or, for a ``heartbeat_overdue``
         suspicion of the current epoch, by the participant's own next action
         when its last checkpoint is release-ready and it holds nothing else
@@ -121,7 +123,7 @@ class Mailbox:
         for participant in {p["participant_id"]: p for p in participants}.values():
             if participant["status"] == "cancelled":
                 continue
-            participant["last_seen"] = now
+            self.service._refresh(participant, now)
             self.service._save_participant(db, participant)
 
     @staticmethod

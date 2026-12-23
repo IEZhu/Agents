@@ -22,6 +22,11 @@ HEARTBEAT_DEADLINE_SECONDS = 120
 #: coordinator's. Skew is tolerated; a date beyond it is refused, because a
 #: future observation would hold the reviewer until that date for everyone.
 OBSERVATION_SKEW_SECONDS = 300
+#: How long after a coordinator start a participant that was active before it
+#: may stay silent before it is suspected (#901). It is the silence a live
+#: participant is allowed anyway, counted from the start: the time the
+#: coordinator was away is not the participant's silence.
+RECONNECT_WINDOW_SECONDS = HEARTBEAT_DEADLINE_SECONDS
 #: Agreement states that bind nobody any more.
 TERMINAL_AGREEMENT_STATES = frozenset({"completed", "cancelled", "expired", "rejected", "superseded"})
 #: Actions on the caller's own work unit. Their ``expected_revision`` is
@@ -138,6 +143,9 @@ def _live_until(participant, windows):
     after its last successful call and never sooner than 120. A relayed call is
     the relaying parent's own call too: it refreshes the parent's
     ``last_seen``, and a relayed acquire's window covers the parent (#782).
+    A coordinator start is the one exception to those bounds: it extends the
+    window of every participant it finds active to its reconnection deadline
+    (``CooperationService.start``), however long ago that participant called.
     """
     deadline = participant["last_seen"] + HEARTBEAT_DEADLINE_SECONDS
     due = windows.get(participant["participant_id"])
@@ -210,8 +218,8 @@ def _concerning_allowances(snapshots, keys, now, holders, windows):
 
     Each claim carries ``live``: whether it still excludes other sessions at
     ``now``, the snapshot time, as conflict detection decides it
-    (``_lapsed_allowance``). A restart or another suspicion quarantines a claim
-    whose holder may still be live, and such a claim keeps refusing an acquire
+    (``_lapsed_allowance``). A suspicion such as a cancel request quarantines a
+    claim whose holder may still be live, and such a claim keeps refusing an acquire
     until that holder lapses, so it is the current blocker. Liveness reads the
     holder's last_seen, which an accepted send, delivery acknowledgement or
     request update of a suspected holder, or of its parent relaying for it,
@@ -295,11 +303,22 @@ class CooperationService:
                 row = db.execute("SELECT value FROM metadata WHERE key='epoch'").fetchone()
                 self.epoch = int(row[0]) + 1 if row else 1
                 db.execute("INSERT OR REPLACE INTO metadata VALUES ('epoch',?)", (str(self.epoch),))
+                # A start suspects nobody (#901): the coordinator was away, not
+                # the participants. Each one it finds active keeps its claims
+                # and agreements and gets a reconnection deadline, written as
+                # its liveness window so that every reader of liveness honours
+                # it and never cutting a window it already has. Its next
+                # refreshing call confirms it in this epoch (``_refresh``); if
+                # the deadline passes first, ``_reconcile`` suspects it as a
+                # start used to suspect everyone. A participant that was
+                # already suspect stays so, with its own reason.
+                reconnect_by = self.clock() + RECONNECT_WINDOW_SECONDS
                 for repo in db.execute("SELECT id FROM repositories").fetchall():
+                    windows = self._windows(db, repo[0])
                     for participant in bodies(db, "participants", repo[0]):
-                        if participant["status"] != "cancelled":
-                            self._suspect(db, participant, "coordinator_restart")
-                            self._reconciliation_event(db, participant, "coordinator_restart", self.clock())
+                        if participant["status"] == "active":
+                            held = windows.get(participant["participant_id"], reconnect_by)
+                            self._set_window(db, participant, max(held, reconnect_by))
             self.started = True
         except BaseException:
             self.lock.close()
@@ -355,8 +374,10 @@ class CooperationService:
 
     @staticmethod
     def _windows(db, repo):
-        """Each participant's work-unit window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
+        """Each participant's liveness window in ``repo``, kept out of its body (see store.WINDOWS_TABLE).
 
+        It is the ``checkpoint_due`` of its work unit or, when later, the
+        reconnection deadline a coordinator start gave it (``start``).
         A row written for another generation is ignored: an older coordinator
         recovers or cleans up a participant without deleting it.
         """
@@ -489,7 +510,29 @@ class CooperationService:
             raise CooperationError("scope_denied", "A new assignment requires a new prepared attempt")
 
     def _is_live(self, participant):
-        return participant["status"] == "active" and participant["service_epoch"] == self.epoch
+        """Whether a participant counts as live, asked only after ``_reconcile`` in the same transaction.
+
+        An active participant from an earlier epoch is one a coordinator start
+        left waiting to reconnect (#901). It stays live until its reconnection
+        deadline, and ``_reconcile`` has already suspected it when that passed,
+        so the epoch is not compared here.
+        """
+        return participant["status"] == "active"
+
+    def _refresh(self, participant, now):
+        """Record an accepted call that a participant, or its relaying parent for it, made at ``now``.
+
+        It refreshes liveness and, for an active participant that a coordinator
+        start left waiting to reconnect, confirms it in this epoch (#901): from
+        then on its silence is an ordinary lapse again. A suspect participant
+        keeps the epoch it has: ``_revive_idle`` reads it to tell a lapse of
+        this epoch, which the participant's own next action can end, from an
+        earlier one, which only ``recover`` ends. The caller saves the
+        participant.
+        """
+        participant["last_seen"] = now
+        if participant["status"] == "active":
+            participant["service_epoch"] = self.epoch
 
     def _live(self, participant):
         if not self._is_live(participant):
@@ -593,8 +636,11 @@ class CooperationService:
         windows = self._windows(db, repo)
         for participant in bodies(db, "participants", repo):
             if participant["status"] == "active" and now > _live_until(participant, windows):
-                self._suspect(db, participant, "heartbeat_overdue")
-                self._reconciliation_event(db, participant, "heartbeat_overdue", now)
+                # No call has confirmed a participant from an earlier epoch
+                # since the coordinator started: it did not reconnect (#901).
+                reason = "heartbeat_overdue" if participant["service_epoch"] == self.epoch else "coordinator_restart"
+                self._suspect(db, participant, reason)
+                self._reconciliation_event(db, participant, reason, now)
         for agreement in bodies(db, "agreements", repo):
             if agreement["state"] == "proposed" and now > agreement["deadline"]:
                 agreement["state"] = "expired"
@@ -897,14 +943,14 @@ class CooperationService:
                     raise CooperationError("stale_revision", STALE_REVISION_RETRY, revision=revision)
                 revision += 1
                 result = getattr(self, "_" + kind)(db, subject, actor, action, now, revision)
-                subject["last_seen"] = now
+                self._refresh(subject, now)
                 self._save_participant(db, subject)
                 if actor["participant_id"] != subject["participant_id"]:
                     # The relaying parent's model composed this call, so it is
                     # the parent's own act as well, as a relayed send is in the
                     # mailbox: the participant that holds claims stays live (#782).
                     relaying = self._participant(db, repo, actor["participant_id"])
-                    relaying["last_seen"] = now
+                    self._refresh(relaying, now)
                     self._save_participant(db, relaying)
                 self._wait_clocks(db, repo, now, revision)
                 if kind in ("checkpoint", "release", "accept_artifact"):
