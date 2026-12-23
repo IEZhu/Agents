@@ -222,17 +222,17 @@ The epic #908 is a plan of small pull requests in seven phases rather than one d
 That check is reproducible from this document, because the theme sections below carry the numbers it used:
 
 ```bash
-mapped() { sed -n '/^## Themes and coverage/,/^## What is not planned/p' docs/roadmap.md \
-  | grep -oE '#[0-9]+' | tr -d '#' | sort -u; }
+theme_numbers() { sed -n '/^## Themes and coverage/,/^## What is not planned/p' docs/roadmap.md \
+  | grep -E '^#[0-9]+(, #[0-9]+)*\.$' | grep -oE '[0-9]+'; }
+mapped() { theme_numbers | sort -u; }
 open_issues() { gh issue list --repo IEZhu/Agents --state open --limit 1000 --json number,labels \
   -q '.[] | select(all(.labels[]; .name != "autodev:close-report")) | .number' | sort -u; }
-sed -n '/^## Themes and coverage/,/^## What is not planned/p' docs/roadmap.md \
-  | grep -E '^#[0-9]+(, #[0-9]+)*\.$' | grep -oE '#[0-9]+' | sort | uniq -d   # listed under two themes
+theme_numbers | sort | uniq -d       # listed under two themes
 comm -23 <(mapped) <(open_issues)   # placed here, no longer open
 comm -13 <(mapped) <(open_issues)   # open, not placed here
 ```
 
-The duplicate check prints nothing. On 2026-12-22 the first list holds the 8 issues closed since the snapshot and the second is empty. The duplicate check reads only the theme lines, the lines that hold nothing but issue numbers, because the prose of this section names some numbers a second time, and it runs before any `sort -u`, which would hide a number listed twice. Run later, the first list grows with every close and the second with every new issue, which is also the signal that the map needs a fresh run rather than an edit.
+The duplicate check prints nothing. On 2026-12-22 the first list holds the 8 issues closed since the snapshot and the second is empty. Every command reads only the theme lines, the lines that hold nothing but issue numbers: the prose of this section names some numbers a second time, the W0 issues among them, and counting it would hide an issue missing from its theme. The duplicate check runs before any `sort -u`, which would hide a number listed twice. Run later, the first list grows with every close and the second with every new issue, which is also the signal that the map needs a fresh run rather than an edit.
 
 | Theme | Issues | Level | Wave |
 |---|---|---|---|
