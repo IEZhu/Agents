@@ -567,6 +567,7 @@ def test_what_a_command_leaves_out_follows_pytest():
     assert named_test_files("pytest tests/ --deselect tests/test_b.py::test_one", tests) == set(tests)
     # What one command leaves out, another command of the same script may still run.
     assert named_test_files("pytest tests/test_c.py\npytest tests/ --ignore tests/test_c.py", tests) == set(tests)
+    assert named_test_files("pytest tests/test_c.py\npytest tests/ --deselect tests/test_c.py", tests) == set(tests)
 
 
 def test_a_quoted_glob_and_the_value_of_an_option_name_nothing():
@@ -585,6 +586,14 @@ def test_a_paths_filter_is_read_the_way_github_documents_it():
     assert not filter_matches(["tests/test_queue.py"], "tests/test_queue.pyc")
     assert not filter_matches(["tests/**", "!tests/test_slow.py"], "tests/test_slow.py")
     assert filter_matches(["!tests/test_slow.py", "tests/**"], "tests/test_slow.py")
+
+
+def test_a_file_that_a_negated_pattern_takes_out_is_no_gap(tmp_path):
+    workflow = FOCUSED.replace("      - tests/test_queue*.py\n",
+                               "      - tests/test_queue*.py\n      - '!tests/test_queue_slow.py'\n")
+    root = _tree(tmp_path, {"focused.yml": workflow, "full.yml": FULL_SUITE},
+                 ["test_queue_store.py", "test_queue_tools.py", "test_queue_slow.py"])
+    assert check_test_wiring(root, {}) == []
 
 
 def test_filter_syntax_the_reader_does_not_know_is_reported_not_guessed(tmp_path):
@@ -626,6 +635,8 @@ def test_only_the_lines_outside_fenced_blocks_are_prose():
     assert list(prose_lines(listed)) == [(4, "after the item"), (8, "last")]
     indented = "   ```\n   inside\n   ```  \nafter\n"
     assert list(prose_lines(indented)) == [(4, "after")]
+    # Inside a fence, a list item that shows a fence marker is content and closes nothing.
+    assert list(prose_lines("```\n- ```\nstill inside\n```\nafter\n")) == [(5, "after")]
 
 
 def _mismatch(location: str, label: str, destination: str) -> str:
@@ -732,9 +743,19 @@ def test_the_listing_does_not_follow_the_callers_git_variables(tmp_path, monkeyp
     assert "PATH" in seen and not [name for name in seen if name.upper().startswith("GIT_")]
 
 
+def _outcome(root: Path) -> str:
+    """How the listing of a root ends, spelled out: pytest reports a skip that escapes a test as skipped."""
+    try:
+        tracked_markdown_or_skip(root)
+    except pytest.skip.Exception as skipped:
+        return f"skipped: {skipped}"
+    except pytest.fail.Exception as failed:
+        return f"failed: {failed}"
+    return "listed"
+
+
 def test_a_tree_without_a_repository_skips_the_label_check(tmp_path):
-    with pytest.raises(pytest.skip.Exception, match="not a git checkout"):
-        tracked_markdown_or_skip(tmp_path)
+    assert _outcome(tmp_path) == "skipped: not a git checkout"
 
 
 @pytest.mark.parametrize("failure", [subprocess.CalledProcessError(128, ["git", "ls-files"], stderr=b"fatal: bad"),
@@ -746,5 +767,4 @@ def test_a_checkout_git_cannot_list_fails_the_label_check_instead_of_skipping(tm
 
     (tmp_path / ".git").mkdir()
     monkeypatch.setattr(subprocess, "check_output", refuse)
-    with pytest.raises(pytest.fail.Exception, match="git cannot list the Markdown of this checkout"):
-        tracked_markdown_or_skip(tmp_path)
+    assert _outcome(tmp_path).startswith("failed: git cannot list the Markdown of this checkout")
