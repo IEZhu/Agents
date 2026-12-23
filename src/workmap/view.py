@@ -85,9 +85,10 @@ def outcome(workmap: WorkMap, edges: EdgeIndex | None = None) -> str | None:
     """How much of the map's outcome rests on the parent's own judgement, from the fold alone.
 
     Of the accepted nodes: those at the level their dependants need, reached on the worker's own
-    passed check (V2) or after a verifier (V3); those below it, which only the parent's acceptance
-    settled; those the user accepted (V4). Then the decision nodes that stages depend on, with the
-    stages they feed, and the nodes set aside. None while nothing is accepted or set aside.
+    passed check (V2) or after a verifier (V3); those below it, which no check or verifier brought
+    there, so that the parent's acceptance alone settles them (a critical one it does not settle);
+    those the user accepted (V4). Then the decision nodes that stages depend on, with the stages
+    they feed, and the nodes set aside. None while nothing is accepted or set aside.
     """
     edges = EdgeIndex(workmap) if edges is None else edges
     nodes = list(workmap.nodes.values())
@@ -151,7 +152,7 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     note = f"… {len(nodes)} {MORE}"  # the longest note on nodes left out
     provenance = outcome(workmap, edges)
     if provenance is not None:
-        # The lists are never shorter than _footer makes them in no room at all.
+        # Given room at least as long as the lists _footer gives at room 0, it gives lists that fit.
         shortest = len("\n".join(_footer(ready, attention, 0)))
         if len("\n".join(header + [provenance, note])) + 1 + shortest > budget:
             provenance = OUTCOME_UNFIT

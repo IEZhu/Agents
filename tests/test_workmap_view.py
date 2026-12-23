@@ -183,11 +183,20 @@ def test_decisions_count_the_stages_they_feed_and_set_aside_nodes_are_counted(st
                        {"op": "add_edge", "from": "write", "to": "pick", "type": "depends_on"},
                        {"op": "add_edge", "from": "map-code", "to": "pick", "type": "depends_on"},
                        {"op": "add_edge", "from": "ask", "to": "idle", "type": "depends_on"},
-                       {"op": "update_node", "id": "ask", "status": "blocked", "reason": "The owner is away"}])
+                       {"op": "update_node", "id": "ask", "status": "blocked", "reason": "The owner is away"},
+                       {"op": "add_node", "id": "old", "title": "The first plan"},
+                       {"op": "update_node", "id": "old", "status": "superseded", "reason": "Replaced by write"},
+                       {"op": "add_node", "id": "wrong", "title": "A wrong lead"},
+                       {"op": "update_node", "id": "wrong", "status": "refuted", "reason": "The code says otherwise"}])
     [line] = outcome_lines(render_map(store.load(TASK)))
     assert line == ("outcome: 0 of 0 accepted at their needed level (0 on the worker's check, 0 verified), "
                     "0 below it on the parent's judgement, 0 accepted by the user (V4); "
-                    "1 parent decision nodes feed 2 stages; 1 set aside")
+                    "1 parent decision nodes feed 2 stages; 3 set aside")
+    # A stage that two decisions feed counts once.
+    store.apply(TASK, [{"op": "add_node", "id": "pace", "kind": "decision", "title": "Pick the pace"},
+                       {"op": "add_edge", "from": "write", "to": "pace", "type": "depends_on"}])
+    [line] = outcome_lines(render_map(store.load(TASK)))
+    assert line.endswith("; 2 parent decision nodes feed 2 stages; 3 set aside")
 
 
 def test_a_map_with_nothing_accepted_or_set_aside_has_no_outcome_line(store):
@@ -243,6 +252,7 @@ def test_the_outcome_line_keeps_the_whole_map_within_the_smallest_budget():
         "outcome: 150 of 450 accepted at their needed level (150 on the worker's check, 0 verified), "
         "150 below it on the parent's judgement, 150 accepted by the user (V4); "
         "150 parent decision nodes feed 150 stages; 150 set aside"]
+    assert outcome_lines(render_map(workmap, budget=600, since=0)) == outcome_lines(roomy)  # it fits there
     # Three-digit counts beside a 128-character task id and the since header leave the two
     # lists less room than their shortest form: the line gives way to a short one.
     tight = render_map(workmap, budget=500, since=0)

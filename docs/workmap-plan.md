@@ -135,9 +135,10 @@ A planned node other than a goal is **ready** when every `depends_on` target is 
 inputs a verifier's package could take. A node is **stale** when anything it depends on is
 `refuted`, `superseded` or `disputed`. The view's `needs attention:` list names the
 `needs_attention` and `disputed` nodes and every `validated`, `verified` or `accepted`
-node below the level it needs (an `accepted` `critical` node below V3 without V4 can
-appear only on a map written before that acceptance was refused), which readies no
-dependant and does not change on its own. The parent has three ways out: a verifier for a
+node below the level it needs (an `accepted` `critical` node below V3 without V4 comes
+from a risk raised after the acceptance, or from a map written before that acceptance was
+refused), which readies no dependant and does not change on its own. The parent has
+three ways out: a verifier for a
 `validated`, `verified` or `disputed` node, acceptance where acceptance settles the node (a
 `routine` or `load_bearing` one, or a `critical` one with the user's V4), or a new attempt. A `validated` node is not preparable, so a new
 attempt starts by setting it back with `workmap_update` to `planned`, which the map takes
@@ -203,15 +204,16 @@ never the raw event log.
   `n` counts the nodes in status `accepted`. Of them, `a` reached the level their
   dependants need (V2, or V3 for a `critical` node or one ever prepared with
   `complexity=high`): `w` at V2, the worker's own passed check, and `v` at V3, accepted
-  after a verifier's clean verdict. `b` counts those accepted below that level, which only
-  the parent's acceptance settled, and `u` those accepted with the user's V4, which counts
-  in neither `a` nor `b`. `d` counts the `decision` nodes, in any status, that at least
-  one `stage` depends on, and `s` the distinct stages that depend on them; `x` counts the
-  `refuted`, `superseded` and `blocked` nodes. The line is computed from the fold, so
-  nothing new is stored, and like the two lists it covers the whole map, also under
-  `since`. It is left out while nothing is accepted or set aside. It counts against the
-  budget like the header: when the budget cannot hold it beside the header, the note on
-  nodes left out and the shortest form of the two lists,
+  after a verifier's clean verdict. `b` counts those accepted below that level, which no
+  check or verifier brought there: the parent's acceptance alone settles them, except a
+  `critical` one, which stays under `needs attention:`. `u` counts those accepted with the
+  user's V4, which counts in neither `a` nor `b`. `d` counts the `decision` nodes, in
+  any status, that at least one `stage` depends on, and `s` the distinct stages that
+  depend on them; `x` counts the `refuted`, `superseded` and `blocked` nodes. The line is
+  computed from the fold, so nothing new is stored, and like the two lists it covers the
+  whole map, also under `since`. It is left out while nothing is accepted or set aside.
+  It counts against the budget like the header: when the budget cannot hold it beside the
+  header, the note on nodes left out and the shortest form of the two lists,
   `outcome: read the map with a larger budget` stands in for it, so a view without the
   line always means that nothing is accepted or set aside.
 - With `since`, a revision: only the nodes changed after it, under a second header line
