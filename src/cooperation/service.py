@@ -92,8 +92,9 @@ REGISTER_GUIDANCE = (
 UNKNOWN_REGISTRATION = (
     "This repository's journal holds no participant with the ID this call authenticates as (its participant_id, "
     "or the parent_id of a child's registration); nothing was stored. Send the participant_id and capability "
-    "that cooperation_register returned for this repository_id. One registered in another repository, at another "
-    "coordinator or in this journal before it was reset is void here together with its capability, generation "
+    "that cooperation_register returned for this repository_id. One registered in another repository still holds "
+    "there: send it with that repository's repository_id and its checkout as workspace. One registered at another "
+    "coordinator, or in this journal before it was reset, is void here together with its capability, generation "
     "and revision: register again and use only the new answer's values.")
 #: The refusal of a participant whose capability was cleared: the retirement
 #: of an unused registration and the owner's cleanup keep the row and clear its
@@ -105,9 +106,10 @@ ENDED_REGISTRATION = (
     "This participant's registration has ended and no capability authenticates it any more: the journal retired "
     "it as unused, or the owner's cleanup ended it, and cooperation_read lists it as cancelled with the reason. "
     "Nothing was stored. Register a fresh attempt, under a new attempt_id since this task attempt stays bound to "
-    "the ended participant, and use only the new answer's values; when this call is a child's registration that "
-    "names the ended participant as parent_id, the parent registers a fresh attempt first and gives the child its "
-    "new participant_id and capability.")
+    "the ended participant, and use only the new answer's values. When this call is a child's registration that "
+    "names the ended participant as parent_id, the parent registers a fresh attempt, sends the child's registration "
+    "again with that answer's participant_id and capability as parent_id and parent_capability, and gives the "
+    "child only the participant_id and capability the child's registration returns, never its own.")
 #: The refusal of a read whose repository this journal holds no registration
 #: in (#797): nobody registered there yet, or the journal was reset, which also
 #: voids every identifier of an earlier registration there.

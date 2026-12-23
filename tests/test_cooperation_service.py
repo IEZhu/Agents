@@ -938,7 +938,12 @@ def test_a_registration_whose_capability_was_cleared_is_named_ended(h):
     again = {"protocol": PROTOCOL, "checkout_path": str(h.checkout), "task_id": "unused", "root_task_id": "unused",
              "scope": [resource()]}
     assert h.service.register(parse_register({**again, "attempt_id": "1"}), h.identity)["error"] == "scope_denied"
-    assert h.service.register(parse_register({**again, "attempt_id": "2"}), h.identity)["status"] == "ok"
+    fresh = h.service.register(parse_register({**again, "attempt_id": "2"}), h.identity)
+    assert fresh["status"] == "ok"
+    # The parent sends the child's registration again under its fresh attempt and keeps its own capability.
+    registered = h.service.register(parse_register({**child, "parent_id": fresh["participant_id"],
+                                                    "parent_capability": fresh["capability"]}), h.identity)
+    assert registered["status"] == "ok" and registered["capability"] != fresh["capability"]
 
 
 def test_a_mailbox_call_and_a_child_registration_name_a_void_registration(h):
