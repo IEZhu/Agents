@@ -497,6 +497,30 @@ def test_pasted_notifications_end_no_task():
     assert [(t["id"], t["ended"]) for t in tasks] == [("bg9", None)]
 
 
+def test_a_response_counts_the_largest_count_its_entries_carry():
+    """#893: the entries of one response may carry its output count as it stood when each was
+    written. The first entry's count alone would then undercount the thread, and the turn record
+    with it; whichever entry holds the final count, the response counts once, at its largest."""
+    early, final = assistant([{"type": "thinking", "thinking": "..."}, {"type": "text", "text": "Done."}],
+                             "2026-10-02T09:00:00Z", "msg_a", output_tokens=1)
+    final["message"]["usage"].update(output_tokens=120, cache_read_input_tokens=150)
+    inv = thread_inventory.inventory([early, final, *assistant([{"type": "text", "text": "More."}],
+                                                               "2026-10-02T09:01:00Z", "msg_b", output_tokens=7)])
+    assert inv["responses"] == 2 and inv["models"] == {"claude-opus-5-5": 2}
+    assert inv["tokens"] == {"input_tokens": 2, "output_tokens": 127, "cache_read_input_tokens": 250,
+                             "cache_creation_input_tokens": 0}
+    assert thread_inventory.inventory([final, early])["tokens"]["output_tokens"] == 120  # in either order
+    assert thread_inventory.inventory([])["tokens"] == {} and thread_inventory.inventory([])["models"] == {}
+
+
+def test_the_inventory_and_the_worker_exchange_share_one_response_count():
+    """One implementation counts both: the helper holds no token arithmetic of its own."""
+    from src import transcript_usage
+
+    assert isinstance(thread_inventory.scan([])["responses"], transcript_usage.Responses)
+    assert thread_inventory.transcript_usage is transcript_usage
+
+
 def test_responses_without_an_id_are_counted_as_skipped():
     entries = [{"type": "assistant", "timestamp": "t1", "message": {"role": "assistant", "content": [
         tool("Bash", {"command": "git push"}, f"x{i}")], "usage": {"output_tokens": 5}}} for i in range(2)]

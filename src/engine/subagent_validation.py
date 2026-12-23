@@ -133,6 +133,13 @@ def wrapped_arguments(arguments: dict, fields: dict[str, bool]) -> list[Diagnost
     ]
 
 
+def rejection_codes(errors: list[Diagnostic]) -> list[str]:
+    """The distinct codes of a response's diagnostics, in the order reported: all the tier ledger
+    and a work-map node keep of a rejection. A path or a message may quote the result; a code is
+    one of the validator's own names and never does."""
+    return list(dict.fromkeys(error.code for error in errors))
+
+
 def decides_next_action(reported: Diagnostic) -> bool:
     """Whether this diagnostic is an identity or a status one, which outrank the per-line ones."""
     return reported.path in DECIDING_PATHS or reported.code in DECIDING_CODES
@@ -235,6 +242,8 @@ class Outcome:
     escalation: Escalation | None
     # The validated contract: the ledger counts one outcome per contract, its last validation.
     contract_revision: str | None = None
+    # Why an invalid result was rejected: the distinct codes of the response's diagnostics.
+    rejection_codes: tuple[str, ...] = ()
 
 
 def _source_position(position: int, dropped: list[int]) -> int:
@@ -335,7 +344,8 @@ def assess_result(contract: Any, result: Any) -> tuple[ValidationResponse, Outco
         escalation = model_tiers.escalation(expected.execution, valid=valid, status=status,
                                             failed_checks=failed_checks)
         outcome = Outcome(expected.task_id, expected.attempt_id, expected.execution, valid, status,
-                          failed_checks, escalation, expected.contract_revision)
+                          failed_checks, escalation, expected.contract_revision,
+                          tuple(rejection_codes(errors)))
         return ValidationResponse(valid=valid, errors=errors, escalation=escalation,
                                   result_sha256=digest, truncated=truncated), outcome
 

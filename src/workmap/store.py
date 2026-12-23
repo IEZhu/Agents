@@ -7,6 +7,12 @@ is folded from the events on every read. The events of one change are written to
 each carries the change's last revision (``commit``), so a write torn part-way applies none
 of them. The parent writes structure and its own statuses through ``apply``; only the server
 records preparation, results and verdicts.
+
+Beside the events the log holds usage records (#893): what the server counted of a submission,
+the usage counters of the worker's transcript it was read from and the codes an invalid one was
+rejected with. A usage record is a line without a revision. It is no event, so it changes no
+status, level or revision, and a server that predates it skips the line as it skips any other
+line that is no event; the fold gives it to its node as ``usage``.
 """
 from __future__ import annotations
 
@@ -22,7 +28,7 @@ import re
 import time
 from typing import Callable
 
-from src import safe_store
+from src import safe_store, transcript_usage
 from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
@@ -131,6 +137,9 @@ class WorkMap:
     # The contracts that have a result: neither a second result nor an invalid count follows one.
     resulted: set[str] = field(default_factory=set)
     updated: str = ""  # when the last applied event was written, as the store stamps it
+    # Every contract prepared on the map, in order: its revision -> (node id, attempt id). The node
+    # keeps only its current attempt in ``refs``; a usage record names any attempt it ever ran.
+    contracts: dict[str, tuple[str, str]] = field(default_factory=dict)
     # The index of ``edges``: the set, targets by (source, type) and sources by (target, type), each in
     # edge order. ``_indexed`` is how many edges it covers; a map built with an edge list rebuilds it.
     _set: set = field(default_factory=set, init=False, repr=False, compare=False)
@@ -318,6 +327,24 @@ def _text_sha256(text: object) -> str | None:
 def _codes_ok(codes: object) -> bool:
     return (isinstance(codes, list) and len(codes) <= CODES_KEPT
             and all(_is_line(code, CODE_MAX) for code in codes))
+
+
+# What marks a line of the log as a usage record instead of an event.
+USAGE_OP = "usage"
+
+
+def _is_usage_record(record: object) -> bool:
+    """Whether a line is a usage record as ``record_usage`` writes one: no revision, a node id, a
+    contract revision, a verdict with rejection codes only when it is invalid, and usage counters
+    of the counted form or none. One that is valid and counted nothing says nothing and is none."""
+    if not (isinstance(record, dict) and record.get("op") == USAGE_OP and "rev" not in record
+            and isinstance(record.get("id"), str) and _is_revision(record.get("contract_revision"))
+            and isinstance(record.get("valid"), bool) and _codes_ok(record.get("rejection_codes"))):
+        return False
+    counters = record.get("counters")
+    if record["valid"] and (record["rejection_codes"] or counters is None):
+        return False
+    return counters is None or transcript_usage.is_usage(counters)
 
 
 # The worker's own status a result keeps (Report.status in src/schemas/subagent.py), and the keys
@@ -704,12 +731,55 @@ def _applied(events: list, observe: Callable[[WorkMap, dict], None] | None = Non
         yield workmap, commit
 
 
+def _note_contracts(workmap: WorkMap, commit: list[dict]) -> None:
+    """Remember the node and attempt of each contract an applied commit prepared; the same
+    package issued again keeps its first entry."""
+    for event in commit:
+        if event.get("op") == "prepared":
+            workmap.contracts.setdefault(event["contract_revision"], (event["id"], event["attempt_id"]))
+
+
+def _attach_usage(workmap: WorkMap, records: list) -> None:
+    """Give each node the usage its records hold, as ``usage``: one entry per attempt that has a
+    record, in the order the attempts were prepared.
+
+    An entry is {attempt_id, contract_revision, valid, rejection_codes, counters}. ``counters``
+    are the usage counters of the attempt's last record that carries any: a later read of the
+    same transcript holds everything an earlier one did. ``valid`` and ``rejection_codes``
+    describe the submission the attempt's last record was written for, not the node's result. A
+    record for a contract its node never ran is a damaged or foreign line and is skipped. A node
+    without a record gets no ``usage`` at all, so none is never read as zero.
+    """
+    found: dict[str, dict[str, dict]] = {}
+    for record in records:
+        if not _is_usage_record(record):
+            continue
+        contract = record["contract_revision"]
+        node_id, attempt_id = workmap.contracts.get(contract, (None, None))
+        if node_id != record["id"]:
+            continue
+        entry = found.setdefault(node_id, {}).setdefault(contract, {
+            "attempt_id": attempt_id, "contract_revision": contract, "valid": True, "rejection_codes": [],
+            "counters": None})
+        entry["valid"], entry["rejection_codes"] = record["valid"], list(record["rejection_codes"])
+        if record.get("counters") is not None:
+            entry["counters"] = dict(record["counters"])
+    if not found:
+        return
+    order = {contract: index for index, contract in enumerate(workmap.contracts)}
+    for node_id, entries in found.items():
+        workmap.nodes[node_id]["usage"] = sorted(entries.values(),
+                                                 key=lambda entry: order[entry["contract_revision"]])
+
+
 def fold(events: list) -> WorkMap | None:
     """The state after every committed event, in order; a damaged or foreign line is skipped,
-    and with it the rest of its commit."""
+    and with it the rest of its commit. The usage records are read once the events are applied."""
     workmap = None
-    for workmap, _ in _applied(events):
-        pass
+    for workmap, commit in _applied(events):
+        _note_contracts(workmap, commit)
+    if workmap is not None:
+        _attach_usage(workmap, events)
     return workmap
 
 
@@ -1038,7 +1108,9 @@ class WorkmapStore:
             if node is not None:
                 after.append((event, node["status"], node["level"]))
 
-        for workmap, commit in _applied(self._read(name), observe):
+        records = self._read(name)
+        for workmap, commit in _applied(records, observe):
+            _note_contracts(workmap, commit)
             mine = {id(event) for event in commit}
             states = {id(event): (status, level) for event, status, level in after if id(event) in mine}
             after.clear()
@@ -1074,6 +1146,7 @@ class WorkmapStore:
             nodes = history.workmap.nodes
             history.verdicts = {pair: verdict for pair, verdict in verdicts.items()
                                 if nodes[pair[0]]["refs"].get("contract_revision") == verdict["contract"]}
+            _attach_usage(history.workmap, records)
         return history
 
     def history(self, task_id: object) -> History:
@@ -1330,3 +1403,41 @@ class WorkmapStore:
             _would_apply(workmap, [event])
             self._commit(handle, name, [event])
         return count
+
+    def record_usage(self, task_id: object, node_id: object, *, contract_revision: str, valid: bool,
+                     rejection_codes: list[str], counters: dict | None) -> bool:
+        """Keep what the server counted of one submission of a contract this node ran: whether it
+        was valid, the codes it was rejected with and its transcript's usage counters, if any.
+
+        The record is a line without a revision: it changes no status, level, count or revision,
+        and an identical one is not written twice, so the attempt's ``usage`` entry is all it
+        moves. It is kept for any attempt the node ever ran while the map is open; returns
+        whether a line was written.
+        """
+        task_id = _task_id(task_id)
+        # Each code as one line of at most CODE_MAX characters, as record_invalid keeps them.
+        kept = [" ".join(code.split())[:CODE_MAX].rstrip() for code in rejection_codes if isinstance(code, str)]
+        record = {"op": USAGE_OP, "by": "server", "id": node_id, "contract_revision": contract_revision,
+                  "valid": valid, "rejection_codes": [code for code in kept if _is_line(code, CODE_MAX)][:CODES_KEPT],
+                  "counters": counters}
+        if not _is_usage_record(record):  # the fold would skip such a line, so it is never written
+            raise WorkmapError("invalid_request", "a usage record names a node and a contract revision, is "
+                                                  "valid or carries rejection codes, and holds counted usage "
+                                                  "or, for an invalid result, none")
+        name = f"{map_key(task_id)}.jsonl"
+        if self.stamp(name) is None:  # a record never creates the log it would be kept in
+            raise WorkmapError("unknown_map", f"no work map for task {task_id}")
+        with self._writing(name) as (handle, records):
+            workmap = self._existing_map(records, task_id)
+            node = _existing(workmap, node_id, "workmap.node")
+            if workmap.closed:
+                raise WorkmapError("map_closed", "the map is closed")
+            if workmap.contracts.get(contract_revision, (None, None))[0] != node["id"]:
+                raise WorkmapError("invalid_request", f"node {node['id']} never ran this contract")
+            shown = next((entry for entry in node.get("usage", ())
+                          if entry["contract_revision"] == contract_revision), None)
+            if (shown is not None and (shown["valid"], shown["rejection_codes"]) == (valid, record["rejection_codes"])
+                    and counters in (None, shown["counters"])):
+                return False
+            self._append(handle, name, [{**record, "v": FORMAT_VERSION, "at": _iso(self.clock())}])
+        return True

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from functools import partial
 import hashlib
+import logging
 
 from pydantic import ValidationError
 
@@ -11,9 +12,11 @@ from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.daemon.workspaces import WorkspaceError, resolve_client_context
 from src.engine import subagent_exchange
-from src.engine.subagent_validation import canonical_json, parsed_report
+from src.engine.subagent_validation import canonical_json, parsed_report, rejection_codes
 from src.schemas.subagent import PreparationRequest, ValidationResponse, WorkmapReceipt
 from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore
+
+logger = logging.getLogger(__name__)
 
 TEXT_MEDIA_TYPE = "text/markdown"
 
@@ -168,8 +171,14 @@ def outcome_of(report, escalation: dict | None = None) -> dict:
             "escalation": escalation}
 
 
-def record_submission(contract: dict, result, response: ValidationResponse, *, handback: str) -> ValidationResponse:
-    """Record a submission against a contract the server stored; a refusal leaves the result's validity alone."""
+def record_submission(contract: dict, result, response: ValidationResponse, *, handback: str,
+                      usage: dict | None = None) -> ValidationResponse:
+    """Record a submission against a contract the server stored; a refusal leaves the result's validity alone.
+
+    ``usage`` is the usage counters of the transcript the result was read from, None when it came
+    from none. They are kept only with a submission the node took: a result it refused, or the
+    same result again, still writes nothing.
+    """
     binding = contract["workmap"]
     store = WorkmapStore(binding["root"])
     try:
@@ -177,6 +186,8 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
             store.record_invalid(contract["task_id"], binding["node"], contract_revision=contract["contract_revision"],
                                  codes=[error.code for error in response.errors],
                                  escalation=_escalation(response))
+            if usage is not None:  # without counters the invalid event above already holds the codes
+                record_usage(contract, response, usage)
             return response
         text = result if isinstance(result, str) else canonical_json(result)
         receipt = store.record_result(contract["task_id"], binding["node"],
@@ -188,7 +199,29 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
         return _refused(response, contract, store, error.code)
     except OSError:
         return _refused(response, contract, store, "workmap_unavailable")
+    if usage is not None and not receipt["duplicate"]:
+        record_usage(contract, response, usage)
     return response.model_copy(update={"workmap": WorkmapReceipt(**receipt)})
+
+
+def record_usage(contract: dict, response: ValidationResponse, usage: dict | None) -> None:
+    """Keep on the node of a stored, bound contract what the server counted of one submission:
+    its transcript's usage counters, and the rejection codes of an invalid one (#893).
+
+    A valid result that came from no transcript leaves nothing to keep. The record changes no
+    status and no revision, and a map that does not take it never changes the validation's
+    answer: the refusal is logged by its code.
+    """
+    if usage is None and response.valid:
+        return
+    binding = contract["workmap"]
+    try:
+        WorkmapStore(binding["root"]).record_usage(
+            contract["task_id"], binding["node"], contract_revision=contract["contract_revision"],
+            valid=response.valid, rejection_codes=rejection_codes(response.errors), counters=usage)
+    except (WorkmapError, OSError) as error:
+        logger.warning("Usage of work-map node %s was not recorded: %s", binding["node"],
+                       getattr(error, "code", type(error).__name__))
 
 
 def _refused(response: ValidationResponse, contract: dict, store: WorkmapStore, code: str) -> ValidationResponse:

@@ -10,6 +10,7 @@ from src.daemon.workspaces import calling_app
 from src.engine import model_catalogs, subagent_ledger
 from src.schemas.subagent import PreparedPackage
 from tests.test_subagent import report, request, worker_tree  # noqa: F401
+from tests.test_subagent_exchange import COUNTED, SECRET, counted_transcript, text_result
 from tests.test_subagent_mcp import call, inline
 
 
@@ -91,6 +92,58 @@ async def test_the_tools_write_the_ledger_only_when_enabled(worker_tree, tmp_pat
                                             "result": report(PreparedPackage.model_validate(package))})
     events = [json.loads(line)["event"] for line in path.read_text(encoding="utf-8").splitlines()]
     assert events == ["prepared", "validated"]
+
+
+def referenced(tmp_path, kind, text):
+    """The arguments that hand ``text`` to a tool as an inline result, a result file, a Codex
+    rollout or a Claude Code transcript."""
+    if kind == "inline":
+        return {"result": text}
+    if kind == "file":
+        (tmp_path / "result.md").write_bytes(text.encode("utf-8"))
+        return {"result_ref": str(tmp_path / "result.md")}
+    if kind == "codex":
+        rollout = tmp_path / "rollout-2026-12-08T10-00-00-x.jsonl"
+        rollout.write_text(json.dumps({"timestamp": "2026-12-08T10:00:00Z", "type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}) + "\n",
+            encoding="utf-8")
+        return {"result_ref": str(rollout)}
+    directory = tmp_path / f"worker-of-{SECRET}"
+    directory.mkdir(exist_ok=True)
+    counted_transcript(directory / "agent-a1.jsonl", text)
+    return {"result_ref": str(directory / "agent-a1.jsonl")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,counted", [("transcript", COUNTED), ("codex", None), ("file", None),
+                                          ("inline", None)])
+async def test_a_validation_writes_what_it_counted_to_the_ledger_only_when_enabled(worker_tree, tmp_path,
+                                                                                    monkeypatch, kind, counted):
+    """#893: a Claude Code transcript gives its counters, anything else gives none, and none of
+    them changes what validation answers; with the ledger off nothing is counted or written."""
+    path = tmp_path / "ledger.jsonl"
+    monkeypatch.setattr(subagent_ledger, "ledger_path", lambda: path)
+    receipt = await call("get_subagent_context", request(complexity="low", client="claude",
+                                                         task=f"Rename a helper of {SECRET}"))
+    package = SimpleNamespace(task_id=receipt["task_id"], attempt_id=receipt["attempt_id"],
+                              contract_revision=receipt["contract_revision"],
+                              contract=SimpleNamespace(result_type="generic"))
+    valid = referenced(tmp_path, kind, text_result(package))
+    off = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"], **valid})
+    assert off["valid"] is True and not path.exists()
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "1")
+    on = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"], **valid})
+    assert on == off  # recording changes nothing in the answer
+    rejected = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                                       **referenced(tmp_path, kind, "not a result")})
+    assert rejected["valid"] is False
+    accepted_line, rejected_line = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    assert (accepted_line["event"], accepted_line["valid"], accepted_line["rejection_codes"]) == ("validated", True, [])
+    assert accepted_line["usage"] == rejected_line["usage"] == counted
+    assert rejected_line["rejection_codes"] == list(dict.fromkeys(error["code"] for error in rejected["errors"]))
+    assert rejected_line["rejection_codes"] and rejected_line["valid"] is False
+    stored = path.read_text(encoding="utf-8")
+    assert SECRET not in stored and "Rename" not in stored and str(tmp_path) not in stored
 
 
 def test_calling_app_reads_the_header_then_client_info():

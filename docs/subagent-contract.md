@@ -26,7 +26,8 @@ The two worker MCP tools are:
   by default store both in private files and return a short receipt.
 - `validate_subagent_result`: validate a result against the task contract: the
   copy the server stored at preparation (`contract_revision`) or the one the
-  parent retained from an inline package. It is read-only.
+  parent retained from an inline package. It is read-only; only the opt-in
+  [tier ledger](subagent-model-tiers.md#ledger) makes it record anything.
 
 A package bound to a work-map node adds a third, `workmap_submit`, which validates
 the same way and records the result on the node ([work-map binding](#work-map-binding)).
@@ -170,11 +171,18 @@ submissions send the node's still `prepared` attempt to `needs_attention`, and t
 record shows the codes of the last invalid submission. An invalid submission for a
 contract that has its result, for a contract the node was prepared again since, or for a
 closed or settled node is refused and writes nothing. Only a review result, one that
-carries findings, gives a verdict to the nodes its node `verifies`.
+carries findings, gives a verdict to the nodes its node `verifies`. A submission the node
+took whose output the server read from a Claude Code transcript also leaves that
+transcript's usage counters on the node, as a
+[usage record](workmap-plan.md#usage-records): numbers and a model id, with the
+submission's rejection codes when it was invalid.
 
 `validate_subagent_result` records nothing, for a bound contract as for any other: it
 stays read-only, so a worker's own check of a draft and the parent's validation never
-change the map. Only a contract the server stored records anything: `workmap_submit` takes
+change a node's status, its result or the map's revision. The one exception is opt-in:
+while the [tier ledger](subagent-model-tiers.md#ledger) is enabled, validating a stored,
+bound contract keeps a usage record on its node as well. Only a contract the server
+stored records anything: `workmap_submit` takes
 no inline contract, and a bound package whose contract cannot be stored is refused with
 `exchange_unwritable` for either delivery. The parent reads the node with `workmap_view`,
 not the result, and neither validates nor submits the one-line hand-back: it carries no
@@ -315,7 +323,10 @@ unreadable. Any file named `*.jsonl` or `*.output` is read as a transcript, so
 give a plain result file another suffix such as `.md`. A result file may hold up
 to 512,000 bytes, a transcript up to 64 MiB. A file without a result yet returns
 `result_ref_empty`: the worker may still be running. These are files the parent
-could read itself; the server only parses them and never echoes their content. A
+could read itself; the server only parses them and never echoes their content. Of a
+Claude Code transcript it can also count the
+[usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes), which
+the tier ledger and a work-map node keep as numbers and a model id, never as text. A
 stored contract must carry the revision it is filed under. The response adds
 `result_sha256`, the SHA-256 of the exact text (or canonical JSON of a result
 object) it checked.

@@ -1,14 +1,17 @@
-"""Private ledger of tiered worker outcomes: routing facts only, never task text.
+"""Private ledger of tiered worker outcomes: routing facts and counters only, never task text.
 
-Opt-in with ``AGENTS_SUBAGENT_LEDGER=1``, like the ``AGENTS_DEBUG`` logs: by default nothing is
-written here, so validate_subagent_result keeps its read-only annotation. One JSON line per
-prepared package with an execution and per validation of such a contract, in the installation's
-``data/subagent-tiers/ledger.jsonl``. Task IDs are stored hashed, and a validation names its
-contract by the first 16 characters of its revision. A write failure is logged and never fails
-the tool call. ``summarize`` shows per client, tier and model how often light workers were
-accepted without escalation, counting one outcome per contract (its last validation, so a
-worker's own self-checks before the parent's do not count again), both as all-time counts and
-as a recent rate: the outcomes filtered in time order with fading memory
+Opt-in with ``AGENTS_SUBAGENT_LEDGER=1``, like the ``AGENTS_DEBUG`` logs: by default
+(``ENABLED_BY_DEFAULT``) nothing is written here, so validate_subagent_result keeps its
+read-only annotation. One JSON line per prepared package with an execution and per validation
+of such a contract, in the installation's ``data/subagent-tiers/ledger.jsonl``. Task IDs are
+stored hashed, and a validation names its contract by the first 16 characters of its revision.
+A validation also keeps the codes an invalid result was rejected with and, when the result was
+read from a worker's transcript, that transcript's usage counters (``src/transcript_usage.py``,
+#893): numbers and a model id, never the text they were counted from. A write failure is logged
+and never fails the tool call. ``summarize`` shows per client, tier and model how often light
+workers were accepted without escalation, counting one outcome per contract (its last
+validation, so a worker's own self-checks before the parent's do not count again), both as
+all-time counts and as a recent rate: the outcomes filtered in time order with fading memory
 (``src/estimation/rate.py``), so a model or client change shows up instead of being averaged
 away by months of history.
 """
@@ -33,6 +36,10 @@ CONTRACT_CHARS = 16
 # How fast old outcomes stop counting in the recent acceptance rate: an outcome weighs
 # half as much after this many days. A chosen setting, not a measurement.
 ACCEPTANCE_HALF_LIFE_DAYS = 14.0
+# Whether the ledger records when AGENTS_SUBAGENT_LEDGER is not set. This one constant is the
+# default: it is off, and turning it on is the owner's open decision in #893, because it makes
+# validate_subagent_result, a tool annotated read-only, write on every call.
+ENABLED_BY_DEFAULT = False
 _lock = threading.Lock()
 
 
@@ -52,7 +59,11 @@ def _execution(execution) -> dict:
 
 
 def enabled() -> bool:
-    return os.environ.get("AGENTS_SUBAGENT_LEDGER", "").strip().lower() in ("1", "true", "on", "yes")
+    """Whether validation records at all: the ledger's lines, and a bound contract's counters on
+    its work-map node when ``validate_subagent_result`` reads them. A value that is set decides;
+    without one the default does."""
+    value = os.environ.get("AGENTS_SUBAGENT_LEDGER", "").strip().lower()
+    return value in ("1", "true", "on", "yes") if value else ENABLED_BY_DEFAULT
 
 
 def append(entry: dict) -> None:
@@ -83,7 +94,10 @@ def record_prepared(package) -> None:
             "source": execution.source, "floor_reasons": list(execution.floor_reasons)})
 
 
-def record_validation(outcome) -> None:
+def record_validation(outcome, *, usage: dict | None = None) -> None:
+    """One line for a validation of a tiered contract. ``usage`` is the usage counters of the
+    transcript the result was read from, None when it came from no transcript; ``model`` beside
+    it stays the model the tier planned, ``usage.model`` the one the transcript names."""
     if outcome is None:
         return
     escalation = outcome.escalation
@@ -92,7 +106,8 @@ def record_validation(outcome) -> None:
             **_execution(outcome.execution), "valid": outcome.valid, "status": outcome.status,
             "failed_checks": outcome.failed_checks,
             "escalation": escalation.tier if escalation else None,
-            "escalation_reason": escalation.reason if escalation else None})
+            "escalation_reason": escalation.reason if escalation else None,
+            "rejection_codes": list(outcome.rejection_codes), "usage": usage})
 
 
 def read_entries(path: Path | str | None = None) -> list[dict]:

@@ -12,7 +12,7 @@ from src.engine import config as engine_config
 from src.workmap.store import WorkmapStore, map_key
 from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
-from tests.test_subagent_exchange import call, text_result
+from tests.test_subagent_exchange import COUNTED, SECRET, call, counted_transcript, text_result
 
 TASK = "task-1"
 
@@ -726,3 +726,364 @@ async def test_a_retry_with_pinned_inputs_cannot_reopen_an_attempt_at_the_invali
     assert node_of(served, "write")["status"] == "needs_attention"
     again = await call("get_subagent_context", request(workmap_node="write", workmap_inputs=["map-code"]))
     assert again["status"] == "error" and again["errors"][0]["code"] == "attempt_reused", again
+
+
+# --- usage counters and rejection codes on the node (#893) ---------------------------------------
+
+USAGE_RECORD_KEYS = {"v", "op", "by", "at", "id", "contract_revision", "valid", "rejection_codes", "counters"}
+
+
+@pytest.fixture
+def ledger(tmp_path, monkeypatch):
+    """The tier ledger enabled and kept in the test's directory: the one switch that lets
+    validate_subagent_result record anything."""
+    path = tmp_path / "tiers" / "ledger.jsonl"
+    monkeypatch.setattr(server.subagent_ledger, "ledger_path", lambda: path)
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "1")
+    return path
+
+
+@pytest.fixture(autouse=True)
+def ledger_off_unless_asked(monkeypatch):
+    monkeypatch.delenv("AGENTS_SUBAGENT_LEDGER", raising=False)
+
+
+def transcript_of(tmp_path, text, name="agent-a1.jsonl"):
+    """A counted worker transcript whose reply is ``text``, in a directory whose name must never
+    be kept either."""
+    directory = tmp_path / f"worker-of-{SECRET}"
+    directory.mkdir(exist_ok=True)
+    counted_transcript(directory / name, text)
+    return str(directory / name)
+
+
+def log_of(served):
+    return WorkmapStore(served)._read(f"{map_key(TASK)}.jsonl")
+
+
+def usage_records(served):
+    return [record for record in log_of(served) if record.get("op") == "usage"]
+
+
+def without_usage(workmap):
+    """A folded map as it is without its usage records: what they must leave untouched."""
+    nodes = {node_id: {key: value for key, value in node.items() if key != "usage"}
+             for node_id, node in workmap.nodes.items()}
+    return workmap.revision, workmap.closed, nodes, workmap.invalid, workmap.invalid_codes, workmap.resulted
+
+
+async def node_view(name="map-code"):
+    return json.loads(await server.workmap_view(task_id=TASK, node=name))["view"].splitlines()
+
+
+USAGE_LINE = ("usage (attempt 1): responses 3, input tokens 115, output tokens 360, cache read 6000, "
+              "cache creation 50, tool calls 2, model claude-opus-5-5, duration 754 s · recorded with a "
+              "result that was ")
+
+
+@pytest.mark.asyncio
+async def test_a_valid_submission_read_from_a_transcript_keeps_its_counters_on_the_node(worker_tree, served,
+                                                                                         tmp_path):
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    recorded = await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                             "result_ref": transcript_of(tmp_path, text_result_for(receipt))})
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
+    node = node_of(served)
+    assert node["usage"] == [{"attempt_id": "1", "contract_revision": receipt["contract_revision"],
+                              "valid": True, "rejection_codes": [], "counters": COUNTED}]
+    assert node["handback"] == "full" and node["status"] == "validated"
+    assert USAGE_LINE + "valid" in await node_view()
+    # The fold the web view reads gives the node the same entry.
+    assert WorkmapStore(served).history(TASK).workmap.nodes["map-code"]["usage"] == node["usage"]
+    # The record is no event: the map's revision is the result's, and the other nodes hold no usage.
+    assert WorkmapStore(served).load(TASK).revision == recorded["workmap"]["revision"]
+    assert "usage" not in node_of(served, "write") and "usage" not in node_of(served, "goal")
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_submission_read_from_a_transcript_keeps_its_counters_and_its_codes(worker_tree, served,
+                                                                                              tmp_path):
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    rejected = await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                             "result_ref": transcript_of(tmp_path, f"not a result, {SECRET}")})
+    assert rejected["valid"] is False and "workmap" not in rejected
+    codes = list(dict.fromkeys(error["code"] for error in rejected["errors"]))
+    assert codes
+    workmap = WorkmapStore(served).load(TASK)
+    assert workmap.invalid == {receipt["contract_revision"]: 1}  # counted once, by its own event
+    assert workmap.nodes["map-code"]["usage"] == [{
+        "attempt_id": "1", "contract_revision": receipt["contract_revision"], "valid": False,
+        "rejection_codes": codes, "counters": COUNTED}]
+    assert USAGE_LINE + f"invalid (codes {', '.join(codes)})" in await node_view()
+    # Nothing of the transcript but its counters is kept: not its text, its tool inputs or its path.
+    stored = b"".join(path.read_bytes() for path in (served / "data" / "workmap").iterdir())
+    assert SECRET.encode() not in stored and b"agent-a1" not in stored and str(tmp_path).encode() not in stored
+    [record] = usage_records(served)
+    assert set(record) == USAGE_RECORD_KEYS and "rev" not in record
+    assert record["counters"] == COUNTED and record["rejection_codes"] == codes and record["id"] == "map-code"
+
+
+@pytest.mark.asyncio
+async def test_a_valid_result_keeps_only_counters_beside_what_the_node_already_held(worker_tree, served, tmp_path):
+    """The stored row: the node's own fields and the result as before, and of the transcript only numbers."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code",
+                                                         task=f"Map the code of {SECRET}"))
+    await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                  "result_ref": transcript_of(tmp_path, text_result_for(receipt))})
+    stored = b"".join(path.read_bytes() for path in (served / "data" / "workmap").iterdir())
+    assert SECRET.encode() not in stored and b"agent-a1" not in stored and str(tmp_path).encode() not in stored
+    [record] = usage_records(served)
+    assert set(record) == USAGE_RECORD_KEYS
+    assert {key: record[key] for key in ("op", "by", "id", "valid", "rejection_codes")} == {
+        "op": "usage", "by": "server", "id": "map-code", "valid": True, "rejection_codes": []}
+    assert record["contract_revision"] == receipt["contract_revision"]
+    assert all(isinstance(value, int) for key, value in record["counters"].items() if key != "model")
+    assert record["counters"]["model"] == "claude-opus-5-5"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["inline", "file", "codex"])
+async def test_a_submission_from_no_claude_transcript_records_no_counters(worker_tree, served, tmp_path, kind):
+    """#893: an inline result, a plain result file and a Codex rollout are valid as before and count nothing."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    text = text_result_for(receipt)
+    if kind == "inline":
+        arguments = {"result": text}
+    elif kind == "file":
+        (tmp_path / "handback.md").write_bytes(text.encode("utf-8"))
+        arguments = {"result_ref": str(tmp_path / "handback.md")}
+    else:
+        rollout = tmp_path / "rollout-2026-12-08T10-00-00-x.jsonl"
+        rollout.write_text(json.dumps({"timestamp": "2026-12-08T10:00:00Z", "type": "response_item", "payload": {
+            "type": "message", "role": "assistant", "content": [{"type": "output_text", "text": text}]}}) + "\n",
+            encoding="utf-8")
+        arguments = {"result_ref": str(rollout)}
+    recorded = await call("workmap_submit", {"contract_revision": receipt["contract_revision"], **arguments})
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
+    assert "usage" not in node_of(served) and usage_records(served) == []
+    assert not any(line.startswith("usage") for line in await node_view())
+
+
+@pytest.mark.asyncio
+async def test_validation_keeps_counters_on_the_node_only_while_the_ledger_is_enabled(worker_tree, served, tmp_path,
+                                                                                      monkeypatch):
+    """validate_subagent_result is read-only by default; the ledger's switch is what lets it record."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    valid = transcript_of(tmp_path, text_result_for(receipt))
+    invalid = transcript_of(tmp_path, "not a result", name="agent-a2.jsonl")
+    before, folded = map_bytes(served), without_usage(WorkmapStore(served).load(TASK))
+    for reference in (valid, invalid):
+        response = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                                           "result_ref": reference})
+        assert "workmap" not in response
+    assert map_bytes(served) == before
+    monkeypatch.setattr(server.subagent_ledger, "ledger_path", lambda: tmp_path / "tiers" / "ledger.jsonl")
+    monkeypatch.setenv("AGENTS_SUBAGENT_LEDGER", "1")
+    checked = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                                      "result_ref": valid})
+    assert checked["valid"] is True and "workmap" not in checked
+    assert node_of(served)["usage"] == [{"attempt_id": "1", "contract_revision": receipt["contract_revision"],
+                                        "valid": True, "rejection_codes": [], "counters": COUNTED}]
+    rejected = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                                       "result_ref": invalid})
+    codes = list(dict.fromkeys(error["code"] for error in rejected["errors"]))
+    assert rejected["valid"] is False and codes
+    assert node_of(served)["usage"] == [{"attempt_id": "1", "contract_revision": receipt["contract_revision"],
+                                        "valid": False, "rejection_codes": codes, "counters": COUNTED}]
+    # A check stays a check: no status, level, result, invalid count or revision moved.
+    workmap = WorkmapStore(served).load(TASK)
+    assert without_usage(workmap) == folded and workmap.nodes["map-code"]["status"] == "prepared"
+    assert [record["valid"] for record in usage_records(served)] == [True, False]
+    # The same check again writes nothing more.
+    recorded = map_bytes(served)
+    await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"], "result_ref": invalid})
+    assert map_bytes(served) == recorded
+
+
+@pytest.mark.asyncio
+async def test_enabled_validation_keeps_the_codes_of_an_invalid_result_without_a_transcript(worker_tree, served,
+                                                                                             ledger):
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    before = map_bytes(served)
+    await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                            "result": text_result_for(receipt)})
+    assert map_bytes(served) == before  # valid and counted nothing: nothing to keep
+    rejected = await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                                       "result": "not a result"})
+    codes = list(dict.fromkeys(error["code"] for error in rejected["errors"]))
+    assert node_of(served)["usage"] == [{"attempt_id": "1", "contract_revision": receipt["contract_revision"],
+                                        "valid": False, "rejection_codes": codes, "counters": None}]
+    assert f"usage (attempt 1): no counters · recorded with a result that was invalid (codes {', '.join(codes)})" in (
+        await node_view())
+    assert WorkmapStore(served).load(TASK).invalid == {}  # a validation is not a submission
+
+
+@pytest.mark.asyncio
+async def test_an_inline_contract_never_records_usage_on_a_map(worker_tree, served, tmp_path, ledger):
+    """Only a contract the server stored may name a map: an inline copy could name any directory."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    stored = server.subagent_exchange.load_contract(receipt["contract_revision"])
+    before = map_bytes(served)
+    for reference in (transcript_of(tmp_path, text_result_for(receipt)),
+                      transcript_of(tmp_path, "not a result", name="agent-a2.jsonl")):
+        response = await call("validate_subagent_result", {"contract": stored, "result_ref": reference})
+        assert "workmap" not in response
+    assert map_bytes(served) == before and "usage" not in node_of(served)
+
+
+@pytest.mark.asyncio
+async def test_the_node_and_the_ledger_line_carry_the_same_counters_and_codes(worker_tree, served, tmp_path, ledger):
+    """#893: with the ledger enabled, both tools give the node and the ledger one account of a submission."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code", complexity="low",
+                                                         client="claude"))
+    invalid = transcript_of(tmp_path, "not a result", name="agent-a2.jsonl")
+    await call("validate_subagent_result", {"contract_revision": receipt["contract_revision"],
+                                            "result_ref": invalid})
+    await call("workmap_submit", {"contract_revision": receipt["contract_revision"], "result_ref": invalid})
+    await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                  "result_ref": transcript_of(tmp_path, text_result_for(receipt))})
+    validated = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()][1:]
+    assert [line["event"] for line in validated] == ["validated"] * 3
+    assert [line["valid"] for line in validated] == [False, False, True]
+    records = usage_records(served)  # the second invalid one shows nothing new, so two records for three lines
+    assert [(record["valid"], record["rejection_codes"], record["counters"]) for record in records] == [
+        (validated[0]["valid"], validated[0]["rejection_codes"], validated[0]["usage"]),
+        (validated[2]["valid"], validated[2]["rejection_codes"], validated[2]["usage"])]
+    assert validated[0]["rejection_codes"] == validated[1]["rejection_codes"] != []
+    assert validated[0]["usage"] == validated[1]["usage"] == validated[2]["usage"] == COUNTED
+    assert validated[2]["rejection_codes"] == []
+    assert SECRET not in ledger.read_text(encoding="utf-8") and str(tmp_path) not in ledger.read_text(encoding="utf-8")
+
+
+@pytest.mark.asyncio
+async def test_with_the_ledger_disabled_a_submission_writes_no_ledger_line(worker_tree, served, tmp_path,
+                                                                           monkeypatch):
+    path = tmp_path / "tiers" / "ledger.jsonl"
+    monkeypatch.setattr(server.subagent_ledger, "ledger_path", lambda: path)
+    receipt = await call("get_subagent_context", request(workmap_node="map-code", complexity="low",
+                                                         client="claude"))
+    await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                  "result_ref": transcript_of(tmp_path, text_result_for(receipt))})
+    assert node_of(served)["usage"][0]["counters"] == COUNTED  # the node keeps them all the same
+    assert not path.exists()
+
+
+@pytest.mark.asyncio
+async def test_a_submission_the_node_does_not_take_keeps_no_counters(worker_tree, served, tmp_path):
+    """workmap_submit still writes nothing for the same result again or for one it refuses."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code"))
+    text = text_result_for(receipt)
+    await call("workmap_submit", {"contract_revision": receipt["contract_revision"], "result": text})
+    recorded = map_bytes(served)
+    again = await call("workmap_submit", {"contract_revision": receipt["contract_revision"],
+                                          "result_ref": transcript_of(tmp_path, text)})
+    assert again["workmap"]["duplicate"] is True
+    line = transcript_of(tmp_path, f"submitted {TASK}/map-code {again['result_sha256'][:12]} validated",
+                         name="agent-a2.jsonl")
+    refused = await call("workmap_submit", {"contract_revision": receipt["contract_revision"], "result_ref": line})
+    assert refused["valid"] is False and "workmap" not in refused
+    assert map_bytes(served) == recorded and "usage" not in node_of(served)
+
+
+@pytest.mark.asyncio
+async def test_each_attempt_keeps_its_own_usage_and_a_later_read_replaces_an_earlier_one(worker_tree, served,
+                                                                                          tmp_path):
+    """What a total per map needs (#1001): every attempt's counters stay on the node, newest shown first."""
+    first = await call("get_subagent_context", request(workmap_node="map-code"))
+    await call("workmap_submit", {"contract_revision": first["contract_revision"],
+                                  "result_ref": transcript_of(tmp_path, "not a result")})
+    grown = tmp_path / "agent-grown.jsonl"  # the same worker, further on: one more response
+    counted_transcript(grown, "still not a result")
+    with grown.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"type": "assistant", "timestamp": "2026-12-08T10:20:00.250Z", "message": {
+            "id": "m4", "model": "claude-opus-5-5", "usage": {"input_tokens": 1, "output_tokens": 2},
+            "content": [{"type": "text", "text": "still not a result"}]}}) + "\n")
+    await call("workmap_submit", {"contract_revision": first["contract_revision"], "result_ref": str(grown)})
+    later = {**COUNTED, "responses": 4, "input_tokens": 116, "output_tokens": 362, "duration_s": 1200}
+    second = await call("get_subagent_context", request(workmap_node="map-code", attempt_id="2"))
+    await call("workmap_submit", {"contract_revision": second["contract_revision"],
+                                  "result_ref": transcript_of(tmp_path, text_result_for(second))})
+    usage = node_of(served)["usage"]
+    assert [(entry["attempt_id"], entry["valid"], entry["counters"]) for entry in usage] == [
+        ("1", False, later), ("2", True, COUNTED)]
+    assert [entry["contract_revision"] for entry in usage] == [first["contract_revision"],
+                                                               second["contract_revision"]]
+    shown = [line for line in await node_view() if line.startswith("usage")]
+    assert [line.split(":")[0] for line in shown] == ["usage (attempt 2)", "usage (attempt 1)"]
+    assert len(usage_records(served)) == 3
+
+
+def test_the_store_keeps_a_usage_record_only_for_a_contract_its_node_ran(served):
+    store = WorkmapStore(served)
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    kept = {"contract_revision": "a" * 64, "valid": True, "rejection_codes": [], "counters": COUNTED}
+    assert store.record_usage(TASK, "map-code", **kept) is True
+    assert store.record_usage(TASK, "map-code", **kept) is False  # nothing new to show: not written twice
+    assert len(usage_records(served)) == 1
+    before = map_bytes(served)
+    for node, changes, code in (
+            ("write", {}, "invalid_request"),  # another node's contract
+            ("map-code", {"contract_revision": "b" * 64}, "invalid_request"),  # a contract never prepared
+            ("map-code", {"contract_revision": "not-a-revision"}, "invalid_request"),
+            ("map-code", {"counters": None}, "invalid_request"),  # valid and counted nothing: nothing to keep
+            ("map-code", {"rejection_codes": ["schema"]}, "invalid_request"),  # a valid result has no codes
+            ("map-code", {"counters": {**COUNTED, "model": f"about {SECRET}"}}, "invalid_request"),
+            ("map-code", {"counters": {**COUNTED, "note": SECRET}}, "invalid_request"),
+            ("map-code", {"counters": {**COUNTED, "output_tokens": -1}}, "invalid_request"),
+            ("no-such-node", {}, "unknown_node")):
+        with pytest.raises(Exception) as error:
+            store.record_usage(TASK, node, **{**kept, **changes})
+        assert getattr(error.value, "code", None) == code, (node, changes)
+    assert map_bytes(served) == before
+    # An invalid result keeps its codes with or without counters, each cut to one line as the invalid event's are.
+    assert store.record_usage(TASK, "map-code", contract_revision="a" * 64, valid=False,
+                              rejection_codes=["schema forged:\nline", "x" * 200, 7], counters=None) is True
+    entry = store.load(TASK).nodes["map-code"]["usage"][0]
+    assert (entry["valid"], entry["rejection_codes"], entry["counters"]) == (
+        False, ["schema forged: line", "x" * 80], COUNTED)
+    store.apply(TASK, [{"op": "close"}])
+    with pytest.raises(Exception) as error:
+        store.record_usage(TASK, "map-code", **{**kept, "counters": {**COUNTED, "responses": 9}})
+    assert error.value.code == "map_closed"
+
+
+def test_a_usage_record_never_creates_a_map(tmp_path):
+    """A check that may record must not leave a directory or a log where there was no map."""
+    kept = {"contract_revision": "a" * 64, "valid": True, "rejection_codes": [], "counters": COUNTED}
+    with pytest.raises(Exception) as error:
+        WorkmapStore(tmp_path).record_usage(TASK, "map-code", **kept)
+    assert error.value.code == "unknown_map" and not (tmp_path / "data").exists()
+    WorkmapStore(tmp_path).apply("another-task", [{"op": "add_node", "id": "map-code", "title": "Map the code"}])
+    with pytest.raises(Exception) as error:
+        WorkmapStore(tmp_path).record_usage(TASK, "map-code", **kept)
+    assert error.value.code == "unknown_map"
+    assert [path.name for path in (tmp_path / "data" / "workmap").iterdir() if path.suffix == ".jsonl"] == [
+        f"{map_key('another-task')}.jsonl"]
+
+
+def test_a_damaged_or_foreign_usage_line_reaches_no_node(served):
+    """The fold holds a usage record to what record_usage writes, and never treats it as an event."""
+    store = WorkmapStore(served)
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    folded = without_usage(store.load(TASK))
+    good = {"v": 1, "op": "usage", "by": "server", "at": "2026-12-08T10:00:00Z", "id": "map-code",
+            "contract_revision": "a" * 64, "valid": True, "rejection_codes": [], "counters": COUNTED}
+    forged = [{**good, "id": "write"}, {**good, "contract_revision": "b" * 64}, {**good, "valid": "yes"},
+              {**good, "counters": {**COUNTED, "model": f"/work/{SECRET}"}}, {**good, "counters": [1, 2]},
+              {**good, "rejection_codes": ["schema"]}, {**good, "rejection_codes": "schema"},
+              {**good, "counters": None}, {**good, "id": ["map-code"]}, {**good, "contract_revision": 5},
+              {**good, "rev": 9}, {**good, "rev": 9, "commit": 9}, {**good, "op": "usages"}, ["usage"], "usage",
+              # Numbered like the next event, it is an event the fold does not know and applies none of.
+              {**good, "rev": store.load(TASK).revision + 1}]
+    with (served / "data" / "workmap" / f"{map_key(TASK)}.jsonl").open("a", encoding="utf-8") as stream:
+        for line in forged:
+            stream.write(json.dumps(line) + "\n")
+    workmap = store.load(TASK)
+    assert without_usage(workmap) == folded and all("usage" not in node for node in workmap.nodes.values())
+    # The writers still write after such lines, and a well-formed record is read among them.
+    store.record_invalid(TASK, "map-code", contract_revision="a" * 64, codes=["schema"])
+    assert store.record_usage(TASK, "map-code", contract_revision="a" * 64, valid=True, rejection_codes=[],
+                              counters=COUNTED) is True
+    workmap = store.load(TASK)
+    assert workmap.invalid == {"a" * 64: 1} and workmap.nodes["map-code"]["usage"][0]["counters"] == COUNTED
+    assert workmap.contracts == {"a" * 64: ("map-code", "1")}

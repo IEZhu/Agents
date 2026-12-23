@@ -106,6 +106,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
+| `usage` | Only once the server counted a submission of the node ([usage records](#usage-records)): one entry per attempt, in the order the attempts were prepared, `{attempt_id, contract_revision, valid, rejection_codes, counters}` |
 
 An edge is `{from, to, type}` with `type` one of `depends_on`, `verifies`, `supersedes`
 and `contradicts`. A `depends_on` cycle is refused, and so is a `depends_on` edge onto a
@@ -154,7 +155,9 @@ opens that refuse links, private permissions, an exclusive lock per write, a tor
 line never glued to the next event, a size cap and refusal of a `workspace` outside the
 registered root (#576). Those helpers live in `src/safe_store.py`, which the claims store
 and the work-map store share. The events of one change are written together and each
-carries the change's last revision, so a torn write applies none of them.
+carries the change's last revision, so a torn write applies none of them. A
+[usage record](#usage-records) is a line of the same log without a revision: it is no
+event, and the fold reads it only once the events are applied.
 
 The map keeps its own copy of each result because the exchange directory prunes packages
 after seven days, after which `contract_revision` no longer resolves. Every write keeps a
@@ -203,7 +206,11 @@ never the raw event log.
   named, as `escalation: complexity <c>, reason <r>, tier <t>`, each cut to 300
   characters, and `invalid submissions: <n> (codes <codes>)` in any status once the node's
   current contract has one; the codes are those of the last invalid submission, not of
-  all of them.
+  all of them. Last come the [usage records](#usage-records), one line per attempt that
+  has one, the newest attempt first: `usage (attempt <id>): responses <n>, input tokens
+  <n>, output tokens <n>, cache read <n>, cache creation <n>, tool calls <n>, model <id>,
+  duration <n> s · recorded with a result that was valid`, or `invalid (codes <codes>)`,
+  with `no counters` in place of the counts when the attempt has none.
 - With `node` and `detail="result"`: the stored result itself. This is the explicit escape
   hatch, the one call that brings a stage's work into the parent's context.
 
@@ -240,7 +247,8 @@ the map, and a bound package uses `result_format` text.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its
-read-only annotation and records nothing. When the contract `workmap_submit` loaded by
+read-only annotation and by default records nothing (the opt-in tier ledger is the one
+switch that lets it keep a [usage record](#usage-records)). When the contract `workmap_submit` loaded by
 `contract_revision` is bound to a node, a valid result is also stored and recorded on the
 node, and the response adds the receipt
 `workmap: {task_id, node, status, level, revision, duplicate, refused}`: the node's status
@@ -306,6 +314,43 @@ the fallback is today's exchange: the full result arrives, the parent reads the 
 validates the result by `result_ref`, and only while the node is still `prepared` submits
 it with `workmap_submit` by the same `result_ref`, which records it. The parent's context then holds that result, which the node marks
 as `hand-back: full`.
+
+### Usage records
+
+What a stage cost is counted where the server can see it (#893). When `workmap_submit`
+or `validate_subagent_result` reads a submission by `result_ref` from a Claude Code
+transcript, the server counts that transcript's
+[usage counters](subagent-model-tiers.md#usage-counters-and-rejection-codes): model
+responses by message id, the four token counts, tool calls, the model and the duration.
+A usage record keeps them on the node, with whether the submission was valid and the
+codes an invalid one was rejected with. It holds numbers, a model id, the node id, the
+contract revision and diagnostic codes, and nothing else of the transcript: no text, no
+tool input and no path.
+
+- `workmap_submit` writes one with every submission the node took whose output came
+  from such a transcript: a valid result's first recording, or an invalid submission that
+  was counted. The same result again, and a submission the node refuses, still write
+  nothing.
+- `validate_subagent_result` writes one only while the
+  [tier ledger](subagent-model-tiers.md#ledger) is enabled, and only for a contract the
+  server stored: the counters when it read a transcript, and the rejection codes of an
+  invalid result with or without one. A valid result that came from no transcript leaves
+  nothing to keep. With the ledger off, which is the default, validation writes nothing.
+- An inline result, a plain result file and a Codex rollout yield no counters. A worker
+  that submits its own result does so inline, so the default one-line hand-back records
+  none: counters reach a node when the parent submits a full hand-back by `result_ref`.
+
+A usage record is a line of the map's log with `op: usage` and no revision. It is no
+event: it changes no status, level, invalid count or revision, and a server that predates
+it skips the line as it skips any other line that is no event, so maps stay readable
+across versions. An identical record is not written twice, a closed map takes none, and a
+record is kept only for a contract that was prepared on its node, the current attempt or
+an earlier one. The fold gives each node its records as `usage`, one entry per attempt.
+`counters` are those of the attempt's last record that carries any, because a later read
+of the same transcript holds everything an earlier one did, and `null` when none does;
+`valid` and `rejection_codes` are those of the attempt's last record, with or without
+counters, so they describe that submission and not the node's result. A node without a
+record has no `usage` at all, so a missing count is never read as zero.
 
 ### Verification by risk
 

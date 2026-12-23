@@ -641,8 +641,9 @@ TOOL_HINTS = {
     # bound work-map node prepared: a repeat is a new package, or refused.
     "get_subagent_context": tool_hints("Prepare a subagent package", read_only=False, destructive=False,
                                        idempotent=False),
-    # Writes nothing: clients such as Codex skip an approval for a read-only call. A bound
-    # contract's submissions are recorded by workmap_submit instead.
+    # Writes nothing by default: clients such as Codex skip an approval for a read-only call. A
+    # bound contract's submissions are recorded by workmap_submit instead. Only the opt-in tier
+    # ledger (subagent_ledger.enabled) makes it record: its line, and a bound contract's usage.
     "validate_subagent_result": tool_hints("Validate a subagent result", read_only=True, idempotent=True),
     "cooperation_register": tool_hints("Register cooperation scope", read_only=False, destructive=False,
                                       idempotent=False),
@@ -682,7 +683,8 @@ TOOL_HINTS = {
     "workmap_update": tool_hints("Update a work map", read_only=False, destructive=False, idempotent=False),
     "workmap_view": tool_hints("View a work map", read_only=True),
     # Records a bound contract's submissions on its work-map node: a valid result once, an
-    # invalid one counted toward the limit while the node still takes one.
+    # invalid one counted toward the limit while the node still takes one, and with either one
+    # the usage counters of the transcript it was read from.
     "workmap_submit": tool_hints("Submit a work-map result", read_only=False, destructive=False,
                                  idempotent=False),
     # Appends events to the workspace's decision queue; nothing is overwritten or deleted.
@@ -1621,24 +1623,39 @@ async def validate_subagent_result(
         if (contract is None) == (contract_revision is None):
             raise ContractError("contract_required", "Give exactly one of contract and contract_revision.",
                                 "$.contract")
-        contract, result = await _stored_contract_and_result(contract, contract_revision, result, result_ref)
+        contract, result, output = await _stored_contract_and_result(contract, contract_revision, result,
+                                                                    result_ref)
     except ContractError as error:
         return ValidationResponse(valid=False, errors=diagnostics(error))
     response, outcome = assess_result(contract, result)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    if not subagent_ledger.enabled():  # off by default: validation then writes nothing at all
+        return response
+    usage = await asyncio.to_thread(_counted_usage, output)
+    await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
+    # Only a contract the server stored may name a map to write to, as for workmap_submit.
+    if contract_revision is not None and isinstance(contract.get("workmap"), dict):
+        await asyncio.to_thread(workmap_binding.record_usage, contract, response, usage)
     return response
 
 
 async def _stored_contract_and_result(contract, contract_revision, result, result_ref):
-    """The contract stored under ``contract_revision`` (else ``contract``) and the result, read from
-    ``result_ref`` when one is given; ContractError names what is missing or unreadable."""
+    """The contract stored under ``contract_revision`` (else ``contract``), the result, read from
+    ``result_ref`` when one is given, and then the output it was read from, else None;
+    ContractError names what is missing or unreadable."""
     if (result is None) == (result_ref is None):
         raise ContractError("result_required", "Give exactly one of result and result_ref.", "$.result")
     if contract_revision is not None:
         contract = await asyncio.to_thread(subagent_exchange.load_contract, contract_revision)
+    output = None
     if result_ref is not None:
-        result = await asyncio.to_thread(subagent_exchange.read_result, result_ref)
-    return contract, result
+        output = await asyncio.to_thread(subagent_exchange.read_output, result_ref)
+        result = output.text
+    return contract, result, output
+
+
+def _counted_usage(output) -> dict | None:
+    """The usage counters of the transcript a result was read from, None when it came from none."""
+    return output.usage() if output is not None else None
 
 
 @mcp.tool(**TOOL_HINTS["workmap_submit"])
@@ -1670,7 +1687,7 @@ async def workmap_submit(
     Returns JSON: the validation response with workmap set for a bound contract.
     """
     try:
-        contract, result = await _stored_contract_and_result(None, contract_revision, result, result_ref)
+        contract, result, output = await _stored_contract_and_result(None, contract_revision, result, result_ref)
     except ContractError as error:
         return to_json(ValidationResponse(valid=False, errors=diagnostics(error)).model_dump(mode="json"))
     if not isinstance(contract, dict) or not isinstance(contract.get("workmap"), dict):
@@ -1678,9 +1695,10 @@ async def workmap_submit(
             "workmap_unbound", "This contract is not bound to a work-map node; check its result with "
             "validate_subagent_result.", "$.contract_revision"))).model_dump(mode="json"))
     response, outcome = assess_result(contract, result)
-    await asyncio.to_thread(subagent_ledger.record_validation, outcome)
+    usage = await asyncio.to_thread(_counted_usage, output)
+    await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     response = await asyncio.to_thread(workmap_binding.record_submission, contract, result, response,
-                                       handback="full" if result_ref is not None else "line")
+                                       handback="full" if result_ref is not None else "line", usage=usage)
     debug_log("workmap_submit", "res", {"valid": response.valid,
                                         "refused": response.workmap.refused if response.workmap else None})
     return to_json(response.model_dump(mode="json"))

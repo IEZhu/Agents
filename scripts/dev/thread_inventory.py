@@ -50,7 +50,9 @@ as `function f { … }` and `$b = { … }` do, perform none of it, so its statem
 counted; a later call of such a name is unclassified rather than a silent pass.
 
 Token usage is counted once per model response: the transcript repeats a response's
-usage on every entry (thinking, text, tool call) that the response produced. Texts
+usage on every entry (thinking, text, tool call) that the response produced, and where
+those entries differ in a count, the largest one is the response's. The counting is
+`src/transcript_usage.py`, which the worker exchange shares. Texts
 are shortened, common credential shapes are masked in every printed string, paths
 included, and tool inputs are reduced to the tool name and its target identifiers.
 An entry of an unexpected shape is counted in `skipped_entries` and never stops the run.
@@ -71,6 +73,11 @@ import time
 from collections import Counter
 from collections.abc import Collection
 from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:  # run by path from any directory: the checkout holds the counting
+    sys.path.insert(0, str(REPO_ROOT))
+from src import transcript_usage  # noqa: E402
 
 MAX_TEXT = 500
 MAX_COMMAND = 200
@@ -1811,11 +1818,13 @@ def _in_time_order(items: list[dict]) -> list[dict]:
 def _new_sink() -> dict:
     return {"files": {}, "memory": {}, "git_mutations": [], "external": [], "scheduled": [], "unclassified": Counter(),
             "logging": 0, "client_local": Counter(), "scratch": {}, "scratch_tokens": {}, "directories": {}, "refs": {}, "started": [], "ended": {}, "tools": {},
-            "corrections": [], "prompts": [], "user_commands": [], "models": Counter(), "tokens": Counter(),
+            "corrections": [], "prompts": [], "user_commands": [],
             "activity": [],  # the times of the transcript's entries, which bound the memory scan
             "unclassified_commands": [], "skipped": 0, "shell_writes": [],
             "refused": set(),  # ids of the tool calls whose result is a refusal or an error
-            "responses": set(), "sessions": [], "bridges": [], "titles": [], "first": None, "last": None}
+            # the model responses, each counted once with its model and tokens
+            "responses": transcript_usage.Responses(),
+            "sessions": [], "bridges": [], "titles": [], "first": None, "last": None}
 
 
 def scan(entries: list[dict], sink: dict | None = None, actor: str = "main") -> dict:
@@ -1933,15 +1942,11 @@ def _queued(entry: dict, ts, sink: dict, actor: str) -> None:
 
 
 def _assistant(entry: dict, message: dict, ts, cwd, sink: dict, actor: str) -> None:
-    key = message.get("id") or entry.get("requestId") or entry.get("uuid")
+    key = transcript_usage.response_key(entry, message)
     if key is None:
         sink["skipped"] += 1  # its model and tokens cannot be counted once; its content is still read
-    elif key not in sink["responses"]:
-        sink["responses"].add(key)
-        sink["models"][message.get("model") or "unknown"] += 1
-        usage = message.get("usage") or {}
-        for field in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"):
-            sink["tokens"][field] += usage.get(field) or 0
+    else:
+        sink["responses"].add(key, message.get("model"), message.get("usage"))
     for block in _content(entry):
         if not isinstance(block, dict):
             continue
@@ -2092,9 +2097,9 @@ def summarize(sink: dict) -> dict:
         "title": sink["titles"][-1] if sink["titles"] else None,
         "first": sink["first"],
         "last": sink["last"],
-        "models": dict(sink["models"]),
+        "models": dict(sink["responses"].models()),
         "responses": len(sink["responses"]),
-        "tokens": dict(sink["tokens"]),
+        "tokens": sink["responses"].tokens(),
         "prompts": sink["prompts"],
         "user_commands": sink["user_commands"],
         "directories": sorted(sink["directories"]),
