@@ -39,6 +39,30 @@ async def test_the_tools_write_and_read_a_map(served):
 
 
 @pytest.mark.asyncio
+async def test_a_carry_starts_a_map_from_another_one_and_answers_with_counts(served):
+    await server.workmap_update(task_id=TASK, ops=[
+        {"op": "add_node", "id": "goal", "kind": "goal", "title": "Ship it"},
+        {"op": "add_node", "id": "map-code", "title": "Map the code"},
+        {"op": "add_node", "id": "old-plan", "title": "The first plan"},
+        {"op": "add_edge", "from": "map-code", "to": "old-plan", "type": "depends_on"},
+        {"op": "update_node", "id": "old-plan", "status": "superseded", "reason": "Replaced"}])
+    carried = json.loads(await server.workmap_update(task_id="task-2", ops=[{"op": "carry", "from": TASK}]))
+    assert carried["status"] == "applied" and carried["changed"] == [] and carried["revision"] == 3
+    assert carried["workspace"]["root"] == str(served)
+    assert carried["carried"] == {
+        "from": TASK, "revision": 6, "nodes": 2, "edges": 0, "edges_left_out": 1,
+        "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 0, "ids": []},
+                     "refuted": {"count": 0, "ids": []}, "superseded": {"count": 1, "ids": ["old-plan"]}},
+        "was_stale": {"count": 1, "ids": ["map-code"]}}
+    node = json.loads(await server.workmap_view(task_id="task-2", node="map-code"))
+    assert "carried from task-1 at revision 6, where it was planned" in node["view"].splitlines()
+    # The map it came from still reads as it did.
+    assert "[superseded V0] old-plan" in json.loads(await server.workmap_view(task_id=TASK))["view"]
+    missing = json.loads(await server.workmap_update(task_id="task-3", ops=[{"op": "carry", "from": "task-9"}]))
+    assert missing == {"status": "error", "code": "unknown_map", "error": "ops[0]: no work map for task task-9"}
+
+
+@pytest.mark.asyncio
 async def test_a_refused_operation_is_an_error_payload(served):
     payload = json.loads(await server.workmap_update(task_id=TASK, ops=[
         {"op": "add_node", "id": "x", "title": "X"},
@@ -82,6 +106,9 @@ def test_the_tool_texts_state_the_goal_dependency_refusal_and_the_registered_wor
 
     docstring = " ".join(server.workmap_update.__doc__.split())
     assert "and so is a depends_on edge onto a goal" in docstring
+    assert "carry {from, except?}" in docstring and "which it reads and never writes" in docstring
+    assert "No contract or result comes along" in docstring and "One carry per call" in docstring
+    assert "unknown_map" in docstring
     tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
     assert "workspace" in tools["get_subagent_context"].inputSchema["properties"]
 

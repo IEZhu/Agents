@@ -154,6 +154,10 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
         lines.append(f"summary: {node['summary']}")
     if node["reason"]:
         lines.append(f"reason: {node['reason']}")
+    origin = node.get("carried")
+    if origin:
+        lines.append(f"carried from {origin['from']} at revision {origin['revision']}, "
+                     f"where it was {origin['status']}")
     relations = [("after", workmap.targets(node_id, "depends_on")),
                  ("needed by", workmap.sources(node_id, "depends_on")),
                  ("verifies", workmap.targets(node_id, "verifies")),

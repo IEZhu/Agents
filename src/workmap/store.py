@@ -61,8 +61,16 @@ OPERATIONS = {
     "update_node": {"op", "id", "title", "summary", "risk", "status", "reason", "level"},
     "add_edge": {"op", "from", "to", "type"},
     "remove_edge": {"op", "from", "to", "type"},
+    "carry": {"op", "from", "except"},
     "close": {"op"},
 }
+# What a carry leaves in the map it copies from, in the order its answer names them; the answer
+# counts every id of a list and names at most CARRY_LISTED of them.
+LEFT_OUT = ("except", "settled", "refuted", "superseded")
+CARRY_LISTED = 100
+CARRY_NAMED = 10  # the ids a carry's refusal names before it counts the rest
+# The keys of a carried node's origin: the map it came from, that map's revision and the node's status there.
+ORIGIN_KEYS = ("from", "revision", "status")
 
 # One error type for the tools and the binding to catch; codes tell the cases apart.
 WorkmapError = StoreError
@@ -228,7 +236,9 @@ def _new_node(event: dict) -> dict:
     # planned_summary is the parent's own summary: a result replaces summary, a new attempt restores it.
     return {"id": event["id"], "kind": event["kind"], "title": event["title"], "summary": event["summary"],
             "planned_summary": event["summary"], "risk": event["risk"], "status": "planned", "level": "V0",
-            "reason": None, "complexity": None, "refs": {}, **NO_RESULT, "changed": event["rev"]}
+            "reason": None, "complexity": None, "refs": {}, **NO_RESULT, "changed": event["rev"],
+            # Where a carry copied the node from; None for a node the parent added here.
+            "carried": dict(event["carried"]) if "carried" in event else None}
 
 
 def _higher(kept: str | None, prepared: object) -> str | None:
@@ -349,6 +359,15 @@ def _result_fields(summary: object, question: object, handback: object, result_s
     return None
 
 
+def _origin_ok(value: object) -> bool:
+    """A carried node's origin as a carry writes it: a task id, a revision that map reached and a
+    status a carried node can have had, which a refuted or superseded one never was."""
+    return (isinstance(value, dict) and set(value) == set(ORIGIN_KEYS) and _is_identifier(value["from"])
+            and _is_count(value["revision"]) and value["revision"] >= 1
+            and value["status"] in PARENT_STATUSES + SERVER_STATUSES
+            and value["status"] not in ("refuted", "superseded"))
+
+
 def _takes_submission(workmap: WorkMap, node: dict, contract_revision: object) -> bool:
     """What _require_open and the writers' duplicate checks let through: the node's current
     contract, while the node is prepared or needs_attention, before that contract has a result."""
@@ -403,6 +422,8 @@ def _check_event(workmap: WorkMap, event: dict) -> None:
                 and _is_line(event.get("title"), TITLE_MAX)
                 and _is_line(event.get("summary"), SUMMARY_MAX, allow_empty=True)):
             raise ValueError("add_node id, title or summary the writer refuses")
+        if "carried" in event and not _origin_ok(event["carried"]):
+            raise ValueError("add_node origin no carry writes")
     elif op == "update_node":
         _check_update(workmap, event)
     elif op in ("add_edge", "remove_edge"):
@@ -770,8 +791,8 @@ def _reaches(workmap: WorkMap, start: str, goal: str) -> bool:
     return False
 
 
-def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
-    """One parent operation checked against the draft state, as the event that records it."""
+def _operation(workmap: WorkMap, op: object, where: str) -> str:
+    """The kind of one parent operation, once it is an operation the draft state takes."""
     if not isinstance(op, dict) or not isinstance(op.get("op"), str) or op["op"] not in OPERATIONS:
         raise WorkmapError("invalid_request", f"{where} is an object whose op is one of {', '.join(OPERATIONS)}")
     if workmap.closed:
@@ -780,6 +801,12 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
     unknown = set(op) - OPERATIONS[kind]
     if unknown:
         raise WorkmapError("invalid_request", f"{where} has unknown fields: {', '.join(sorted(unknown))}")
+    return kind
+
+
+def _parent_event(workmap: WorkMap, kind: str, op: dict, where: str) -> dict:
+    """One parent operation other than a carry, checked against the draft state, as the event that
+    records it."""
     if kind == "add_node":
         node_id = _node_id(op.get("id"), f"{where}.id")
         if node_id in workmap.nodes:
@@ -842,7 +869,54 @@ def _parent_event(workmap: WorkMap, op: object, where: str) -> dict:
         elif not workmap.has_edge(edge):
             raise WorkmapError("invalid_request", f"{where}: no such edge")
         return {"op": kind, "by": "parent", "from": source, "to": target, "type": edge_type}
-    return {"op": "close", "by": "parent"}
+    if kind == "close":
+        return {"op": "close", "by": "parent"}
+    raise ValueError(kind)  # a carry is many events, which apply writes itself
+
+
+def _carry_plan(source: WorkMap,
+                skip: set[str]) -> tuple[list[dict], list[tuple[str, str, str]], dict[str, list[str]]]:
+    """What a carry copies from ``source``: the nodes a dependant cannot build on yet, in creation
+    order, and every edge between two of them; and the ids it leaves out, by reason. A node named
+    in ``skip`` counts as ``except`` whatever its status."""
+    left_out: dict[str, list[str]] = {reason: [] for reason in LEFT_OUT}
+    kept = []
+    for node in source.nodes.values():
+        if node["id"] in skip:
+            left_out["except"].append(node["id"])
+        elif node["status"] in ("refuted", "superseded"):
+            left_out[node["status"]].append(node["id"])
+        elif settled(node):
+            left_out["settled"].append(node["id"])
+        else:
+            kept.append(node)
+    ids = {node["id"] for node in kept}
+    return kept, [edge for edge in source.edges if edge[0] in ids and edge[1] in ids], left_out
+
+
+def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str, str]]) -> list[dict]:
+    """The events that write a carry's nodes and edges into another map.
+
+    They are the events the parent's own operations write, so a reader that knows no carry folds
+    them all the same. A node arrives as the parent planned it: no contract, no result and none of
+    a result's fields, since its worker belongs to the map it came from. So every status but
+    blocked, which keeps its reason, becomes planned, and the summary is the parent's own."""
+    events: list[dict] = []
+    for node in kept:
+        events.append({"op": "add_node", "by": "parent", "id": node["id"], "kind": node["kind"],
+                       "title": node["title"], "summary": node["planned_summary"], "risk": node["risk"],
+                       "carried": {"from": source.task_id, "revision": source.revision, "status": node["status"]}})
+        if node["status"] == "blocked":
+            events.append({"op": "update_node", "by": "parent", "id": node["id"], "status": "blocked",
+                           "reason": node["reason"]})
+    events.extend({"op": "add_edge", "by": "parent", "from": start, "to": end, "type": edge_type}
+                  for start, end, edge_type in edges)
+    return events
+
+
+def _listed(ids: list[str]) -> dict:
+    """How a carry's answer gives a list of node ids: all counted, the first CARRY_LISTED named."""
+    return {"count": len(ids), "ids": ids[:CARRY_LISTED]}
 
 
 def _result_of(records: list, contract_revision: str) -> dict | None:
@@ -1105,8 +1179,44 @@ class WorkmapStore:
 
     # --- parent writes -------------------------------------------------------------
 
+    def _carry(self, draft: WorkMap, op: dict, where: str) -> tuple[list[dict], dict]:
+        """One carry operation checked against the draft state: the events that copy the open nodes
+        of another map of this workspace, and what the answer says of them. Only the map being
+        written is locked; the other one is read as any reader reads it and never written."""
+        source_id = op.get("from")
+        if not _is_identifier(source_id):
+            raise WorkmapError("invalid_request", f"{where}.from is the task ID of the map to carry from")
+        if source_id == draft.task_id:
+            raise WorkmapError("invalid_request", f"{where}: a map does not carry from itself")
+        source = self._state(self._read(f"{map_key(source_id)}.jsonl"), source_id)
+        if source is None:
+            raise WorkmapError("unknown_map", f"{where}: no work map for task {source_id}")
+        skip = op.get("except", [])
+        if not isinstance(skip, list):
+            raise WorkmapError("invalid_request", f"{where}.except is a list of node ids")
+        for index, node_id in enumerate(skip):
+            if _node_id(node_id, f"{where}.except[{index}]") not in source.nodes:
+                raise WorkmapError("unknown_node", f"{where}.except[{index}]: map {source_id} has no node {node_id}")
+        kept, edges, left_out = _carry_plan(source, set(skip))
+        if not kept:
+            tally = ", ".join(f"{len(ids)} {reason}" for reason, ids in left_out.items())
+            raise WorkmapError("invalid_request", f"{where}: map {source_id} has no node to carry ({tally})")
+        taken = [node["id"] for node in kept if node["id"] in draft.nodes]
+        if taken:
+            more = f" and {len(taken) - CARRY_NAMED} more" if len(taken) > CARRY_NAMED else ""
+            raise WorkmapError("invalid_request", f"{where}: this map already has {', '.join(taken[:CARRY_NAMED])}"
+                                                  f"{more}; name them in except to carry the others")
+        report = {"from": source_id, "revision": source.revision, "nodes": len(kept), "edges": len(edges),
+                  "edges_left_out": len(source.edges) - len(edges),
+                  "left_out": {reason: _listed(ids) for reason, ids in left_out.items()},
+                  "was_stale": _listed([node["id"] for node in kept if is_stale(source, node)])}
+        return _carry_events(source, kept, edges), report
+
     def apply(self, task_id: object, ops: object, expected_revision: object = None) -> dict:
-        """Apply parent operations together, or none of them; the first call creates the map."""
+        """Apply parent operations together, or none of them; the first call creates the map.
+
+        A carry adds ``carried`` to the answer, counts and the ids it left out, and its nodes are
+        not listed in ``changed``."""
         task_id = _task_id(task_id)
         if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
             raise WorkmapError("invalid_request", f"ops is a list of 1 to {MAX_OPS} operations")
@@ -1124,16 +1234,28 @@ class WorkmapStore:
             if current is None:
                 revision += 1
                 events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
+            named: list[dict] = []  # the events of the operations that name their nodes
+            carried = None
             for index, op in enumerate(ops):
-                event = _parent_event(draft, op, f"ops[{index}]")
-                revision += 1
-                event["rev"] = revision
-                _apply_event(draft, event)
-                events.append(event)
+                where = f"ops[{index}]"
+                kind = _operation(draft, op, where)
+                if kind == "carry":
+                    if carried is not None:
+                        raise WorkmapError("invalid_request", f"{where}: one call carries from one map")
+                    written, carried = self._carry(draft, op, where)
+                else:
+                    written = [_parent_event(draft, kind, op, where)]
+                    named.extend(written)
+                for event in written:
+                    revision += 1
+                    event["rev"] = revision
+                    _apply_event(draft, event)
+                    events.append(event)
             self._commit(handle, name, events)
-        changed = sorted({value for event in events for key in ("id", "from", "to")
+        changed = sorted({value for event in named for key in ("id", "from", "to")
                           if isinstance(value := event.get(key), str)})
-        return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed}
+        return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed,
+                **({"carried": carried} if carried is not None else {})}
 
     # --- server writes -------------------------------------------------------------
 

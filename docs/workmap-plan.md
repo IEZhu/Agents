@@ -106,6 +106,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
+| `carried` | Only on a node a `carry` copied from another map: that map's `task_id`, its revision at the copy and the node's status there |
 
 An edge is `{from, to, type}` with `type` one of `depends_on`, `verifies`, `supersedes`
 and `contradicts`. A `depends_on` cycle is refused, and so is a `depends_on` edge onto a
@@ -169,7 +170,7 @@ Two new tools and two changed ones.
 
 **`workmap_update(task_id, ops, expected_revision?, workspace?)`** applies up to 50
 operations atomically: `add_node`, `update_node` (title, summary, risk, a parent-owned
-status with its reason), `add_edge`, `remove_edge`, `close`. It returns the new
+status with its reason), `add_edge`, `remove_edge`, `carry`, `close`. It returns the new
 `revision` and the changed node ids, not the map. The first call creates the map; with
 `expected_revision=0` it is refused with `revision_conflict` when a map of that `task_id`
 already exists, and any other `expected_revision` refuses a stale write the same way. A
@@ -177,6 +178,40 @@ server-owned status is refused with `status_reserved`, `accepted` on a node that
 `validated`, `verified` or `accepted` with `invalid_transition`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal with `invalid_request`, and any write to a closed map with
 `map_closed`. The parent sets level `V4` only together with `accepted`.
+
+`{"op": "carry", "from": "<task_id>", "except": ["<id>", ...]}` starts a map from another
+map of the same workspace, or adds that map's open work to one that exists, so a map kept
+per day or per shift is not written again node by node (#973). It reads the other map,
+open or closed, and never writes it.
+
+- **What it copies.** Every node no dependant can build on yet: one that is not settled as
+  defined above, not `refuted`, not `superseded` and not named in `except`. So a
+  `validated` node below the level it needs is copied and a settled one stays behind. Each
+  comes with its id, kind, title, risk and the parent's own summary, in the order the
+  nodes were created, and with every edge of any type between two copied nodes.
+- **What it leaves.** No contract, result or level, and nothing a result set: the worker
+  of an attempt belongs to the map it ran in. A `blocked` node keeps its status and
+  reason; every other copied node is `planned` at V0, whatever it was. An edge with an end
+  left behind is not copied, so a copied node no longer waits for a dependency that was
+  settled, and no longer shows `stale` for one that was refuted or superseded.
+- **What it records.** Each copied node holds `carried`: the map it came from, that map's
+  revision and the node's status there, which `workmap_view` shows on the node's record.
+  A node carried again names the map it was copied from last, so a reader follows it back
+  one map at a time.
+- **What it answers.** `carried` beside `revision`: `{from, revision, nodes, edges,
+  edges_left_out, left_out: {except, settled, refuted, superseded}, was_stale}`. Each list
+  is `{count, ids}` with every id counted and the first 100 named. `was_stale` names the
+  copied nodes that were stale in the other map, whose mark the copy drops. The copied
+  nodes are not listed, and `changed` names only what the call's other operations touched.
+- **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
+  `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
+  a copied id this map already has (name it in `except`), and a carry that would copy
+  nothing: all `invalid_request` unless a code is given. As with every operation, a refusal
+  writes nothing.
+
+The store writes a carry as the events the parent's own operations write (`add_node` with
+the origin, `update_node` for a blocked node, `add_edge`) in one commit, so a torn write
+applies none of it and a reader that knows no `carry` folds the map all the same.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
@@ -197,7 +232,8 @@ never the raw event log.
   way after each hand-back instead of paying for the whole view again.
 - With `node`: that node's record within 2,000 characters, opening with
   `node <id> (<kind>, risk <risk>, needs <V2 or V3>) [<status> <level>]`, then its title,
-  summary, reason, relations, references (`contract_revision`, `attempt_id`, the pinned
+  summary, reason, `carried from <task_id> at revision <n>, where it was <status>` on a
+  node a `carry` copied, relations, references (`contract_revision`, `attempt_id`, the pinned
   `inputs`, `result_sha256`), check, limitation and finding counts, `hand-back: line` or
   `full`, the worker's `result status`, its `question` and the escalation validation
   named, as `escalation: complexity <c>, reason <r>, tier <t>`, each cut to 300

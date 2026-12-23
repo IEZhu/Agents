@@ -2910,7 +2910,8 @@ async def workmap_update(
     Operations: add_node {id, kind (goal, stage, decision, question), title, summary?, risk?
     (routine, load_bearing, critical)}; update_node {id, title?, summary?, risk?, status?,
     reason?, level?}; add_edge and remove_edge {from, to, type (depends_on, verifies,
-    supersedes, contradicts)}; close {}. The parent sets only planned, accepted, refuted,
+    supersedes, contradicts)}; carry {from, except?}; close {}. The parent sets only
+    planned, accepted, refuted,
     superseded and blocked (the last three with a reason), and level V4 only with accepted,
     when the user accepted the node; a critical node below V3 is accepted only with that V4.
     prepared, validated, needs_attention, verified and
@@ -2918,12 +2919,24 @@ async def workmap_update(
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
     goal, which never settles. The first call creates the map.
 
+    carry copies into this map the open nodes of the map of task `from`, which it reads and
+    never writes: each node that is not settled, refuted, superseded or named in except,
+    with its id, kind, title, risk and the parent's own summary, and every edge between two
+    copied nodes. No contract or result comes along: a blocked node stays blocked with its
+    reason, any other is planned at V0, and its node view names the map, revision and
+    status it came from. An id this map already has is refused: name it in except. One
+    carry per call.
+
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
 
-    Returns JSON: {status: applied, task_id, revision, changed, workspace}. Errors: {status:
-    error, code (invalid_request, unknown_node, status_reserved, invalid_transition, cycle,
-    revision_conflict, map_closed, key_collision, store_full, unsafe_store, workspace), error}.
+    Returns JSON: {status: applied, task_id, revision, changed, carried?, workspace}. A
+    carry's nodes are not in changed; carried is {from, revision, nodes, edges,
+    edges_left_out, left_out: {except, settled, refuted, superseded}, was_stale}, each list
+    as {count, ids (the first 100)}, and was_stale names the copied nodes that were stale
+    there. Errors: {status: error, code (invalid_request, unknown_node, unknown_map,
+    status_reserved, invalid_transition, cycle, revision_conflict, map_closed,
+    key_collision, store_full, unsafe_store, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,
