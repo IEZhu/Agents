@@ -644,7 +644,9 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
 
     import src.server as server
     from src import flow_persona
-    from src.schemas.subagent import PreparationRequest
+    from typing import get_args
+
+    from src.schemas.subagent import Check, PreparationRequest
     from src.workmap import store
 
     catalog = FlowCatalog()
@@ -653,26 +655,47 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
     assert flow_persona.declared(text)["agent"] == "system_architect"
     agents = catalog.directory.parent / "agents"
 
-    # Every backticked snake_case name is a registered tool, one of its parameters, an agent,
-    # or a work-map operation, edge type, risk or status: nothing the flow names is invented.
+    # Every backticked snake_case name is a registered tool, one of its parameters, an agent, a
+    # worker check status, or a work-map operation, edge type, risk or status: nothing is invented.
+    # One-word names are checked where the flow calls them an edge.
     tools = await server.mcp.list_tools()
     registered = {tool.name for tool in tools}
     parameters = {name for tool in tools for name in tool.inputSchema.get("properties", {})}
     known = (registered | parameters | set(store.OPERATIONS) | set(store.EDGE_TYPES) | set(store.RISKS)
              | set(store.PARENT_STATUSES) | set(store.SERVER_STATUSES)
+             | set(get_args(Check.model_fields["status"].annotation))
              | {path.name for path in agents.iterdir() if (path / "system_prompt.mdc").is_file()})
     named = set(re.findall(r"`([a-z][a-z0-9]*_[a-z0-9_]+)", text))
     assert {"workmap_update", "workmap_view", "get_subagent_context"} <= named & registered
     assert sorted(named - known) == []
+    edges = set(re.findall(r"`([a-z_]+)` edges?\b", text))
+    assert {"depends_on", "supersedes", "verifies"} <= edges <= set(store.EDGE_TYPES), edges
 
     # Every worker's agent exists and its result type is one the exchange accepts; a verifier is a review.
     table = text.split("## The map", 1)[1].split("\n**", 1)[0]
     rows = [[cell.strip() for cell in line.split("|")[1:-1]] for line in table.splitlines()
             if line.startswith("| ") and not line.startswith("| Stage") and "---" not in line]
     assert len(rows) == 13, [row[1] for row in rows]
-    limit = PreparationRequest.model_json_schema()["properties"]["workmap_inputs"]["anyOf"][0]["maxItems"]
-    words = {9: "nine", 10: "ten"}
-    assert limit in words and limit - 1 in words, f"pin limit {limit}: update the flow's caps"
+
+    def max_items(schema):
+        """The pin limit wherever the schema of the optional list places it."""
+        values = schema.values() if isinstance(schema, dict) else schema if isinstance(schema, list) else ()
+        if isinstance(schema, dict) and "maxItems" in schema:
+            return schema["maxItems"]
+        return next((found for value in values if (found := max_items(value)) is not None), None)
+
+    limit = max_items(PreparationRequest.model_json_schema()["properties"]["workmap_inputs"])
+    assert isinstance(limit, int), limit
+    numbers = {word: n for n, word in enumerate(
+        "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+        "seventeen eighteen nineteen twenty".split(), 1)}
+
+    def cap(pattern):
+        """The number a sentence of the flow names, written as a word."""
+        found = re.search(pattern, flat)
+        assert found, pattern
+        return numbers[found.group(1)]
+
     for stage, nodes, worker, depends_on, pins in rows:
         names = re.findall(r"`([a-z_]+)`", worker)
         if names:
@@ -682,21 +705,30 @@ async def test_event_storming_runs_on_existing_tools_agents_and_pin_limit():
         if "`verifies`" in nodes:
             assert worker.endswith("`review`"), nodes
         # A decision never settles without a worker result: nothing depends on one or pins one.
-        assert not re.search(r"`(?:roles|mark-[^`]*)`", depends_on + pins), (nodes, depends_on, pins)
+        assert not re.search(r"`(?:roles|role-[^`]*|mark-[^`]*)`", depends_on + pins), (nodes, pins)
         # The brief pins every actors node, and a role package pins the brief and its reports.
+        for every, extra in (("chaos-*", "brief"), ("story-*", "brief"), ("vote-*", "timeline")):
+            if f"every `{every}`" in pins:
+                assert set(re.findall(r"`([^`]+)`", pins)) == {every, extra}, (nodes, pins)
         if nodes.startswith("`actors-"):
-            assert f"at most {words[limit]}" in nodes, nodes
+            assert numbers[re.search(r"at most (\w+)", nodes).group(1)] <= limit, nodes
         if nodes.startswith("`report-"):
-            assert f"at most {words[limit - 1]}" in nodes, nodes
+            assert numbers[re.search(r"at most (\w+)", nodes).group(1)] <= limit - 1, nodes
     examples = flat.split("**The closest canonical agent per role,**", 1)[1].split("with the role's brief", 1)[0]
     for agent in re.findall(r"`([a-z_]+)`", examples):
         assert (agents / agent / "system_prompt.mdc").is_file(), agent
 
     # The tally pins the timeline and one ballot per role, so the role cap is one below the pin limit.
-    assert f"A storm has at most {words[limit - 1]} roles" in flat
-    assert f"Propose at most {words[limit - 1]} roles" in flat
-    assert f"pins at most {words[limit]} work-map nodes (`workmap_inputs`)" in flat
+    roles = cap(r"A storm has at most (\w+) roles")
+    assert roles <= limit - 1 and cap(r"Propose at most (\w+) roles") == roles
+    assert cap(r"pins at most (\w+) work-map nodes \(`workmap_inputs`\)") <= limit
     assert "Never draw a `depends_on` edge onto one" in flat
+    # A role brief becomes a worker's task, so it comes from the parent's own record, never from a
+    # result drawn from the sources; a merge checks each role's stickies arrive unchanged; and a rule
+    # a role cannot meet goes to the user after the second failed attempt instead of looping.
+    assert "copied from its `role-<slug>` node, which only the parent writes" in flat
+    assert "appears exactly once with its text, mark, reference and flag unchanged" in flat
+    assert "After the second failed attempt of the same role on the same rule" in flat
 
 
 def test_protocol_runs_a_named_flow_before_improvising():
