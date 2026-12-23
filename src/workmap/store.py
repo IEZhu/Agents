@@ -67,8 +67,13 @@ OPERATIONS = {
 # What a carry leaves in the map it copies from, in the order its answer names them; the answer
 # counts every id of a list and names at most CARRY_LISTED of them.
 LEFT_OUT = ("except", "settled", "refuted", "superseded")
-CARRY_LISTED = 100
+CARRY_LISTED = 50
 CARRY_NAMED = 10  # the ids a carry's refusal names before it counts the rest
+# The statuses that wait for the parent's decision. A carry copies such a node blocked, with a reason
+# that names where it was, so that no view offers it as ready before the parent has looked.
+CARRY_BLOCKED = ("needs_attention", "disputed")
+# The statuses a carry's answer names its copied nodes by: each one the copy replaces.
+CARRY_WAS = ("prepared", "validated", "needs_attention", "verified", "disputed", "accepted")
 # The keys of a carried node's origin: the map it came from, that map's revision, and the node's
 # status and complexity there.
 ORIGIN_KEYS = ("from", "revision", "status", "complexity")
@@ -886,8 +891,9 @@ def _carry_plan(source: WorkMap,
                 skip: set[str]) -> tuple[list[dict], list[tuple[str, str, str]], dict[str, list[str]], list[str]]:
     """What a carry copies from ``source``: the nodes a dependant cannot build on yet, in creation
     order, and every edge between two of them; the ids it leaves out, by reason, a node named in
-    ``skip`` counting as ``except`` whatever its status; and the copied nodes that lose a dependency
-    which was not settled, so that the copy no longer waits for work that is not done."""
+    ``skip`` counting as ``except`` whatever its status; and the copied nodes to plan again, because
+    the copy takes from them something they still need: a dependency that was not settled, so that
+    they no longer wait for work that is not done, or a node they verify."""
     left_out: dict[str, list[str]] = {reason: [] for reason in LEFT_OUT}
     kept = []
     for node in source.nodes.values():
@@ -900,10 +906,11 @@ def _carry_plan(source: WorkMap,
         else:
             kept.append(node)
     ids = {node["id"] for node in kept}
-    lost = [node["id"] for node in kept
-            if any(target not in ids and not settled(source.nodes[target])
-                   for target in source.targets(node["id"], "depends_on"))]
-    return kept, [edge for edge in source.edges if edge[0] in ids and edge[1] in ids], left_out, lost
+    replan = [node["id"] for node in kept
+              if any(target not in ids and not settled(source.nodes[target])
+                     for target in source.targets(node["id"], "depends_on"))
+              or any(target not in ids for target in source.targets(node["id"], "verifies"))]
+    return kept, [edge for edge in source.edges if edge[0] in ids and edge[1] in ids], left_out, replan
 
 
 def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str, str]]) -> list[dict]:
@@ -911,9 +918,12 @@ def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str,
 
     They are the events the parent's own operations write, so a reader that knows no carry folds
     them all the same. A node arrives as the parent planned it: no contract, no result and none of
-    a result's fields, since its worker belongs to the map it came from. So every status but
-    blocked, which keeps its reason, becomes planned, and the summary is the parent's own. What the
-    node needs stays: its risk, and in its origin the complexity it was prepared with."""
+    a result's fields, since its worker belongs to the map it came from, and the summary is the
+    parent's own. A blocked node stays blocked with its reason. One that waited for the parent's
+    decision (CARRY_BLOCKED) arrives blocked too, with a reason that names where it was: copied as
+    planned it would be offered as ready, and a new worker would be launched in place of that
+    decision. Every other status becomes planned. What the node needs stays: its risk, and in its
+    origin the complexity it was prepared with."""
     events: list[dict] = []
     for node in kept:
         events.append({"op": "add_node", "by": "parent", "id": node["id"], "kind": node["kind"],
@@ -921,8 +931,14 @@ def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str,
                        "carried": {"from": source.task_id, "revision": source.revision, "status": node["status"],
                                    "complexity": node["complexity"]}})
         if node["status"] == "blocked":
-            events.append({"op": "update_node", "by": "parent", "id": node["id"], "status": "blocked",
-                           "reason": node["reason"]})
+            reason = node["reason"]
+        elif node["status"] in CARRY_BLOCKED:
+            reason = (f"Carried from {source.task_id} at revision {source.revision}, where it was "
+                      f"{node['status']}: decide there, then set it to planned")
+        else:
+            continue
+        events.append({"op": "update_node", "by": "parent", "id": node["id"], "status": "blocked",
+                       "reason": reason})
     events.extend({"op": "add_edge", "by": "parent", "from": start, "to": end, "type": edge_type}
                   for start, end, edge_type in edges)
     return events
@@ -1211,7 +1227,7 @@ class WorkmapStore:
         for index, node_id in enumerate(skip):
             if _node_id(node_id, f"{where}.except[{index}]") not in source.nodes:
                 raise WorkmapError("unknown_node", f"{where}.except[{index}]: map {source_id} has no node {node_id}")
-        kept, edges, left_out, lost = _carry_plan(source, set(skip))
+        kept, edges, left_out, replan = _carry_plan(source, set(skip))
         if not kept:
             tally = ", ".join(f"{len(ids)} {reason}" for reason, ids in left_out.items())
             raise WorkmapError("invalid_request", f"{where}: map {source_id} has no node to carry ({tally})")
@@ -1220,17 +1236,20 @@ class WorkmapStore:
             more = f" and {len(taken) - CARRY_NAMED} more" if len(taken) > CARRY_NAMED else ""
             raise WorkmapError("invalid_request", f"{where}: this map already has {', '.join(taken[:CARRY_NAMED])}"
                                                   f"{more}; name them in except to carry the others")
-        report = {"from": source_id, "revision": source.revision, "nodes": len(kept), "edges": len(edges),
-                  "edges_left_out": len(source.edges) - len(edges),
+        was = {status: [node["id"] for node in kept if node["status"] == status] for status in CARRY_WAS}
+        report = {"from": source_id, "revision": source.revision, "closed": source.closed,
+                  "nodes": len(kept), "edges": len(edges), "edges_left_out": len(source.edges) - len(edges),
                   "left_out": {reason: _listed(ids) for reason, ids in left_out.items()},
-                  "lost_dependencies": _listed(lost)}
+                  "replan": _listed(replan),
+                  "was": {status: _listed(ids) for status, ids in was.items() if ids}}
         return _carry_events(source, kept, edges), report
 
     def apply(self, task_id: object, ops: object, expected_revision: object = None) -> dict:
         """Apply parent operations together, or none of them; the first call creates the map.
 
-        A carry adds ``carried`` to the answer, counts and the ids it left out, and its nodes are
-        not listed in ``changed``."""
+        A carry adds ``carried`` to the answer: whether the map it read is closed, counts, the ids
+        it left out by reason, the copied nodes to plan again (``replan``) and the copied nodes by
+        the status the copy replaced (``was``). Its nodes are not listed in ``changed``."""
         task_id = _task_id(task_id)
         if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
             raise WorkmapError("invalid_request", f"ops is a list of 1 to {MAX_OPS} operations")

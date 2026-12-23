@@ -190,26 +190,45 @@ open or closed, and never writes it.
   comes with its id, kind, title, risk and the parent's own summary, in the order the
   nodes were created, and with every edge of any type between two copied nodes.
 - **What it leaves.** No contract, result or level, and nothing a result set: the worker
-  of an attempt belongs to the map it ran in. A `blocked` node keeps its status and
-  reason; every other copied node is `planned` at V0, whatever it was. What a node needs
-  stays: its risk, and the highest complexity it was prepared with, so a node that needed
-  V3 because it was once prepared as `high` still does. A result left behind stays in the
-  other map: `workmap_inputs` cannot pin it here, so read it there with
+  of an attempt belongs to the map it ran in. What a node needs stays: its risk, and the
+  highest complexity it was prepared with, so a node that needed V3 because it was once
+  prepared as `high` still does. A result left behind stays in the other map:
+  `workmap_inputs` cannot pin it here, so read it there with
   `workmap_view(node=..., detail="result")`, or finish the stage that needs it there.
+- **The status a node arrives with.** `planned` stays `planned` and `blocked` stays
+  `blocked` with its reason. A `needs_attention` or `disputed` node waited for the
+  parent's decision, so it arrives `blocked` too, with the reason `Carried from <task_id>
+  at revision <n>, where it was <status>: decide there, then set it to planned`: copied as
+  `planned` it would be listed as ready and a new worker launched in place of that
+  decision. Every other status (`prepared`, `validated`, an `accepted` node below the
+  level it needs) becomes `planned` at V0, and such a node is ready once nothing it
+  depends on is unsettled here. While a copied node is still `planned` or `blocked`, its
+  line in the map view ends with `(was <status>)` when a worker or an acceptance had given
+  it another status in the map it came from.
 - **Edges that are cut.** An edge with an end left behind is not copied. A copied node
   therefore no longer waits for a dependency that was settled, which is the point; it also
   no longer waits for one that was left behind unsettled, because it was refuted,
-  superseded or named in `except`, and no longer shows `stale`. The answer names those
-  nodes in `lost_dependencies`: re-plan them, or add the dependency again with `add_edge`
-  when this map has the node.
+  superseded or named in `except`, and no longer shows `stale`; and a copied verifier of a
+  node left behind has nothing to verify. The answer names those nodes in `replan`:
+  re-plan them, or add the edge again with `add_edge` when this map has the node.
 - **What it records.** Each copied node holds `carried`: the map it came from, that map's
   revision, and the node's status and complexity there; `workmap_view` shows the first
   three on the node's record. A node carried again names the map it was copied from last,
   so a reader follows it back one map at a time.
-- **What it answers.** `carried` beside `revision`: `{from, revision, nodes, edges,
-  edges_left_out, left_out: {except, settled, refuted, superseded}, lost_dependencies}`.
-  Each list is `{count, ids}` with every id counted and the first 100 named. The copied
-  nodes are not listed, and `changed` names only what the call's other operations touched.
+- **What it answers.** `carried` beside `revision`: `{from, revision, closed, nodes,
+  edges, edges_left_out, left_out: {except, settled, refuted, superseded}, replan, was}`.
+  `closed` says whether the map it read is closed. `was` holds the copied nodes whose
+  status the copy replaced, by that status (`prepared`, `validated`, `needs_attention`,
+  `verified`, `disputed`, `accepted`), each present only when it names a node. Every list
+  is `{count, ids}` with every id counted and the first 50 named. The copied nodes are not
+  listed otherwise, and `changed` names only what the call's other operations touched.
+- **Before and after.** The other map is never written, so it stays open with the same
+  open nodes, and the server cannot tell whether a worker of a `prepared` node still runs:
+  its result is recorded in the map it was prepared in, or refused for good once that map
+  is closed, and never reaches the copy. So first wait for the attempts still running
+  there, or decide what to do with them; accept there what only waits for acceptance;
+  then carry, read `was` and `replan` before launching anything, and close the other map
+  with `close`, so that no reader takes it for the day's live work.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
   `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
   a copied id this map already has (name it in `except`), and a carry that would copy
@@ -230,7 +249,9 @@ never the raw event log.
 - With `task_id`: the top-down view within `budget` characters (3,000 by default, 500 to
   8,000): a header `map <task_id> · revision <n>`, then one line per node in dependency
   order, `[<status> <level>] <id>: <title> (after <ids>) (verifies <ids>) — <summary>`
-  with `stale` after the level of a stale node, then the `ready:` and `needs attention:`
+  with `stale` after the level of a stale node and `(was <status>)` before the summary of
+  a node a `carry` copied from a worker's or an accepted status, then the `ready:` and
+  `needs attention:`
   lists, each naming at most ten nodes and counting the rest (`and <n> more`). When the
   budget runs short the summaries go first, then the last nodes, counted in
   `… <n> more nodes: read them with since or node`.
@@ -702,15 +723,23 @@ contracts carry no such field and are unaffected. Settle or abandon the bound at
 before rolling back; the maps under `data/workmap/` stay on disk and are read again once
 this version returns.
 
+A map written with `carry` reads the same in a version that knows no `carry`, because its
+events are the ones every version writes; such a reader only ignores a node's `carried`
+field. It therefore shows no origin, and takes the level a copied node needs from its risk
+alone: a node that needs V3 only because it was once prepared as `high` needs V2 there
+until this version returns. The origin's four fields are fixed: a reader of this version
+skips the whole commit of a node whose origin holds any other.
+
 ## Cost
 
 - **Tool list.** Every tool's description is loaded into every session. Reviewers
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
   with the context-size audit before merging.
-  `carry` took the `workmap_update` description to just under 2,000 characters, counted
-  with the docstring indent an interpreter before Python 3.13 keeps; a test holds it below
-  the 2,048 at which Claude Code cuts a description.
+  `carry` took the `workmap_update` description to about 1,940 characters, counted with
+  the docstring indent an interpreter before Python 3.13 keeps; a test holds it below the
+  2,048 at which Claude Code cuts a description, so a further sentence there needs one
+  taken out.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move

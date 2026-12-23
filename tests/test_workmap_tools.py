@@ -51,10 +51,10 @@ async def test_a_carry_starts_a_map_from_another_one_and_answers_with_counts(ser
     assert carried["status"] == "applied" and carried["changed"] == [] and carried["revision"] == 3
     assert carried["workspace"]["root"] == str(served)
     assert carried["carried"] == {
-        "from": TASK, "revision": 6, "nodes": 2, "edges": 0, "edges_left_out": 1,
+        "from": TASK, "revision": 6, "closed": False, "nodes": 2, "edges": 0, "edges_left_out": 1,
         "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 0, "ids": []},
                      "refuted": {"count": 0, "ids": []}, "superseded": {"count": 1, "ids": ["old-plan"]}},
-        "lost_dependencies": {"count": 1, "ids": ["map-code"]}}
+        "replan": {"count": 1, "ids": ["map-code"]}, "was": {}}
     node = json.loads(await server.workmap_view(task_id="task-2", node="map-code"))
     assert "carried from task-1 at revision 6, where it was planned" in node["view"].splitlines()
     # The map it came from still reads as it did.
@@ -108,7 +108,8 @@ def test_the_tool_texts_state_the_goal_dependency_refusal_and_the_registered_wor
     docstring = " ".join(server.workmap_update.__doc__.split())
     assert "and so is a depends_on edge onto a goal" in docstring
     assert "carry {from, except?}" in docstring and "which is only read" in docstring
-    assert "No contract or result comes along" in docstring and "One carry per call" in docstring
+    assert "without contract or result" in docstring and "One carry per call" in docstring
+    assert "in replan and was, the copied nodes to look at before they run" in docstring
     assert "unknown_map" in docstring
     tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
     assert "workspace" in tools["get_subagent_context"].inputSchema["properties"]

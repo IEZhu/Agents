@@ -2919,19 +2919,18 @@ async def workmap_update(
     settles. The first call creates the map.
 
     carry copies the open nodes of the map of task `from`, which is only read: each node not
-    settled, refuted, superseded or named in except, with its id, kind, title, risk, the
-    parent's own summary and the edges between copied nodes. No contract or result comes
-    along: blocked stays blocked with its reason, any other is planned at V0. An id this map
-    already has is refused: name it in except. One carry per call.
+    settled, refuted, superseded or named in except, with its id, kind, title, risk, summary
+    and the edges between copied nodes, without contract or result. A copied node is planned,
+    or blocked if it was blocked or waited for the parent. One carry per call.
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
 
     Returns JSON: {status: applied, task_id, revision, changed, carried?, workspace}; carried
-    counts a carry and names what it left out, and its nodes are not in changed. Errors:
-    {status: error, code (invalid_request, unknown_node, unknown_map, status_reserved,
-    invalid_transition, cycle, revision_conflict, map_closed, key_collision, store_full,
-    unsafe_store, workspace), error}.
+    counts a carry and names what it left out and, in replan and was, the copied nodes to
+    look at before they run. Errors: {status: error, code (invalid_request, unknown_node,
+    unknown_map, status_reserved, invalid_transition, cycle, revision_conflict, map_closed,
+    key_collision, store_full, unsafe_store, workspace), error}.
     """
     debug_log("workmap_update", "req", {"ops": len(ops) if isinstance(ops, list) else None})
     return await _workmap_call("workmap_update", ctx, workspace, writing=True,

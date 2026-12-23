@@ -132,14 +132,27 @@ def test_a_node_record_says_where_a_carry_copied_it_from(store):
     store.apply("task-2", [{"op": "carry", "from": TASK}, {"op": "add_node", "id": "new", "title": "Added here"}])
     carried = store.load("task-2")
     # Prepared as high where it came from, the node still needs V3 here.
-    assert render_node(carried, "map-code").splitlines()[:3] == [
-        "node map-code (stage, risk routine, needs V3) [planned V0]", "title: Map the code",
-        "carried from task-1 at revision 7, where it was prepared"]
-    assert render_node(carried, "write").splitlines()[2:5] == [
-        "summary: The change itself", "reason: Waiting for the map",
-        "carried from task-1 at revision 7, where it was blocked"]
+    record = render_node(carried, "map-code").splitlines()
+    assert record[0] == "node map-code (stage, risk routine, needs V3) [planned V0]"
+    assert "carried from task-1 at revision 7, where it was prepared" in record
+    record = render_node(carried, "write").splitlines()
+    assert "reason: Waiting for the map" in record and "carried from task-1 at revision 7, where it was blocked" in record
     assert "carried from" not in render_node(carried, "new")
     assert "carried from" not in render_node(store.load(TASK), "map-code")
+
+
+def test_the_map_says_what_a_carried_node_was_until_an_attempt_starts_here(store):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.apply(TASK, [{"op": "update_node", "id": "write", "status": "blocked", "reason": "Waiting for the map"}])
+    store.apply("task-2", [{"op": "carry", "from": TASK}])
+    lines = render_map(store.load("task-2")).splitlines()
+    assert "[planned V0] map-code: Map the code (was prepared)" in lines
+    # A status the parent gave is the node's own again here: nothing to mark.
+    assert "[blocked V0] write: Write it (after map-code) — The change itself" in lines
+    assert "[planned V0] goal: Ship the feature" in lines
+    store.record_prepared("task-2", "map-code", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    assert "[prepared V0] map-code: Map the code" in render_map(store.load("task-2")).splitlines()
+    assert "(was " not in render_map(store.load(TASK))
 
 
 def test_a_node_record_says_why_its_submissions_were_invalid_in_any_status(store):
