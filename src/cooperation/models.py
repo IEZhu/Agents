@@ -10,7 +10,8 @@ import math
 from typing import Annotated, Any, ClassVar, Literal, TypeVar
 
 from pydantic import (AfterValidator, BaseModel, ConfigDict, Field, RootModel,
-                      StringConstraints, TypeAdapter, model_validator)
+                      SerializerFunctionWrapHandler, StringConstraints, TypeAdapter,
+                      model_serializer, model_validator)
 from pydantic.json_schema import models_json_schema
 
 from src.request_diagnostics import MESSAGE_MAX, PATH_MAX
@@ -609,13 +610,11 @@ DiagnosticCode = Literal["missing", "unknown_field", "invalid_type", "not_one_of
                          "invalid_format", "invalid_value", "malformed_request", "unknown_argument"]
 
 
+# One problem of a refused request: where it is and what the contract expects there. ``path``
+# is a JSON path from the request object, ``$``; a problem with the tool's own arguments
+# starts with ``arguments`` instead. No field carries a value of the request. This is a
+# comment because the schema export would carry a docstring as a description.
 class Diagnostic(StrictModel):
-    """One problem of a refused request: where it is and what the contract expects there.
-
-    ``path`` is a JSON path from the request object, ``$``; a problem with the tool's own
-    arguments starts with ``arguments`` instead. No field carries a value of the request.
-    """
-
     path: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=PATH_MAX)]
     code: DiagnosticCode
     message: Annotated[str, StringConstraints(strict=True, min_length=1, max_length=MESSAGE_MAX)]
@@ -639,6 +638,17 @@ class ErrorResponse(StrictModel):
     next_free_at: Timestamp | None = None
     # Set on a request refused for its shape, invalid_request or unsupported_version (#599).
     diagnostics: Annotated[list[Diagnostic], Field(max_length=MAX_DIAGNOSTICS)] = Field(default_factory=list)
+
+    @model_serializer(mode="wrap")
+    def _without_empty_diagnostics(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        # An answer without diagnostics is sent without the key, so every error that is not a
+        # shape refusal stays what it was before the field existed. A client can still check
+        # answers against the closed schema it listed before #787 opened the listing, and a
+        # key that schema does not name fails every answer that carries it, also a default.
+        data = handler(self)
+        if not self.diagnostics:
+            data.pop("diagnostics", None)
+        return data
 
 
 class IdentityProjection(StrictModel):

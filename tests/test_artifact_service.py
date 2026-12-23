@@ -176,6 +176,27 @@ def test_argument_refusal_names_a_bounded_number_of_problems():
             validate_arguments(name, arguments)
 
 
+def test_a_call_with_far_too_many_arguments_is_refused_before_each_is_validated(monkeypatch):
+    """The work of a refusal is bounded by what the tool takes, not by what the caller sent."""
+    from src import request_diagnostics
+    from src.artifacts.service import MAX_NAMED_PROBLEMS, validate_arguments
+
+    described = []
+    diagnostics = request_diagnostics.diagnostics
+    monkeypatch.setattr(request_diagnostics, "diagnostics",
+                        lambda *args: described.append(args) or diagnostics(*args))
+    reference = {"manifest_id": "manifest_" + "a" * 32, "manifest_sha256": "a" * 64}
+    at_the_bound = {**reference, **{f"name_{index}": "sentinel-private" for index in range(MAX_NAMED_PROBLEMS)}}
+    with pytest.raises(ValueError) as caught:
+        validate_arguments("artifact_manifest_get", at_the_bound)
+    assert len(described) == 1 and str(caught.value).count("Unknown field.") == MAX_NAMED_PROBLEMS
+    with pytest.raises(ValueError) as caught:
+        validate_arguments("artifact_manifest_get", {**at_the_bound, "one_more": "sentinel-private"})
+    assert len(described) == 1
+    assert str(caught.value) == ("Invalid artifact arguments. The call has 8 arguments; "
+                                 "the tool takes: manifest_id, manifest_sha256.")
+
+
 @pytest.mark.asyncio
 async def test_storage_failures_do_not_echo_paths_content_or_credentials(tmp_path, monkeypatch, caplog):
     client = workspace(tmp_path)

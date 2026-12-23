@@ -11,9 +11,13 @@ escaped by ``segment``. A validator's own message is shown as it is: write it wi
 value it refuses.
 
 Pydantic adds to an error's location the tag of a discriminated union's branch and the label
-of a plain union's; neither is a key of the request, and neither reaches a path. Below a
-plain union the schema does not say which branch a label names, so a diagnostic there has
-its path and code but no hint from the schema.
+of a plain union's; neither is a key of the request. The tag never reaches a path. A label
+is dropped where it follows a field or a list item whose schema lists the branches, and the
+problems of every branch then stand under that one path. Below a plain union the schema
+does not say which branch a label names, so a diagnostic there has its path and code but no
+hint from the schema, and a label keeps its place in three shapes: a union as the value of
+a mapping, a union below another plain union, and a union whose branches share one JSON
+schema. No cooperation or artifact request model has a plain union.
 """
 from __future__ import annotations
 
@@ -100,9 +104,13 @@ def _tags(node: dict | None) -> tuple[str | None, list[str]]:
 
 
 def _plain_union(node: dict) -> bool:
-    """Whether the schema is a union of several branches that no field selects."""
+    """Whether the schema is a union of several branches that no field selects.
+
+    An object that states a rule of its own with ``anyOf`` or ``oneOf`` beside its
+    ``properties`` is not one: pydantic adds no label there, and the next part is a real key.
+    """
     branches = [branch for branch in node.get("anyOf") or node.get("oneOf") or () if branch != _NULL]
-    return len(branches) > 1 and not node.get("discriminator")
+    return len(branches) > 1 and not node.get("discriminator") and "properties" not in node
 
 
 def _locate(root: dict[str, Any], location: tuple) -> tuple[list, dict | None, Any]:

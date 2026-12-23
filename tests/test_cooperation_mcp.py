@@ -251,7 +251,8 @@ async def test_http_retains_external_access_and_single_lifecycle(checkouts, coor
             assert denied["error"] == "scope_denied"
             # A well-formed request for a checkout outside the grant is not a shape refusal.
             assert denied["message"] == "Checkout is outside registered physical access."
-            assert denied["diagnostics"] == []
+            # Only a shape refusal carries diagnostics; any other error is sent without the key.
+            assert "diagnostics" not in denied
             misshapen = {**registration(external), "scope": [
                 {"resource_type": "path", "resource_key": "file.py", "access": "write"}]}
             refused = await call(http, "cooperation_register", {"request": misshapen}, identity)

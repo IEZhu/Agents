@@ -85,6 +85,11 @@ def validate_arguments(name, arguments):
     model = REQUEST_MODELS.get(name)
     if type(arguments) is not dict or model is None:
         raise ValueError(INVALID_ARGUMENTS)
+    if len(arguments) > len(model.model_fields) + MAX_NAMED_PROBLEMS:
+        # More names than the tool takes and a refusal would name: validation would build an
+        # error for each of them, so its work would grow with the call and not with the answer.
+        raise ValueError(f"{INVALID_ARGUMENTS} The call has {len(arguments)} arguments; "
+                         f"the tool takes: {', '.join(model.model_fields)}.")
     try:
         return model.model_validate(arguments)
     except ValidationError as error:

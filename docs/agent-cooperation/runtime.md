@@ -113,7 +113,8 @@ left out here):
 
 A rule the service checks after the shape, such as a snapshot time in the
 future, also answers `invalid_request`, with its own `message` and no
-`diagnostics`.
+`diagnostics`. Every error that is not a shape refusal is sent without the
+`diagnostics` key, as it was before the field existed.
 
 For `stale_revision` or `stale_generation`, read current state and reconcile
 before retrying. An `acquire`, `heartbeat`, `checkpoint` or

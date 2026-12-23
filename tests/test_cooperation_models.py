@@ -769,6 +769,20 @@ def test_the_label_of_a_plain_union_branch_is_not_a_path_segment():
     assert total == 4 and [(item["path"], item["message"]) for item in found] == [
         ("$.value", "Must be an integer."), ("$.value[0]", "Must be an integer."),
         ("$.other.key", "Must be an integer."), ("$.other", "Must be an integer.")]
+    # An object that states a rule of its own with oneOf is no union: its keys stay in the path.
+    ruled = create_model(
+        "Ruled", name=(str, ...), content=(str | None, None), source_path=(str | None, None),
+        __config__=ConfigDict(extra="forbid", strict=True, json_schema_extra={
+            "oneOf": [{"required": ["content"]}, {"required": ["source_path"]}]}))
+    for model, value, prefix in ((ruled, {"name": 7, "zz": 1}, "$"),
+                                 (create_model("Holder", __config__=ConfigDict(extra="forbid"), inner=(ruled, ...)),
+                                  {"inner": {"name": 7, "zz": 1}}, "$.inner")):
+        with pytest.raises(ValidationError) as error:
+            model.model_validate(value)
+        found, _ = request_diagnostics.diagnostics(error.value, model, 10)
+        assert [(item["path"], item["message"]) for item in found] == [
+            (f"{prefix}.name", "Must be a string."),
+            (f"{prefix}.zz", "Unknown field. This object takes: name, content, source_path.")]
 
 
 def test_an_unknown_field_name_is_shown_bounded_and_escaped():
@@ -827,6 +841,36 @@ def test_a_path_and_a_message_are_cut_to_the_bounds_the_response_declares():
     assert problem == {"path": ("$" + f".{key}" * 6)[:request_diagnostics.PATH_MAX], "code": "missing",
                        "message": "Required: an integer."}
     assert len(problem["path"]) == request_diagnostics.PATH_MAX
+
+
+# What an error answer held before the diagnostics field existed.
+ERROR_FIELDS_BEFORE_DIAGNOSTICS = {
+    "protocol", "status", "error", "message", "revision", "generation", "minimum_cursor", "cycle",
+    "cycle_truncated", "service_epoch", "claim_ids", "owner", "participant_id", "resource_key", "next_free_at"}
+
+
+@pytest.mark.parametrize("response_type", [RegisterResponse, ReadResponse, ApplyResponse,
+                                           SendResponse, ReceiveResponse, AckResponse])
+def test_an_error_without_diagnostics_is_sent_as_it_was_before_the_field(response_type):
+    """A client may still check answers against the closed schema it listed before #787.
+
+    A key that schema does not name fails every answer that carries it, also a default (#628),
+    so only a shape refusal may send the new one.
+    """
+    for error in ({"error": "stale_revision", "message": "Read again", "revision": 7},
+                  {"error": "store_unavailable", "message": "No coordinator"},
+                  {"error": "invalid_request", "message": "Snapshot time cannot be in the future", "diagnostics": []}):
+        answer = response_type.model_validate({"protocol": PROTOCOL, "status": "error", **error})
+        assert answer.root.diagnostics == []
+        sent = answer.model_dump(mode="json", by_alias=True)
+        assert set(sent) == ERROR_FIELDS_BEFORE_DIAGNOSTICS
+        assert json.loads(answer.model_dump_json(by_alias=True)) == sent
+    shaped = refused("register", {**REGISTRATION, "scope": []})
+    sent = response_type.model_validate(shaped).model_dump(mode="json", by_alias=True)
+    assert set(sent) == ERROR_FIELDS_BEFORE_DIAGNOSTICS | {"diagnostics"}
+    assert sent["diagnostics"] == shaped["diagnostics"] and len(sent["diagnostics"]) == 1
+    # The model still declares the field: the exported schema is what a caller validates against.
+    assert "diagnostics" in json_schemas()["schemas"]["ErrorResponse"]["properties"]
 
 
 def test_diagnostic_codes_and_request_models_cover_what_the_server_uses():

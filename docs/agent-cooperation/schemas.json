@@ -1387,7 +1387,6 @@
     },
     "Diagnostic": {
       "additionalProperties": false,
-      "description": "One problem of a refused request: where it is and what the contract expects there.\n\n``path`` is a JSON path from the request object, ``$``; a problem with the tool's own\narguments starts with ``arguments`` instead. No field carries a value of the request.",
       "properties": {
         "path": {
           "maxLength": 256,
