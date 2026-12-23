@@ -552,6 +552,25 @@ def test_pr_review_autodev_blocks_at_the_round_limit_while_a_required_review_is_
     assert decide(2).decision == "resume"
 
 
+def test_pr_review_autodev_asks_a_resumed_runs_worker_service_for_the_second_review():
+    """CodeRabbit on #1030: a resumed run opens a fresh worker service, so its worker log no longer held the
+    code-review-pass of another family that the run before it had accepted for the same head, and with no
+    Copilot review it reported the second review missing although one existed."""
+    review = " ".join(FlowCatalog().load("pr-review").content.split())
+    autodev = review[review.index("## Autodev mode"):]
+    # On to each sentence's end, so another source of the review or another way out fails the pin.
+    for phrase in ("A run the gate resumed opens a fresh worker service, whose `{state_copy}/worker-log.json` lists "
+                   "no attempt of an earlier run, so before such a run reports the second review missing it asks its "
+                   "own worker service for a fresh code-review-pass of the final head, as item 1 requests a review "
+                   "(the handover bundle, then `{worker_cmd} review` and `{worker_cmd} wait`), decides that pass's "
+                   "findings as item 1 says, and counts it only when its `client_applied` is a client of another "
+                   "family than the stages that wrote the change.",
+                   "When the stage has no `{worker_cmd}`, that pass falls back to the writer's family, or the worker "
+                   "service refuses it or it fails, the run ends `review_status: blocked` naming the missing review, "
+                   "as above."):
+        assert phrase in autodev, phrase
+
+
 def test_other_surfaces_no_longer_say_a_push_starts_a_coderabbit_review():
     """The issue flows, the queue and the playbook said that a push started the bots' reviews."""
     catalog = FlowCatalog()

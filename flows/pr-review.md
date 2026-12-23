@@ -1327,8 +1327,19 @@ covered (item 1). Merging, closing and deleting stay with the owner
     family than the stages that wrote the change covers the final head, itself
     or as step 5 lets a review of an earlier head count, the run ends
     `review_status: blocked` with that missing review as the reason, for the
-    owner, never `complete` or `complete_with_followups`. A job that no runner
-    picked up is re-run by an
+    owner, never `complete` or `complete_with_followups`. A run the gate
+    resumed opens a fresh worker service, whose
+    `{state_copy}/worker-log.json` lists no attempt of an earlier run, so
+    before such a run reports the second review missing it asks its own
+    worker service for a fresh code-review-pass of the final head, as item 1
+    requests a review (the handover bundle, then `{worker_cmd} review` and
+    `{worker_cmd} wait`), decides that pass's findings as item 1 says, and
+    counts it only when its `client_applied` is a client of another family
+    than the stages that wrote the change. When the stage has no
+    `{worker_cmd}`, that pass falls back to the writer's family, or the worker
+    service refuses it or it fails, the run ends `review_status: blocked`
+    naming the missing review, as above. A job that no runner picked up is
+    re-run by an
     interactive run as [step 1](#1-establish-the-current-state) says; a runner
     session cannot re-run it, so it names the run, the job and `run-now --mode
     resume --pr N` and ends `review_status: blocked` with that reason, for the
