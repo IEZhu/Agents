@@ -222,17 +222,21 @@ The epic #908 is a plan of small pull requests in seven phases rather than one d
 That check is reproducible from this document, because the theme sections below carry the numbers it used:
 
 ```bash
+(
+set -euo pipefail
 theme_numbers() { sed -n '/^## Themes and coverage/,/^## What is not planned/p' docs/roadmap.md \
   | grep -E '^#[0-9]+(, #[0-9]+)*\.$' | grep -oE '[0-9]+'; }
 mapped() { theme_numbers | sort -u; }
-open_issues() { gh issue list --repo IEZhu/Agents --state open --limit 1000 --json number,labels \
-  -q '.[] | select(all(.labels[]; .name != "autodev:close-report")) | .number' | sort -u; }
-theme_numbers | sort | uniq -d       # listed under two themes
-comm -23 <(mapped) <(open_issues)   # placed here, no longer open
-comm -13 <(mapped) <(open_issues)   # open, not placed here
+open=$(gh api --paginate 'repos/IEZhu/Agents/issues?state=open&per_page=100' \
+  --jq '.[] | select(.pull_request | not) | select(all(.labels[]; .name != "autodev:close-report")) | .number' \
+  | sort -u)                                   # a failed read stops the block here
+theme_numbers | sort | uniq -d                 # listed under two themes
+comm -23 <(mapped) <(printf '%s\n' "$open")   # placed here, no longer open
+comm -13 <(mapped) <(printf '%s\n' "$open")   # open, not placed here
+)
 ```
 
-The duplicate check prints nothing. On 2026-12-22 the first list holds the 8 issues closed since the snapshot and the second is empty. Every command reads only the theme lines, the lines that hold nothing but issue numbers: the prose of this section names some numbers a second time, the W0 issues among them, and counting it would hide an issue missing from its theme. The duplicate check runs before any `sort -u`, which would hide a number listed twice. Run later, the first list grows with every close and the second with every new issue, which is also the signal that the map needs a fresh run rather than an edit.
+The duplicate check prints nothing. On 2026-12-22 the first list holds the 8 issues closed since the snapshot and the second is empty. The open issues are read page by page, so no limit cuts the list, and the block runs in a subshell with `set -euo pipefail`, so a failed GitHub read stops it instead of comparing the map against an empty list. `mapped` and the duplicate check read only the theme lines, the lines that hold nothing but issue numbers: the prose of this section names some numbers a second time, the W0 issues among them, and counting it would hide an issue missing from its theme. The duplicate check runs before any `sort -u`, which would hide a number listed twice. Run later, the first list grows with every close and the second with every new issue, which is also the signal that the map needs a fresh run rather than an edit.
 
 | Theme | Issues | Level | Wave |
 |---|---|---|---|
