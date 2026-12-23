@@ -95,11 +95,13 @@ async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspa
     memo = (str(root), task_id, _sha256(known))
     cached = _FACTS_MANIFESTS.get(memo)
     if cached is not None:
+        # Another preparation may change the memo while this one awaits, so it is read again after.
         reused = await _verified(ctx, client, cached)
         if reused is not None:
-            _FACTS_MANIFESTS.move_to_end(memo)
+            if memo in _FACTS_MANIFESTS:
+                _FACTS_MANIFESTS.move_to_end(memo)
             return reused
-        del _FACTS_MANIFESTS[memo]
+        _FACTS_MANIFESTS.pop(memo, None)
     manifest, _ = await _pin(ctx, task_id, [], client, known=known)
     _FACTS_MANIFESTS[memo] = manifest
     while len(_FACTS_MANIFESTS) > _FACTS_MANIFESTS_MAX:

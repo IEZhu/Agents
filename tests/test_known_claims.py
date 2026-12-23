@@ -215,3 +215,20 @@ async def test_a_request_without_task_id_takes_the_facts_manifest_task(artifact_
     receipt = await call("get_subagent_context", {**request(known_claims=two_claims), "task_id": None})
     assert receipt["status"] == "prepared", receipt
     assert receipt["task_id"] == contract_of(receipt)["artifact_manifest"]["task_id"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("still_valid", [True, False])
+async def test_a_memo_entry_dropped_while_a_retry_awaits_breaks_nothing(artifact_worker_tree, served, two_claims,
+                                                                       monkeypatch, still_valid):
+    first = await call("get_subagent_context", request(known_claims=two_claims))
+    verified = binding._verified
+
+    async def raced(ctx, client, manifest):
+        binding._FACTS_MANIFESTS.clear()  # another preparation evicted the entry meanwhile
+        return await verified(ctx, client, manifest) if still_valid else None
+
+    monkeypatch.setattr(binding, "_verified", raced)
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "prepared", again
+    assert (again["contract_revision"] == first["contract_revision"]) is still_valid
