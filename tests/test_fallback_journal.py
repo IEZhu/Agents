@@ -67,6 +67,11 @@ async def test_the_fallback_listing_is_dated_and_bounded_like_a_projects(monkeyp
     assert [entry["intent"] for entry in (await read(monkeypatch, "/work/one", query="second",
                                                      until="9999"))["entries"]] == ["second question"]
     assert (await read(monkeypatch, "/work/one", query="second", until="2000"))["entries"] == []
+    # A bound that names no date is refused here as in a project, under the fallback's own report.
+    for arguments in ({"until": "yesterday"}, {"query": "second", "until": "yesterday"}):
+        refused = await read(monkeypatch, "/work/one", **arguments)
+        assert refused["status"] == "error" and refused["error"].startswith("until is an ISO 8601 date or time")
+        assert refused["now"].endswith("Z") and refused["workspace"]["source"] == "fallback" and "entries" not in refused
 
 
 @pytest.mark.asyncio

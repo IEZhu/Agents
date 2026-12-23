@@ -251,6 +251,14 @@ class TestRange:
         assert [e.id for e in months.read_recent(since=period)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
         assert [e.id for e in months.read_recent(until=period)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
 
+    @pytest.mark.parametrize("period", ["2026-09-10T15+05:30", "2026-09-10T15+0530", "2026-09-10T06-03:30"])
+    def test_a_zoned_hour_reaches_from_its_first_second_to_its_last(self, months, period):
+        # 09:30:00 to 10:29:59 UTC: the entry of 10:00:00 lies inside, after the hour's first second,
+        # so an until cut down to that first second would lose it.
+        assert [e.id for e in months.read_recent(until=period)] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"]
+        assert [e.id for e in months.read_recent(since=period)] == ["ddddddddddd4", "ccccccccccc3", "bbbbbbbbbbb2"]
+        assert [e.id for e in months.read_recent(since=period, until=period)] == ["bbbbbbbbbbb2"]
+
     def test_a_bound_reads_as_the_first_or_the_last_second_of_its_period(self):
         assert range_bounds("2026-12", "2026-12") == ("2026-12-01T00:00:00", "2026-12-31T23:59:59")
         assert range_bounds("2024", "2024-02") == ("2024-01-01T00:00:00", "2024-02-29T23:59:59")
@@ -260,7 +268,10 @@ class TestRange:
         assert range_bounds(None, "  ") == (None, None)
 
     @pytest.mark.parametrize("value", ["yesterday", "now", "Dec 7", "20261207", "2026-13", "2026-02-30", "2026-12-07Z",
-                                       "2026-12-07T24:00", "0000", "2026-12-07T10:00:00+99:00", "2026-12-07T10:00:00 UTC"])
+                                       "2026-12-07T24:00", "0000", "2026-12-07T10:00:00+99:00", "2026-12-07T10:00:00 UTC",
+                                       "2026-00", "2026-00-07", "2026-12-00", "2026-00-00", "2026-12-00T10:30Z",
+                                       "2026-12-07T10:00+00:99", "\u0662\u0660\u0662\u0666-\u0661\u0662-\u0660\u0667",
+                                       "\uff12\uff10\uff12\uff16-12-07"])
     def test_a_bound_that_names_no_date_is_refused_not_compared_as_text(self, months, value):
         # Compared as the text it is, such an until kept every entry and such a since kept none or all.
         for argument in ("since", "until"):

@@ -1131,11 +1131,12 @@ class RangeError(ValueError):
 
 
 # A date or a time of ISO 8601 in its extended form, whole or cut after any of its parts: a year,
-# a month, a day, an hour, a minute or a second. Only a time can name its zone.
+# a month, a day, an hour, a minute or a second. Only a time can name its zone. ASCII digits only:
+# without the flag ``\d`` also takes the digits of other scripts, which ``int`` would then read.
 _PERIOD = re.compile(
     r"(?P<year>\d{4})(?:-(?P<month>\d{2})(?:-(?P<day>\d{2})"
     r"(?:[Tt ](?P<hour>\d{2})(?::(?P<minute>\d{2})(?::(?P<second>\d{2})(?:\.\d+)?)?)?"
-    r"(?P<zone>[Zz]|[+-]\d{2}(?::?\d{2})?)?)?)?)?")
+    r"(?P<zone>[Zz]|[+-]\d{2}(?::?[0-5]\d)?)?)?)?)?", re.ASCII)
 _SHOWN_BOUND = 40  # characters of a refused bound that its error repeats
 
 
@@ -1160,7 +1161,10 @@ def _period(name: str, value: str) -> Tuple[_datetime, _datetime]:
         else:
             offset = _timedelta(hours=int(zone[1:3]), minutes=int(zone[-2:]) if len(zone) > 3 else 0)
             tzinfo = _dt.timezone(-offset if zone[0] == "-" else offset)
-        first = _datetime(year, month or 1, day or 1, hour or 0, minute or 0, second or 0, tzinfo=tzinfo)
+        # A part that is absent starts its period; one that is written 00 is no month or day,
+        # and the constructor refuses it.
+        first = _datetime(year, 1 if month is None else month, 1 if day is None else day,
+                          hour or 0, minute or 0, second or 0, tzinfo=tzinfo)
         if month is None:
             last = first.replace(month=12, day=31, hour=23, minute=59, second=59)
         elif day is None:
