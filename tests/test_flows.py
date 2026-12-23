@@ -419,8 +419,11 @@ def test_pr_review_states_the_owners_merge_rule():
                    "On a platform that gives CodeRabbit neither a check run nor a commit status, its completed "
                    "review of that head, read under the same section, is the review.",
                    "`Review paused`, `Review skipped` and `No files to review` concluded `skipped`",
-                   "The second review is Copilot's completed review, or a contract-validated review by a model "
-                   "of another family than the one that wrote the change, recorded with its `contract_revision`",
+                   # Gemini Code Assist joined on the owner's decision of 2026-12-23.
+                   "The second review is Copilot's completed review, Gemini Code Assist's completed review (its "
+                   "`gemini-code-assist` bot, a reviewer the owner added on 2026-12-23), or a contract-validated "
+                   "review by a model of another family than the one that wrote the change, recorded with its "
+                   "`contract_revision`",
                    # On to the reason, so another kind of later commit appended to the list fails the pin.
                    "one of an earlier head still counts when every later commit only fixes review findings or "
                    "brings in the target branch unchanged, because CodeRabbit's review of the final head covers "
@@ -470,10 +473,11 @@ def test_pr_review_routes_and_records_the_second_review_by_family():
                    "an autodev run's worker service runs [code-review-pass](code-review-pass.md) on Codex by "
                    "default",
                    "so an attempt that fell back to the writer's family is not the second review",
-                   # The owner's rule names only Copilot and a contract-validated review of another family,
-                   # so the route waits for no other bot.
+                   # The route waits only for a reviewer the owner's rule names.
                    "Where no worker of another family than the writer's can be started, the session asks the "
-                   "owner for the second review, or waits for a review from Copilot. Require",
+                   "owner for the second review, or waits for a review from Copilot or Gemini Code Assist; Gemini "
+                   "Code Assist reviews a pull request when it opens and, on a later head, once a `/gemini review` "
+                   "comment asks it, at most once per round. Require",
                    # The report carries both models.
                    "with the `contract_revision`, `result_sha256`, worker's model and writer's model of a "
                    "contract-validated one, or which of them is missing"):
@@ -511,7 +515,7 @@ def test_pr_review_autodev_blocks_a_final_head_no_second_review_covers():
     autodev = review[review.index("## Autodev mode"):]
     # A quota response is a Copilot review object too, so only a completed one counts, as step 5 says.
     assert ("The second review of the owner's merge rule gates the same way: when neither a completed Copilot "
-            "review nor an accepted [code-review-pass](code-review-pass.md) attempt whose `client_applied` in "
+            "or Gemini Code Assist review nor an accepted [code-review-pass](code-review-pass.md) attempt whose `client_applied` in "
             "`{state_copy}/worker-log.json` is a client of another family than the stages that wrote the change "
             "covers the final head, itself or as step 5 lets a review of an earlier head count, the run ends "
             "`review_status: blocked` with that missing review as the reason, for the owner, never `complete` or "

@@ -985,8 +985,10 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   `cancelled`. On a platform that gives CodeRabbit neither a check run nor a
   commit status, its completed review of that head, read under the same
   section, is the review. The second review is Copilot's completed
-  review, or a contract-validated review by a model of another family than the
-  one that wrote the change, recorded with its `contract_revision`, the
+  review, Gemini Code Assist's completed review (its `gemini-code-assist` bot,
+  a reviewer the owner added on 2026-12-23), or a contract-validated review by
+  a model of another family than the one that wrote the change, recorded with
+  its `contract_revision`, the
   `result_sha256` that `validate_subagent_result` returned, the model the
   worker ran on and the model that wrote the change, in the working record and
   the final report. It covers the final head as well; one of an
@@ -1019,7 +1021,9 @@ Re-read the remote state immediately before merging. Confirm all of the followin
   the client and model it applied, so an attempt that fell back to the
   writer's family is not the second review. Where no worker of another family
   than the writer's can be started, the session asks the owner for the second
-  review, or waits for a review from Copilot. Require
+  review, or waits for a review from Copilot or Gemini Code Assist; Gemini Code
+  Assist reviews a pull request when it opens and, on a later head, once a
+  `/gemini review` comment asks it, at most once per round. Require
   `validate_subagent_result` to return
   `valid: true` for the unchanged output (`result_ref`, or `result` when no file
   holds it) and the receipt's `contract_revision` before using the review, then
@@ -1321,8 +1325,8 @@ covered (item 1). Merging, closing and deleting stay with the owner
     explicitly unavailable CodeRabbit, ends `review_status: blocked` with that
     reason, for the owner's decision, never `complete` or
     `complete_with_followups`. The second review of the owner's merge rule
-    gates the same way: when neither a completed Copilot review nor an
-    accepted [code-review-pass](code-review-pass.md) attempt whose
+    gates the same way: when neither a completed Copilot or Gemini Code Assist
+    review nor an accepted [code-review-pass](code-review-pass.md) attempt whose
     `client_applied` in `{state_copy}/worker-log.json` is a client of another
     family than the stages that wrote the change covers the final head, itself
     or as step 5 lets a review of an earlier head count, the run ends
