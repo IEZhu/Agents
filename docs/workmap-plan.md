@@ -210,7 +210,8 @@ never the raw event log.
   the parent's spot check (#999), never the whole result. Up to ten items, each
   `{id, reference, description, cited_by, cited_by_total}`, `cited_by` holding the first
   three conclusions, findings or checks that cite it (an empty list when nothing does;
-  a finding's text ends with its fix line, whose citations its ids include); references
+  a finding's text holds its explanation and its fix line, whose citations its ids
+  include, each keeping at least half of the room the other does not need); references
   are cut to 500 characters with their spacing kept, since the parent opens them as
   written, and descriptions and citing texts, whitespace folded, to 300 and 400. The
   items are the evidence ids ordered by the SHA-256 of `<result_sha256>:<id>`, the first

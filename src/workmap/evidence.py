@@ -24,6 +24,7 @@ REFERENCE_MAX = 500  # what the parent opens: long enough for a path with lines 
 DESCRIPTION_MAX = 300
 CITING_MAX = 400  # one conclusion, finding or check that cites the item
 CITING_SHOWN = 3  # citing texts shown per item; the rest are counted
+FIX_MARK = " fix: "  # joins a finding's explanation and its fix line in its citing text
 NO_EVIDENCE = "the result lists no evidence"
 # Step 6 of the orchestrate flow spot-checks these types, and a text whose type it cannot tell (None).
 CHECKED_TYPES = ("research", "review", None)
@@ -36,13 +37,27 @@ def sample_key(result_sha256: str, evidence_id: str) -> str:
 
 
 def _clip(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit - 1] + "…"
+    return text if len(text) <= limit else text[:max(limit - 1, 0)] + "…"
 
 
 def _cut(text: str, limit: int) -> str:
     """Prose to show: whitespace folded, then clipped. A reference is only clipped, since the
     parent opens it as written and a folded space can name another file."""
     return _clip(" ".join(text.split()), limit)
+
+
+def _finding_text(label: str, explanation: str, recommendation: str) -> str:
+    """A finding's citing text within ``CITING_MAX``, its explanation and fix line sharing the room.
+
+    The parser gives a finding the ids its fix line cites as well, so a long explanation must not
+    push the fix line out: each part keeps at least half of the room, and a part that needs less
+    leaves the rest to the other. A label too long to leave any room is clipped with the rest.
+    """
+    explanation, recommendation = " ".join(explanation.split()), " ".join(recommendation.split())
+    room = CITING_MAX - len(label) - len(FIX_MARK)
+    first = max(room // 2, room - len(recommendation))
+    second = room - min(len(explanation), first)
+    return _cut(f"{label}{_clip(explanation, first)}{FIX_MARK}{_clip(recommendation, second)}", CITING_MAX)
 
 
 def _parsed_text(text: str, contract_revision: str) -> tuple[str | None, dict]:
@@ -94,8 +109,8 @@ def _citing(payload: dict) -> dict[str, list[str]]:
     labelled = [(f"conclusion {number}: {item['claim']}", item["evidence_ids"])
                 for number, item in enumerate(result.get("conclusions", []), 1)]
     # A finding's ids include those its fix line cites, so its text carries that line too.
-    labelled += [(f"finding {number} ({item['severity']} {item['location']}): {item['explanation']} "
-                  f"fix: {item['recommendation']}", item["evidence_ids"])
+    labelled += [(_finding_text(f"finding {number} ({item['severity']} {item['location']}): ",
+                                item["explanation"], item["recommendation"]), item["evidence_ids"])
                  for number, item in enumerate(result.get("findings", []), 1)]
     labelled += [(f"check {number} ({item['status']}): {item['name']}", item["evidence_ids"])
                  for number, item in enumerate(payload["checks"], 1)]

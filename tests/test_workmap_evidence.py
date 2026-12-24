@@ -249,6 +249,26 @@ async def test_a_finding_that_cites_an_item_only_in_its_fix_line_shows_that_line
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("explanation, fix, whole", [
+    ("x" * 1000, "Read it once, as src/b.py:7 does.", "fix"),
+    ("Reads the file twice.", "y" * 1000, "explanation"),
+    ("x" * 1000, "y" * 1000, None),
+], ids=["long explanation", "long fix line", "both long"])
+async def test_a_long_part_of_a_finding_never_pushes_the_other_out(served, explanation, fix, whole):
+    """Explanation and fix line share the citing room: a part that fits stays whole, and each long
+    part keeps at least half, so a fix line that alone cites the item is never cut away."""
+    store_result(served, "research", review_text([f"- medium src/a.py:3 — {explanation}", f"  fix: {fix}[^e1]"],
+                                                 "[^e1]: src/b.py:7 — reads the file once"))
+    text = (await view_evidence("research"))["sample"][0]["cited_by"][0]
+    label = "finding 1 (medium src/a.py:3): "
+    shown_explanation, _, shown_fix = text[len(label):].partition(evidence.FIX_MARK)
+    room = evidence.CITING_MAX - len(label) - len(evidence.FIX_MARK)
+    assert text.startswith(label) and len(text) == evidence.CITING_MAX
+    assert (shown_fix == fix) == (whole == "fix") and (shown_explanation == explanation) == (whole == "explanation")
+    assert min(len(shown_explanation), len(shown_fix)) >= min(room // 2, len(explanation), len(fix))
+
+
+@pytest.mark.asyncio
 async def test_a_reference_keeps_its_spacing_while_prose_is_folded(served):
     """The parent opens a reference as written: folding the two spaces would name another file."""
     store_result(served, "research", review_text(["- low docs/a  b.md:1 — Says   it twice.[^e1]", "  fix: Once."],
