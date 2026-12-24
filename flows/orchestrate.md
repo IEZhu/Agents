@@ -32,19 +32,19 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    you read>)` and trust the node, never the line. A view that shows a `… N more nodes`
    line left changed nodes out: keep `since` at the value you passed, not the header's
    revision, read each node a hand-back line names with `node=<id>`, and pass a larger
-   `budget` (up to 8000). When a view at 8000 still shows that line, read with `node=<id>`
-   every node you launched and have not read since its hand-back and every verifier
-   target, the only nodes that change without your own call, then move `since` to the
-   header's revision. A worker that could not reach the server, or whose submission the
-   map refused twice with a code that is not final (step 4), hands back its full result
-   instead: read its node first, and validate the result by `result_ref`; while the map
-   is open, the node is `prepared` or `needs_attention` and it holds no result,
-   `workmap_submit` with the same `result_ref` validates it the same way and records it
-   with `hand-back: full`, and refuses it as `stale_contract` when that contract is no
-   longer the node's current attempt. Count the result recorded only when
-   `workmap_submit` answers `valid: true` without `workmap.refused`. A node that has
-   moved on already holds what the worker submitted. `validate_subagent_result` records
-   nothing.
+   `budget` (up to 8000). When a view at 8000 still shows that line, read with
+   `node=<id>` every node you launched, running ones included, that you have not read
+   since its hand-back, and every verifier target, the only nodes that change without
+   your own call, then move `since` to the header's revision. A worker that could not
+   reach the server, or whose submission the map refused twice with a code that is not
+   final (step 4), hands back its full result instead: read its node first, and validate
+   the result by `result_ref`; while the map is open, the node is `prepared` or
+   `needs_attention` and it holds no result, `workmap_submit` with the same `result_ref`
+   validates it the same way and records it with `hand-back: full`, and refuses it as
+   `stale_contract` when that contract is no longer the node's current attempt. Count the
+   result recorded only when `workmap_submit` answers `valid: true` without
+   `workmap.refused`. A node that has moved on already holds what the worker submitted.
+   `validate_subagent_result` records nothing.
 4. **Handle what needs you.** The view's `needs attention:` list names nodes in
    `needs_attention` or `disputed`, and every `validated`, `verified` or `accepted` node
    below the level its dependants need (V1, or V2 where the node needs V3). Handle as well a node that stayed

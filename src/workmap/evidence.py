@@ -53,6 +53,7 @@ def _finding_text(label: str, explanation: str, recommendation: str) -> str:
     push the fix line out: each part keeps at least half of the room, and a part that needs less
     leaves the rest to the other. A label too long to leave any room is clipped with the rest.
     """
+    label = " ".join(label.split()) + " "  # measured as shown: every label ends with ": "
     explanation, recommendation = " ".join(explanation.split()), " ".join(recommendation.split())
     room = CITING_MAX - len(label) - len(FIX_MARK)
     first = max(room // 2, room - len(recommendation))

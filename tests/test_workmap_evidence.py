@@ -269,6 +269,23 @@ async def test_a_long_part_of_a_finding_never_pushes_the_other_out(served, expla
 
 
 @pytest.mark.asyncio
+async def test_a_finding_label_is_measured_as_shown_and_one_too_long_is_clipped(served):
+    """The room is what the folded label leaves, so spaces folded out of a location give room back,
+    and a location that leaves none is clipped with the rest instead of slicing a part from its end."""
+    location = "src/a.py:3" + " " * 20 + "y"  # 19 characters fold out of the label
+    store_result(served, "research", review_text([f"- low {location} — " + "x" * 355, "  fix: Once.[^e1]"],
+                                                 "[^e1]: src/a.py:3 — the code"))
+    text = (await view_evidence("research"))["sample"][0]["cited_by"][0]
+    assert text == "finding 1 (low src/a.py:3 y): " + "x" * 355 + " fix: Once."
+    store_result(served, "other", review_text([f"- low src/{'p' * 500}.py:3 — Twice.", "  fix: Once.[^e1]"],
+                                              "[^e1]: src/a.py:3 — the code").replace(CONTRACT[:CONTRACT_PREFIX_CHARS],
+                                                                                       "b" * CONTRACT_PREFIX_CHARS),
+                 contract="b" * 64)
+    clipped = (await view_evidence("other"))["sample"][0]["cited_by"][0]
+    assert len(clipped) == evidence.CITING_MAX and clipped.startswith("finding 1 (low src/ppp") and clipped.endswith("…")
+
+
+@pytest.mark.asyncio
 async def test_a_reference_keeps_its_spacing_while_prose_is_folded(served):
     """The parent opens a reference as written: folding the two spaces would name another file."""
     store_result(served, "research", review_text(["- low docs/a  b.md:1 — Says   it twice.[^e1]", "  fix: Once."],

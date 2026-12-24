@@ -211,7 +211,9 @@ never the raw event log.
   `{id, reference, description, cited_by, cited_by_total}`, `cited_by` holding the first
   three conclusions, findings or checks that cite it (an empty list when nothing does;
   a finding's text holds its explanation and its fix line, whose citations its ids
-  include, each keeping at least half of the room the other does not need); references
+  include: each long part keeps at least half of the room the label leaves, what a short
+  one does not need goes to the other, and a finding longer than the 400 characters is
+  cut, so the parent reads it in the result before counting the item); references
   are cut to 500 characters with their spacing kept, since the parent opens them as
   written, and descriptions and citing texts, whitespace folded, to 300 and 400. The
   items are the evidence ids ordered by the SHA-256 of `<result_sha256>:<id>`, the first
