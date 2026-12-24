@@ -353,7 +353,7 @@ For each available bot, distinguish these states:
 | Review completed for an earlier head | Obtain a review covering the current head |
 | Current-head review has findings | Read and handle every finding |
 | Current-head approval or completed review with no actionable findings | Record completion for that bot and head |
-| Explicit quota exhaustion, rate limit, service failure, or unavailable integration | Record the evidence, pause that bot as described below, and continue with the other available bots |
+| Explicit quota exhaustion, rate limit, service failure, or unavailable integration | Record the evidence, pause that bot as described below, and continue with the other available bots; when Copilot cannot review the head, use [a second vendor's reviewer](#a-second-vendors-reviewer-from-the-command-line) |
 
 ### Verify completion evidence
 
@@ -643,6 +643,81 @@ paused bot on every push, and do not wait for it to complete the cycle. When the
 pause ends and the current head has no review from that bot, request one. A
 review round that ends with a bot still paused lists that bot as unavailable,
 with its evidence and next attempt time, in the final report.
+
+### A second vendor's reviewer from the command line
+
+When Copilot cannot review the current head, because its allowance is exhausted,
+it is paused or it is not installed, and CodeRabbit cannot review it either, ask
+a command-line reviewer whose model comes from another vendor than the model
+that wrote the change. The order is Copilot, then this reviewer, then waiting for
+whichever bot's window opens first. A model tends to miss in review what it
+missed while writing, so a worker of the writer's own family does not take this
+place. Only an interactive run uses it: a runner session in
+[autodev mode](#autodev-mode) does not start it.
+
+The route tried here is Gemini through the Antigravity CLI (`agy`), for a change
+that a Claude or GPT model wrote. Check these before the first run, and when one
+fails, report the reviewer as unavailable and go on to wait for a bot:
+
+- `agy login --status` reports a signed-in account and `agy models` lists the
+  Gemini model you name. Never sign in, install the CLI or change its settings
+  yourself: ask the owner.
+- `agy usage` shows allowance left under "Gemini Models". The allowance belongs
+  to the signed-in account and is shared by every session, so claim it like any
+  other ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)),
+  under `quota.quota_key('github.com', 'OWNER', 'antigravity-cli')`.
+- The repository is public, or its owner has agreed that its code may go to this
+  vendor and has turned the CLI's telemetry off. The reviewer sends the diff and
+  every file it reads to the vendor.
+
+Prepare the review as any delegated one: `get_subagent_context` for
+`code_reviewer` with `result_type="review"`, a read-only scope, and a task that
+names the range `<base>..<head>` by full SHA and says what the change is for.
+Name races and private data leaving the machine among the criteria. Require
+`status: prepared`, and keep the receipt's `contract_revision` and `context_path`.
+Then run the reviewer in a repository that holds only this range, so that it sees
+neither other branches nor later commits:
+
+```bash
+REVIEW=$(mktemp -d)
+git init -q "$REVIEW/repo" && cd "$REVIEW/repo"
+git fetch -q "$TARGET_REPO" BASE_SHA HEAD_SHA && git checkout -q --detach HEAD_SHA
+cat > "$REVIEW/settings.json" <<'JSON'
+{"permissions": {
+  "allow": ["command(git diff)", "command(git log)", "command(git show)", "command(git grep)",
+            "command(grep)", "command(cat)", "command(ls)", "command(sed -n)"],
+  "deny": ["mcp(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
+           "command(git push)", "command(gh)", "command(curl)"]}}
+JSON
+agy -p "$(cat CONTEXT_PATH)" --model gemini-4-neon-high --sandbox \
+  --settings "$REVIEW/settings.json" --output-format json --print-timeout 25m > "$REVIEW/run.json"
+jq -r .response "$REVIEW/run.json" > "$REVIEW/result.txt"
+```
+
+Always name the model: the CLI also serves models of other vendors, and its
+default can be one of them. The deny list keeps the CLI from starting the MCP
+servers configured for it and from writing files. It also loads the permissions
+saved by the Antigravity app, so ask the owner to review those with
+`/permissions` once. Run it in the background; a review of about 550 added lines
+took 9.5 minutes and 3 percent of the weekly allowance.
+
+The review counts only when the command exited with 0, `status` in `run.json` is
+`SUCCESS`, and `validate_subagent_result` returns `valid: true` for
+`result.txt` as `result_ref` with the receipt's `contract_revision`. Then it is an
+independent review of that range under the [merge conditions](#5-merge-when-ready),
+and the head counts as a round. It posts nothing on the pull request: put its
+findings in the working list, handle them as in
+[step 4](#4-resolve-findings-and-repeat), and name them, the model and the
+reviewed range in the final report. Fixes for its findings get the session's own
+review, not another run. An allowance refusal is an entry for the last row of the
+[quota table](#quota-rate-limits-and-errors).
+
+Do not read a clean result as proof. In the one comparison made so far
+([#981](https://github.com/IEZhu/Agents/pull/981) at `640f04bf`, 2026-12-24), it
+found 9 of the 14 defects that CodeRabbit and Copilot had reported there and one
+that both had missed, and reported none that was false. It missed both defects
+that Copilot called critical, a race and private files uploaded without a new
+approval, so check for those two yourself.
 
 ### Optional GitHub helpers from the Agents-Core installation
 
