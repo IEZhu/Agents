@@ -2058,6 +2058,25 @@ def test_a_result_of_an_attempt_that_still_ran_stays_with_the_map_it_ran_in(stor
     assert "[planned V0] map-code: Map the code (was prepared)" in render_map(copy).splitlines()
 
 
+def test_closing_the_carried_map_at_the_revision_it_read_refuses_a_write_made_after_the_copy(store):
+    plan(store)
+    carried = store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]
+    assert carried["revision"] == store.load(TASK).revision == 5
+    # An attempt prepared in the other map after the copy advances its revision, so the close the
+    # guide prescribes is refused instead of stranding that attempt in a closed map.
+    prepare(store)
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(TASK, [{"op": "close"}], expected_revision=carried["revision"])
+    assert raised.value.code == "revision_conflict" and not store.load(TASK).closed
+    assert submit(store)["status"] == "validated"
+    # Once that is settled, the close at the map's new revision goes through.
+    assert store.apply(TASK, [{"op": "close"}], expected_revision=store.load(TASK).revision)["revision"] == 8
+    assert store.load(TASK).closed
+    # With nothing written after the copy, the close at the revision it read goes through at once.
+    onward = store.apply("task-3", [{"op": "carry", "from": NEXT}])["carried"]
+    assert store.apply(NEXT, [{"op": "close"}], expected_revision=onward["revision"])["status"] == "applied"
+
+
 ORIGIN = {"from": "task-0", "revision": 7, "status": "validated", "complexity": None}
 
 

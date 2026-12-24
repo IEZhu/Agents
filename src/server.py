@@ -2922,7 +2922,7 @@ async def workmap_update(
     settled, refuted, superseded or named in except, with its id, kind, title, risk, summary
     and the edges between copied nodes, without contract or result. A copied node is planned,
     or blocked if it was blocked, waited for the parent or lost what it needs. One carry per
-    call, which writes at most 1 MiB.
+    call, which writes at most 1 MiB. Close `from` with expected_revision=carried.revision.
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.

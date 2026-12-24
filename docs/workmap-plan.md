@@ -242,7 +242,15 @@ open or closed, and never writes it.
   is closed, and never reaches the copy. So first wait for the attempts still running
   there, or decide what to do with them; accept there what only waits for acceptance;
   then carry, read `was` and `replan` before launching anything, and close the other map
-  with `close`, so that no reader takes it for the day's live work.
+  with `close` and `expected_revision` set to the answer's `carried.revision`, so that no
+  reader takes it for the day's live work. That is the revision the copy read, and every
+  write to the other map advances it, a package prepared there or a result recorded
+  there included, so the close is refused with `revision_conflict` when the map changed
+  after the copy: an attempt prepared there in between would otherwise be stranded, its
+  result refused on the closed map while this map holds no contract for it. Then read
+  the other map, settle what changed as before the carry, bring this map's copies of the
+  nodes it changed in line, and close it at its new revision before launching anything
+  here.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
   `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
   a copied id this map already has (name it in `except`), a carry that would copy

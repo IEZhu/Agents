@@ -112,6 +112,7 @@ def test_the_tool_texts_state_the_goal_dependency_refusal_and_the_registered_wor
     assert "and so is a depends_on edge onto a goal" in docstring
     assert "carry {from, except?}" in docstring and "which is only read" in docstring
     assert "without contract or result" in docstring and "One carry per call" in docstring
+    assert "Close `from` with expected_revision=carried.revision." in docstring
     assert "in replan and was, the copied nodes to look at before they run" in docstring
     assert "unknown_map" in docstring
     tools = {tool.name: tool for tool in asyncio.run(server.mcp.list_tools())}
