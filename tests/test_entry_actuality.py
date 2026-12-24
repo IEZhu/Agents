@@ -172,6 +172,12 @@ def test_a_row_answers_for_the_copies_folded_into_it():
     assert rows_of(exchange(ranked, {A: (B,)}), ranked) == [C, A]
 
 
+def test_a_copy_folded_into_a_row_does_not_hold_that_row_back():
+    """A was replaced by its own folded copy B and by D: the row waits for D alone and goes below it."""
+    ranked = [[A, B], ["1" * 12], [D]]
+    assert rows_of(exchange(ranked, {A: (B, D)}), ranked) == [D, "1" * 12, A]
+
+
 def test_a_circle_of_replacements_changes_no_rank():
     """No order satisfies entries that replace one another, so they and what hangs on them stay."""
     ranked = [[A], [B], [C], [D]]
