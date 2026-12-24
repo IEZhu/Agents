@@ -409,10 +409,10 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
     # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
-    # the open pull requests read again to confirm their heads: the whole budget, whose 64th request is admitted
-    # and a 65th refused.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 64
-    assert data["requests"] <= rm.MAX_REQUESTS == 64
+    # the open pull requests read again to confirm their heads: 68 requests, which leaves 12 of the budget for
+    # redirects; a client refusing the request past its budget is tested below.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 68
+    assert data["requests"] <= rm.MAX_REQUESTS == 80
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
     assert sorted(data["reviews"], key=int, reverse=True) == [str(number) for number in checked]
@@ -449,8 +449,8 @@ def test_the_comments_and_close_reports_hold_the_measured_volume_and_name_a_cut_
 
     assert read(545, 32) == (545, 32, [])
     # A list that fills its bound exactly holds everything; one item past it is a cut, still named on the map.
-    assert read(700, 100) == (700, 100, [])
-    assert read(701, 101) == (700, 100, ["comments", "close_reports"])
+    assert read(1000, 100) == (1000, 100, [])
+    assert read(1001, 101) == (1000, 100, ["comments", "close_reports"])
 
 
 def test_open_pull_requests_are_read_newest_update_first():
@@ -1509,7 +1509,7 @@ def test_the_workflow_is_read_only_outside_its_deploy_job():
 def test_the_workflow_names_the_request_budget_the_builder_enforces():
     # The build step's name said 40 after the budget had grown to 64 (Copilot on #960).
     step = next(step for step in load_workflow()["jobs"]["build"]["steps"] if "roadmap_map.py" in step.get("run", ""))
-    assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 64
+    assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 80
     text = _words((ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8"))
     assert f"a budget of {rm.MAX_REQUESTS} requests" in text
     # The count at every bound, and its share for the repository and the lists, as the bounds give them.

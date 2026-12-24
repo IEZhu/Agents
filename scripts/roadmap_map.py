@@ -41,12 +41,12 @@ SCHEMA = 2
 
 API = "https://api.github.com"
 # One run stays far below the 1,000 requests per hour per repository that GITHUB_TOKEN gets.
-MAX_REQUESTS = 64
+MAX_REQUESTS = 80
 # The pages each list may take. With the repository read twice, three reads for each of CHECKED_PULLS pull
-# requests and the open pull requests read again, a run at every bound makes exactly MAX_REQUESTS requests:
-# a bound raised here needs another lowered, or a larger budget.
-PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 2, "open_pulls": 2, "closed_pulls": 5, "main_pulls": 1,
-               "comments": 7, "close_reports": 1, "risks": 1}
+# requests and the open pull requests read again, a run at every bound makes 68 requests, which leaves 12 of
+# MAX_REQUESTS for redirects: a bound raised past that needs another lowered, or a larger budget.
+PAGE_BOUNDS = {"open_issues": 6, "closed_issues": 3, "open_pulls": 2, "closed_pulls": 5, "main_pulls": 1,
+               "comments": 10, "close_reports": 1, "risks": 1}
 COMMENT_DAYS = 14
 # Pull requests merged into dev stay the evidence of a delivered issue until the issue is closed, which
 # can be long after the roadmap's snapshot, so closed pull requests are read this far before it.
