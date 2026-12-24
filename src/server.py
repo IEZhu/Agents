@@ -2728,9 +2728,12 @@ async def claim_record(
                             "The verdict counts for less the older the earlier of the two dates is.") = None,
     valid_until: ta.opt_str("Optional: the moment, in the future, after which this verdict no longer "
                             "vouches for the claim: an expiry, an end date. Same format. From then the "
-                            "claim reads stale and is usable for nothing.") = None,
+                            "claim reads stale and is usable for nothing, until a verdict recorded "
+                            "after that moment or one with its own valid_until.") = None,
     supersedes: ta.opt_str("Optional key of the claim this one replaces, as claim_lookup returns it; "
-                           "with a confirmed verdict only. The replaced claim stays readable.") = None,
+                           "with a confirmed verdict only. The replaced claim stays readable; a later "
+                           "confirmation of it on evidence read after this verdict makes it current "
+                           "again.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:

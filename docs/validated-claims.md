@@ -170,16 +170,50 @@ which is the relaxation of an unchecked confidence, applied to the route. For a
 claim's first verdict this is exact: at every later moment its confidence is the one
 the same verdict would have had if it had been recorded when its evidence was read,
 so the claim ages from its evidence and its due date comes `Δ` earlier, at once when
-the evidence is older than the whole wait. After
-other verdicts it is an approximation that never counts old evidence as fresh. The
-verdict keeps its place in the history: `at` stays the recording time and never goes
-before the claim's previous verdict, so the filter's time only moves forward and no
-stored verdict is re-read differently. Old evidence is therefore weak, not wrong: a
-refutation resting on a year-old page barely moves a freshly confirmed claim and is
-no contradiction, and the cap of a family holds as before. An evidence date at or
-after `at` earns no discount; one more than a day past the writer's clock is refused
-(a date alone, copied from a page in a zone ahead of UTC, may be hours ahead).
-`evidence_as_of` in a claim is the newest verdict's date, null when it gave none.
+the evidence is older than the whole wait. Only the state can differ: a first verdict
+too old to decide the claim reads `uncertain`, where the same verdict recorded on
+time would read `stale` by now; either way it is due at once and usable for nothing.
+
+After other verdicts the discount is an approximation, and the relaxed `b` alone
+would not be enough: repeated verdicts average a route's noise away whatever `b` is,
+and would climb to the family's cap as fresh ones do. So a dated verdict moves the
+confidence at most to what certain knowledge of its family's reading, `Δ` ago, would
+be worth now:
+
+```
+limit = 1/2 + (P(θ | the family's reading agrees with the verdict) − 1/2)·e^(−2λΔ)
+```
+
+and leaves it unchanged when it is already past that. Any number of verdicts on
+evidence of one age therefore end where the same verdicts would have ended if they
+had been recorded when the evidence was read; a dated verdict of another family adds
+what that family could have known then, which for evidence a minute old is all of it
+and for old evidence nothing. The bound errs towards a fresh check: it can credit
+old evidence of an independent family with less than exact smoothing would.
+
+The verdict keeps its place in the history: `at` stays the recording time and never
+goes before the claim's previous verdict, so the filter's time only moves forward and
+no stored verdict is re-read differently. Old evidence is weak, not wrong. A verdict
+whose evidence is too old to decide a claim by itself, `1/2 + (a − 1/2)·e^(−2λΔ) < 0.75`
+with `a` the route's accuracy alone from the table above, is counted and moves the
+confidence by its small weight, but changes neither the flags nor the levels: it
+does not raise or clear a contradiction, a confirmation grants no level or family,
+and a refutation resets none. One verdict stops deciding at these evidence ages, in
+days:
+
+| Level | `stable` | `normal` | `volatile` |
+|---|---|---|---|
+| `V1` | 100 | 16.5 | 1.0 |
+| `V2` | 200 | 32.8 | 1.9 |
+| `V3` | 208 | 34.2 | 2.0 |
+| `V4` | 238 | 39.2 | 2.3 |
+
+So dating a source is a statement that the claim may have changed since: a `normal`
+claim read from a page last modified five weeks ago is not established by that page.
+An evidence date at or after `at` earns no discount; one more than a day past the
+writer's clock is refused (a date alone, copied from a page in a zone ahead of UTC,
+may be hours ahead). `evidence_as_of` in a claim is the newest verdict's date, null
+when it gave none.
 
 A state read right after changing it is a reading, not a rule: record it with its
 time and `volatility: volatile`, or read again before generalising. A dated reading
@@ -187,24 +221,31 @@ does not catch that case on its own, because the evidence is fresh when it is re
 
 **An end of validity.** `valid_until` is the moment, in the future when it is
 recorded, after which the verdict no longer vouches for the claim: an expiry, the end
-of an accepted exception. The newest verdict's value counts. Until then it only caps
-the due date (`revalidate_at` is the earlier of the two). From then on the claim is
-`expired`: usable for nothing, and `stale` where it would have read `supported` or
-`refuted`. The confidence stays the filter's and does not jump; a newer verdict
-without `valid_until` lifts the end.
+of an accepted exception. It must also be after the claim's newest verdict. Until then
+it only caps the due date (`revalidate_at` is the earlier of the two). From then on
+the claim is `expired`: usable for nothing, and `stale` where it would have read
+`supported` or `refuted`. The confidence stays the filter's and does not jump. The
+end stands until a later verdict states its own `valid_until`, which replaces it, or
+is recorded at or after it, which is a check made without it; a verdict recorded
+before the end that names none leaves it in place, so a weaker check cannot extend
+what a stronger one limited.
 
 **Replacement.** `supersedes` on a confirmed verdict names the key of the claim that
 this claim replaces; it must be another claim the store holds. Nothing is written to
-the replaced claim. It is replaced while the newest verdict that names it is newer,
-in the store's order, than its own newest confirmation: a later confirmation of the
-claim itself is direct evidence that it holds again and lifts the pointer, a
-refutation does not, and to replace back, record the old claim with `supersedes`
-naming the new one. While it is replaced, `claim_lookup` shows the claim with
+the replaced claim. It stays replaced until a later confirmation of the claim itself
+lifts the pointer: direct evidence that it holds again outranks an older pointer. A
+confirmation lifts it when it gives no evidence date or one that is not before the
+replacing verdict was recorded; a reading taken before the replacement is what the
+replacement already took into account, and a refutation lifts nothing. To replace
+back, record the old claim with `supersedes` naming the new one, which lifts its
+pointer whatever its evidence date. The pointer does not depend on the state of the
+replacing claim: if that one was refuted since, the reader finds it out there. While
+a claim is replaced, `claim_lookup` shows it with
 `superseded_by` (`key`, `subject`, `claim` and `at` of the replacing verdict) and with
 an empty `usable_for`, whatever its own verdicts say, and lists it after every claim
 that is not replaced, in a `state` queue too. The pointer names the direct
 replacement; a chain is followed one claim at a time and always ends, because every
-naming verdict is a confirmation of its own claim. `claim_record` answers with
+naming verdict confirms its own claim and lifts that claim's pointer. `claim_record` answers with
 `replaced` (`key`, `subject`, `claim`), so the caller sees what it replaced.
 
 **Limits.** Verdicts recorded before these arguments existed carry no date and are

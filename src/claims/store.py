@@ -55,6 +55,8 @@ MOMENTS = (*EVIDENCE_DATES, "valid_until")
 # How far past the writer's clock an evidence date may lie. A date without a time is read as
 # 00:00 UTC, so one copied from a page in a zone ahead of UTC is not yet past, and a clock runs fast.
 FUTURE_TOLERANCE_SECONDS = 86_400.0
+# How much of a refused date an error message repeats.
+SHOWN_VALUE_MAX = 80
 
 
 # The shared store error: the claims tools catch it as ClaimError, and the safe-file
@@ -137,17 +139,22 @@ def _moment(name: str, value: object) -> float | None:
     """An optional ISO 8601 date or time as POSIX seconds; without an offset it is UTC."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return None
-    problem = f"{name} is an ISO 8601 date or time such as 2026-12-07 or 2026-12-07T09:30:00Z; got {value!r}"
-    if not isinstance(value, str):
-        raise ClaimError("invalid_request", problem)
+    shown = repr(value)[:SHOWN_VALUE_MAX]
     try:
+        if not isinstance(value, str):
+            raise ValueError(value)
         moment = datetime.fromisoformat(value.strip())
         if moment.tzinfo is None:
             moment = moment.replace(tzinfo=timezone.utc)
         seconds = float(int(moment.timestamp()))  # stored to the second
+    except (ValueError, OverflowError):
+        raise ClaimError("invalid_request", f"{name} is an ISO 8601 date or time such as 2026-12-07 or "
+                                            f"2026-12-07T09:30:00Z; got {shown}") from None
+    try:
         _iso(seconds)  # a time this platform cannot format would break every later read
     except (ValueError, OverflowError, OSError):
-        raise ClaimError("invalid_request", problem) from None
+        raise ClaimError("invalid_request", f"{name} {shown} is outside the dates this platform "
+                                            "can store") from None
     return seconds
 
 
@@ -269,20 +276,33 @@ def _evidence_at(event: dict) -> float | None:
 def replacements(events: list[dict]) -> dict[str, dict]:
     """For each replaced claim's key, the verdict that replaces it now, in the store's order.
 
-    A claim is replaced while the newest verdict that names it in ``supersedes`` is newer
-    than its own newest confirmation: a later confirmation of the claim itself is direct
-    evidence that it holds again, and outranks an older pointer. Every naming verdict is a
-    confirmation of its own claim, so the claims that replace one another never form a
-    cycle and following the pointers always ends.
+    A verdict that names a claim in ``supersedes`` replaces it until a later confirmation
+    of that claim lifts the pointer (``_lifts``): direct evidence that it holds again
+    outranks an older pointer. Every naming verdict is a confirmation of its own claim and
+    lifts that claim's pointer, so the claims that replace one another never form a cycle
+    and following the pointers always ends.
     """
-    named: dict[str, tuple[int, dict]] = {}
-    confirmed: dict[str, int] = {}
-    for position, event in enumerate(events):
-        if event["verdict"] == "confirmed":
-            confirmed[event["key"]] = position
+    pointers: dict[str, dict] = {}
+    for event in events:
+        naming = pointers.get(event["key"])
+        if naming is not None and event["verdict"] == "confirmed" and _lifts(event, naming):
+            del pointers[event["key"]]
         if "supersedes" in event:
-            named[event["supersedes"]] = (position, event)
-    return {key: event for key, (position, event) in named.items() if position > confirmed.get(key, -1)}
+            pointers[event["supersedes"]] = event
+    return pointers
+
+
+def _lifts(confirmation: dict, naming: dict) -> bool:
+    """Whether a confirmation of a replaced claim says that it holds again.
+
+    Not when its evidence was read before the replacement was recorded: that reading is
+    what the replacement already took into account. A verdict that itself replaces another
+    claim always lifts, which is what keeps the pointers free of cycles.
+    """
+    if "supersedes" in confirmation:
+        return True
+    evidence_at = _evidence_at(confirmation)
+    return evidence_at is None or evidence_at >= _seconds(naming["at"])
 
 
 def _pointer(replaced_by: dict | None) -> dict | None:
@@ -412,9 +432,10 @@ class ClaimStore:
                valid_until: object = None, supersedes: object = None) -> dict:
         """Append one verdict and return the claim's state before and after it.
 
-        A refused request writes nothing, so everything is checked before the store is opened
-        for writing; the claim that ``supersedes`` names is looked for in a read of its own,
-        which is enough because the store only grows.
+        A refused request appends nothing. Everything the request alone decides is checked
+        before the store is opened for writing; the claim that ``supersedes`` names is looked
+        for in a read of its own, which is enough because the store only grows. Only the end
+        of validity is checked once more under the lock, against the time the verdict gets.
         """
         subject = _text("subject", subject, SUBJECT_MAX)
         claim = _text("claim", claim, CLAIM_MAX)
@@ -428,10 +449,10 @@ class ClaimStore:
         evidence = _evidence(evidence)
         attestation = _attestation(contract_revision, result_sha256)
         key = claim_key(subject, claim)
-        actuality = self._actuality(observed_at, source_date, valid_until)
+        optional = self._moments(observed_at, source_date, valid_until)
         replaced = self._replaced(_supersedes(supersedes, key, verdict))
         if replaced is not None:
-            actuality["supersedes"] = replaced.key
+            optional["supersedes"] = replaced.key
         with safe_store.store_directory(self.root, self.DIRECTORY, create=True, private=True) as directory, \
                 safe_store.store_file(directory, STORE_FILE, os.O_RDWR | os.O_CREAT | os.O_APPEND, "r+b",
                                       private=True) as handle, \
@@ -443,11 +464,15 @@ class ClaimStore:
             now = self.clock()
             if existing is not None:
                 now = max(now, _seconds(existing.events[-1]["at"]))
+            if "valid_until" in optional and _seconds(optional["valid_until"]) <= now:
+                # ``now`` is the newest verdict's time when the clock is behind it.
+                raise ClaimError("invalid_request", f"valid_until {optional['valid_until']} is not after "
+                                                    f"the claim's newest verdict, {_iso(now)}")
             before = existing.assess(now) if existing is not None else None
             event = {"v": FORMAT_VERSION, "id": uuid.uuid4().hex[:12], "key": key, "at": _iso(now),
                      "subject": subject, "claim": claim, "verdict": verdict, "level": level,
                      "importance": importance, "volatility": volatility, "evidence": evidence,
-                     "attestation": attestation, **actuality}
+                     "attestation": attestation, **optional}
             line = (json.dumps(event, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
             safe_store.append_line(handle, line, MAX_STORE_BYTES, self.path)
             updated = Claim(key, (existing.events if existing else ()) + (event,),
@@ -466,7 +491,7 @@ class ClaimStore:
             result["replaced"] = {"key": replaced.key, "subject": replaced.subject, "claim": replaced.text}
         return result
 
-    def _actuality(self, observed_at: object, source_date: object, valid_until: object) -> dict:
+    def _moments(self, observed_at: object, source_date: object, valid_until: object) -> dict:
         """The optional moments of a verdict as the line stores them, checked against the clock."""
         now = self.clock()
         stored = {}

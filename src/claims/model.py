@@ -19,7 +19,8 @@ Markov model:
 * update: a verdict multiplies every combination by ``b`` when it agrees with its
   family's reading and by ``1 - b`` when it does not, then the belief is normalised.
   A verdict whose evidence is older than the verdict reads with a smaller ``b``
-  (``evidence_accuracy``): it keeps its place in time, and only its weight changes.
+  (``evidence_accuracy``) and adds no more than its family could have known then
+  (``_bounded``): it keeps its place in time, and only its weight changes.
 
 It is exact under its model. Two consequences are the point of it:
 
@@ -177,10 +178,22 @@ def evidence_accuracy(level: str, evidence_days: float, rate: float) -> float:
     the way an unchecked confidence does (``aged``). For a claim's first verdict that
     is exact: its confidence is the one the same verdict would have had if it had been
     recorded when its evidence was read. After other verdicts it is an approximation
-    that never counts old evidence as fresh and never moves the filter's time back,
-    which exact smoothing could not do without recomputing the history.
+    that never moves the filter's time back, which exact smoothing could not do without
+    recomputing the history. The relaxed ``b`` alone is not enough there: repeated
+    verdicts average a route's noise away whatever ``b`` is, so ``_bounded`` limits what
+    they add together.
     """
     return aged(ROUTES[level].accuracy, evidence_days, rate)
+
+
+def decides_alone(level: str, evidence_days: float, rate: float) -> bool:
+    """Whether a verdict would decide a claim by itself, with evidence ``evidence_days`` old.
+
+    One that would not is too old to carry a verdict's consequences: it still moves the
+    belief by its small weight, but it neither raises nor clears a contradiction and
+    neither grants nor resets the level and families that reuse rests on.
+    """
+    return aged(route_accuracy(level), evidence_days, rate) >= DECIDED
 
 
 def _likelihood(cell: Cell, confirmed: bool, level: str, accuracy: float) -> float:
@@ -204,6 +217,42 @@ def update(belief: dict[Cell, float], confirmed: bool, level: str, evidence_days
 def aged(p: float, days: float, rate: float) -> float:
     """``P(true)`` after ``days`` without a verdict: it relaxes towards 1/2."""
     return 0.5 + (p - 0.5) * math.exp(-2.0 * rate * max(0.0, days))
+
+
+def _given_reading(belief: dict[Cell, float], level: str, reading: int) -> float:
+    """``P(theta = 1)`` if the family of ``level`` certainly read ``reading`` now.
+
+    It is the most that any number of fresh verdicts of that family could establish,
+    given everything else the belief holds.
+    """
+    index = 1 + FAMILY_ORDER.index(ROUTES[level].family)
+    mass = sum(weight for cell, weight in belief.items() if cell[index] == reading)
+    if mass <= 0.0:
+        return truth(belief)  # that reading is ruled out already: nothing to condition on
+    return sum(weight for cell, weight in belief.items() if cell[index] == reading and cell[0] == 1) / mass
+
+
+def _bounded(before: dict[Cell, float], after: dict[Cell, float], confirmed: bool, level: str,
+             evidence_days: float, rate: float) -> dict[Cell, float]:
+    """Keep a verdict on dated evidence from adding more than its family could have known then.
+
+    Certain knowledge of the family's reading, ``evidence_days`` ago, would be worth
+    ``aged(_given_reading(...))`` now. A dated verdict moves the confidence at most to
+    that, or leaves it where it was when it is already past it, by mixing the belief
+    before and after. So any number of verdicts on evidence of one age end where the
+    same verdicts would have ended if they had been recorded when the evidence was read,
+    instead of climbing to the family's cap as fresh ones do. A first verdict is within
+    the bound as it is, and with ``evidence_days`` at zero the bound is the cap itself.
+    """
+    if evidence_days <= 0:
+        return after
+    held, moved = truth(before), truth(after)
+    limit = aged(_given_reading(before, level, 1 if confirmed else 0), evidence_days, rate)
+    limit = max(held, limit) if confirmed else min(held, limit)
+    if (moved <= limit) if confirmed else (moved >= limit):
+        return after
+    share = (limit - held) / (moved - held)
+    return {cell: share * after[cell] + (1.0 - share) * weight for cell, weight in before.items()}
 
 
 def days_until_below(p: float, threshold: float, rate: float) -> float | None:
@@ -261,8 +310,8 @@ class Assessment:
     last_verdict: str
     last_at: float
     as_of: float
-    # Of the newest verdict: the moment its evidence speaks of, the end of its validity,
-    # and whether ``as_of`` is at or past that end.
+    # The moment the newest verdict's evidence speaks of; the end of validity that stands
+    # after all verdicts; and whether ``as_of`` is at or past that end.
     evidence_at: float | None = None
     valid_until: float | None = None
     expired: bool = False
@@ -286,26 +335,39 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
     contested = False
     predictive = 1.0
     confirmed = refuted = 0
+    valid_until: float | None = None
     for verdict in verdicts:
         belief = predict(belief, (verdict.at - at) / SECONDS_PER_DAY, VOLATILITY[volatility])
         at = max(at, verdict.at)
         agrees = verdict.verdict == "confirmed"
-        belief, predictive = update(belief, agrees, verdict.level, verdict.evidence_days,
-                                    VOLATILITY[verdict.volatility])
-        contested = predictive < SURPRISE
+        own_rate = VOLATILITY[verdict.volatility]
+        updated, predictive = update(belief, agrees, verdict.level, verdict.evidence_days, own_rate)
+        belief = _bounded(belief, updated, agrees, verdict.level, verdict.evidence_days, own_rate)
+        # Evidence too old to decide a claim alone leaves the flags and the levels as they were.
+        weighty = decides_alone(verdict.level, verdict.evidence_days, own_rate)
+        if weighty:
+            contested = predictive < SURPRISE
         volatility = verdict.volatility
         if IMPORTANCE_ORDER.index(verdict.importance) > IMPORTANCE_ORDER.index(importance):
             importance = verdict.importance
         if agrees:
             confirmed += 1
-            if not _at_least(level, verdict.level):
-                level = verdict.level
-            family = ROUTES[verdict.level].family
-            if family not in families:
-                families.append(family)
+            if weighty:
+                if not _at_least(level, verdict.level):
+                    level = verdict.level
+                family = ROUTES[verdict.level].family
+                if family not in families:
+                    families.append(family)
         else:
             refuted += 1
-            level, families = None, []  # only confirmations since the last refutation count for reuse
+            if weighty:
+                level, families = None, []  # only confirmations since the last refutation count for reuse
+        # An end of validity stands until a later verdict states its own or is recorded past it:
+        # a verdict that says nothing about an end, while one is still ahead, does not lift it.
+        if verdict.valid_until is not None:
+            valid_until = verdict.valid_until
+        elif valid_until is not None and verdict.at >= valid_until:
+            valid_until = None
     rate = VOLATILITY[volatility]
     settled = truth(belief)
     now = max(now, at)
@@ -331,11 +393,11 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
         days = days_until_below(settled, need.confidence, rate)
         revalidate_at = None if days is None else at + days * SECONDS_PER_DAY
     last = verdicts[-1]
-    # The newest verdict's own end of validity: from then on nothing vouches for the claim, so it
-    # is due, usable for nothing and no longer decided, whatever the filter's confidence says.
-    expired = last.valid_until is not None and now >= last.valid_until
-    if last.valid_until is not None:
-        revalidate_at = last.valid_until if revalidate_at is None else min(revalidate_at, last.valid_until)
+    # The standing end of validity: from then on nothing vouches for the claim, so it is due,
+    # usable for nothing and no longer decided, whatever the filter's confidence says.
+    expired = valid_until is not None and now >= valid_until
+    if valid_until is not None:
+        revalidate_at = valid_until if revalidate_at is None else min(revalidate_at, valid_until)
     if expired:
         usable = ()
         if state in ("supported", "refuted"):
@@ -345,4 +407,4 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
                       revalidate_at=revalidate_at, contested=contested, surprise=predictive,
                       checks=len(verdicts), confirmed=confirmed, refuted=refuted,
                       last_verdict=last.verdict, last_at=last.at, as_of=now,
-                      evidence_at=last.evidence_at, valid_until=last.valid_until, expired=expired)
+                      evidence_at=last.evidence_at, valid_until=valid_until, expired=expired)
