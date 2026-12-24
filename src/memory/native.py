@@ -209,22 +209,25 @@ def actuality(meta: dict) -> dict:
     """``observed_at``, ``valid_until``, ``review_by`` and ``supersedes`` of a frontmatter mapping's
     ``metadata``, each only when present and well formed.
 
-    A moment is a date or a time (``timestamp_of``), returned as text. ``supersedes`` names the
-    notes this one replaces by file name, as ``MEMORY.md`` links them: one name or a list, of which
-    the first ``MAX_SUPERSEDES`` distinct plain names are kept."""
+    A moment is a date or a time (``timestamp_of``), returned as its text without the white space
+    around it. ``supersedes`` names the notes this one replaces by file name, as ``MEMORY.md`` links
+    them: one name or a list, of which the first ``MAX_SUPERSEDES`` distinct plain names are kept and
+    the rest is not read."""
     metadata = metadata_of(meta)
     out = {}
     for name in ACTUALITY_MOMENTS:
         if timestamp_of(metadata.get(name)) is not None:
-            out[name] = field_text(metadata[name])
+            out[name] = field_text(metadata[name]).strip()
     named = metadata.get("supersedes")
     names = []
     for item in [named] if isinstance(named, str) else named if isinstance(named, list) else []:
+        if len(names) == MAX_SUPERSEDES:
+            break  # a note can list a megabyte of names: the scan stops with the limit
         if (isinstance(item, str) and 0 < len(item) <= 255 and item not in (".", "..")
                 and not _UNSAFE_NAME.intersection(item) and item not in names):
             names.append(item)
     if names:
-        out["supersedes"] = names[:MAX_SUPERSEDES]
+        out["supersedes"] = names
     return out
 
 

@@ -2503,7 +2503,7 @@ async def read_history(
     - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
       metadata.record is a turn's structured record (#584), whole.
     - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine, copies? (a turn's
-      folded answers), superseded_by? (replacements, ranked above)}, no metadata.
+      folded answers), superseded_by? (its replacements)}, no metadata.
     """
     client, unresolved = None, None
     try:
@@ -2577,7 +2577,9 @@ async def read_history(
                 # can rank anywhere below the page asked for.
                 with _history_stores.acquire(client) as store:
                     results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag)
-                results = entry_actuality.arrange(results, entry_actuality.replacements(reader.search_entries()))
+                entries = reader.search_entries()
+                results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
+                                                  turns=entry_actuality.turn_keys(entries))
                 return listing("semantic", results[offset:offset + limit], workspace_report, offset)
             payload = await loop.run_in_executor(None, search)
         else:
@@ -2629,7 +2631,7 @@ async def read_shared_memory(
       kind's rank. The semantic index builds in the background on first use and after changes;
       ``index`` reports {state, covered, total} and until it is ready the search is partly or
       wholly lexical (``mode``: lexical or hybrid). ``similar`` lists facts of another client or
-      project that say much the same, so disagreements surface instead of being merged.
+      project that say much the same.
     - With ``fact_id``: that fact with as much of its text as fits the result limit; its source
       file holds the rest.
 
@@ -2640,8 +2642,9 @@ async def read_shared_memory(
     Returns JSON: {mode (recency, lexical, hybrid or fact), total, facts, omitted?, instruction?,
     scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
     the registered root was ignored; that root was read)}. A fact: {id, name, description, type,
-    modified, scope, sources, text, truncated?, score?, match?, similar?}. The listing stays under
-    Claude Code's 50,000-character result limit: previews shrink, then the last facts are left out.
+    modified, scope, sources, text, truncated?, score?, match?, similar?, actuality?, superseded_by?
+    (its replacements; a query ranks them above)}. A listing stays under Claude Code's
+    50,000-character limit: previews shrink, then the last facts are left out.
     """
     try:
         root, workspace_report, unresolved = None, {}, None

@@ -699,18 +699,25 @@ one written later than the entry that declares it.
 its newest-first order already puts a replacement above what it replaces. A semantic read ranks
 its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
 
-- **Copies of one turn are one row.** Entries of one machine with the same intent, each logged
-  within 15 minutes of the next, are answers to one request: a turn a hook sent back, or one that
-  went on after a status. The row that stays is the closest match among them that no entry
-  replaces, at the best rank any of them had, so folding never shows a more distant match in
-  place of a closer one. It lists the others in `copies` (`[{id, timestamp}]`, newest first, at
-  most ten, with `copies_total` when there are more), so a later answer to the same request is one
-  `read_history(entry_id=...)` away. The 15 minutes are a default chosen without a measurement.
-- **A replaced entry ranks below its replacement.** When an entry would rank above one that
-  replaces it, directly or through a chain, the two change places: the replacement takes the
-  better rank, the replaced entry the worse one, and every other row keeps its rank. The replaced
-  row names its replacements in `superseded_by` (ids, newest first, at most ten). Nothing is
-  hidden.
+- **Copies of one turn are one row.** Entries of one machine with the same intent, logged within
+  15 minutes of the first of them, are answers to one request: a turn a hook sent back, or one
+  that went on after a status. One row stays, at the best rank any of them had. The turn's newest
+  answer decides which: when an entry replaced it, that answer stays, so the row stands below
+  what replaced it; otherwise the closest copy that no entry replaces stays. The row lists the
+  others in `copies` (`[{id, timestamp}]`, newest first, at most ten, with `copies_total` when
+  there are more), so a later answer to the same request is one `read_history(entry_id=...)`
+  away. Entries that a Stop hook logged for different prompts are never copies of each other,
+  whatever their intents: the hook writes one entry per turn with its `session_id` and
+  `prompt_id`. The same short request logged twice within the 15 minutes by the model's own
+  calls, such as "continue", does fold: nothing in those entries tells two turns apart. The
+  15 minutes are a default chosen without a measurement.
+- **A replaced entry ranks below its replacement.** Rows that replace one another, directly or
+  through a chain, share out the ranks they hold: replacements first, otherwise in their old
+  order. So a replaced entry and a replacement ranked below it change places, rows that are in
+  order stay, and every other row keeps its rank. The replaced row names its replacements in
+  `superseded_by` (ids, newest first, at most ten), also one that `tag` or `machine` kept out of
+  the rows. Nothing is hidden. Entries that replace one another in a circle, which dated entries
+  cannot, keep their ranks.
 
 After either rule the rows are no longer strictly ordered by `distance`. Pages (`offset`, `limit`)
 are cut from the arranged ranking, so a search ranks every indexed entry instead of one page.

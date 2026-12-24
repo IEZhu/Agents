@@ -24,8 +24,9 @@ them to every client through ``read_shared_memory``:
 5. **Actuality.** A note may say under ``metadata`` when it was observed, until when it holds, when
    to review it and which notes of its own memory directory it ``supersedes``, by file name
    (``native.actuality``, #876). A fact shows what its note says in ``actuality``; a fact a visible
-   note replaces shows ``superseded_by`` and, in a query, never ranks above its replacement: the two
-   change places (``entry_actuality.exchange``).
+   note replaces shows ``superseded_by`` and, in a query, never ranks above its replacement: facts
+   that replace one another share out the ranks they hold, replacements first
+   (``entry_actuality.exchange``).
 
 Scope: ``project`` (the default) keeps the facts of the caller's project and the user-level ones,
 ``user`` only the user-level ones, ``all`` every project's.
@@ -328,9 +329,7 @@ def select(facts: Iterable[Fact], *, scope: str, projects: ProjectKeys, client: 
     for fact in facts:
         sources = [source for source in fact.sources
                    if (client is None or source.client == client) and shows(source.project, scope, projects)]
-        if not sources:
-            continue
-        if memory_type is not None and (fact.type or "").lower() != memory_type.lower():
+        if not sources or not _of_type(fact, memory_type):
             continue
         moment = fact.timestamp if fact.dated else max(source.mtime for source in sources)
         chosen.append(Fact(fact.id, fact.sha256, fact.text, fact.name, fact.description, fact.type,
@@ -339,22 +338,32 @@ def select(facts: Iterable[Fact], *, scope: str, projects: ProjectKeys, client: 
     return chosen
 
 
+def _of_type(fact: Fact, memory_type: Optional[str]) -> bool:
+    """Whether ``fact`` has the frontmatter type a caller asked for, in any case; None asks for none."""
+    return memory_type is None or (fact.type or "").lower() == memory_type.lower()
+
+
 def mark_replaced(facts: Sequence[Fact]) -> Dict[str, Tuple[str, ...]]:
     """``{replaced fact id: ids of the facts that replace it}`` among ``facts``, each replaced fact
     also marked with it in ``superseded_by``.
 
     A note replaces the notes its ``metadata.supersedes`` names in its own memory directory: a fact
     is replaced when a copy of it sits, under a named file name, beside a copy of the note that names
-    it. Only ``facts`` count, so a caller never learns of a note its scope does not show."""
-    held: Dict[Tuple[str, str, str, str], List[str]] = {}  # (client, store, project, file) -> fact ids
+    it. The directory is the one that holds the file, so Codex's two memory directories are apart,
+    and a name is compared as it is written. Only ``facts`` count, so a caller never learns of a
+    note its scope does not show."""
+    def place(source: Source, file: str) -> Tuple[str, str, str]:
+        return source.client, source.path.rpartition("/")[0], file
+
+    held: Dict[Tuple[str, str, str], List[str]] = {}  # (client, directory, file) -> fact ids
     for fact in facts:
         for source in fact.sources:
-            held.setdefault((source.client, source.store, source.project, source.file), []).append(fact.id)
+            held.setdefault(place(source, source.file), []).append(fact.id)
     found: Dict[str, List[str]] = {}
     for fact in facts:
         for name in fact.actuality.get("supersedes", ()):
             for source in fact.sources:
-                for replaced in held.get((source.client, source.store, source.project, name), ()):
+                for replaced in held.get(place(source, name), ()):
                     if replaced != fact.id and fact.id not in found.setdefault(replaced, []):
                         found[replaced].append(fact.id)
     replaced_by = {replaced: tuple(by) for replaced, by in found.items() if by}
@@ -926,9 +935,11 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
             for fact in collection.facts.values() for source in fact.sources):
         report["note"] = ("No client keeps memory for this workspace's project; only user-level facts "
                           "are shown.")
-    visible = select(collection.facts.values(), scope=scope, projects=projects, client=client,
-                     memory_type=memory_type)
-    replaced_by = mark_replaced(visible)
+    # What replaces what is settled before the type narrows the facts: a note of another type
+    # still replaces, and the caller could see it by leaving the type out.
+    shown = select(collection.facts.values(), scope=scope, projects=projects, client=client)
+    replaced_by = mark_replaced(shown)
+    visible = [fact for fact in shown if _of_type(fact, memory_type)]
     if fact_id is not None:
         fact = next((fact for fact in visible if fact.id == fact_id), None)
         return _whole(fact, report)
@@ -949,7 +960,7 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
     if problem:
         report["index"] = {**report["index"], "semantic_error": problem}
     if replaced_by:
-        # A replaced note never ranks above its replacement (#876): the two change places.
+        # A replaced note never ranks above its replacement (#876); every other fact keeps its rank.
         ranked = [ranked[index] for index in
                   entry_actuality.exchange([[item["fact"].id] for item in ranked], replaced_by)]
     rows, matrices = [], {}

@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import random
 import re
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -15,7 +17,7 @@ import pytest
 
 from src.engine import config as engine_config
 from src.memory import entry_actuality, native, shared
-from src.memory.entry_actuality import arrange, exchange, replacements, stored, validate
+from src.memory.entry_actuality import arrange, exchange, replacements, stored, turn_keys, validate
 from src.memory.history import HistoryReader, HistoryWriter, MachineHistory, set_sync
 
 
@@ -34,6 +36,12 @@ def test_a_map_keeps_dates_as_written_and_rewrites_times_in_utc():
 
 def test_one_id_may_come_as_text():
     assert validate({"supersedes": "abcdef012345"}) == ({"supersedes": ["abcdef012345"]}, [])
+
+
+def test_as_many_ids_as_the_limit_are_kept():
+    most = [f"{index:012x}" for index in range(entry_actuality.MAX_SUPERSEDES)]
+    assert validate({"supersedes": most}) == ({"supersedes": most}, [])
+    assert stored({"actuality": {"supersedes": most}}) == {"supersedes": most}
 
 
 @pytest.mark.parametrize("nothing", [{}, {"supersedes": []}])
@@ -95,7 +103,7 @@ def entry(entry_id, timestamp, supersedes=None, **metadata):
     return SimpleNamespace(id=entry_id, timestamp=timestamp, metadata=metadata or None)
 
 
-A, B, C, D = (letter * 12 for letter in "abcd")
+A, B, C, D, LATER = (letter * 12 for letter in "abcde")
 
 
 def test_the_replacing_entry_declares_the_relation_newest_first():
@@ -172,6 +180,16 @@ def test_a_circle_of_replacements_changes_no_rank():
     assert exchange(ranked, {A: (A,)}) == [0, 1, 2, 3]  # an entry that names itself
 
 
+def test_related_rows_that_are_in_order_stay_where_they_are():
+    """X was replaced by R1, Y by R1 and R2, and every replacement already ranks above: nothing moves."""
+    ranked = [["1" * 12], [A], ["2" * 12], [B]]
+    relation = {A: ("1" * 12,), B: ("1" * 12, "2" * 12)}
+    assert exchange(ranked, relation) == [0, 1, 2, 3]
+    shuffled = [[B], [A], ["2" * 12], ["1" * 12]]  # both replaced rows above both replacements
+    # The replacements come first, and the rows on either side keep the order they had.
+    assert rows_of(exchange(shuffled, relation), shuffled) == ["2" * 12, "1" * 12, B, A]
+
+
 def test_unrelated_replacements_are_settled_apart():
     ranked = [[A], [C], [B], [D]]
     assert rows_of(exchange(ranked, {A: (B,), C: (D,)}), ranked) == [B, D, A, C]
@@ -230,6 +248,8 @@ def test_an_exchange_is_a_reordering_that_moves_only_related_rows():
             assert all(rank[other] < rank[entry_id] for other in others), (ids, replaced_by, result)
         for index, entry_id in enumerate(ids):
             assert entry_id in related or result[index] == entry_id, (ids, replaced_by, result)
+        settled = [[entry_id] for entry_id in result]  # an order that already holds is left alone
+        assert exchange(settled, replaced_by) == list(range(len(ids))), (ids, replaced_by, result)
 
 
 # --- copies of one turn -------------------------------------------------------------------------
@@ -257,15 +277,40 @@ def test_copies_of_one_turn_are_one_row_at_their_best_rank():
     assert "copies" not in arranged[0] and "copies_total" not in arranged[1]
 
 
-def test_a_chain_of_copies_is_one_turn_and_a_gap_starts_another():
+def test_a_turn_spans_the_window_from_its_first_copy():
+    """A request repeated every few minutes for an hour is several turns, never one long one."""
     window = entry_actuality.COPY_WINDOW_SECONDS
     assert window == 15 * 60
-    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:15:00+00:00"),
-            row(C, "2026-12-07T10:30:00+00:00"),  # each within the window of the one before
-            row(D, "2026-12-07T10:45:01+00:00")]  # a second more than the window after C
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:08:00+00:00"),
+            row(C, "2026-12-07T10:15:00+00:00"),  # the last second of the window that A opened
+            row(D, "2026-12-07T10:15:01+00:00"),  # a second later: the next turn, though a second after C
+            row(LATER, "2026-12-07T10:30:01+00:00")]  # within the window that D opened
     arranged = arrange(rows, {})
-    assert ids(arranged) == [A, D] and [copy["id"] for copy in arranged[0]["copies"]] == [C, B]
-    assert ids(arrange(rows, {}, window=60)) == [A, B, C, D]
+    assert ids(arranged) == [A, D]
+    assert [copy["id"] for copy in arranged[0]["copies"]] == [C, B]
+    assert [copy["id"] for copy in arranged[1]["copies"]] == [LATER]
+    assert ids(arrange(rows, {}, window=0.5)) == [A, B, C, D, LATER]
+    assert ids(arrange(rows, {}, window=60)) == [A, B, C, LATER]  # only C and D are a minute apart
+
+
+def test_entries_a_hook_logged_for_different_prompts_are_different_turns():
+    """The Stop hook writes one entry per turn with its prompt's id, so "continue" typed three
+    times is three rows; an entry the model logged itself has no id and folds as before."""
+    hooked = [entry(A, "2026-12-07T10:00:00+00:00", session_id="s-1", prompt_id="p-1"),
+              entry(B, "2026-12-07T10:02:00+00:00", session_id="s-1", prompt_id="p-2"),
+              entry(C, "2026-12-07T10:04:00+00:00", session_id="s-1", prompt_id="p-2"),
+              entry(D, "2026-12-07T10:06:00+00:00", prompt_id=7),  # no usable id: as if logged by the model
+              entry(LATER, "2026-12-07T10:07:00+00:00")]
+    keys = turn_keys(hooked)
+    assert keys == {A: ("s-1", "p-1"), B: ("s-1", "p-2"), C: ("s-1", "p-2")}
+    rows = [row(found.id, found.timestamp, "continue") for found in hooked]
+    arranged = arrange(rows, {}, turns=keys)
+    assert ids(arranged) == [A, B, D]
+    assert [copy["id"] for copy in arranged[1]["copies"]] == [C]  # one prompt, two entries: one turn
+    assert [copy["id"] for copy in arranged[2]["copies"]] == [LATER]
+    assert ids(arrange(rows, {})) == [A]  # without the keys the intent alone decides
+    assert turn_keys([entry(A, "t", prompt_id="p", session_id=5)]) == {A: ("", "p")}
+    assert turn_keys([entry(A, "t"), SimpleNamespace(id=B, timestamp="t", metadata="text")]) == {}
 
 
 @pytest.mark.parametrize("other", [
@@ -280,14 +325,51 @@ def test_only_dated_entries_of_one_machine_and_one_intent_are_copies(other):
     assert ids(arrange(rows, {})) == [A, B]
 
 
+def test_entries_without_a_time_are_never_copies_of_each_other():
+    rows = [row(A, "no time"), row(B, "no time"), row(C, None)]
+    assert ids(arrange(rows, {})) == [A, B, C]
+
+
 def test_a_copy_that_was_replaced_gives_way_to_one_that_was_not():
-    """The best-ranked copy stays unless an entry replaces it and another copy is still current."""
+    """While the turn's newest answer is current, the closest copy that no entry replaces stays."""
     rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:05:00+00:00")]
     arranged = arrange(rows, {A: (B,)})
     assert ids(arranged) == [B] and arranged[0]["copies"] == [{"id": A, "timestamp": "2026-12-07T10:00:00+00:00"}]
     assert "superseded_by" not in arranged[0]
-    both = arrange(rows, {A: (C,), B: (C,)})  # every copy was replaced: the closest stays, marked
-    assert ids(both) == [A] and both[0]["superseded_by"] == [C]
+    older = arrange(rows, {A: (C,)})  # an early status was replaced, the final answer was not
+    assert ids(older) == [B] and "superseded_by" not in older[0]
+
+
+def test_the_newest_answer_of_a_turn_decides_whether_the_turn_was_replaced():
+    """A status A and the final answer B of one request, then Z replaces B: the row is B, below
+    Z and marked, not the stale status standing above the answer that replaced the final one."""
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row("1" * 12, "2026-12-07T09:00:00+00:00", "another question"),
+            row(B, "2026-12-07T10:10:00+00:00"), row(D, "2026-12-08T09:00:00+00:00", "the request, answered again")]
+    arranged = arrange(rows, {B: (D,)})
+    assert ids(arranged) == [D, "1" * 12, B]
+    assert arranged[2]["superseded_by"] == [D]
+    assert arranged[2]["copies"] == [{"id": A, "timestamp": "2026-12-07T10:00:00+00:00"}]
+    both = arrange(rows[:1] + rows[2:3], {A: (C,), B: (C,)})  # every copy was replaced: the newest stays
+    assert ids(both) == [B] and both[0]["superseded_by"] == [C]
+
+
+def test_a_chain_through_a_turns_own_copies_ends_outside_the_turn():
+    """A was corrected by B within the turn and B was later replaced by C: the row is B, below C,
+    and names C, never a copy folded into itself."""
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:05:00+00:00"),
+            row("1" * 12, "2026-12-07T09:00:00+00:00", "another question"),
+            row(C, "2026-12-09T09:00:00+00:00", "the request, answered again")]
+    for ranked in (rows, [rows[1], rows[0], *rows[2:]]):  # whichever copy is nearer the query
+        arranged = arrange(ranked, {A: (B,), B: (C,)})
+        assert ids(arranged) == [C, "1" * 12, B], ids(arranged)
+        assert arranged[2]["superseded_by"] == [C]
+        assert arranged[2]["copies"] == [{"id": A, "timestamp": "2026-12-07T10:00:00+00:00"}]
+
+
+def test_copies_of_one_second_stay_current_while_one_of_them_is():
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:00:00+00:00")]
+    assert ids(arrange(rows, {A: (C,)})) == [B]
+    assert ids(arrange(rows, {B: (C,)})) == [A]
 
 
 def test_a_long_run_of_copies_lists_the_newest_and_counts_the_rest():
@@ -322,11 +404,13 @@ def test_the_rows_given_are_left_as_they_were():
 
 # --- the journal --------------------------------------------------------------------------------
 
-def block(entry_id, timestamp, intent, outcome, machine=None, actuality=None):
+def block(entry_id, timestamp, intent, outcome, machine=None, actuality=None, **metadata):
     lines = [f"## {timestamp} | {entry_id}", f"**Intent:** {intent}", "**Action:** Agent: devops_engineer",
              f"**Outcome:** {outcome}"]
     if actuality:
-        lines.append("**Meta:** " + json.dumps({"actuality": actuality}))
+        metadata["actuality"] = actuality
+    if metadata:
+        lines.append("**Meta:** " + json.dumps(metadata))
     if machine:
         lines.append(f"**Machine:** {machine}")
     return "\n".join(lines) + "\n\n"
@@ -457,6 +541,36 @@ async def test_pages_are_cut_from_the_arranged_ranking(searched):
 
 
 @pytest.mark.asyncio
+async def test_a_search_keeps_the_turns_a_hook_logged_apart(searched):
+    """Three turns with one short prompt, as the Stop hook logs them, are three rows; two answers
+    the model logged itself for one request are one."""
+    hooked = {"logged_by": "stop_hook", "session_id": "s-1"}
+    put(Path(os.environ["AGENTS_CLIENT_REPO_ROOT"]) / "history.md", "".join([
+        block(E[1], "2026-12-07T10:00:00+00:00", "continue", "step one is done angle=5", prompt_id="p-1", **hooked),
+        block(E[2], "2026-12-07T10:04:00+00:00", "continue", "step two is done angle=10", prompt_id="p-2", **hooked),
+        block(E[3], "2026-12-07T10:08:00+00:00", "continue", "step three is done angle=20", prompt_id="p-3", **hooked),
+        block(E[4], "2026-12-07T11:00:00+00:00", "what is left", "a status angle=30"),
+        block(E[5], "2026-12-07T11:05:00+00:00", "what is left", "the full answer angle=40"),
+    ]))
+    result = json.loads(await searched.read_history(query="steps"))
+    assert ids(result["entries"]) == [E[1], E[2], E[3], E[4]]
+    assert all("copies" not in found for found in result["entries"][:3])
+    assert result["entries"][3]["copies"] == [{"id": E[5], "timestamp": "2026-12-07T11:05:00+00:00"}]
+
+
+@pytest.mark.asyncio
+async def test_the_tools_name_the_marks_their_rows_can_carry():
+    """A tool's description is the only contract a calling model reads."""
+    import src.server as server
+
+    described = {tool.name: tool.description for tool in await server.mcp.list_tools()}
+    assert "copies?" in described["read_history"] and "superseded_by?" in described["read_history"]
+    assert "actuality?" in described["read_shared_memory"] and "superseded_by?" in described["read_shared_memory"]
+    schemas = {tool.name: tool.inputSchema for tool in await server.mcp.list_tools()}
+    assert "actuality" in schemas["log_interaction"]["properties"]
+
+
+@pytest.mark.asyncio
 async def test_a_listing_and_an_entry_show_what_the_entry_declares(searched):
     listed = json.loads(await searched.read_history(limit=1))  # newest first: the replacement above the replaced
     assert listed["entries"][0]["id"] == E[7]
@@ -467,8 +581,8 @@ async def test_a_listing_and_an_entry_show_what_the_entry_declares(searched):
 
 # --- memory notes -------------------------------------------------------------------------------
 
-def note(name, body, **metadata):
-    lines = ["---", f"name: {name}", f"description: about {name}", "metadata:", "  type: project"]
+def note(name, body, kind="project", **metadata):
+    lines = ["---", f"name: {name}", f"description: about {name}", "metadata:", f"  type: {kind}"]
     for key, value in metadata.items():
         lines.append(f"  {key}: {json.dumps(value) if isinstance(value, list) else value}")
     return "\n".join(lines + ["---", "", body, ""])
@@ -514,6 +628,27 @@ def test_the_memory_reader_accepts_the_keys_under_metadata():
     assert len(native.actuality(many)["supersedes"]) == native.MAX_SUPERSEDES
 
 
+def test_a_notes_list_is_read_only_up_to_the_limit():
+    """A note can list as many names as a megabyte holds: the scan stops once the limit is kept."""
+    class Listed(list):
+        read = 0
+
+        def __iter__(self):
+            for item in list.__iter__(self):
+                self.read += 1
+                yield item
+
+    names = Listed(f"note-{index}.md" for index in range(5_000))
+    kept = native.actuality({"metadata": {"supersedes": names}})["supersedes"]
+    assert kept == [f"note-{index}.md" for index in range(native.MAX_SUPERSEDES)]
+    assert names.read <= native.MAX_SUPERSEDES + 1, names.read
+
+
+def test_a_moment_of_a_note_comes_without_the_space_around_it():
+    padded = {"metadata": {"observed_at": "   2026-12-07" + " " * 500, "review_by": "\t2027-01-15T00:00:00+00:00\n"}}
+    assert native.actuality(padded) == {"observed_at": "2026-12-07", "review_by": "2027-01-15T00:00:00+00:00"}
+
+
 def test_a_fact_shows_what_its_note_says_and_what_replaced_it(memory):
     facts = {fact["name"]: fact for fact in memory()["facts"]}
     assert facts["deploy-new"]["actuality"] == {
@@ -536,6 +671,19 @@ def test_a_replaced_note_ranks_below_its_replacement_in_a_query(memory):
     assert ranks == {"deploy-old": 1, "deploy-new": 2}
 
 
+def test_a_note_that_names_itself_replaces_nothing(tmp_path):
+    root = tmp_path / "work" / "alpha"
+    claude = tmp_path / "home" / ".claude"
+    own = claude / "projects" / native.project_name(root) / "memory"
+    for directory in (root, own):
+        directory.mkdir(parents=True)
+    put(own / "plan.md", note("plan", "the plan", supersedes=["plan.md"]))
+    index = shared.SharedMemoryIndex(str(tmp_path / "index"), embed_texts=pytest.fail, embed_query=pytest.fail)
+    [fact] = shared.read(root=root, stores=[native.Store(claude.resolve(), "claude", "~/.claude")], index=index,
+                         semantic=False)["facts"]
+    assert fact["actuality"] == {"supersedes": ["plan.md"]} and "superseded_by" not in fact
+
+
 def test_a_note_replaces_only_notes_of_its_own_memory_directory(memory):
     facts = {fact["name"]: fact for fact in memory(scope="all")["facts"]}
     assert facts["plan"]["actuality"] == {"supersedes": ["deploy_old.md"]}
@@ -543,3 +691,41 @@ def test_a_note_replaces_only_notes_of_its_own_memory_directory(memory):
     # The two notes of this project change places; beta's plan keeps the rank it had.
     assert [fact["name"] for fact in memory(scope="all", query="deploy")["facts"]] == [
         "deploy-new", "deploy-old", "plan"]
+
+
+def test_a_replacement_of_another_type_still_marks_what_it_replaced(tmp_path):
+    """The type narrows what is listed, not what replaces what: no scope hides the replacement."""
+    root = tmp_path / "work" / "alpha"
+    claude = tmp_path / "home" / ".claude"
+    own = claude / "projects" / native.project_name(root) / "memory"
+    for directory in (root, own):
+        directory.mkdir(parents=True)
+    put(own / "old.md", note("old", "deploy by hand", kind="feedback"))
+    put(own / "new.md", note("new", "deploy with the update command", supersedes=["old.md"]))
+    index = shared.SharedMemoryIndex(str(tmp_path / "index"), embed_texts=pytest.fail, embed_query=pytest.fail)
+    stores = [native.Store(claude.resolve(), "claude", "~/.claude")]
+    everything = {fact["name"]: fact for fact in shared.read(root=root, stores=stores, index=index,
+                                                             semantic=False)["facts"]}
+    [only] = shared.read(root=root, stores=stores, index=index, semantic=False, memory_type="feedback")["facts"]
+    assert only["name"] == "old" and only["superseded_by"] == [everything["new"]["id"]]
+    [searched_fact] = shared.read(root=root, stores=stores, index=index, semantic=False, memory_type="feedback",
+                                  query="deploy")["facts"]
+    assert searched_fact["superseded_by"] == [everything["new"]["id"]]
+
+
+def test_a_codex_note_replaces_only_notes_of_the_directory_it_lies_in(tmp_path):
+    """Codex keeps two memory directories in one home: a name in one says nothing of the other."""
+    codex = tmp_path / "home" / ".codex"
+    for directory in (codex / "memories", codex / "memories_v2"):
+        directory.mkdir(parents=True)
+    put(codex / "memories" / "plan.txt", "The first plan: deploy by hand.\n")
+    put(codex / "memories_v2" / "plan.txt", "The second plan: deploy with a script.\n")
+    put(codex / "memories_v2" / "plan_now.md", note("plan-now", "deploy with the update command",
+                                                    supersedes="plan.txt"))
+    index = shared.SharedMemoryIndex(str(tmp_path / "index"), embed_texts=pytest.fail, embed_query=pytest.fail)
+    facts = shared.read(root=None, scope="user", stores=[native.Store(codex.resolve(), "codex", "~/.codex")],
+                        index=index, semantic=False)["facts"]
+    by_text = {fact["text"].split(":")[0]: fact for fact in facts if "plan" in fact["text"][:20]}
+    replacement = next(fact for fact in facts if fact["name"] == "plan-now")
+    assert by_text["The second plan"]["superseded_by"] == [replacement["id"]]
+    assert "superseded_by" not in by_text["The first plan"]
