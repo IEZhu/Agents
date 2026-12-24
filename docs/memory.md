@@ -693,11 +693,14 @@ Under a key the map is part of the payload, so a retry with another map is a con
 carries `revises=true`. A replacement is declared by the entry that replaces. The replaced entry,
 the archive it may have rotated into and every synced segment stay byte for byte as written, and
 readers derive the relation on each read. A declaration counts unless it names its own entry or
-one written later than the entry that declares it.
+one written later than the entry that declares it; of two entries logged in one second, the one
+with the higher id counts as the later.
 
-**What a read shows.** A recency or entry read returns `metadata` whole, `actuality` included, and
-its newest-first order already puts a replacement above what it replaces. A semantic read ranks
-its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
+**What a read shows.** A recency or entry read returns `metadata` whole, `actuality` included. Its
+newest-first order puts a replacement logged in a later second above what it replaces. Entries of
+one second keep the order they were read in, which within one file is the order they were
+written: there a replacement logged in the same second as what it replaces stands below it. A
+semantic read ranks its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
 
 - **Copies of one turn are one row.** Entries of one machine with the same intent, logged within
   15 minutes of the first of them, are answers to one request: a turn a hook sent back, or one
@@ -706,13 +709,20 @@ its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
   what replaced it; otherwise the closest copy that no entry replaces stays. The row lists the
   others in `copies` (`[{id, timestamp}]`, newest first, at most ten, with `copies_total` when
   there are more), so a later answer to the same request is one `read_history(entry_id=...)`
-  away. Entries that a Stop hook logged with different prompt ids are never copies of each
-  other, whatever their intents: the hook writes one entry per turn with its `session_id` and,
-  when the Stop input carries one, its `prompt_id`. The same short request logged twice within
-  the 15 minutes without such an id, by the model's own calls or by a hook whose client sends
-  none, does fold: nothing in those entries tells two turns of "continue" apart. The 15 minutes
-  are a default chosen without a measurement. To replace a folded turn, name its newest answer
-  in `supersedes`: the row's own id, or the first of its `copies` when that is later.
+  away. Entries that name different turns are never copies of each other, whatever their
+  intents, and three signals name one: a `session_id`, which keys every entry that carries one,
+  so entries of two sessions never fold; a `prompt_id`, which the Stop hook stores when the Stop
+  input carries one; and, for an entry the hook logged (`logged_by: stop_hook`) without a
+  `prompt_id`, the key digest of its write receipt (`_agents_write.key_digest`), since the hook
+  keeps one entry per turn under a key made of the session's id and the id of the row that
+  opened the turn. The key digest of the model's own `log_interaction` call is ignored: before
+  the one-entry-per-turn rule (#793) a turn a hook sent back was logged again under a fresh key,
+  so copies of one turn carry different keys, and no entry says on which side of that rule it
+  was written. The same short request logged twice within the 15 minutes by the model's own
+  calls, keyed or not, therefore folds, as do two entries of one session that carry neither a
+  `prompt_id` nor a hook's key: nothing in them tells two turns of "continue" apart. The 15
+  minutes are a default chosen without a measurement. To replace a folded turn, name its newest
+  answer in `supersedes`: the row's own id, or the first of its `copies` when that is later.
 - **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked below
   a row it replaces, directly or through a chain, moves up to that row's rank, and the rows
   tied to it by such chains move down within the ranks they hold between them, each row sorted

@@ -19,7 +19,7 @@ A semantic search then arranges its rows (``arrange``):
 
 1. **Copies of one turn are folded.** Entries of one machine with the same intent, logged
    within ``COPY_WINDOW_SECONDS`` of the first of them, are answers to one request, unless
-   a Stop hook logged them with different prompt ids (``turn_keys``). One row stays, at the
+   their sessions, prompt ids or Stop-hook keys differ (``turn_keys``). One row stays, at the
    best rank any of them had. The turn's newest answer decides which: when an entry replaced
    it, that answer stays, so the row stands below what replaced it; otherwise the closest
    copy that no entry replaces stays. Of several answers logged in the turn's last second,
@@ -197,20 +197,41 @@ def replacements(entries: Iterable[Any]) -> Dict[str, Tuple[str, ...]]:
             for replaced, by in found.items()}
 
 
-def turn_keys(entries: Iterable[Any]) -> Dict[str, Tuple[str, str]]:
-    """``{entry id: (session id, prompt id)}`` of the entries logged with the prompt they answer.
+def _named(value: Any) -> str:
+    """``value`` when it is a non-empty text, else ``""``: an id read from an entry's metadata."""
+    return value if isinstance(value, str) and value else ""
 
-    The Stop hook writes one entry per turn and stores both ids in its metadata
-    (``src/memory/turn_log_hook.py``), so two such entries with different keys are different
-    turns whatever their intents say. An entry the model logged itself has no key.
+
+def turn_keys(entries: Iterable[Any]) -> Dict[str, Tuple[str, ...]]:
+    """``{entry id: key of its turn}`` of the entries whose metadata names the turn they answer.
+
+    Entries with different keys are different turns whatever their intents say. A key holds:
+
+    - the ``session_id`` of every entry that carries one, so entries of two sessions never fold;
+    - the ``prompt_id``, which the Stop hook stores when the Stop input carries one
+      (``src/memory/turn_log_hook.py``);
+    - else, for an entry the Stop hook logged (``logged_by: stop_hook``), the key digest of its
+      write receipt (``_agents_write``): the hook keeps one entry per turn, under a key made of
+      the session's id and the id of the row that opened the turn.
+
+    The key digest of the model's own ``log_interaction`` call is ignored: before #793 a turn a
+    hook sent back was logged again under a fresh key, so copies of one turn carry different
+    keys. An entry that names none of these has no key.
     """
-    keys: Dict[str, Tuple[str, str]] = {}
+    keys: Dict[str, Tuple[str, ...]] = {}
     for entry in entries:
-        metadata = entry.metadata
-        prompt = metadata.get("prompt_id") if isinstance(metadata, dict) else None
-        if isinstance(prompt, str) and prompt:
-            session = metadata.get("session_id")
-            keys[entry.id] = (session if isinstance(session, str) else "", prompt)
+        metadata = entry.metadata if isinstance(entry.metadata, dict) else {}
+        session, prompt = _named(metadata.get("session_id")), _named(metadata.get("prompt_id"))
+        turn: Tuple[str, ...] = ()
+        if prompt:
+            turn = ("prompt", prompt)
+        elif metadata.get("logged_by") == "stop_hook":
+            receipt = metadata.get("_agents_write")
+            digest = _named(receipt.get("key_digest")) if isinstance(receipt, dict) else ""
+            if digest:
+                turn = ("key", digest)
+        if session or turn:
+            keys[entry.id] = (session, *turn)
     return keys
 
 

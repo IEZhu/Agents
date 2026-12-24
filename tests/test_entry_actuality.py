@@ -441,15 +441,65 @@ def test_entries_a_hook_logged_for_different_prompts_are_different_turns():
               entry(D, "2026-12-07T10:06:00+00:00", prompt_id=7),  # no usable id: as if logged by the model
               entry(LATER, "2026-12-07T10:07:00+00:00")]
     keys = turn_keys(hooked)
-    assert keys == {A: ("s-1", "p-1"), B: ("s-1", "p-2"), C: ("s-1", "p-2")}
+    assert keys == {A: ("s-1", "prompt", "p-1"), B: ("s-1", "prompt", "p-2"), C: ("s-1", "prompt", "p-2")}
     rows = [row(found.id, found.timestamp, "continue") for found in hooked]
     arranged = arrange(rows, {}, turns=keys)
     assert ids(arranged) == [A, B, D]
     assert [copy["id"] for copy in arranged[1]["copies"]] == [C]  # one prompt, two entries: one turn
     assert [copy["id"] for copy in arranged[2]["copies"]] == [LATER]
     assert ids(arrange(rows, {})) == [A]  # without the keys the intent alone decides
-    assert turn_keys([entry(A, "t", prompt_id="p", session_id=5)]) == {A: ("", "p")}
+    assert turn_keys([entry(A, "t", prompt_id="p", session_id=5)]) == {A: ("", "prompt", "p")}
     assert turn_keys([entry(A, "t"), SimpleNamespace(id=B, timestamp="t", metadata="text")]) == {}
+
+
+def test_entries_of_two_sessions_are_different_turns():
+    """A Stop input without a prompt id still names its session (#876 review): "continue" typed in
+    two sessions four minutes apart is two rows, and so is any entry that carries a session. Two
+    entries of one session that name nothing more fold by intent."""
+    found = [entry(A, "2026-12-07T10:00:00+00:00", logged_by="stop_hook", session_id="s-1"),
+             entry(B, "2026-12-07T10:04:00+00:00", logged_by="stop_hook", session_id="s-2"),
+             entry(C, "2026-12-07T10:05:00+00:00", session_id="s-3"),
+             entry(D, "2026-12-07T10:06:00+00:00", logged_by="stop_hook", session_id="s-1")]
+    keys = turn_keys(found)
+    assert keys == {A: ("s-1",), B: ("s-2",), C: ("s-3",), D: ("s-1",)}
+    rows = [row(item.id, item.timestamp, "continue") for item in found]
+    arranged = arrange(rows, {}, turns=keys)
+    assert ids(arranged) == [A, B, C]
+    assert [copy["id"] for copy in arranged[0]["copies"]] == [D]
+    assert all("copies" not in item for item in arranged[1:])
+
+
+def test_a_hook_entry_without_a_prompt_id_is_keyed_by_its_write_receipt():
+    """Without a prompt id the Stop hook writes each turn under its own key, made of the session's
+    id and the id of the row that opened the turn (#876 review): two keys in one session are two
+    turns, and entries under one key are one."""
+    def hooked(entry_id, timestamp, receipt, **more):
+        return entry(entry_id, timestamp, logged_by="stop_hook", session_id="s-1", _agents_write=receipt, **more)
+
+    found = [hooked(A, "2026-12-07T10:00:00+00:00", {"version": 1, "key_digest": "1" * 64}),
+             hooked(B, "2026-12-07T10:04:00+00:00", {"version": 1, "key_digest": "2" * 64}),
+             hooked(C, "2026-12-07T10:05:00+00:00", {"version": 1, "key_digest": "2" * 64})]
+    keys = turn_keys(found)
+    assert keys == {A: ("s-1", "key", "1" * 64), B: ("s-1", "key", "2" * 64), C: ("s-1", "key", "2" * 64)}
+    rows = [row(item.id, item.timestamp, "continue") for item in found]
+    arranged = arrange(rows, {}, turns=keys)
+    assert ids(arranged) == [A, B] and [copy["id"] for copy in arranged[1]["copies"]] == [C]
+    # A prompt id names the turn when the entry has one; a receipt a hand edit broke adds nothing to the session.
+    assert turn_keys([hooked(A, "t", {"key_digest": "1" * 64}, prompt_id="p")]) == {A: ("s-1", "prompt", "p")}
+    for broken in ({"key_digest": ""}, {"key_digest": 7}, "1" * 64, None):
+        assert turn_keys([hooked(A, "t", broken)]) == {A: ("s-1",)}
+
+
+def test_the_models_own_keys_leave_its_turns_to_their_intents():
+    """Before the one-entry-per-turn rule (#793) a turn a hook sent back was logged again under a
+    fresh key, so the model's keyed copies of one turn carry different keys: they fold by intent,
+    as unkeyed answers do. Only the Stop hook's key names a turn."""
+    logged = [entry(A, "2026-12-07T10:00:00+00:00", _agents_write={"version": 1, "key_digest": "1" * 64}),
+              entry(B, "2026-12-07T10:06:00+00:00", _agents_write={"version": 1, "key_digest": "2" * 64})]
+    assert turn_keys(logged) == {}
+    rows = [row(item.id, item.timestamp, "yes") for item in logged]
+    arranged = arrange(rows, {}, turns=turn_keys(logged))
+    assert ids(arranged) == [A] and [copy["id"] for copy in arranged[0]["copies"]] == [B]
 
 
 @pytest.mark.parametrize("other", [
@@ -771,12 +821,38 @@ async def test_a_search_keeps_the_turns_a_hook_logged_apart(searched):
 
 
 @pytest.mark.asyncio
+async def test_a_search_keeps_hook_turns_without_prompt_ids_apart(searched):
+    """#876 review: without a prompt id in the Stop input, "continue" in two sessions is two rows,
+    and in one session the key each turn's entry was written under keeps its turns apart; the
+    model's own keyed answers to one short request still fold."""
+    def written(entry_id, **metadata):  # a keyed write's entry id begins its key digest
+        return {"_agents_write": {"version": 1, "key_digest": entry_id.ljust(64, "0")}, **metadata}
+
+    put(Path(os.environ["AGENTS_CLIENT_REPO_ROOT"]) / "history.md", "".join([
+        block(E[1], "2026-12-07T10:00:00+00:00", "continue", "step one is done angle=5",
+              logged_by="stop_hook", session_id="s-1"),
+        block(E[2], "2026-12-07T10:04:00+00:00", "continue", "step two is done angle=10",
+              logged_by="stop_hook", session_id="s-2"),
+        block(E[3], "2026-12-07T11:00:00+00:00", "go on", "part one angle=20",
+              **written(E[3], logged_by="stop_hook", session_id="s-3")),
+        block(E[4], "2026-12-07T11:04:00+00:00", "go on", "part two angle=30",
+              **written(E[4], logged_by="stop_hook", session_id="s-3")),
+        block(E[5], "2026-12-07T12:00:00+00:00", "yes", "the first turn's answer angle=40", **written(E[5])),
+        block(E[6], "2026-12-07T12:06:00+00:00", "yes", "the second turn's answer angle=50", **written(E[6])),
+    ]))
+    result = json.loads(await searched.read_history(query="steps"))
+    assert ids(result["entries"]) == [E[1], E[2], E[3], E[4], E[5]]
+    assert all("copies" not in found for found in result["entries"][:4])
+    assert result["entries"][4]["copies"] == [{"id": E[6], "timestamp": "2026-12-07T12:06:00+00:00"}]
+
+
+@pytest.mark.asyncio
 async def test_the_tools_name_the_marks_their_rows_can_carry():
     """A tool's description is the only contract a calling model reads."""
     import src.server as server
 
     described = {tool.name: tool.description for tool in await server.mcp.list_tools()}
-    assert "copies?" in described["read_history"] and "superseded_by?" in described["read_history"]
+    assert all(mark in described["read_history"] for mark in ("copies?", "copies_total?", "superseded_by?"))
     assert "actuality?" in described["read_shared_memory"] and "superseded_by?" in described["read_shared_memory"]
     schemas = {tool.name: tool.inputSchema for tool in await server.mcp.list_tools()}
     assert "actuality" in schemas["log_interaction"]["properties"]

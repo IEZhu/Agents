@@ -2503,7 +2503,7 @@ async def read_history(
     - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
       metadata.record is a turn's structured record (#584), whole.
     - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine, copies? (a turn's
-      folded answers), superseded_by? (its replacements)}, no metadata.
+      folded answers), copies_total?, superseded_by? (its replacements)}, no metadata.
     """
     client, unresolved = None, None
     try:
