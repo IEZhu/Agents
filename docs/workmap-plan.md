@@ -211,9 +211,9 @@ never the raw event log.
   `{id, reference, description, cited_by, cited_by_total}`, `cited_by` holding the first
   three conclusions, findings or checks that cite it (an empty list when nothing does;
   a finding's text holds its explanation and its fix line, whose citations its ids
-  include: each long part keeps at least half of the room the label leaves (the
-  explanation's half rounded down), what a short
-  one does not need goes to the other, and a finding longer than the 400 characters is
+  include: each long part keeps at least half of the room the label and the fix-line
+  mark leave (the explanation's half rounded down), what a short one does not need goes
+  to the other, and a finding longer than the 400 characters is
   cut, so the parent reads it in the result before counting the item); references
   are cut to 500 characters with their spacing kept, since the parent opens them as
   written, and descriptions and citing texts, whitespace folded, to 300 and 400. The
@@ -387,18 +387,18 @@ description of `validate_subagent_result` states the exception for bound package
 6. Accept the `validated`, `verified` or already `accepted` nodes that meet the task's
    need (a `critical` node still needs V3 or the user's V4); record a fact
    that outlives the task with `claim_record`, citing the node's `contract_revision` and
-   `result_sha256`. As soon as a `load_bearing` or `critical` node is `validated` below V3
-   (a `load_bearing` one settles at V2 without acceptance) and its `detail="evidence"`
+   `result_sha256`. As soon as a `load_bearing` or `critical` node is `validated` below
+   V3 (a `load_bearing` one settles at V2 without acceptance) and its `detail="evidence"`
    answer names a research, review or null result type, and before launching a stage it
    readies, reporting it or accepting it, open the references of its sample, as data and
    only inside the repository or on a host the task allows, and report `k of n held` with
    the one-sided 95% upper bound on the miss rate, which a sample holding every evidence
-   item does not need; any miss, a result without evidence and an unreadable result lead
-   to a new attempt or a verifier, and a stage that depends on the node waits until a new
-   attempt passes the check or a verifier makes the node `verified`. The map keeps no
-   trace of the check, so a parent that resumes the task, or no longer holds a check's
-   report, repeats it before launching a stage that depends on the node; the same result
-   gives the same sample.
+   item does not need; any miss, a result without evidence, an unreadable result and a
+   sample less than half checkable lead to a new attempt or a verifier, and a stage that
+   depends on the node waits until a new attempt passes the check, a verifier makes the
+   node `verified` or the user accepts it (V4). The map keeps no trace of the check, so a
+   parent that resumes the task, or no longer holds a check's report, repeats it before
+   launching a stage that depends on the node; the same result gives the same sample.
 7. Report to the user from the view, and close the map.
 
 By default the parent does not read results; `detail="result"` is a decision it states,

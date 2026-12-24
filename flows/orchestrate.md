@@ -27,10 +27,10 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    its risk: a `load_bearing` or `critical` one needs the spot check that step 6 calls
    for to have passed, with no miss and at least half of the sample checkable. After a
    miss, or a check that does not settle the node, prepare the stage only once a new
-   attempt passes the check or a verifier makes the node `verified`. The map keeps no
-   trace of a spot check, so when you resume a task, or no longer hold a node's
-   spot-check report, check it again before you launch: the same result gives the same
-   sample.
+   attempt passes the check, a verifier makes the node `verified`, or the user accepts
+   the node (V4). The map keeps no trace of a spot check, so when you resume a task, or
+   no longer hold a node's spot-check report, check it again before you launch: the same
+   result gives the same sample.
 3. **Read the node, not the result.** A bound worker submits its result with
    `workmap_submit` and hands back one line: `submitted <task>/<node> <sha> <status>`, or
    `not recorded <task>/<node> <code>` when the map refused a valid result for good
@@ -159,12 +159,14 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
      stored on the node: the report, and `claim_record` for a durable fact, carry the
      outcome.
 7. **Repeat until settled.** Go back to step 2 after every completed node, accepted node
-   or new verifier: wait for the active workers, read the view as step 3 says,
-   handle what each completed node needs (steps 3 to 6), and launch the stages and
-   verifiers that became ready. Stop when every stage and verifier the map holds is
-   settled or set aside (`refuted`, `superseded` or `blocked` with a reason) and every
-   spot check that step 6 calls for is reported, or when a blocker needs the user; a map
-   with a single stage passes through this step once.
+   or new verifier: wait for the active workers, read the view as step 3 says, handle
+   what each completed node needs (steps 3 to 6), and launch the stages and verifiers
+   that became ready. Stop when every stage and verifier the map holds is settled or set
+   aside (`refuted`, `superseded` or `blocked` with a reason) and every spot check that
+   step 6 calls for has passed or had its miss or unsettled outcome answered (a new
+   attempt that passed, a verifier's verdict, the user's acceptance, or the node set
+   aside with a reason) and is reported, or when a blocker needs the user; a map with a
+   single stage passes through this step once.
 8. **Report, and close only when done.** Report to the user from the view. `close` the
    map only when every stage and verifier is settled or set aside, or when the user
    cancels the task: a closed map refuses every later package and submission. When step 7
