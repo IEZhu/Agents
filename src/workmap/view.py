@@ -1,6 +1,8 @@
 """Text views of a work map: what the parent reads instead of the event log or the results."""
 from __future__ import annotations
 
+from collections import Counter
+
 from src.workmap.store import (SETTLED, EdgeIndex, WorkMap, WorkmapError, is_ready, is_stale, required_level,
                                 settled)
 
@@ -98,7 +100,8 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
     Summaries go first when the budget runs short, then the last nodes. The ready and
     attention lists name at most ten nodes each, fewer when the budget leaves no room for
     them beside the header, and count the rest ("and N more"), so the whole text stays
-    within the budget.
+    within the budget. Once a node holds usage counters, the whole view, the one without
+    ``since``, gives the map's cost line below the header.
     """
     budget = max(MIN_BUDGET, min(budget, MAX_BUDGET))
     edges = EdgeIndex(workmap)
@@ -109,8 +112,14 @@ def render_map(workmap: WorkMap, *, budget: int = DEFAULT_BUDGET, since: int | N
         header.append(f"changed after revision {since}: {len(nodes)} of {len(everything)} nodes")
     # Room for the two lists beside the header and the longest note on nodes left out.
     room = budget - len("\n".join(header + [f"… {len(nodes)} {MORE}"])) - 1
-    footer = _footer([node["id"] for node in everything if is_ready(workmap, node, edges)],
-                     [node["id"] for node in everything if needs_attention(node)], room)
+    ready = [node["id"] for node in everything if is_ready(workmap, node, edges)]
+    attention = [node["id"] for node in everything if needs_attention(node)]
+    if since is None:
+        # The cost line may take what the two lists leave of that room at their shortest.
+        cost = _cost(workmap, room - len("\n".join(_footer(ready, attention, 0))) - 1)
+        header += cost
+        room -= sum(len(line) + 1 for line in cost)
+    footer = _footer(ready, attention, room)
     lines: list[str] = []
     for summary in (True, False):
         lines = [_line(workmap, node, edges, summary=summary) for node in nodes]
@@ -161,6 +170,46 @@ def _usage(entry: dict) -> str:
     if entry["rejection_codes"]:
         verdict += f" (codes {', '.join(entry['rejection_codes'])})"
     return f"usage (attempt {entry['attempt_id']}): {', '.join(parts)} · recorded with a result that was {verdict}"
+
+
+# What the cost line totals of those counters, under the same names: every count but the responses.
+COST_LABELS = tuple((field, label) for field, label in USAGE_LABELS if field != "responses")
+
+
+def _counted(count: int, plural: str) -> str:
+    """A count with its noun, which loses its plural s for one: ``3 tool calls``, ``1 tool call``."""
+    return f"{count} {plural[:-1] if count == 1 and plural.endswith('s') else plural}"
+
+
+def _cost(workmap: WorkMap, room: int) -> list[str]:
+    """The map's cost line, cut to ``room`` characters, once a node holds usage counters (#1001); no
+    line before that, nor where there is no room at all.
+
+    ``cost: <w> workers (<a> attempts), <n> input tokens, <n> output tokens, <n> cache read, <n> cache
+    creation, <n> tool calls, <n> s of worker time · <k> without counters`` totals every attempt that
+    holds counters, whatever the submission they were recorded with. A missing count is named and
+    never added as zero: the workers are the nodes that hold counters and ``<k>`` the other nodes a
+    package was ever prepared for; ``<a> of <m> attempts`` says that those workers ran attempts that
+    hold none; and the time covers the attempts that have a duration, then says how many have none.
+    """
+    counted = {node_id: [entry["counters"] for entry in node["usage"]]
+               for node_id, node in workmap.nodes.items() if node.get("usage")}
+    if not counted or room < 1:
+        return []
+    ran = Counter(node_id for node_id, _ in workmap.contracts.values())  # per node, the attempts ever prepared
+    usage = [counters for entries in counted.values() for counters in entries]
+    # A folded map names the contract of every usage entry, so its workers ran no fewer attempts than these.
+    attempts = max(len(usage), sum(ran[node_id] for node_id in counted))
+    shown = _counted(attempts, "attempts") if attempts == len(usage) else f"{len(usage)} of {attempts} attempts"
+    parts = [f"{_counted(len(counted), 'workers')} ({shown})"]
+    parts += [_counted(sum(counters[field] for counters in usage), label) for field, label in COST_LABELS]
+    timed = [counters["duration_s"] for counters in usage if counters["duration_s"] is not None]
+    if timed:
+        untimed = len(usage) - len(timed)
+        parts.append(f"{sum(timed)} s of worker time"
+                     + (f" ({_counted(untimed, 'attempts')} without a duration)" if untimed else ""))
+    without = sum(1 for node_id in ran if node_id not in counted)
+    return [_cut("cost: " + ", ".join(parts) + (f" · {without} without counters" if without else ""), room)]
 
 
 def render_node(workmap: WorkMap, node_id: str) -> str:
