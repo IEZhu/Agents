@@ -83,7 +83,7 @@ VALUE_OPTIONS = ("--basetemp", "--capture", "--color", "--confcutdir", "--config
 # Python ends its own options at `-c`, so an interpreter that reaches it runs no module.
 PYTHON_VALUE_OPTIONS = ("-W", "-X")
 # Programs that take the word pytest as an argument without running it: printing or installing it.
-_NOT_RUNNING_PYTEST = ("echo", "pip", "pip3", "printf")
+_NOT_RUNNING_PYTEST = re.compile(r"(?:\S*/)?(?:echo|printf|pip[\d.]*)")
 _GLOB_CHARACTERS = frozenset("*?[")
 _PYTEST_PROGRAM = re.compile(r"(?:\S*/)?pytest")
 _PYTHON_PROGRAM = re.compile(r"(?:\S*/)?python[\d.]*")
@@ -277,8 +277,9 @@ def unread_pytest_commands(script: str) -> list[str]:
 
     A wrapped invocation such as `timeout 600 python -m pytest` would otherwise read as no pytest
     and take its workflow out of the filter rules without a word, so it is reported instead.
-    Known not to run pytest, and left out: printing or installing it (`echo`, `printf`, `pip`,
-    `uv pip`) and a Python whose `-m` names another module.
+    Known not to run pytest, and left out: printing or installing it (`echo`, `printf`, `pip` and
+    `python -m pip`, by any path or version, and `uv pip`). A Python running another module may
+    run pytest itself (`python -m coverage run -m pytest`), so it is reported.
     """
     unread = []
     for words in script_commands(script):
@@ -287,9 +288,10 @@ def unread_pytest_commands(script: str) -> list[str]:
             continue
         index = _program_position(words)
         program = _program(words, index)
-        if program in _NOT_RUNNING_PYTEST or (program == "uv" and words[index + 1:index + 2] == ["pip"]):
+        if _NOT_RUNNING_PYTEST.fullmatch(program) or (program == "uv" and words[index + 1:index + 2] == ["pip"]):
             continue
-        if _PYTHON_PROGRAM.fullmatch(program) and (module := _python_module(words, index)) and module[0] != "pytest":
+        if (_PYTHON_PROGRAM.fullmatch(program) and (module := _python_module(words, index))
+                and _NOT_RUNNING_PYTEST.fullmatch(module[0])):
             continue
         unread.append(" ".join(words))
     return unread
@@ -711,12 +713,14 @@ def test_only_a_command_whose_program_is_pytest_names_files():
 def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
     """A wrapped step would otherwise take its workflow out of the filter rules without a word."""
     for command in ("timeout 600 python -B -m pytest tests/test_a.py", "coverage run -m pytest tests/test_a.py",
-                    "xvfb-run -a .venv/bin/pytest tests/test_a.py", "python -c 'import pytest'"):
+                    "xvfb-run -a .venv/bin/pytest tests/test_a.py", "python -c 'import pytest'",
+                    "python -m coverage run -m pytest tests/test_a.py", "python -m cProfile -m pytest tests/test_a.py"):
         assert unread_pytest_commands(command) == [command], command
     for command in ("python -m pytest tests/test_a.py", "echo pytest", "printf pytest", "pip install pytest",
                     "pip3 install -U pytest", "uv pip install pytest", "python -m pip install pytest",
                     "python3 -W error -m pip install pytest pytest-asyncio", "# timeout 600 pytest",
-                    "pip install pytest-asyncio", "ls tests/test_pytest.py"):
+                    "pip install pytest-asyncio", "ls tests/test_pytest.py", ".venv/bin/pip install pytest",
+                    "pip3.11 install pytest", "/usr/bin/echo pytest"):
         assert unread_pytest_commands(command) == [], command
     assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
         "time pytest tests/a.py", "exec pytest"]
@@ -745,7 +749,8 @@ def test_a_shell_comment_hands_nothing_after_it_to_pytest():
                     "(pytest tests/test_a.py)# x; pytest tests/test_b.py",
                     "pytest tests/test_a.py\t# tests/test_b.py",
                     "pytest -k 'a\\' tests/test_a.py # tests/test_b.py",
-                    "pytest tests/test_a.py \\\n# tests/test_b.py"):
+                    "pytest tests/test_a.py \\\n# tests/test_b.py",
+                    "(# x; pytest tests/test_b.py\npytest tests/test_a.py)"):
         assert named_test_files(command, tests) == {"tests/test_a.py"}, command
     # A `#` inside quotes, escaped, or inside a word begins no comment.
     assert named_test_files('pytest -k "x #y" tests/test_a.py', tests) == {"tests/test_a.py"}
