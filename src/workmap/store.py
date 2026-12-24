@@ -70,9 +70,10 @@ LEFT_OUT = ("except", "settled", "refuted", "superseded")
 CARRY_LISTED = 50
 # The most bytes the one write of a call that carries may hold, its commit and the newline that ends
 # a torn last line before it: a twentieth of the log's cap. The parent's other operations write at
-# most one event each, MAX_OPS to a call, while a carry writes one per copied node and edge. A write
-# torn part-way applies none of its events but leaves its bytes in the log, so this bounds what one
-# carry, written or torn, takes from the room the map's running attempts record their results in.
+# most one event each, MAX_OPS to a call, while a carry writes one per copied node and edge, and one
+# more for each node that arrives blocked. A write torn part-way applies none of its events but
+# leaves its bytes in the log, so this bounds what one carry, written or torn, takes from the room
+# the map's running attempts record their results in.
 CARRY_MAX_BYTES = MAX_STORE_BYTES // 20
 CARRY_NAMED = 10  # the ids a carry's refusal names before it counts the rest
 # The statuses that wait for the parent's decision. A carry copies such a node blocked, with a reason

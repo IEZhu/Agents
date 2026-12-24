@@ -269,11 +269,11 @@ the origin, `update_node` for a blocked node, `add_edge`) in one commit, so a to
 applies none of it and a reader that knows no `carry` folds the map all the same. A torn
 write still leaves its bytes in the log, and only archiving the log by hand frees them.
 The parent's other operations write at most one event each, 50 to a call, while a carry
-writes one per copied node and edge, so the 1 MiB bound limits what one carrying call,
-written or torn, takes from the room the map's running attempts need for their results.
-It reserves no room: a carry within the bound into a map near its cap can still take the
-last of it, as any write can, and a result then refused with `store_full` survives only
-in the worker's full hand-back.
+writes one per copied node and edge, and one more for each node that arrives blocked, so
+the 1 MiB bound limits what one carrying call, written or torn, takes from the room the
+map's running attempts need for their results. It reserves no room: a carry within the
+bound into a map near its cap can still take the last of it, as any write can, and a
+result then refused with `store_full` survives only in the worker's full hand-back.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
