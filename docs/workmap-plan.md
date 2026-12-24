@@ -251,8 +251,8 @@ open or closed, and never writes it.
   map holds no contract for it. Then read the other map, settle what changed as before
   the carry, bring this map's copies of the nodes it changed in line, and close it at its
   new revision before launching anything here. After a carry in parts (below), close it
-  at the first part's `carried.revision`, the lowest, so that a write made between the
-  parts is refused as well.
+  at the first part's `carried.revision`, the lowest, so that a write made there between
+  the parts refuses the close as well.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
   `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
   a copied id this map already has (name it in `except`), a carry that would copy
@@ -783,8 +783,9 @@ any other.
   with the context-size audit before merging.
   `carry` and its close precondition took the `workmap_update` description to about 2,030
   characters, counted with the docstring indent an interpreter before Python 3.13 keeps,
-  and to 2,044 by the count of the test that holds it below the 2,048 at which Claude Code
-  cuts a description, so no further sentence fits there unless one is taken out.
+  and to 2,044 by the count, on Python 3.13 or later, of the test that holds it below the
+  2,048 at which Claude Code cuts a description, so no further sentence fits there unless
+  one is taken out.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
