@@ -395,8 +395,11 @@ on any node the operation does not leave `accepted`:
 | `infrastructure` | a tool, the host, a limit or the network failed, not the worker |
 
 The set is closed, so that shares compare from period to period; a class set again replaces
-the one before. The node keeps its class until a package starts its next attempt or the
-parent accepts it: both clear it, and the events stay in the log. The node record of
+the one before, and none can be withdrawn. The node keeps its class until it is prepared
+again or the parent accepts it: both clear it, and the events stay in the log. Every
+`prepared` event clears it, also the same package issued again, which the Work map tab does
+not count as a new attempt. So the parent tags a failure before it prepares the node's next
+package: a class set afterwards would describe the new attempt. The node record of
 `workmap_view` shows it as `failure class: <class>` between the summary and the reason; the
 map's lines and the Work map tab do not.
 
@@ -410,15 +413,18 @@ python -m src.workmap.failure_report --workspace <repository>
 python -m src.workmap.failure_report --workspace <repository> --days 7 --json
 ```
 
-It reads every map log of the workspace and writes none. A tagged failure is the span in
-which a node carries a class: it starts at the event that tags an untagged node and is dated
-by that event, a class set again within the span corrects it, and the span ends where the
-map clears the class, so a node that fails and is tagged again counts again. Failures are
-grouped into periods of `--days` days (14 by default), counted in UTC from the day of the
-earliest one. The table prints, per period and newest first, each class with its number of
-failures and its share of the period's failures; `--json` adds every tagged failure
-(`task_id`, `node`, `failure_class`, `at`), which is the list to spot-check tags against
-their nodes. Decide on shares that hold from period to period, not on single tags.
+It reads every map log of the workspace and writes none; a log it cannot read is named
+under the table, not skipped in silence. A tagged failure is the span in which a node
+carries a class: it starts at the event that tags an untagged node and is dated by that
+event, a class set again within the span corrects it, and the span ends where the map
+clears the class, so a node that fails and is tagged again counts again. Failures are
+grouped into periods of `--days` days (14 by default, at most 366), counted in UTC from
+Monday 1970-01-05, so that no boundary depends on what the maps hold and a 7-day period is
+a calendar week. The table prints, per period and newest first, each class with its number
+of failures and its share of the period's failures; `--json` adds every tagged failure
+(`task_id`, `node`, `failure_class`, and the time `at` and revision `rev` of its first
+tag), which is the list to spot-check tags against their nodes. Decide on shares that hold
+from period to period, not on single tags.
 
 ### Web view and footer link
 

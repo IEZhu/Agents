@@ -244,7 +244,8 @@ def test_a_node_record_shows_its_failure_class_before_the_reason(store):
 
 
 DAY = 86_400
-START = 1_800_000_000.0  # 2027-01-15T08:00:00Z, the first day of the first period
+# 2027-01-18T08:00:00Z: a Monday, and the first day of a 14-day period counted from 1970-01-05.
+START = 1_800_259_200.0
 OUTCOME = {"status": "validated", "level": "V2", "summary": "Done",
            "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0}
 
@@ -255,8 +256,8 @@ def tag(store, task, node, failure_class, **more):
 
 @pytest.fixture
 def tagged(tmp_path):
-    """Two maps tagged over five weeks: a correction, a second failure of one node, an ended span
-    and a period without any tag."""
+    """Two maps tagged over five weeks: a correction, a second failure of one node on a period's
+    last day, a failure on the next period's first day, an ended span and a period without a tag."""
     clock = [START]
     store = WorkmapStore(tmp_path, clock=lambda: clock[0])
     store.apply(TASK, [{"op": "add_node", "id": node, "title": node.upper(), "risk": "routine"} for node in "abc"])
@@ -286,28 +287,28 @@ def test_the_report_counts_classes_per_period(tagged):
     failures, maps, unreadable = failure_report.read_failures(tagged)
     assert (maps, unreadable) == (2, [])
     assert failure_report.summarize(failures) == {"period_days": 14, "tagged": 5, "periods": [
-        {"start": "2027-01-29", "end": "2027-02-11", "tagged": 1,
+        {"start": "2027-02-01", "end": "2027-02-14", "tagged": 1,
          "classes": [{"class": "infrastructure", "count": 1, "share": 1.0}]},
-        {"start": "2027-01-15", "end": "2027-01-28", "tagged": 4,
+        {"start": "2027-01-18", "end": "2027-01-31", "tagged": 4,
          # The most frequent class first, then the others by name.
          "classes": [{"class": "step_repetition", "count": 2, "share": 0.5},
                      {"class": "no_verification", "count": 1, "share": 0.25},
                      {"class": "specification_violation", "count": 1, "share": 0.25}]}]}
-    # A week as the period moves the second failure of a into a period of its own.
+    # A 7-day period is a calendar week, Monday to Sunday: the second failure of a gets its own.
     weekly = failure_report.summarize(failures, days=7)
     assert [(period["start"], period["end"], period["tagged"]) for period in weekly["periods"]] == [
-        ("2027-01-29", "2027-02-04", 1), ("2027-01-22", "2027-01-28", 1), ("2027-01-15", "2027-01-21", 3)]
+        ("2027-02-01", "2027-02-07", 1), ("2027-01-25", "2027-01-31", 1), ("2027-01-18", "2027-01-24", 3)]
 
 
 def test_a_tagged_failure_is_the_span_in_which_a_node_carries_a_class(tagged):
     failures = sorted(failure_report.read_failures(tagged)[0], key=lambda failure: (failure.at, failure.task_id))
     assert failures == [
-        # Dated by its first tag and counted under its last: the correction made no second failure.
-        Failure(TASK, "a", "specification_violation", "2027-01-15T08:00:00Z"),
-        Failure(TASK, "b", "no_verification", "2027-01-15T08:00:00Z"),
-        Failure("task-2", "x", "step_repetition", "2027-01-20T08:00:00Z"),  # counted though accepted later
-        Failure(TASK, "a", "step_repetition", "2027-01-28T08:00:00Z"),  # the attempt after the first failed too
-        Failure(TASK, "c", "infrastructure", "2027-01-29T08:00:00Z")]
+        # Dated and numbered by its first tag and counted under its last: the correction made no second failure.
+        Failure(TASK, "a", "specification_violation", "2027-01-18T08:00:00Z", 5),
+        Failure(TASK, "b", "no_verification", "2027-01-18T08:00:00Z", 6),
+        Failure("task-2", "x", "step_repetition", "2027-01-23T08:00:00Z", 3),  # counted though accepted later
+        Failure(TASK, "a", "step_repetition", "2027-01-31T08:00:00Z", 9),  # the attempt after the first failed too
+        Failure(TASK, "c", "infrastructure", "2027-02-01T08:00:00Z", 10)]
 
 
 def test_a_failure_ends_where_the_map_clears_the_class():
@@ -320,9 +321,9 @@ def test_a_failure_ends_where_the_map_clears_the_class():
     again = [event(6, op="prepared"), event(7, op="update_node", failure_class="step_repetition", at="no time")]
     # One call that tags and accepts still counts its failure; the tags after it are failures of their own.
     assert failure_report.map_failures(TASK, [tagged_and_accepted, retagged, again]) == [
-        Failure(TASK, "a", "task_drift", "2027-01-15T08:00:00Z"),
-        Failure(TASK, "a", "context_loss", "2027-01-15T08:00:00Z"),
-        Failure(TASK, "a", "step_repetition", None)]  # a time the store never writes dates nothing
+        Failure(TASK, "a", "task_drift", "2027-01-15T08:00:00Z", 3),
+        Failure(TASK, "a", "context_loss", "2027-01-15T08:00:00Z", 5),
+        Failure(TASK, "a", "step_repetition", None, 7)]  # a time the store never writes dates nothing
     assert failure_report.map_failures(TASK, [[event(3, op="prepared")]]) == []
 
 
@@ -331,10 +332,10 @@ def test_the_report_prints_a_table_or_json(tagged, capsys):
     assert capsys.readouterr().out.splitlines() == [
         "tagged failures: 5; work maps read: 2; period: 14 days (UTC)",
         "period                  class                    failures  share",
-        "2027-01-29..2027-02-11  infrastructure           1         100%",
-        "2027-01-15..2027-01-28  step_repetition          2         50%",
-        "2027-01-15..2027-01-28  no_verification          1         25%",
-        "2027-01-15..2027-01-28  specification_violation  1         25%",
+        "2027-02-01..2027-02-14  infrastructure           1         100%",
+        "2027-01-18..2027-01-31  step_repetition          2         50%",
+        "2027-01-18..2027-01-31  no_verification          1         25%",
+        "2027-01-18..2027-01-31  specification_violation  1         25%",
         "Evidence only: a class is the parent model's reading of a failure, never a gate; decide on shares "
         "that hold from period to period."]
     # The module runs as the documentation says, from the checkout, and lists every failure for a spot check.
@@ -345,7 +346,7 @@ def test_the_report_prints_a_table_or_json(tagged, capsys):
     assert payload["workspace"] == str(tagged.resolve()) and payload["maps"] == 2 and payload["unreadable"] == []
     assert payload["period_days"] == 7 and payload["tagged"] == 5 and len(payload["periods"]) == 3
     assert payload["failures"][0] == {"task_id": TASK, "node": "a", "failure_class": "specification_violation",
-                                      "at": "2027-01-15T08:00:00Z"}
+                                      "at": "2027-01-18T08:00:00Z", "rev": 5}
     assert [failure["at"] for failure in payload["failures"]] == sorted(
         failure["at"] for failure in payload["failures"])
 
@@ -373,15 +374,56 @@ def test_the_report_counts_only_what_a_map_committed(tagged, monkeypatch):
     assert f"3 map files could not be read: {', '.join(sorted(unreadable))}" in table.splitlines()
 
 
+def test_a_map_file_the_system_refuses_is_named_and_the_others_still_count(tagged, monkeypatch, capsys):
+    """A log of another account answers a plain PermissionError, not the store's own refusal."""
+    locked = f"{map_key('task-2')}.jsonl"
+    read = WorkmapStore.applied_commits
+
+    def applied_commits(self, name):
+        if name == locked:
+            raise PermissionError(13, "Permission denied", name)
+        return read(self, name)
+
+    monkeypatch.setattr(WorkmapStore, "applied_commits", applied_commits)
+    failures, maps, unreadable = failure_report.read_failures(tagged)
+    assert (len(failures), maps, unreadable) == (4, 1, [locked])
+    assert failure_report.main(["--workspace", str(tagged)]) == 0
+    assert f"1 map files could not be read: {locked}" in capsys.readouterr().out.splitlines()
+
+    def newest(self, limit=0):
+        raise PermissionError(13, "Permission denied", "data/workmap")
+
+    monkeypatch.setattr(WorkmapStore, "newest", newest)  # the directory itself: nothing to count
+    with pytest.raises(SystemExit) as raised:
+        failure_report.main(["--workspace", str(tagged)])
+    assert raised.value.code == 2 and "cannot read the work maps of" in capsys.readouterr().err
+
+
 def test_an_undated_failure_is_counted_apart(tmp_path):
-    failures = [Failure(TASK, "a", "task_drift", None), Failure(TASK, "b", "task_drift", "2027-01-15T08:00:00Z")]
+    failures = [Failure(TASK, "a", "task_drift", None, 3), Failure(TASK, "b", "task_drift", "2027-01-18T08:00:00Z", 4)]
     summary = failure_report.summarize(failures)
     assert summary["periods"] == [
-        {"start": "2027-01-15", "end": "2027-01-28", "tagged": 1,
+        {"start": "2027-01-18", "end": "2027-01-31", "tagged": 1,
          "classes": [{"class": "task_drift", "count": 1, "share": 1.0}]},
         {"start": None, "end": None, "tagged": 1, "classes": [{"class": "task_drift", "count": 1, "share": 1.0}]}]
     assert failure_report.format_table(summary, 1, []).splitlines()[3].split() == ["undated", "task_drift", "1", "100%"]
     assert failure_report.summarize([]) == {"period_days": 14, "tagged": 0, "periods": []}
+
+
+def test_no_period_boundary_depends_on_what_the_maps_hold():
+    """Periods count from a fixed Monday, so a tag stamped under a wrong clock moves no other failure,
+    and a period at either end of the calendar is cut to it instead of failing the report."""
+    def periods(*stamps, days=14):
+        failures = [Failure(TASK, f"n{index}", "task_drift", stamp, index) for index, stamp in enumerate(stamps)]
+        return [(period["start"], period["end"]) for period in failure_report.summarize(failures, days)["periods"]]
+
+    assert periods("2027-01-31T23:59:59Z") == [("2027-01-18", "2027-01-31")]
+    assert periods("2027-01-31T23:59:59Z", "2020-05-05T00:00:00Z", "2027-02-01T00:00:00Z") == [
+        ("2027-02-01", "2027-02-14"), ("2027-01-18", "2027-01-31"), ("2020-05-04", "2020-05-17")]
+    assert periods("1970-01-04T12:00:00Z", "1970-01-05T12:00:00Z", days=7) == [
+        ("1970-01-05", "1970-01-11"), ("1969-12-29", "1970-01-04")]
+    assert periods("9999-12-31T23:59:59Z") == [("9999-12-27", "9999-12-31")]
+    assert periods("0001-01-03T00:00:00Z", days=10) == [("0001-01-01", "0001-01-06")]
 
 
 @pytest.mark.parametrize("arguments, message", [

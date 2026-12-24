@@ -172,6 +172,14 @@ def test_a_committed_failure_class_on_an_accepted_node_is_skipped(store, tmp_pat
     plan(store)
     prepare(store)
     submit(store)
+    # A logged event that tags and accepts a validated node in one step: the status it sets decides.
+    revision = store.load(TASK).revision
+    with open(map_file(tmp_path), "ab") as handle:
+        handle.write(json.dumps({"op": "update_node", "by": "parent", "id": "map-code", "status": "accepted",
+                                 "reason": None, "failure_class": "task_drift",
+                                 "rev": revision + 1}).encode("utf-8") + b"\n")
+    workmap = store.load(TASK)
+    assert workmap.revision == revision and workmap.nodes["map-code"]["status"] == "validated"
     store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "accepted"}])
     revision = store.load(TASK).revision
     for event in ({"op": "update_node", "id": "map-code", "failure_class": "task_drift"},

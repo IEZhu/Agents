@@ -10,13 +10,14 @@ that is not accepted with ``workmap_update``: ``update_node`` with ``failure_cla
   attempt, or the parent accepts the node. A node that fails and is tagged again counts again.
 
 Only committed events count, as in every view of a map. Failures are grouped into periods of
-``--days`` days (14 by default), counted in UTC from the day of the earliest one; a failure whose
-first tag has no readable time is counted as ``undated``. Printed per period, the newest first:
-each class tagged in it, the number of failures and their share of the period's failures.
+``--days`` days (14 by default), counted in UTC from Monday 1970-01-05: no boundary depends on
+what the maps hold, and a 7-day period is a calendar week. A failure whose first tag has no
+readable time is counted as ``undated``. Printed per period, the newest first: each class tagged
+in it, the number of failures and their share of the period's failures.
 
 The report is evidence only. A class is the parent model's own reading of a failure and never a
 gate: decide on shares that hold from period to period, and spot-check single tags against the
-nodes they name, which ``--json`` lists.
+nodes they name, which ``--json`` lists with the revision of each first tag.
 
     python -m src.workmap.failure_report --workspace /path/to/repository
     python -m src.workmap.failure_report --workspace /path/to/repository --days 7 --json
@@ -37,18 +38,23 @@ from src.workmap.store import DIRECTORY, WorkmapStore, _is_stamp, ends_failure, 
 # Two weeks: the window the first reading of the distribution is taken over.
 PERIOD_DAYS = 14
 MAX_PERIOD_DAYS = 366
+# Where the periods count from, as a day number: a Monday, and no date found in a log.
+ORIGIN = dt.date(1970, 1, 5).toordinal()
+FIRST_DAY, LAST_DAY = dt.date.min.toordinal(), dt.date.max.toordinal()
 UNDATED = "undated"
 
 
 @dataclass(frozen=True)
 class Failure:
-    """One tagged failure: its node, the class the node held last, and when it was first tagged
-    (the store's own UTC stamp, or None for an event without a readable one)."""
+    """One tagged failure: its node, the class the node held last, and the time and revision of
+    the event that tagged it first (the store's own UTC stamp, or None for an event without a
+    readable one)."""
 
     task_id: str
     node: str
     failure_class: str
     at: str | None
+    rev: int
 
 
 def map_failures(task_id: str, commits: list[list[dict]]) -> list[Failure]:
@@ -62,7 +68,8 @@ def map_failures(task_id: str, commits: list[list[dict]]) -> list[Failure]:
                 span = open_spans.get(node)
                 open_spans[node] = (replace(span, failure_class=event["failure_class"]) if span is not None
                                     else Failure(task_id, node, event["failure_class"],
-                                                 event["at"] if _is_stamp(event.get("at")) else None))
+                                                 event["at"] if _is_stamp(event.get("at")) else None,
+                                                 event["rev"]))
             # After the tag, as the fold applies them: an event that ends a failure clears the class.
             if ends_failure(event) and node in open_spans:
                 ended.append(open_spans.pop(node))
@@ -71,7 +78,8 @@ def map_failures(task_id: str, commits: list[list[dict]]) -> list[Failure]:
 
 def read_failures(workspace: Path) -> tuple[list[Failure], int, list[str]]:
     """Every tagged failure in the workspace's maps, the number of maps read, and the map files
-    the store refused to read (a link, a log above the size cap)."""
+    that could not be read: one the store refuses (a link, a log above the size cap) or one the
+    system does (another account's file)."""
     store = WorkmapStore(workspace)
     names, _ = store.newest(limit=sys.maxsize)
     failures: list[Failure] = []
@@ -79,7 +87,7 @@ def read_failures(workspace: Path) -> tuple[list[Failure], int, list[str]]:
     for name in sorted(names):
         try:
             task_id, commits = store.applied_commits(name)
-        except StoreError:
+        except (StoreError, OSError):
             unreadable.append(name)
             continue
         # A file holds the map of the task id it is named after, as in the list of maps.
@@ -90,8 +98,9 @@ def read_failures(workspace: Path) -> tuple[list[Failure], int, list[str]]:
     return failures, maps, unreadable
 
 
-def _day(failure: Failure) -> dt.date | None:
-    return dt.date.fromisoformat(failure.at[:10]) if failure.at else None
+def _day(failure: Failure) -> int | None:
+    """The failure's UTC day as a day number, or None for an undated one."""
+    return dt.date.fromisoformat(failure.at[:10]).toordinal() if failure.at else None
 
 
 def _classes(failures: list[Failure]) -> list[dict]:
@@ -103,21 +112,21 @@ def _classes(failures: list[Failure]) -> list[dict]:
 def summarize(failures: list[Failure], days: int = PERIOD_DAYS) -> dict:
     """The failures per period and class.
 
-    A period is ``days`` days long; periods count in UTC from the day of the earliest dated
-    failure and come newest first, without the periods that hold no failure. The undated failures
-    follow as a last period whose ``start`` and ``end`` are None. Within a period the classes come
-    most frequent first, each with its share of the period's failures.
+    A period is ``days`` days long; periods count in UTC from ``ORIGIN`` and come newest first,
+    without the periods that hold no failure. The undated failures follow as a last period whose
+    ``start`` and ``end`` are None. Within a period the classes come most frequent first, each with
+    its share of the period's failures. A period at either end of the calendar is cut to it.
     """
-    dated = [(day, failure) for failure in failures if (day := _day(failure)) is not None]
-    first = min((day for day, _ in dated), default=None)
     grouped: dict[int, list[Failure]] = {}
-    for day, failure in dated:
-        grouped.setdefault((day - first).days // days, []).append(failure)
+    for failure in failures:
+        day = _day(failure)
+        if day is not None:
+            grouped.setdefault(ORIGIN + (day - ORIGIN) // days * days, []).append(failure)
     periods = []
-    for index in sorted(grouped, reverse=True):
-        start = first + dt.timedelta(days=index * days)
-        periods.append({"start": start.isoformat(), "end": (start + dt.timedelta(days=days - 1)).isoformat(),
-                        "tagged": len(grouped[index]), "classes": _classes(grouped[index])})
+    for start in sorted(grouped, reverse=True):
+        periods.append({"start": dt.date.fromordinal(max(start, FIRST_DAY)).isoformat(),
+                        "end": dt.date.fromordinal(min(start + days - 1, LAST_DAY)).isoformat(),
+                        "tagged": len(grouped[start]), "classes": _classes(grouped[start])})
     undated = [failure for failure in failures if failure.at is None]
     if undated:
         periods.append({"start": None, "end": None, "tagged": len(undated), "classes": _classes(undated)})
@@ -158,9 +167,9 @@ def main(argv: list[str] | None = None) -> int:
         parser.error(f"no work maps in {workspace}: no {'/'.join(DIRECTORY)} directory")
     try:
         failures, maps, unreadable = read_failures(workspace)
-    except StoreError as error:
+    except (StoreError, OSError) as error:
         parser.error(f"cannot read the work maps of {workspace}: {error}")
-    failures.sort(key=lambda failure: (failure.at is None, failure.at or "", failure.task_id, failure.node))
+    failures.sort(key=lambda failure: (failure.at is None, failure.at or "", failure.task_id, failure.rev))
     summary = summarize(failures, args.days)
     if args.json:
         print(json.dumps({"workspace": str(workspace), "maps": maps, "unreadable": unreadable, **summary,

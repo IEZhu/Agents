@@ -2923,7 +2923,8 @@ async def workmap_update(
     step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch,
     premature_stop, no_verification, wrong_verification or infrastructure, defined in
     docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate;
-    an accepted node takes none (invalid_transition).
+    an accepted node takes none (invalid_transition). Set it before the node's next package,
+    which clears it, as acceptance does.
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.

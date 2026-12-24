@@ -83,6 +83,7 @@ def test_the_tool_text_names_every_failure_class_and_the_page_that_defines_them(
     docstring = " ".join(server.workmap_update.__doc__.split())
     pointer = "docs/workmap-plan.md#failure-classes"
     assert pointer in docstring and "never a gate" in docstring and "invalid_transition" in docstring
+    assert "before the node's next package, which clears it, as acceptance does" in docstring
     page = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")
     assert "\n### Failure classes\n" in page
     for failure_class in FAILURE_CLASSES:
