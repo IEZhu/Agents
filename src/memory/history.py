@@ -2226,10 +2226,10 @@ class HistoryStore:
         and ``until`` filter as in ``HistoryReader.read_recent``. With a bound,
         ``counts`` (when given) receives ``range_excluded``: how many entries
         that ``machine`` and ``tag`` keep lie outside the range. It also
-        receives ``unsearched_before`` when the range reaches into archives
-        this index does not hold: without a merged history the index is
-        ``history.md`` alone, and the value is the clock reading of its oldest
-        entry, or "" when it holds none.
+        receives ``unsearched_before`` when the range reaches into archives or
+        a pending rotation this index does not hold: without a merged history
+        the index is ``history.md`` alone, and the value is the clock reading
+        of its oldest entry, or "" when it holds none.
         """
         from src.engine.embedder import model_fingerprint
         first, last = range_bounds(since, until)
@@ -2238,10 +2238,12 @@ class HistoryStore:
             counts["range_excluded"] = 0  # an empty index excludes nothing
         with self._index_lock:
             machines = _machine_history(self.history_path)
-            archived = within is not None and counts is not None and machines is None and self._has_archives()
+            local = within is not None and counts is not None and machines is None
 
             def unsearched(oldest: str) -> None:
-                if archived and (not first or not oldest or first < oldest):
+                # Called only after ``_ensure`` read history.md: a rotation that finished before that
+                # read has written its archive or pending file by then, so the check sees it.
+                if local and (not first or not oldest or first < oldest) and self._has_unindexed_journal():
                     counts["unsearched_before"] = oldest
 
             checked = model_fingerprint()
@@ -2295,9 +2297,15 @@ class HistoryStore:
                 unsearched(oldest)
             return out
 
-    def _has_archives(self) -> bool:
-        """Whether rotation has moved entries to ``history/YYYY-MM.md``; an archive directory that
+    def _has_unindexed_journal(self) -> bool:
+        """Whether rotation has moved entries out of ``history.md``: to ``history/YYYY-MM.md``, or
+        to the pending ``history.md.rotating`` that an interrupted rotation leaves, possibly before
+        the first archive exists. The pending file is checked first, because rotation moves the
+        archive into place before it discards the pending file: in that order, once history.md
+        has been moved aside, no step of a rotation answers False. An archive directory that
         cannot be listed counts as none, since a search never reads it."""
+        if os.path.lexists(self.history_path + ".rotating"):
+            return True
         try:
             return bool(_archive_names(self.archive_dir))
         except OSError:

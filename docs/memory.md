@@ -153,9 +153,9 @@ search ignored `since`: a probe with `since=2026-12-07` returned entries from 14
   is `history.md` alone: a bound that lies wholly in months that rotation already
   moved to `history/YYYY-MM.md` finds nothing there, while a recency read reaches
   them. So that an empty page does not read as an empty period, such an answer says
-  so in its `instruction`: when archives exist and the range starts before the oldest
-  indexed entry, it names that entry's time and tells the caller to repeat the call
-  without `query` for the older part.
+  so in its `instruction`: when archives or a pending rotation exist and the range
+  starts before the oldest indexed entry, it names that entry's time and tells the
+  caller to repeat the call without `query` for the older part.
 - A recency read stops reading older months once its page is full and therefore
   does not count what the range left out. The fallback journal's text match is such
   a read as well.

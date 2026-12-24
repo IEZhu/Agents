@@ -541,6 +541,49 @@ class TestSemanticStore:
                             embed_texts=pytest.fail) == []
         assert counts == {"range_excluded": 0, "unsearched_before": ""}
 
+    def test_a_rotation_that_finishes_before_the_index_reads_history_is_still_announced(
+            self, tmp_path, history_path, monkeypatch):
+        """CodeRabbit on #1050: no archive exists when the search starts, and a rotation finishes
+        before the index reads history.md, so the index is empty and the archive must count."""
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00"))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        read_index = store._ensure
+
+        def rotate_then_read(machines, embed_texts=None):
+            (tmp_path / "history").mkdir()
+            (tmp_path / "history" / "2026-11.md").write_text(_block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00"))
+            Path(history_path).write_text("---\nrepo: r\n---\n")
+            return read_index(machines, embed_texts)
+
+        monkeypatch.setattr(store, "_ensure", rotate_then_read)
+        counts = {}
+        assert store.search("anything", until="2026-11-30", counts=counts, embed_query=pytest.fail,
+                            embed_texts=pytest.fail) == []
+        assert counts == {"range_excluded": 0, "unsearched_before": ""}
+
+    def test_a_pending_rotation_without_an_archive_is_announced(self, tmp_path, history_path):
+        """CodeRabbit on #1050: an interrupted first rotation leaves November in history.md.rotating
+        before history/ exists; the index reads history.md alone, so the range is not covered."""
+        Path(history_path + ".rotating").write_text("---\nrepo: r\n---\n" + "".join((
+            _block("aaaaaaaaaaa1", "2026-11-14T09:00:00+00:00").replace("**Intent:** aaaaaaaaaaa1",
+                                                                        "**Intent:** release plan one"),
+            _block("bbbbbbbbbbb2", "2026-11-24T18:30:00+00:00").replace("**Intent:** bbbbbbbbbbb2",
+                                                                        "**Intent:** release plan two"))))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block(
+            "ccccccccccc3", "2026-12-07T00:00:00+00:00").replace("**Intent:** ccccccccccc3",
+                                                                 "**Intent:** release plan three"))
+        assert not (tmp_path / "history").exists()
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["release plan"])
+        counts = {}
+        assert store.search("release plan", limit=5, until="2026-11-30", counts=counts,
+                            embed_query=embedder.embed_query, embed_texts=embedder.embed_texts) == []
+        assert counts == {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"}
+        counts = {}  # a range that starts inside the index still says nothing
+        store.search("release plan", limit=5, since="2026-12-07", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0}
+
     def test_a_merged_history_searches_its_archives_and_says_nothing(self, rotated, history_path):
         class Sync:
             def machines(self, path):
