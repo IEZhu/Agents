@@ -1929,6 +1929,18 @@ class HistoryReader:
                 entries.extend(parsed[1])
         return entries
 
+    def search_entries(self) -> List[HistoryEntry]:
+        """The entries a ``HistoryStore`` search ranks, with their metadata, which its rows lack.
+
+        With the user library sync set up for the repository that is the merged history, else
+        ``history.md`` (with a pending rotation, which the index does not hold). Read through the
+        parse cache, as the index's own check reads them.
+        """
+        machines = _machine_history(self.history_path)
+        if machines is not None:
+            return self.read_merged(machines)
+        return [entry for _path, _digest, entries in self._live_files() for entry in entries]
+
     def read_merged(self, machines: MachineHistory) -> List[HistoryEntry]:
         """Every entry of the merged history, oldest first; see ``merge_entries``."""
         return merge_entries((machine, entries) for machine, _, _, entries in self.merged_files(machines))

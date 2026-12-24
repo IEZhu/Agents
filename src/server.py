@@ -40,7 +40,7 @@ from src import component_toggles
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Context
 from mcp.types import TextContent, ToolAnnotations
-from typing import Annotated, Optional, List
+from typing import Annotated, Any, Optional, List
 from pydantic import Field, ValidationError, WithJsonSchema
 
 # Setup logging
@@ -65,6 +65,7 @@ from src.utils.prompt_loader import load_agent_prompt, get_agent_metadata
 from src.utils.debug_logger import debug_log
 from src.utils import debug_logger
 from src.memory.describer import RepoDescriber, describable_project
+from src.memory import entry_actuality
 from src.memory import fallback
 from src.memory import record as turn_record
 from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
@@ -2008,6 +2009,7 @@ async def log_interaction(
         "false keeps this turn out of the journal: nothing is written, and a Stop hook that "
         "logs turns leaves it alone. With false pass placeholders, not the turn's text, as query "
         "and response_content: a server older than this parameter ignores it and writes them."))] = True,
+    actuality: Annotated[Any, WithJsonSchema({"type": "object", "description": entry_actuality.describe()})] = None,
 ) -> str:
     """End-of-turn logger: log the composed final answer, footer included, as
     response_content, then deliver it. query: the current user request verbatim. In
@@ -2046,6 +2048,18 @@ async def log_interaction(
             payload["record_errors"] = problems
             payload["record"] = {"status": "not_written"}
             return json.dumps(payload, ensure_ascii=False)
+    stored_actuality = None
+    if actuality is not None:
+        # Strict for the record's reason: the same text logged again is a duplicate, so an entry
+        # written without its dates or its `supersedes` could not get them later (#876).
+        stored_actuality, problems = entry_actuality.validate(actuality)
+        if problems:
+            payload = json.loads(error_response(ValueError("invalid_actuality"), request_id, instruction=(
+                "Nothing was logged. Correct actuality as actuality_errors says, or omit it, and call "
+                "log_interaction once more with the same other arguments.")))
+            payload["actuality_errors"] = problems
+            payload["actuality"] = {"status": "not_written"}
+            return json.dumps(payload, ensure_ascii=False)
     # Include all caller-controlled content, not the generated correlation id,
     # server timestamp or transport label. Ownership is never a tool argument.
     fingerprinted = {
@@ -2058,6 +2072,9 @@ async def log_interaction(
     if stored_record is not None:
         # Only when present, so a keyed receipt written before #584 keeps its hash.
         fingerprinted["record"] = stored_record
+    if stored_actuality:
+        # Only when it holds something, for the same reason (#876).
+        fingerprinted[entry_actuality.KEY] = stored_actuality
     payload_fingerprint = None if idempotency_key is None else hashlib.sha256(json.dumps(
         fingerprinted, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
     if not request_id:
@@ -2081,6 +2098,7 @@ async def log_interaction(
         "persona_status": logged.status,
         "persona_action": persona_action,
         "record": stored_record is not None,
+        "actuality": bool(stored_actuality),
         "warnings": warnings,
     })
     client, unresolved = None, None
@@ -2184,6 +2202,9 @@ async def log_interaction(
             if stored_record is not None:
                 # Its own key, never merged: the server's keys beside it are trusted on read.
                 metadata[turn_record.RECORD_KEY] = stored_record
+            if stored_actuality:
+                # Its own key as well: what the entry says of itself, never the server's word.
+                metadata[entry_actuality.KEY] = stored_actuality
             result = writer.append_entry(
                 eff_intent, eff_action, eff_outcome, files, tags,
                 metadata, dedupe_action=dedupe_action,
@@ -2227,18 +2248,23 @@ async def log_interaction(
         **attribution,
     }
     instructions = []
+    written = history_result.get("status")
+    # An uncertain write is uncertain for what it carries too; a keyed retry settles both.
+    carried = ("written" if written == "recorded" else "duplicate" if written == "duplicate"
+               else "unknown" if history_result.get("state") == "unknown" else "not_written")
     if stored_record is not None:
-        written = history_result.get("status")
-        payload["record"] = {
-            # An uncertain write is uncertain for its record too; a keyed retry settles both.
-            "status": ("written" if written == "recorded" else "duplicate" if written == "duplicate"
-                       else "unknown" if history_result.get("state") == "unknown" else "not_written"),
-            "bytes": turn_record.size(stored_record),
-        }
+        payload["record"] = {"status": carried, "bytes": turn_record.size(stored_record)}
         if written == "duplicate":
             instructions.append(
                 "This text was already logged, so this call's record was not stored: the earlier entry "
                 "keeps its own record, if it has one. Do not retry to attach it.")
+    if stored_actuality:
+        payload[entry_actuality.KEY] = {"status": carried}
+        if written == "duplicate":
+            instructions.append(
+                "This text was already logged, so this call's actuality was not stored: the earlier entry "
+                "keeps its own, if it has one. An entry that replaces another is a new answer, not the "
+                "same text again.")
     if unresolved is not None:
         instructions.append(_fallback_instruction(unresolved))
     if warnings and history_result.get("status") != "error":
@@ -2476,7 +2502,8 @@ async def read_history(
     (machine: null for this checkout's own):
     - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
       metadata.record is a turn's structured record (#584), whole.
-    - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine}, no metadata.
+    - semantic: {id, distance, timestamp, intent, action, outcome, tags, machine, copies? (a turn's
+      folded answers), superseded_by? (replacements, ranked above)}, no metadata.
     """
     client, unresolved = None, None
     try:
@@ -2546,9 +2573,12 @@ async def read_history(
                                    **workspace_report}, ensure_ascii=False)
 
             def search():
+                # The whole index is ranked, then arranged (#876): a copy of a turn or a replacement
+                # can rank anywhere below the page asked for.
                 with _history_stores.acquire(client) as store:
-                    results = store.search(query, limit=offset + limit, machine=machine, tag=tag)
-                return listing("semantic", results[offset:], workspace_report, offset)
+                    results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag)
+                results = entry_actuality.arrange(results, entry_actuality.replacements(reader.search_entries()))
+                return listing("semantic", results[offset:offset + limit], workspace_report, offset)
             payload = await loop.run_in_executor(None, search)
         else:
             def recent():

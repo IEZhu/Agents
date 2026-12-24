@@ -1,0 +1,545 @@
+"""Actuality of journal entries and memory notes (#876): the closed map an entry may carry, the
+relation readers derive from it, what a semantic search does with it (copies of one turn folded
+into one row, a replaced entry ranked below its replacement), and the same keys in a memory
+note's frontmatter."""
+from __future__ import annotations
+
+import hashlib
+import json
+import random
+import re
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+from src.engine import config as engine_config
+from src.memory import entry_actuality, native, shared
+from src.memory.entry_actuality import arrange, exchange, replacements, stored, validate
+from src.memory.history import HistoryReader, HistoryWriter, MachineHistory, set_sync
+
+
+# --- the map ------------------------------------------------------------------------------------
+
+def test_a_map_keeps_dates_as_written_and_rewrites_times_in_utc():
+    given = {"observed_at": "2026-12-07", "source_date": "2026-11-30T09:15:00-05:00",
+             "valid_until": "2026-12-31T10:00:00+03:00", "review_by": "2027-01-15",
+             "supersedes": ["ABCDEF012345", "0123456789ab", "abcdef012345"]}
+    kept, problems = validate(given)
+    assert problems == []
+    assert kept == {"observed_at": "2026-12-07", "source_date": "2026-11-30T14:15:00+00:00",
+                    "valid_until": "2026-12-31T07:00:00+00:00", "review_by": "2027-01-15",
+                    "supersedes": ["abcdef012345", "0123456789ab"]}  # one id per entry, in lower case
+
+
+def test_one_id_may_come_as_text():
+    assert validate({"supersedes": "abcdef012345"}) == ({"supersedes": ["abcdef012345"]}, [])
+
+
+@pytest.mark.parametrize("nothing", [{}, {"supersedes": []}])
+def test_a_map_that_says_nothing_stores_nothing(nothing):
+    assert validate(nothing) == ({}, [])
+
+
+@pytest.mark.parametrize("value,where", [
+    ("2026-12-07", "actuality: a JSON object"),
+    ([{"observed_at": "2026-12-07"}], "actuality: a JSON object"),
+    ({"observed_at": "2026-12-07", "note": "free text"}, "actuality: 1 key(s)"),
+    ({"observed_at": "yesterday"}, "actuality.observed_at"),
+    ({"source_date": "2026-02-30"}, "actuality.source_date"),  # no such day
+    ({"valid_until": "2026-12-31T10:00:00"}, "actuality.valid_until"),  # a time without its offset
+    ({"review_by": 20270115}, "actuality.review_by"),
+    ({"supersedes": ["abcdef01234"]}, "actuality.supersedes"),  # eleven characters
+    ({"supersedes": ["abcdef01234g"]}, "actuality.supersedes"),
+    ({"supersedes": [{"id": "abcdef012345"}]}, "actuality.supersedes"),
+    ({"supersedes": {"abcdef012345": True}}, "actuality.supersedes"),
+    ({"supersedes": [f"{index:012x}" for index in range(entry_actuality.MAX_SUPERSEDES + 1)]},
+     "actuality.supersedes"),
+])
+def test_a_value_outside_its_rule_is_refused_by_place(value, where):
+    kept, problems = validate(value)
+    assert kept is None and len(problems) == 1 and problems[0].startswith(where), problems
+
+
+def test_a_refusal_never_echoes_a_value_or_an_unknown_key():
+    _, problems = validate({"observed_at": "the day the owner left", "password_hint": "x",
+                            "supersedes": ["/Users/someone/project"]})
+    text = json.dumps(problems)
+    assert len(problems) == 3
+    for echoed in ("the day", "password_hint", "/Users/someone"):
+        assert echoed not in text
+
+
+def test_the_description_names_every_field_and_its_page():
+    text = entry_actuality.describe()
+    assert all(name in text for name in entry_actuality.FIELDS) and "docs/memory.md#actuality" in text
+    assert "nothing is logged" in text and len(text) < 200  # every tool listing carries it
+
+
+def test_a_stored_map_is_read_back_leniently():
+    """A journal can be edited by hand and a segment comes from another machine: the well-formed
+    fields count, the rest is dropped, and nothing raises."""
+    assert stored({"actuality": {"observed_at": "2026-12-07", "review_by": "soon", "extra": 1,
+                                 "supersedes": ["abcdef012345"]}}) == {
+        "observed_at": "2026-12-07", "supersedes": ["abcdef012345"]}
+    assert stored({"actuality": {"supersedes": ["not-an-id"]}}) == {}
+    for metadata in (None, {}, {"actuality": "2026-12-07"}, {"actuality": ["x"]}, {"_raw": "{broken"}, "text"):
+        assert stored(metadata) == {}
+
+
+# --- the relation -------------------------------------------------------------------------------
+
+def entry(entry_id, timestamp, supersedes=None, **metadata):
+    if supersedes is not None:
+        metadata["actuality"] = {"supersedes": supersedes}
+    return SimpleNamespace(id=entry_id, timestamp=timestamp, metadata=metadata or None)
+
+
+A, B, C, D = (letter * 12 for letter in "abcd")
+
+
+def test_the_replacing_entry_declares_the_relation_newest_first():
+    found = replacements([
+        entry(A, "2026-12-07T10:00:00+00:00"),
+        entry(B, "2026-12-07T11:00:00+00:00", [A]),
+        entry(C, "2026-12-07T12:00:00+00:00", [A, B]),
+        entry(D, "2026-12-07T13:00:00+00:00", record={"v": 1, "kind": "status"}),
+    ])
+    assert found == {A: (C, B), B: (C,)}
+
+
+def test_a_declaration_that_cannot_hold_is_left_out():
+    found = replacements([
+        entry(A, "2026-12-07T10:00:00+00:00", [A, B]),  # itself, and an entry written after it
+        entry(B, "2026-12-07T11:00:00+00:00", [A]),
+        entry(C, "2026-12-07T10:00:00+00:00", ["f" * 12]),  # an id this journal does not hold
+        entry(D, "not a time", [B]),  # undated: it cannot be shown to be earlier
+    ])
+    assert found == {A: (B,), "f" * 12: (C,), B: (D,)}
+
+
+def test_two_entries_of_one_second_never_replace_each_other():
+    """With the time rule the relation among dated entries has no cycle, also on a tie."""
+    found = replacements([entry(A, "2026-12-07T10:00:00+00:00", [B]), entry(B, "2026-12-07T10:00:00+00:00", [A])])
+    assert found == {A: (B,)}
+
+
+# --- a replaced row below its replacement -------------------------------------------------------
+
+def rows_of(order, stands_for):
+    return [stands_for[index][0] for index in order]
+
+
+def test_a_replaced_row_and_its_replacement_change_places():
+    ranked = [[A], ["1" * 12], ["2" * 12], [B], ["3" * 12]]
+    assert rows_of(exchange(ranked, {A: (B,)}), ranked) == [B, "1" * 12, "2" * 12, A, "3" * 12]
+
+
+def test_rows_in_the_right_order_stay_where_they_are():
+    ranked = [[B], ["1" * 12], [A]]
+    assert exchange(ranked, {A: (B,)}) == [0, 1, 2]
+    assert exchange(ranked, {}) == [0, 1, 2] and exchange([], {A: (B,)}) == []
+    assert exchange(ranked, {A: ("f" * 12,)}) == [0, 1, 2]  # its replacement is not among the rows
+
+
+def test_a_chain_shares_out_its_ranks_newest_first():
+    ranked = [[A], ["1" * 12], [B], ["2" * 12], [C]]
+    assert rows_of(exchange(ranked, {A: (B,), B: (C,)}), ranked) == [C, "1" * 12, B, "2" * 12, A]
+
+
+def test_a_chain_holds_through_an_entry_the_rows_lack():
+    """C replaced B and B replaced A: A stays below C also where B is filtered out."""
+    ranked = [[A], [C]]
+    assert rows_of(exchange(ranked, {A: (B,), B: (C,)}), ranked) == [C, A]
+
+
+def test_two_replacements_keep_their_own_order():
+    ranked = [[A], [C], [B]]
+    assert rows_of(exchange(ranked, {A: (C, B)}), ranked) == [C, B, A]
+
+
+def test_a_row_answers_for_the_copies_folded_into_it():
+    """B declared the replacement and was folded into its newer copy C: A goes below C's row."""
+    ranked = [[A], [C, B]]
+    assert rows_of(exchange(ranked, {A: (B,)}), ranked) == [C, A]
+
+
+def test_a_circle_of_replacements_changes_no_rank():
+    """No order satisfies entries that replace one another, so they and what hangs on them stay."""
+    ranked = [[A], [B], [C], [D]]
+    assert exchange(ranked, {A: (B,), B: (A,)}) == [0, 1, 2, 3]
+    assert exchange(ranked, {A: (B,), B: (C,), C: (A,), D: (A,)}) == [0, 1, 2, 3]
+    assert exchange(ranked, {A: (A,)}) == [0, 1, 2, 3]  # an entry that names itself
+
+
+def test_unrelated_replacements_are_settled_apart():
+    ranked = [[A], [C], [B], [D]]
+    assert rows_of(exchange(ranked, {A: (B,), C: (D,)}), ranked) == [B, D, A, C]
+
+
+class Counted(dict):
+    """A relation that counts how often it is asked."""
+    asked = 0
+
+    def get(self, key, default=None):
+        self.asked += 1
+        return super().get(key, default)
+
+    def __contains__(self, key):
+        self.asked += 1
+        return super().__contains__(key)
+
+
+def test_a_long_chain_costs_its_length_once():
+    """Each answer replacing the one before it is a chain as long as the journal: the walk asks
+    the relation a few times per row, not once per row and link."""
+    length = 3_000
+    chain = [f"{index:012x}" for index in range(length)]
+    relation = Counted({chain[index]: (chain[index + 1],) for index in range(length - 1)})
+    ranked = [[entry_id] for entry_id in chain]  # the oldest first: every row above its replacement
+    order = exchange(ranked, relation)
+    assert order == list(range(length - 1, -1, -1))
+    assert relation.asked <= 4 * length, relation.asked
+    filtered = [[entry_id] for entry_id in chain[::3]]  # a tag kept every third entry
+    relation.asked = 0
+    assert exchange(filtered, relation) == list(range(len(filtered) - 1, -1, -1))
+    assert relation.asked <= 4 * length, relation.asked
+
+
+def test_an_exchange_is_a_reordering_that_moves_only_related_rows():
+    """Over random rankings and relations: every row is kept once, no row ranks above a row that
+    replaces it, and a row that takes part in no replacement keeps its rank."""
+    randomness = random.Random(876)
+    for _ in range(300):
+        ids = [f"{index:012x}" for index in range(randomness.randint(1, 12))]
+        randomness.shuffle(ids)
+        age = {entry_id: index for index, entry_id in enumerate(sorted(ids))}  # a later id is a later entry
+        replaced_by = {}
+        for entry_id in ids:
+            later = [other for other in ids if age[other] > age[entry_id]]
+            chosen = randomness.sample(later, randomness.randint(0, min(2, len(later))))
+            if chosen:
+                replaced_by[entry_id] = tuple(chosen)
+        ranked = [[entry_id] for entry_id in ids]
+        order = exchange(ranked, replaced_by)
+        assert sorted(order) == list(range(len(ids)))
+        result = rows_of(order, ranked)
+        rank = {entry_id: index for index, entry_id in enumerate(result)}
+        related = set(replaced_by) | {other for others in replaced_by.values() for other in others}
+        for entry_id, others in replaced_by.items():
+            assert all(rank[other] < rank[entry_id] for other in others), (ids, replaced_by, result)
+        for index, entry_id in enumerate(ids):
+            assert entry_id in related or result[index] == entry_id, (ids, replaced_by, result)
+
+
+# --- copies of one turn -------------------------------------------------------------------------
+
+def row(entry_id, timestamp, intent="how do we deploy", machine=None, **more):
+    return {"id": entry_id, "distance": 0.1, "timestamp": timestamp, "intent": intent, "action": "a",
+            "outcome": "o", "tags": [], "machine": machine, **more}
+
+
+def ids(rows):
+    return [found["id"] for found in rows]
+
+
+def test_copies_of_one_turn_are_one_row_at_their_best_rank():
+    rows = [row("1" * 12, "2026-12-07T09:00:00+00:00", "another question"),
+            row(A, "2026-12-07T10:00:00+00:00"),
+            row("2" * 12, "2026-12-07T09:30:00+00:00", "a third question"),
+            row(B, "2026-12-07T10:04:00+00:00"),
+            row(C, "2026-12-07T10:12:00+00:00")]
+    arranged = arrange(rows, {})
+    assert ids(arranged) == ["1" * 12, A, "2" * 12]
+    # The closest copy stays, and the later answers to the same request are one call away.
+    assert arranged[1]["copies"] == [{"id": C, "timestamp": "2026-12-07T10:12:00+00:00"},
+                                     {"id": B, "timestamp": "2026-12-07T10:04:00+00:00"}]
+    assert "copies" not in arranged[0] and "copies_total" not in arranged[1]
+
+
+def test_a_chain_of_copies_is_one_turn_and_a_gap_starts_another():
+    window = entry_actuality.COPY_WINDOW_SECONDS
+    assert window == 15 * 60
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:15:00+00:00"),
+            row(C, "2026-12-07T10:30:00+00:00"),  # each within the window of the one before
+            row(D, "2026-12-07T10:45:01+00:00")]  # a second more than the window after C
+    arranged = arrange(rows, {})
+    assert ids(arranged) == [A, D] and [copy["id"] for copy in arranged[0]["copies"]] == [C, B]
+    assert ids(arrange(rows, {}, window=60)) == [A, B, C, D]
+
+
+@pytest.mark.parametrize("other", [
+    {"machine": "machine-b"},  # another machine's turn
+    {"intent": "how do we deploy to staging"},  # another request
+    {"timestamp": "no time"},  # undated: nothing says it is the same turn
+    {"intent": ""},
+    {"intent": None},
+])
+def test_only_dated_entries_of_one_machine_and_one_intent_are_copies(other):
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, **{"timestamp": "2026-12-07T10:01:00+00:00", **other})]
+    assert ids(arrange(rows, {})) == [A, B]
+
+
+def test_a_copy_that_was_replaced_gives_way_to_one_that_was_not():
+    """The best-ranked copy stays unless an entry replaces it and another copy is still current."""
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:05:00+00:00")]
+    arranged = arrange(rows, {A: (B,)})
+    assert ids(arranged) == [B] and arranged[0]["copies"] == [{"id": A, "timestamp": "2026-12-07T10:00:00+00:00"}]
+    assert "superseded_by" not in arranged[0]
+    both = arrange(rows, {A: (C,), B: (C,)})  # every copy was replaced: the closest stays, marked
+    assert ids(both) == [A] and both[0]["superseded_by"] == [C]
+
+
+def test_a_long_run_of_copies_lists_the_newest_and_counts_the_rest():
+    rows = [row(f"{index:012x}", f"2026-12-07T10:{index:02d}:00+00:00") for index in range(14)]
+    [only] = arrange(rows, {})
+    assert only["id"] == f"{0:012x}" and only["copies_total"] == 13
+    assert [copy["id"] for copy in only["copies"]] == [f"{index:012x}" for index in range(13, 3, -1)]
+    assert len(only["copies"]) == entry_actuality.MAX_LISTED
+
+
+def test_folding_and_exchanging_work_together():
+    rows = [row(A, "2026-12-07T10:00:00+00:00", "the old plan"),
+            row("1" * 12, "2026-12-07T11:00:00+00:00", "something else"),
+            row(B, "2026-12-08T09:00:00+00:00", "the plan, corrected"),
+            row(C, "2026-12-08T09:03:00+00:00", "the plan, corrected")]
+    arranged = arrange(rows, {A: (B,)})
+    assert ids(arranged) == [B, "1" * 12, A]
+    assert arranged[0]["copies"] == [{"id": C, "timestamp": "2026-12-08T09:03:00+00:00"}]
+    assert arranged[2]["superseded_by"] == [B]
+
+
+def test_the_rows_given_are_left_as_they_were():
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:01:00+00:00"),
+            row(C, "2026-12-07T12:00:00+00:00", "unrelated")]
+    before = json.dumps(rows)
+    arranged = arrange(rows, {C: (D,)})
+    assert json.dumps(rows) == before
+    assert arranged[0] is not rows[0] and arranged[1] is not rows[2]  # a marked row is a copy
+    assert arrange(rows[2:], {}) == rows[2:] and arrange(rows[2:], {})[0] is rows[2]
+    assert arrange([], {A: (B,)}) == []
+
+
+# --- the journal --------------------------------------------------------------------------------
+
+def block(entry_id, timestamp, intent, outcome, machine=None, actuality=None):
+    lines = [f"## {timestamp} | {entry_id}", f"**Intent:** {intent}", "**Action:** Agent: devops_engineer",
+             f"**Outcome:** {outcome}"]
+    if actuality:
+        lines.append("**Meta:** " + json.dumps({"actuality": actuality}))
+    if machine:
+        lines.append(f"**Machine:** {machine}")
+    return "\n".join(lines) + "\n\n"
+
+
+def put(path, text):
+    """``text`` in ``path`` with the line ends it was given, on every platform."""
+    path.write_text(text, encoding="utf-8", newline="\n")
+    return path
+
+
+class Sync:
+    def __init__(self, segment):
+        self.segment = segment
+
+    def machines(self, history_path):
+        return MachineHistory("this-mac", (("machine-b", str(self.segment)),))
+
+    def appended(self, history_path, entry_id):
+        pass
+
+
+def test_an_entry_keeps_its_id_and_leaves_archives_and_segments_alone(tmp_path):
+    """#876: the id hashes intent, action and outcome, so the map does not change it, and a
+    replacement is one new entry: the archive and the segment that hold what it replaces are not
+    rewritten."""
+    archived, synced = "a" * 12, "b" * 12
+    (tmp_path / "history").mkdir()
+    (tmp_path / "other").mkdir()
+    archive = put(tmp_path / "history" / "2026-08.md",
+                  block(archived, "2026-08-10T10:00:00+00:00", "how do we deploy", "by hand"))
+    segment = put(tmp_path / "2026-10.md", block(synced, "2026-10-05T10:00:00+00:00", "how do we deploy",
+                                                 "with the old script", machine="machine-b"))
+    kept = {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (archive, segment)}
+    times = {path: path.stat().st_mtime_ns for path in (archive, segment)}
+    journal = tmp_path / "history.md"
+    previous = set_sync(Sync(segment))
+    try:
+        writer = HistoryWriter(str(journal), str(tmp_path / "history"))
+        text = ("how do we deploy", "Agent: devops_engineer", "with the daemon's update command")
+        result = writer.append_entry(*text, metadata={"actuality": {"supersedes": [archived, synced]}})
+        assert result["status"] == "recorded"
+        assert result["entry_id"] == HistoryWriter._compute_entry_hash(*text)
+        plain = HistoryWriter(str(tmp_path / "other" / "history.md"))
+        assert plain.append_entry(*text)["entry_id"] == result["entry_id"]  # the same text without the map
+        assert {path: hashlib.sha256(path.read_bytes()).hexdigest() for path in (archive, segment)} == kept
+        assert {path: path.stat().st_mtime_ns for path in (archive, segment)} == times
+        reader = HistoryReader(str(journal), str(tmp_path / "history"))
+        merged = reader.search_entries()  # with sync: this checkout's journal, its archives and the segments
+        assert {found.id for found in merged} == {archived, synced, result["entry_id"]}
+        assert replacements(merged) == {archived: (result["entry_id"],), synced: (result["entry_id"],)}
+    finally:
+        set_sync(previous)
+    alone = HistoryReader(str(journal), str(tmp_path / "history")).search_entries()
+    assert [found.id for found in alone] == [result["entry_id"]]  # without sync a search ranks history.md alone
+    assert alone[0].metadata["actuality"] == {"supersedes": [archived, synced]}
+
+
+# --- the tool -----------------------------------------------------------------------------------
+
+E = {number: f"{number:012x}" for number in range(1, 8)}
+JOURNAL = "".join([
+    # The first answer to a request (the closest match) and a second one three minutes later.
+    block(E[1], "2026-12-07T10:00:00+00:00", "how do we deploy", "the first answer angle=5"),
+    block(E[2], "2026-12-07T10:03:00+00:00", "how do we deploy", "the answer after the hook sent it back angle=20"),
+    block(E[3], "2026-12-07T11:00:00+00:00", "something unrelated", "an unrelated answer angle=30"),
+    # A day later an entry replaces the first answer.
+    block(E[4], "2026-12-08T12:00:00+00:00", "deploy, corrected", "the corrected answer angle=60",
+          actuality={"supersedes": [E[1]]}),
+    # The same request on another occasion is another turn.
+    block(E[5], "2026-12-07T18:00:00+00:00", "how do we deploy", "the same request that evening angle=40"),
+    block(E[6], "2026-12-07T09:00:00+00:00", "the release plan", "the old plan angle=10"),
+    block(E[7], "2026-12-08T13:00:00+00:00", "the release plan, revised", "the new plan angle=70",
+          actuality={"supersedes": [E[6]], "observed_at": "2026-12-08"}),
+])
+
+
+@pytest.fixture
+def searched(tmp_path, monkeypatch):
+    """A workspace whose journal is JOURNAL, searched with vectors that rank by each entry's ``angle``."""
+    import src.engine.embedder as embedder
+    import src.server as server
+    from src.daemon.workspaces import HistoryStores
+
+    root = tmp_path / "client_repo"
+    root.mkdir()
+    put(root / "history.md", JOURNAL)
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(root))
+    monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+    monkeypatch.delenv("AGENTS_DERIVED_DIR", raising=False)
+    engine_config._reset_client_repo_root_cache()
+
+    def vector(text):
+        angle = np.deg2rad(float(re.search(r"angle=(\d+)", text).group(1)))
+        return np.asarray([np.cos(angle), np.sin(angle)], dtype=np.float32)
+
+    async def ready(name):
+        return None
+
+    monkeypatch.setattr(embedder, "embed_texts", lambda texts: np.asarray([vector(text) for text in texts]))
+    monkeypatch.setattr(embedder, "embed_query", lambda text: np.asarray([1.0, 0.0], dtype=np.float32))
+    monkeypatch.setattr(embedder, "model_fingerprint", lambda: "fake-model")
+    monkeypatch.setattr(server, "_readiness_problem", ready)
+    monkeypatch.setattr(server, "_history_stores", HistoryStores())
+    yield server
+    engine_config._reset_client_repo_root_cache()
+
+
+@pytest.mark.asyncio
+async def test_a_search_folds_a_turns_copies_and_ranks_the_replaced_below_its_replacement(searched):
+    result = json.loads(await searched.read_history(query="deploy"))
+    assert result["mode"] == "semantic"
+    # By distance alone: 1, 6, 2, 3, 5, 4, 7. Entries 1 and 2 are one turn: its first answer was
+    # replaced, so the second stays, at the turn's best rank. Entry 6 was replaced by 7: they change places.
+    assert ids(result["entries"]) == [E[2], E[7], E[3], E[5], E[4], E[6]]
+    first, last = result["entries"][0], result["entries"][-1]
+    assert first["copies"] == [{"id": E[1], "timestamp": "2026-12-07T10:00:00+00:00"}]
+    assert last["superseded_by"] == [E[7]] and "superseded_by" not in first
+    assert all("copies" not in found for found in result["entries"][1:])
+    assert all("metadata" not in found for found in result["entries"])
+
+
+@pytest.mark.asyncio
+async def test_pages_are_cut_from_the_arranged_ranking(searched):
+    pages = [json.loads(await searched.read_history(query="deploy", limit=2, offset=offset)) for offset in (0, 2, 4, 6)]
+    assert [ids(page["entries"]) for page in pages] == [[E[2], E[7]], [E[3], E[5]], [E[4], E[6]], []]
+    assert [page["total"] for page in pages] == [2, 2, 2, 0]
+
+
+@pytest.mark.asyncio
+async def test_a_listing_and_an_entry_show_what_the_entry_declares(searched):
+    listed = json.loads(await searched.read_history(limit=1))  # newest first: the replacement above the replaced
+    assert listed["entries"][0]["id"] == E[7]
+    assert listed["entries"][0]["metadata"]["actuality"] == {"supersedes": [E[6]], "observed_at": "2026-12-08"}
+    replaced = json.loads(await searched.read_history(entry_id=E[6]))["entries"][0]
+    assert replaced["metadata"] is None  # the replaced entry itself is as it was written
+
+
+# --- memory notes -------------------------------------------------------------------------------
+
+def note(name, body, **metadata):
+    lines = ["---", f"name: {name}", f"description: about {name}", "metadata:", "  type: project"]
+    for key, value in metadata.items():
+        lines.append(f"  {key}: {json.dumps(value) if isinstance(value, list) else value}")
+    return "\n".join(lines + ["---", "", body, ""])
+
+
+@pytest.fixture
+def memory(tmp_path):
+    """A Claude configuration directory with the memory of two projects."""
+    root, other = tmp_path / "work" / "alpha", tmp_path / "work" / "beta"
+    claude = tmp_path / "home" / ".claude"
+    own = claude / "projects" / native.project_name(root) / "memory"
+    theirs = claude / "projects" / native.project_name(other) / "memory"
+    for directory in (root, other, own, theirs):
+        directory.mkdir(parents=True)
+    # The replaced note says "deploy" more often, so a lexical search ranks it first.
+    put(own / "deploy_old.md", note("deploy-old", "deploy by hand: deploy, then deploy again"))
+    put(own / "deploy_new.md",
+        note("deploy-new", "deploy with the update command", supersedes=["deploy_old.md", "../escape.md"],
+             observed_at="2026-12-07", valid_until="2027-01-31T00:00:00+00:00", review_by="2027-01-15"))
+    put(own / "unrelated.md", note("unrelated", "the owner prefers dark themes"))
+    # Another project names the same file name: its own directory holds no such note.
+    put(theirs / "plan.md", note("plan", "beta's plan to deploy", supersedes="deploy_old.md"))
+    index = shared.SharedMemoryIndex(str(tmp_path / "index"), embed_texts=pytest.fail, embed_query=pytest.fail)
+
+    def read(**arguments):
+        return shared.read(root=root, stores=[native.Store(claude.resolve(), "claude", "~/.claude")], index=index,
+                           semantic=False, **arguments)
+    return read
+
+
+def test_the_memory_reader_accepts_the_keys_under_metadata():
+    meta, parsed = native.frontmatter(
+        "---\nname: n\nobserved_at: 2026-01-01\nmetadata:\n  type: project\n  observed_at: 2026-12-07\n"
+        "  valid_until: 2027-01-31T00:00:00+00:00\n  review_by: next spring\n"
+        "  supersedes: [old.md, old.md, 7, ../up.md, 'a/b.md', other.md]\n---\nbody\n")
+    assert parsed
+    assert native.actuality(meta) == {"observed_at": "2026-12-07", "valid_until": "2027-01-31T00:00:00+00:00",
+                                      "supersedes": ["old.md", "other.md"]}
+    assert native.actuality({"metadata": {"supersedes": "old.md"}}) == {"supersedes": ["old.md"]}
+    for nothing in ({}, {"metadata": "text"}, {"supersedes": ["old.md"]}, {"metadata": {"supersedes": {"a": 1}}}):
+        assert native.actuality(nothing) == {}
+    many = {"metadata": {"supersedes": [f"note-{index}.md" for index in range(native.MAX_SUPERSEDES + 4)]}}
+    assert len(native.actuality(many)["supersedes"]) == native.MAX_SUPERSEDES
+
+
+def test_a_fact_shows_what_its_note_says_and_what_replaced_it(memory):
+    facts = {fact["name"]: fact for fact in memory()["facts"]}
+    assert facts["deploy-new"]["actuality"] == {
+        "observed_at": "2026-12-07", "valid_until": "2027-01-31T00:00:00+00:00", "review_by": "2027-01-15",
+        "supersedes": ["deploy_old.md"]}
+    assert facts["deploy-old"]["superseded_by"] == [facts["deploy-new"]["id"]]
+    assert "actuality" not in facts["deploy-old"] and "superseded_by" not in facts["deploy-new"]
+    assert "actuality" not in facts["unrelated"] and "superseded_by" not in facts["unrelated"]
+    whole = memory(fact_id=facts["deploy-old"]["id"])["facts"][0]
+    assert whole["superseded_by"] == [facts["deploy-new"]["id"]]
+
+
+def test_a_replaced_note_ranks_below_its_replacement_in_a_query(memory):
+    payload = memory(query="deploy")
+    assert payload["mode"] == "lexical"
+    names = [fact["name"] for fact in payload["facts"]]
+    assert names == ["deploy-new", "deploy-old"]
+    # The lexical ranks say what the order was before the two changed places.
+    ranks = {fact["name"]: fact["match"]["lexical"]["rank"] for fact in payload["facts"]}
+    assert ranks == {"deploy-old": 1, "deploy-new": 2}
+
+
+def test_a_note_replaces_only_notes_of_its_own_memory_directory(memory):
+    facts = {fact["name"]: fact for fact in memory(scope="all")["facts"]}
+    assert facts["plan"]["actuality"] == {"supersedes": ["deploy_old.md"]}
+    assert facts["deploy-old"]["superseded_by"] == [facts["deploy-new"]["id"]]  # not beta's plan
+    # The two notes of this project change places; beta's plan keeps the rank it had.
+    assert [fact["name"] for fact in memory(scope="all", query="deploy")["facts"]] == [
+        "deploy-new", "deploy-old", "plan"]

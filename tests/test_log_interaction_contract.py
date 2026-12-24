@@ -8,6 +8,7 @@ import pytest
 
 import src.server as server
 from src.engine import config
+from src.memory import entry_actuality
 from src.memory import record as turn_record
 from src.memory.history import HistoryReader, HistoryWriter
 
@@ -281,6 +282,92 @@ async def test_a_failed_write_says_whether_its_record_may_have_landed(writer, hi
 
 
 
+ACTUALITY = {"observed_at": "2026-12-07", "valid_until": "2026-12-31T10:00:00+03:00",
+             "supersedes": ["ABCDEF012345"]}
+STORED_ACTUALITY = {"observed_at": "2026-12-07", "valid_until": "2026-12-31T07:00:00+00:00",
+                    "supersedes": ["abcdef012345"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("given", [ACTUALITY, json.dumps(ACTUALITY)])
+async def test_actuality_is_nested_under_its_own_key(writer, given):
+    """#876: what the answer says about how current it is sits beside the server's keys, never among them."""
+    response = await call(actuality=given)
+    assert response["actuality"] == {"status": "written"}
+    metadata = entries(writer)[0].args[5]
+    assert metadata["actuality"] == STORED_ACTUALITY
+    assert not set(entry_actuality.FIELDS) & set(metadata)
+    assert metadata["answer_timestamp"] == response["timestamp"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("empty", [{}, {"supersedes": []}])
+async def test_an_actuality_that_says_nothing_leaves_no_key(writer, empty):
+    response = await call(actuality=empty)
+    assert "actuality" not in response and response["history"]["status"] == "recorded"
+    assert "actuality" not in entries(writer)[0].args[5]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad,where", [
+    ({**ACTUALITY, "note": "free text"}, "actuality: 1 key(s)"),
+    ({"observed_at": "the day before yesterday"}, "actuality.observed_at"),
+    ({"review_by": "2026-02-30"}, "actuality.review_by"),
+    ({"supersedes": ["/Users/someone/project"]}, "actuality.supersedes"),
+    ("not json", "actuality: a JSON object"),
+    ([ACTUALITY], "actuality: a JSON object"),
+])
+async def test_an_invalid_actuality_writes_nothing_and_names_the_place(writer, bad, where):
+    response = await call(actuality=bad)
+    assert response["status"] == "ERROR" and response["message"] == "invalid_actuality"
+    assert response["actuality"] == {"status": "not_written"}
+    assert any(problem.startswith(where) for problem in response["actuality_errors"]), response
+    assert response["instruction"].startswith("Nothing was logged.") and "timestamp" not in response
+    for echoed in ("/Users/someone", "free text", "yesterday"):
+        assert echoed not in json.dumps(response)
+    writer.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_actuality_changes_neither_the_id_nor_an_earlier_entry(workspace):
+    """#876: the id hashes intent, action and outcome, and a replacement is declared by the new
+    entry alone, so the entry it replaces stays byte for byte as it was written."""
+    first = await call(response_content="the first answer")
+    assert server.drain_pending_logs(5)
+    replaced = first["history"]["entry_id"]
+    before = (workspace / "history.md").read_text()
+    second = await call(response_content="the corrected answer", actuality={"supersedes": [replaced]})
+    assert second["actuality"] == {"status": "written"}
+    assert server.drain_pending_logs(5)
+    text = (workspace / "history.md").read_text()
+    assert text.startswith(before)  # nothing before the new entry changed
+    assert second["history"]["entry_id"] == HistoryWriter._compute_entry_hash("q", "Agent: lawyer", "the corrected answer")
+    listed = json.loads(await server.read_history(entry_id=second["history"]["entry_id"]))
+    assert listed["entries"][0]["metadata"]["actuality"] == {"supersedes": [replaced]}
+    again = await call(response_content="the corrected answer", actuality={"review_by": "2027-01-15"})
+    assert again["history"]["status"] == "duplicate" and again["actuality"] == {"status": "duplicate"}
+    assert "actuality was not stored" in again["instruction"]
+    assert server.drain_pending_logs(5)
+    assert (workspace / "history.md").read_text() == text
+
+
+@pytest.mark.asyncio
+async def test_a_keyed_retry_with_another_actuality_is_a_conflict(workspace):
+    """The map is part of what a key stands for: the same key with another map is another payload."""
+    first = await call(idempotency_key="turn-a", actuality={"review_by": "2027-01-15"})
+    assert first["history"]["status"] == "recorded"
+    assert server.drain_pending_logs(5)
+    same = await call(idempotency_key="turn-a", actuality={"review_by": "2027-01-15"})
+    assert same["history"]["status"] == "recorded" and same["history"]["entry_id"] == first["history"]["entry_id"]
+    assert server.drain_pending_logs(5)
+    other = await call(idempotency_key="turn-a", actuality={"review_by": "2027-02-15"})
+    assert other["history"] == {"status": "error", "state": "rejected", "error": "idempotency_conflict"}
+    assert other["actuality"] == {"status": "not_written"}
+    assert server.drain_pending_logs(5)
+    entry, = HistoryReader(str(workspace / "history.md")).read_all()
+    assert entry.metadata["actuality"] == {"review_by": "2027-01-15"}
+
+
 @pytest.mark.asyncio
 async def test_a_bounced_turn_revises_its_entry_instead_of_adding_one(workspace):
     """#793: a Stop hook that sends the turn back made the corrected answer a second entry, because a
@@ -352,8 +439,11 @@ async def test_advertised_schemas_are_renderable():
             k: "array" if k in lists else "string" for k in keys}, (name, prop)
         assert len(json.dumps(spec, separators=(",", ":"))) <= 480, (name, prop)
     log = schemas["log_interaction"]["properties"]
-    for prop in ("persona", "persona_action", "files", "tags", "record"):
+    for prop in ("persona", "persona_action", "files", "tags", "record", "actuality"):
         assert log[prop]["description"]
+    assert log["actuality"]["type"] == "object" and "required" not in log["actuality"]
+    assert all(name in log["actuality"]["description"] for name in entry_actuality.FIELDS)
+    assert not set(FORBIDDEN) & set(_walk(log["actuality"]))
     assert log["files"]["type"] == "array" and log["tags"]["type"] == "array"
     assert log["record"]["type"] == "object" and "required" not in log["record"]
     assert set(log["record"]["properties"]) == set(turn_record.SCHEMA_V1.fields)
@@ -507,7 +597,9 @@ async def test_the_listing_stays_small_and_points_to_the_rest_of_the_contract():
     from pathlib import Path
     tool = {t.name: t for t in await server.mcp.list_tools()}["log_interaction"]
     size = len(tool.description) + len(json.dumps(tool.inputSchema, separators=(",", ":")))
-    assert size <= 4500, size
+    # 4,500 until #876, whose `actuality` argument takes 254 characters, its five field names included:
+    # the description is the only place they reach a model.
+    assert size <= 4700, size
     pointer = "docs/memory-acceptance.md#the-log_interaction-call"
     assert pointer in tool.description
     page = (Path(__file__).resolve().parents[1] / "docs/memory-acceptance.md").read_text(encoding="utf-8")

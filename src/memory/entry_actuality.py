@@ -1,0 +1,355 @@
+"""What an entry says about how current it is, and what a search does with it (#876).
+
+``log_interaction(actuality=...)`` stores one small closed map in the entry's existing
+``**Meta:**`` JSON line, under the reserved key ``metadata["actuality"]``, beside the turn
+record (``src/memory/record.py``) and never merged into ``metadata`` itself:
+
+- ``observed_at``: when the answer's content was observed to hold;
+- ``source_date``: the date of the source the answer rests on;
+- ``valid_until``: after when the content no longer holds;
+- ``review_by``: when it should be checked again;
+- ``supersedes``: the ids of the earlier entries this one replaces.
+
+An entry's id hashes its intent, action and outcome (or its idempotency key), never its
+metadata, so the same text has the same id with and without the map. A replacement is
+declared by the entry that replaces: the replaced entry, its archive and every synced
+segment stay byte for byte as they were, and readers derive the relation (``replacements``).
+
+A semantic search then arranges its rows (``arrange``):
+
+1. **Copies of one turn are folded.** Entries of one machine with the same intent, each
+   logged within ``COPY_WINDOW_SECONDS`` of the next, are answers to one request. One row
+   stays, at the best rank any of them had: the best-ranked copy that no entry replaces,
+   so folding never trades a closer match for a more distant one. The row lists the others
+   in ``copies``, with their times, so a later answer to the same request is one
+   ``read_history(entry_id=...)`` away.
+2. **A replaced entry ranks below its replacement.** When an entry would rank above one
+   that replaces it, directly or through a chain, the two change places (``exchange``): the
+   replacement takes the better rank, the replaced entry the worse one, and every other row
+   keeps its place. The replaced row names its replacements in ``superseded_by``. Nothing is
+   hidden.
+
+``exchange`` knows nothing of journals: shared memory uses it for notes whose frontmatter
+names the notes they replace (``src/memory/shared.py``).
+
+``validate`` is strict, like a turn record's: a map with a wrong value is refused whole,
+because an entry written without it could not get it later (the same text again is a
+duplicate). ``stored`` reads a map back leniently, keeping the well-formed fields: a
+journal can be edited by hand, and a segment comes from another machine.
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import re
+import sys
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+
+from src.memory import record as turn_record
+
+KEY = "actuality"
+MOMENTS = ("observed_at", "source_date", "valid_until", "review_by")
+FIELDS = (*MOMENTS, "supersedes")
+MAX_SUPERSEDES = 16
+# How far apart two answers to one request may be logged and still count as copies of one
+# turn: long enough for a turn that a hook sent back or that went on after a status, short
+# enough that the same request on another occasion is another turn. A default chosen without
+# a measurement; tests pass their own.
+COPY_WINDOW_SECONDS = 15 * 60
+# Ids a row lists in ``copies`` and ``superseded_by``; ``copies_total`` counts the rest.
+MAX_LISTED = 10
+# The ``limit`` that makes a search rank its whole index: folding and exchanging need every
+# candidate, since a copy or a replacement can rank anywhere below the page asked for.
+WHOLE_INDEX = sys.maxsize
+
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_ENTRY_ID = re.compile(r"[0-9a-f]{12}")
+_MOMENT_RULE = ("an ISO 8601 date such as 2026-12-07, or a time with its UTC offset such as "
+                "2026-12-07T13:24:14+00:00")
+_SUPERSEDES_RULE = (f"a list of at most {MAX_SUPERSEDES} entry ids, each the 12 hexadecimal characters "
+                    "read_history shows as an entry's id")
+
+
+def _moment(value: Any) -> Optional[str]:
+    """``value`` as it is stored: a calendar date as written, a time rewritten in UTC; else None."""
+    if not isinstance(value, str):
+        return None
+    if _DATE.fullmatch(value):
+        try:
+            _dt.date.fromisoformat(value)
+        except ValueError:  # no such day
+            return None
+        return value
+    return turn_record.Time().check(value, KEY, [])
+
+
+def _entry_ids(value: Any) -> Optional[List[str]]:
+    """The distinct entry ids of ``value`` in its order, lowercased; None when it is no list of ids."""
+    if isinstance(value, str):
+        value = [value]
+    if not isinstance(value, list) or len(value) > MAX_SUPERSEDES:
+        return None
+    out: List[str] = []
+    for item in value:
+        if not isinstance(item, str) or not _ENTRY_ID.fullmatch(item.lower()):
+            return None
+        if item.lower() not in out:
+            out.append(item.lower())
+    return out
+
+
+def validate(value: Any) -> Tuple[Optional[Dict[str, Any]], List[str]]:
+    """``(map, [])`` to store, or ``(None, problems)``.
+
+    A problem names the place and the rule, never the value or an unknown key's name. The
+    map is empty when ``value`` holds nothing to store (``{}``, an empty ``supersedes``).
+    """
+    if not isinstance(value, dict):
+        return None, [f"{KEY}: a JSON object with any of {', '.join(FIELDS)}"]
+    problems: List[str] = []
+    unknown = [key for key in value if key not in FIELDS]
+    if unknown:
+        # Counted, not named: a key is caller text.
+        problems.append(f"{KEY}: {len(unknown)} key(s) it does not hold; allowed: {', '.join(FIELDS)}")
+    out: Dict[str, Any] = {}
+    for name in MOMENTS:
+        if name in value:
+            moment = _moment(value[name])
+            if moment is None:
+                problems.append(f"{KEY}.{name}: {_MOMENT_RULE}")
+            else:
+                out[name] = moment
+    if "supersedes" in value:
+        ids = _entry_ids(value["supersedes"])
+        if ids is None:
+            problems.append(f"{KEY}.supersedes: {_SUPERSEDES_RULE}")
+        elif ids:
+            out["supersedes"] = ids
+    return (None, problems) if problems else (out, [])
+
+
+def stored(metadata: Any) -> Dict[str, Any]:
+    """The well-formed fields of an entry's ``metadata["actuality"]``; ``{}`` when it has none."""
+    value = metadata.get(KEY) if isinstance(metadata, dict) else None
+    if not isinstance(value, dict):
+        return {}
+    out: Dict[str, Any] = {}
+    for name in MOMENTS:
+        moment = _moment(value.get(name))
+        if moment is not None:
+            out[name] = moment
+    ids = _entry_ids(value.get("supersedes"))
+    if ids:
+        out["supersedes"] = ids
+    return out
+
+
+def describe() -> str:
+    """The tool argument's description, kept short because every tool listing carries it."""
+    return ("How current the answer is: {observed_at, source_date, valid_until, review_by, supersedes: "
+            "[entry ids it replaces]}; docs/memory.md#actuality. If refused, nothing is logged.")
+
+
+def _seconds(timestamp: Any) -> Optional[float]:
+    """A journal timestamp as POSIX seconds; None when it is no time. Without a zone it is UTC's."""
+    if not isinstance(timestamp, str):
+        return None
+    try:
+        moment = _dt.datetime.fromisoformat(timestamp)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=_dt.timezone.utc)
+        return moment.timestamp()
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def replacements(entries: Iterable[Any]) -> Dict[str, Tuple[str, ...]]:
+    """``{replaced id: ids of the entries that replace it, newest first}`` as ``entries`` declare it.
+
+    ``entries`` have ``id``, ``timestamp`` and ``metadata`` (``HistoryEntry``). A declaration
+    counts unless it names its own entry or one that is known to be later than the entry that
+    declares it: a replacement is written after what it replaces, and with that rule the
+    relation among dated entries has no cycle. An id that names no entry here stays in the
+    answer and matches no row.
+    """
+    entries = list(entries)
+    declared = [(entry, named) for entry in entries if (named := stored(entry.metadata).get("supersedes"))]
+    if not declared:
+        return {}
+    # Only the entries a declaration touches are dated: a journal has thousands, a search reads them all.
+    touched = {entry.id for entry, _ in declared}.union(*(named for _, named in declared))
+    times = {entry.id: _seconds(entry.timestamp) for entry in entries if entry.id in touched}
+    found: Dict[str, List[Tuple[float, str]]] = {}
+    for entry, named in declared:
+        later = times[entry.id]
+        for replaced in named:
+            earlier = times.get(replaced)
+            if replaced == entry.id:
+                continue
+            if later is not None and earlier is not None and (earlier, replaced) > (later, entry.id):
+                continue
+            found.setdefault(replaced, []).append((later if later is not None else float("-inf"), entry.id))
+    return {replaced: tuple(entry_id for _, entry_id in sorted(set(by), reverse=True))
+            for replaced, by in found.items()}
+
+
+def exchange(stands_for: Sequence[Sequence[str]], replaced_by: Mapping[str, Sequence[str]]) -> List[int]:
+    """The order of ranked rows in which no row ranks above a row that replaces it.
+
+    ``stands_for[i]`` holds the ids row ``i`` answers for, its own first: one id, or a folded
+    row's id and those of its copies. A row is replaced by the rows that answer for an id
+    replacing its own id, directly or through a chain, also a chain through entries no row
+    answers for. The answer lists the row indices in their new order.
+
+    Rows that replace one another share out the ranks they hold between them: a row stands the
+    lower the longer the chain of replacements above it, rows of equal standing keep their
+    order, and every other row keeps its rank. Rows that replace one another in a circle, which
+    ``replacements`` never yields among dated entries, keep their ranks: no order satisfies
+    them. One walk over the declarations the rows reach, so a long chain costs its length once.
+    """
+    order = list(range(len(stands_for)))
+    replaced = [index for index, ids in enumerate(stands_for) if ids and ids[0] in replaced_by]
+    if not replaced:
+        return order
+    owner: Dict[str, int] = {}
+    for index, ids in enumerate(stands_for):
+        for entry_id in ids:
+            owner.setdefault(entry_id, index)
+
+    def above(node: Any) -> List[Any]:
+        """The nodes that replace ``node``: a row's index, or the id of an entry no row answers for."""
+        own = stands_for[node][0] if isinstance(node, int) else node
+        return [owner.get(replacer, replacer) for replacer in replaced_by.get(own, ())]
+
+    depth: Dict[Any, int] = {}  # node -> the longest chain of replacements above it
+    group: Dict[Any, Any] = {}  # union-find over the nodes the walk reached
+    circular: Set[Any] = set()  # nodes at which the walk met a circle
+
+    def root(node: Any) -> Any:
+        while group[node] != node:
+            group[node] = group[group[node]]
+            node = group[node]
+        return node
+
+    for index in replaced:
+        if index in depth:
+            continue
+        group.setdefault(index, index)
+        longest = {index: 0}  # the nodes being walked, each with the longest chain found so far
+        walk = [(index, iter(above(index)))]
+        while walk:
+            node, replacers = walk[-1]
+            for replacer in replacers:
+                if replacer == node:
+                    continue
+                group.setdefault(replacer, replacer)
+                group[root(replacer)] = root(node)
+                if replacer in depth:
+                    longest[node] = max(longest[node], depth[replacer] + 1)
+                elif replacer in longest:
+                    circular.add(node)
+                else:
+                    longest[replacer] = 0
+                    walk.append((replacer, iter(above(replacer))))
+                    break
+            else:
+                walk.pop()
+                depth[node] = longest.pop(node)
+                if walk:
+                    below = walk[-1][0]
+                    longest[below] = max(longest[below], depth[node] + 1)
+    members: Dict[Any, List[int]] = {}
+    for node in depth:
+        if isinstance(node, int):
+            members.setdefault(root(node), []).append(node)
+    unsatisfiable = {root(node) for node in circular}
+    for key, rows in members.items():
+        if key in unsatisfiable:
+            continue
+        for rank, index in zip(sorted(rows), sorted(rows, key=lambda index: (depth[index], index))):
+            order[rank] = index
+    return order
+
+
+def _clusters(rows: Sequence[Mapping[str, Any]], window: float) -> List[List[int]]:
+    """Indices of the rows that are copies of one turn, one list per turn of two or more.
+
+    An intent is compared as the journal stores it, on one line; only rows that share one are dated.
+    """
+    same: Dict[Tuple[Any, str], List[int]] = {}
+    for index, row in enumerate(rows):
+        intent = row.get("intent")
+        if intent and isinstance(intent, str):
+            same.setdefault((row.get("machine"), intent), []).append(index)
+    clusters: List[List[int]] = []
+    for indices in same.values():
+        if len(indices) < 2:
+            continue
+        copies = sorted((moment, index) for index in indices
+                        if (moment := _seconds(rows[index].get("timestamp"))) is not None)
+        if len(copies) < 2:
+            continue
+        current = [copies[0][1]]
+        for (earlier, _), (later, index) in zip(copies, copies[1:]):
+            if later - earlier <= window:
+                current.append(index)
+                continue
+            if len(current) > 1:
+                clusters.append(current)
+            current = [index]
+        if len(current) > 1:
+            clusters.append(current)
+    return clusters
+
+
+def arrange(rows: Sequence[Mapping[str, Any]], replaced_by: Mapping[str, Sequence[str]],
+            window: float = COPY_WINDOW_SECONDS) -> List[Mapping[str, Any]]:
+    """Ranked search rows with the copies of one turn folded and replaced entries below their replacements.
+
+    ``rows`` are best first, each with ``id``, ``timestamp``, ``intent`` and ``machine``;
+    ``replaced_by`` is what ``replacements`` returned. A folded row gains ``copies``
+    (``[{id, timestamp}]``, newest first, at most ``MAX_LISTED``; ``copies_total`` when there
+    are more), a replaced one ``superseded_by`` (ids, newest first, at most ``MAX_LISTED``).
+    A row that gains nothing is returned as it was given, and none is changed. The module's
+    text states both rules.
+    """
+    folded: Dict[int, List[int]] = {}  # the row that stays -> the rows folded into it
+    place: Dict[int, int] = {}  # the row that stays -> the best rank of its turn
+    dropped: Set[int] = set()
+    for cluster in _clusters(rows, window):
+        current = [index for index in cluster if rows[index].get("id") not in replaced_by]
+        kept = min(current or cluster)
+        folded[kept] = [index for index in cluster if index != kept]
+        place[kept] = min(cluster)
+        dropped.update(folded[kept])
+    ranked: Sequence[int] = range(len(rows))
+    if dropped:
+        ranked = sorted((index for index in ranked if index not in dropped),
+                        key=lambda index: place.get(index, index))
+    stands_for = [[rows[index].get("id"), *(rows[copy].get("id") for copy in folded.get(index, ()))]
+                  for index in ranked]
+    out: List[Mapping[str, Any]] = []
+    for position in exchange(stands_for, replaced_by):
+        index = ranked[position]
+        copies = folded.get(index)
+        replacers = replaced_by.get(rows[index].get("id"))
+        if not copies and not replacers:
+            # Only a marked row is copied: a search ranks its whole index, and most rows pass through.
+            out.append(rows[index])
+            continue
+        marks: Dict[str, Any] = {}
+        if copies:
+            copies = sorted(copies, key=lambda copy: str(rows[copy].get("timestamp")), reverse=True)
+            marks["copies"] = [{"id": rows[copy].get("id"), "timestamp": rows[copy].get("timestamp")}
+                               for copy in copies[:MAX_LISTED]]
+            if len(copies) > MAX_LISTED:
+                marks["copies_total"] = len(copies)
+        if replacers:
+            marks["superseded_by"] = list(replacers[:MAX_LISTED])
+        out.append({**rows[index], **marks})
+    return out
+
+
+__all__ = [
+    "COPY_WINDOW_SECONDS", "FIELDS", "KEY", "MAX_LISTED", "MAX_SUPERSEDES", "MOMENTS", "WHOLE_INDEX",
+    "arrange", "describe", "exchange", "replacements", "stored", "validate",
+]

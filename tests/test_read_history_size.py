@@ -213,7 +213,9 @@ async def test_a_semantic_listing_previews_its_outcomes(client_root, monkeypatch
     def search(self, query, limit=5, machine=None, **kwargs):
         return [{"id": f"{index:012x}", "distance": 0.1 * index, "timestamp": "2026-10-07T10:00:00+00:00",
                  "intent": long_text(index, 900), "action": "Agent: software_engineer",
-                 "outcome": long_text(index, 8_000), "tags": ["#t"], "machine": None} for index in range(limit)]
+                 "outcome": long_text(index, 8_000), "tags": ["#t"], "machine": None}
+                # The tool ranks the whole index (#876), so the fake holds a fixed number of entries.
+                for index in range(min(limit, 12))]
 
     monkeypatch.setattr(server, "_readiness_problem", ready)
     monkeypatch.setattr(HistoryStore, "search", search)

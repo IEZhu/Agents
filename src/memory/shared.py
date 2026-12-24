@@ -21,6 +21,11 @@ them to every client through ``read_shared_memory``:
 4. **Serve.** A query fuses the lexical and semantic ranks (reciprocal rank fusion) per fact. A
    result carries ``similar``: facts from another client or project whose nearest chunk is at least
    ``SIMILAR_MIN`` cosine-similar. Nothing is merged or dropped: two clients that disagree both show.
+5. **Actuality.** A note may say under ``metadata`` when it was observed, until when it holds, when
+   to review it and which notes of its own memory directory it ``supersedes``, by file name
+   (``native.actuality``, #876). A fact shows what its note says in ``actuality``; a fact a visible
+   note replaces shows ``superseded_by`` and, in a query, never ranks above its replacement: the two
+   change places (``entry_actuality.exchange``).
 
 Scope: ``project`` (the default) keeps the facts of the caller's project and the user-level ones,
 ``user`` only the user-level ones, ``all`` every project's.
@@ -43,7 +48,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-from src.memory import native
+from src.memory import entry_actuality, native
 from src.memory.history_results import preview, to_json
 from src.result_size import INLINE_LIMIT, shown_size
 from src.utils.prompt_loader import split_frontmatter
@@ -131,6 +136,8 @@ class Fact:
     timestamp: float  # its frontmatter ``modified``, else the newest file time
     sources: List[Source] = field(default_factory=list)
     dated: bool = False  # the timestamp comes from the frontmatter
+    actuality: dict = field(default_factory=dict)  # ``native.actuality`` of its frontmatter
+    superseded_by: Tuple[str, ...] = ()  # ids of the visible facts that replace it (``mark_replaced``)
 
     @property
     def scope(self) -> str:
@@ -150,6 +157,10 @@ class Fact:
                "sources": [source.to_dict() for source in self.sources[:MAX_SOURCES]]}
         if len(self.sources) > MAX_SOURCES:
             out["sources_total"] = len(self.sources)
+        if self.actuality:
+            out["actuality"] = self.actuality
+        if self.superseded_by:
+            out["superseded_by"] = list(self.superseded_by[:entry_actuality.MAX_LISTED])
         return out
 
 
@@ -212,7 +223,7 @@ def _verdict(data: bytes) -> tuple:
     if any(pattern.search(text) for _, pattern in MEMORY_SECRETS):
         return ("secret",)
     meta, _ = native.frontmatter(text)
-    return ("ok", native.fields(meta))
+    return ("ok", {**native.fields(meta), "actuality": native.actuality(meta)})
 
 
 def collect(stores: Iterable[native.Store]) -> Collection:
@@ -267,7 +278,8 @@ def _add(facts: Dict[str, Fact], store: native.Store, project: str, memory: Path
     if fact is None:
         dated = native.timestamp_of(found["modified"])
         facts[digest[:12]] = Fact(digest[:12], digest, data.decode("utf-8"), found["name"], found["description"],
-                                  found["type"], dated if dated is not None else mtime, [source], dated is not None)
+                                  found["type"], dated if dated is not None else mtime, [source], dated is not None,
+                                  found["actuality"])
     else:
         fact.sources.append(source)
         if not fact.dated:
@@ -322,9 +334,33 @@ def select(facts: Iterable[Fact], *, scope: str, projects: ProjectKeys, client: 
             continue
         moment = fact.timestamp if fact.dated else max(source.mtime for source in sources)
         chosen.append(Fact(fact.id, fact.sha256, fact.text, fact.name, fact.description, fact.type,
-                           moment, sources, fact.dated))
+                           moment, sources, fact.dated, fact.actuality))
     chosen.sort(key=lambda fact: (-fact.timestamp, fact.id))
     return chosen
+
+
+def mark_replaced(facts: Sequence[Fact]) -> Dict[str, Tuple[str, ...]]:
+    """``{replaced fact id: ids of the facts that replace it}`` among ``facts``, each replaced fact
+    also marked with it in ``superseded_by``.
+
+    A note replaces the notes its ``metadata.supersedes`` names in its own memory directory: a fact
+    is replaced when a copy of it sits, under a named file name, beside a copy of the note that names
+    it. Only ``facts`` count, so a caller never learns of a note its scope does not show."""
+    held: Dict[Tuple[str, str, str, str], List[str]] = {}  # (client, store, project, file) -> fact ids
+    for fact in facts:
+        for source in fact.sources:
+            held.setdefault((source.client, source.store, source.project, source.file), []).append(fact.id)
+    found: Dict[str, List[str]] = {}
+    for fact in facts:
+        for name in fact.actuality.get("supersedes", ()):
+            for source in fact.sources:
+                for replaced in held.get((source.client, source.store, source.project, name), ()):
+                    if replaced != fact.id and fact.id not in found.setdefault(replaced, []):
+                        found[replaced].append(fact.id)
+    replaced_by = {replaced: tuple(by) for replaced, by in found.items() if by}
+    for fact in facts:
+        fact.superseded_by = replaced_by.get(fact.id, ())
+    return replaced_by
 
 
 class ProjectKeys:
@@ -892,6 +928,7 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
                           "are shown.")
     visible = select(collection.facts.values(), scope=scope, projects=projects, client=client,
                      memory_type=memory_type)
+    replaced_by = mark_replaced(visible)
     if fact_id is not None:
         fact = next((fact for fact in visible if fact.id == fact_id), None)
         return _whole(fact, report)
@@ -911,6 +948,10 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
     ranked, vectors, problem = index.search(query, visible, use_vectors=semantic)
     if problem:
         report["index"] = {**report["index"], "semantic_error": problem}
+    if replaced_by:
+        # A replaced note never ranks above its replacement (#876): the two change places.
+        ranked = [ranked[index] for index in
+                  entry_actuality.exchange([[item["fact"].id] for item in ranked], replaced_by)]
     rows, matrices = [], {}
     for item in ranked[offset:offset + limit]:
         extra = {"score": item["score"], "match": {"lexical": item["lexical"], "semantic": item["semantic"]}}
@@ -946,5 +987,6 @@ def _whole(fact: Optional[Fact], report: dict) -> dict:
 
 __all__ = [
     "CLIENTS", "Collection", "FACT_ID", "Fact", "ProjectKeys", "SCOPES", "SharedMemoryIndex", "Source", "bm25",
-    "chunks", "collect", "discover", "documents_of", "get_index", "project_keys", "read", "select", "tokens",
+    "chunks", "collect", "discover", "documents_of", "get_index", "mark_replaced", "project_keys", "read",
+    "select", "tokens",
 ]

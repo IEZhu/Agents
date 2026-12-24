@@ -11,7 +11,8 @@ only what an ordinary turn needs: the composed answer with its footer as
 persona descriptor with `persona_action`, `workspace`, `files` and `tags` as JSON
 arrays, the answer timestamp, and history errors mentioned once without a retry
 loop. This section is the rest of its contract. The optional `record` argument is
-described in [turn records](turn-records.md).
+described in [turn records](turn-records.md), the optional `actuality` argument in
+[actuality](memory.md#actuality).
 
 **Arguments.**
 
@@ -51,7 +52,8 @@ described in [turn records](turn-records.md).
 - The project's `history.md`, through `HistoryWriter`: append-only and deduplicated
   by a content hash of which the persona line is not part. A `record` goes under the
   entry's `metadata.record` and is not part of the hash either, so a duplicate keeps
-  the first entry's record.
+  the first entry's record. An `actuality` map goes under `metadata.actuality` on the
+  same terms.
 - Langfuse: a generation trace, recorded only when `LANGFUSE_PUBLIC_KEY` and
   `LANGFUSE_SECRET_KEY` are configured; otherwise the call is a no-op through
   `langfuse_compat`. The trace goes through a best-effort background queue and its
@@ -82,6 +84,9 @@ indexing or Git sync. `history` returns `status: recorded` (or the legacy
 - `record: {status, bytes}` when the call carried a valid record. An invalid record
   is refused before anything is written: `status: ERROR`, `record_errors` and
   `record: {status: not_written}` ([turn records](turn-records.md)).
+- `actuality: {status}` when the call carried a map that says something. An invalid
+  map is refused the same way: `status: ERROR`, `actuality_errors` and
+  `actuality: {status: not_written}` ([actuality](memory.md#actuality)).
 
 **Fallback journal (#292).** When no project resolves, an unkeyed turn goes to the
 installation's fallback journal. `workspace` is then

@@ -30,6 +30,8 @@ A fact carries `id`, `name`, `description`, `type`, `modified`, `scope`, `source
 
 A source is `{client, store, project, file, path}`: the client, the configuration directory's label such as `~/.claude`, the project (empty outside projects), the file name and its path under the store's label.
 
+A note may say how current it is under its frontmatter `metadata` (#876): `observed_at`, `valid_until` and `review_by`, each a date or a time, and `supersedes`, the file name or names (at most 16) of the notes of the same memory directory that it replaces, as `MEMORY.md` links them. A fact shows what its note says in `actuality`. A fact that a visible note replaces carries `superseded_by`, the ids of the facts that replace it, in every mode. In a query it never ranks above its replacement: the two change places and every other fact keeps its rank, while `match` still gives each kind's rank from before. Only the facts a scope shows count, so a note the caller cannot see replaces nothing it can. Whether Claude Code keeps these keys when it rewrites a memory file is not verified; a key it drops is absent again on the next read.
+
 ## What is skipped
 
 A skipped file is counted in `skipped` by reason and never shown:

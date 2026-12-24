@@ -200,6 +200,34 @@ def fields(meta: dict) -> dict:
             "modified": field_text(metadata.get("modified", meta.get("modified")))}
 
 
+# What a note may say under ``metadata`` about how current it is (#876).
+ACTUALITY_MOMENTS = ("observed_at", "valid_until", "review_by")
+MAX_SUPERSEDES = 16  # names a note may list in ``metadata.supersedes``
+
+
+def actuality(meta: dict) -> dict:
+    """``observed_at``, ``valid_until``, ``review_by`` and ``supersedes`` of a frontmatter mapping's
+    ``metadata``, each only when present and well formed.
+
+    A moment is a date or a time (``timestamp_of``), returned as text. ``supersedes`` names the
+    notes this one replaces by file name, as ``MEMORY.md`` links them: one name or a list, of which
+    the first ``MAX_SUPERSEDES`` distinct plain names are kept."""
+    metadata = metadata_of(meta)
+    out = {}
+    for name in ACTUALITY_MOMENTS:
+        if timestamp_of(metadata.get(name)) is not None:
+            out[name] = field_text(metadata[name])
+    named = metadata.get("supersedes")
+    names = []
+    for item in [named] if isinstance(named, str) else named if isinstance(named, list) else []:
+        if (isinstance(item, str) and 0 < len(item) <= 255 and item not in (".", "..")
+                and not _UNSAFE_NAME.intersection(item) and item not in names):
+            names.append(item)
+    if names:
+        out["supersedes"] = names[:MAX_SUPERSEDES]
+    return out
+
+
 def open_regular(path: Path, link_check: Callable[[Path], bool] = is_link):
     """``path`` opened for reading without following a symlink, also one that replaced the file since
     it was listed; a symlink, a junction and anything that is not a regular file are refused.
