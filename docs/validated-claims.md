@@ -165,18 +165,21 @@ folds the verdict in at that moment, not at `at`.
 *Evidence in order.* The belief is carried to that moment, the verdict is applied in
 full and the claim ages from there. This is the filter itself, so it is exact: at every
 later moment the claim reads as if the verdict had been recorded when its evidence was
-read, in confidence, state, levels and due date, and so does every history the store
-holds, because the store keeps each claim's evidence in order (below). A claim whose
-only verdict rests on a page last modified five weeks ago is `stale` if its volatility
-is `normal`, as it would be had it been recorded then and left alone. One verdict
-keeps a claim `supported` up to these evidence ages, in days:
+read, in confidence, state, levels and due date, and so does every history whose
+evidence came in order; the store refuses older evidence (below). The exceptions are an
+earlier date on the newest evidence's UTC day, which the store takes, and a line with
+older evidence that an earlier writer or a hand edit left: both are read at the newest
+evidence already folded. A claim whose only verdict rests on a page last modified five
+weeks ago is `stale` if its volatility is `normal`, as it would be had it been recorded
+then and left alone. One verdict keeps a claim `supported` up to these evidence ages, in
+days, rounded down:
 
 | Level | `stable` | `normal` | `volatile` |
 |---|---|---|---|
-| `V1` | 100 | 16.5 | 1.0 |
-| `V2` | 200 | 32.8 | 1.9 |
-| `V3` | 208 | 34.2 | 2.0 |
-| `V4` | 238 | 39.2 | 2.3 |
+| `V1` | 100 | 16.4 | 0.9 |
+| `V2` | 199 | 32.8 | 1.9 |
+| `V3` | 207 | 34.1 | 1.9 |
+| `V4` | 238 | 39.1 | 2.2 |
 
 So dating a source is a statement that the claim may have changed since. The verdict
 keeps its place in the history all the same: `at` stays the recording time and never
@@ -189,11 +192,14 @@ evidence's UTC day, such as yesterday's reading recorded after today's. A filter
 only moves forward cannot put such evidence in its place without recomputing the
 history, and any rule that weighs it where the filter stands instead is an
 approximation with corner cases, so the store keeps every claim's evidence in order.
-The refusal names the two ways on: check again and record the new reading, or record
-the same verdict without `observed_at` and `source_date`, so that it is read at `at`.
-Do not drop a refused verdict, a refutation least of all: the claim would read as if
-that check had never been made. A claim's first verdict may carry any evidence date
-that is not in the future.
+The refusal names only the dates that are too old, so that a date in order is not
+dropped with them, and says how to go on. For an old `observed_at`: check again and
+record the new reading, or record the same verdict without it. Checking again cannot
+help an old `source_date`, since reading the source again returns the same date: a
+source whose own date is that old goes in without `source_date`. A verdict without its
+dates is read at `at`. Do not drop a refused verdict, a refutation least of all: the
+claim would read as if that check had never been made. A claim's first verdict may
+carry any evidence date that is not in the future.
 
 On the newest evidence's UTC day an earlier date is taken: a date alone is 00:00 UTC,
 and a reading taken a little before a verdict of the same day is that day's news. Such

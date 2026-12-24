@@ -16,8 +16,10 @@ A verdict may say how current it is (#875), in keys a version-1 line carries onl
 when they were given, so a reader that predates them reads the line as before:
 ``observed_at`` and ``source_date`` date its evidence, ``valid_until`` ends what it
 vouches for, and ``supersedes`` names the claim that this one replaces. Evidence dated
-before a claim's newest evidence, and not on its UTC day, is refused, so a claim's
-history comes in the order of its evidence and the filter reads it exactly.
+before a claim's newest evidence, and not on its UTC day, is refused. The filter reads
+exactly every history whose evidence came in order; an earlier date on the newest
+evidence's UTC day, which is taken, and an older line that an earlier writer or a hand
+edit left are read at the newest evidence already folded.
 """
 from __future__ import annotations
 
@@ -282,18 +284,28 @@ def _in_order(claim: Claim, optional: dict) -> None:
     rule that weighed it where the filter stands was an approximation. On the newest evidence's
     UTC day a date is taken, and the filter reads it at that newest moment: a date alone is
     00:00 UTC, and a reading a little before a verdict of the same day is that day's news.
+    The refusal names only the dates that are too old, so that a caller who follows it keeps a
+    date that is in order. Checking again cannot help an old ``source_date``: reading the source
+    again returns the same date, so such a source goes in without it.
     """
-    given = _evidence_at(optional)
-    if given is None:
+    given = {name: _seconds(optional[name]) for name in EVIDENCE_DATES if name in optional}
+    if not given:
         return
     newest = max(verdict.evidence_time for verdict in claim.verdicts())
-    if given >= newest or given // model.SECONDS_PER_DAY == newest // model.SECONDS_PER_DAY:
+    day = newest // model.SECONDS_PER_DAY
+    old = [name for name, seconds in given.items() if seconds < newest and seconds // model.SECONDS_PER_DAY != day]
+    if not old:
         return
-    dates = " and ".join(name for name in EVIDENCE_DATES if name in optional)
-    raise ClaimError("invalid_request", f"the evidence date {_iso(given)} is before {_iso(newest)}, the newest "
-                                        "evidence this claim holds, and not on its UTC day, so it cannot be put "
-                                        "in its place: check again and record the new reading, or record the "
-                                        f"same verdict without {dates}")
+    ways = []
+    if "observed_at" in old:
+        ways.append("check again and record the new reading, or record the same verdict without observed_at")
+    if "source_date" in old:
+        ways.append("a source whose own date is that old goes in without source_date, since reading it again "
+                    "returns the same date")
+    named = " and ".join(f"{name} {optional[name]}" for name in old)
+    raise ClaimError("invalid_request", f"{named} {'is' if len(old) == 1 else 'are'} before {_iso(newest)}, the "
+                                        "newest evidence this claim holds, and not on its UTC day, so this "
+                                        f"evidence cannot be put in its place: {'; '.join(ways)}")
 
 
 def replacements(events: list[dict]) -> dict[str, dict]:

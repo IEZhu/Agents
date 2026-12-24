@@ -951,18 +951,23 @@ def test_an_end_that_is_not_after_the_newest_verdict_is_refused(store, clock):
     assert record(store, valid_until=iso(START + 1))["claim"]["expired"] is False
 
 
-def test_evidence_older_than_the_claims_newest_is_refused_naming_both_ways_on(store, clock):
+def test_evidence_older_than_the_claims_newest_is_refused_naming_the_old_dates_and_the_ways_on(store, clock):
     record(store)  # undated: its evidence is its own time, START
     clock.advance(1)
-    for dates in ({"observed_at": iso(START - DAY)}, {"source_date": iso(START - 30 * DAY)},
-                  {"observed_at": iso(clock()), "source_date": iso(START - DAY)}):  # the earlier date counts
+    reading, page = iso(START - DAY), iso(START - 30 * DAY)
+    again = "check again and record the new reading, or record the same verdict without observed_at"
+    # A fresh read of a source returns the same date, so an old source_date has one way on.
+    without = ("a source whose own date is that old goes in without source_date, since reading it again returns "
+               "the same date")
+    for dates, named, ways in (({"observed_at": reading}, f"observed_at {reading} is", again),
+                               ({"source_date": page}, f"source_date {page} is", without),
+                               ({"observed_at": reading, "source_date": page},
+                                f"observed_at {reading} and source_date {page} are", f"{again}; {without}")):
         with pytest.raises(ClaimError) as raised:
             record(store, verdict="refuted", **dates)
-        message = str(raised.value)
         assert raised.value.code == "invalid_request" and len(lines(store)) == 1
-        assert f"before {iso(START)}, the newest evidence this claim holds" in message
-        assert "check again and record the new reading" in message
-        assert message.endswith(f"or record the same verdict without {' and '.join(dates)}")
+        assert str(raised.value) == (f"{named} before {iso(START)}, the newest evidence this claim holds, and not "
+                                     f"on its UTC day, so this evidence cannot be put in its place: {ways}")
     # The newest evidence is what the verdicts' dates say, not when they were recorded.
     other = {"subject": "s", "claim": "dated"}
     record(store, **other, observed_at=iso(clock() - 10 * DAY))
@@ -971,6 +976,25 @@ def test_evidence_older_than_the_claims_newest_is_refused_naming_both_ways_on(st
         record(store, **other, observed_at=iso(clock() - 10 * DAY))
     # A claim's first verdict takes any date that is not in the future.
     assert record(store, subject="s", claim="new", source_date=iso(START - 400 * DAY))["status"] == "recorded"
+
+
+def test_an_old_source_date_is_named_alone_beside_a_reading_in_order(store, clock):
+    record(store)  # evidence at START, 08:00 UTC
+    clock.advance(1)
+    page = iso(START - 30 * DAY)
+    # A reading after the newest evidence, and one earlier on its UTC day: both in order, so neither is named,
+    # and checking again would bring back the same source_date.
+    for reading in (iso(clock() - 3_600), iso(START - 3_600)):
+        with pytest.raises(ClaimError) as raised:
+            record(store, verdict="refuted", observed_at=reading, source_date=page)
+        message = str(raised.value)
+        assert message.startswith(f"source_date {page} is before {iso(START)}, the newest evidence this claim holds")
+        assert "observed_at" not in message and "check again" not in message
+        assert message.endswith("goes in without source_date, since reading it again returns the same date")
+    assert len(lines(store)) == 1
+    # Followed, the refusal keeps the reading: the same verdict goes in without source_date, dated when it was read.
+    kept = record(store, verdict="refuted", observed_at=iso(clock() - 3_600))["claim"]
+    assert kept["checks"] == 2 and kept["evidence_as_of"] == iso(clock() - 3_600)
 
 
 def test_an_earlier_date_on_the_newest_evidences_utc_day_is_taken_and_read_then(store, clock):
@@ -1037,7 +1061,7 @@ def test_the_reviews_late_evidence_examples_read_as_recorded_on_time(store, cloc
     record(store, **claim)
     clock.now = START + 3_600
     end = iso(clock() + 3 * DAY)
-    with pytest.raises(ClaimError, match="check again"):
+    with pytest.raises(ClaimError, match="without source_date"):
         record(store, **claim, level="V1", source_date=iso(START - 21 * DAY), valid_until=end)
     key = record(store, **claim, level="V1", valid_until=end)["claim"]["key"]
     day_5 = store.get(key).assess(START + 5 * DAY)

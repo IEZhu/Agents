@@ -2740,12 +2740,12 @@ async def claim_record(
 ) -> str:
     """Record one verdict about a factual claim in this workspace's validated-claims store.
 
-    Record what a check actually established, after the check. The store filters every
-    verdict of a claim into the probability that it holds now (the exact Bayes filter of
+    Record what a check actually established, after the check. The store filters a
+    claim's verdicts into the probability that it holds now (the exact Bayes filter of
     a claim that is true or false and can change): agreeing checks raise it, time relaxes
     it towards 1/2 at the claim's volatility, and agreeing checks of one family of
     routes (V1 and V3 are both a language model's judgement) cannot raise it past what
-    that family supports, because such verifiers fail together.
+    that family supports, as such verifiers fail together.
 
     A verdict the store found unlikely (predictive probability below about 0.13) is a
     contradiction: the result says ``contradiction: true`` and the claim is
@@ -2765,8 +2765,8 @@ async def claim_record(
     repository never lands in another's store.
 
     Returns JSON: {status: recorded, event_id, contradiction, predictive (the verdict's
-    probability before it arrived), previous: {state, confidence} | null, claim,
-    replaced?, workspace}. ``claim`` is the state claim_lookup returns.
+    probability before it arrived), previous: {state, confidence} | null, claim (as
+    claim_lookup returns it), replaced?, workspace}.
     Errors: {status: error, code (invalid_request, store_full, unsafe_store, workspace,
     workspace_mismatch), error}.
     """
