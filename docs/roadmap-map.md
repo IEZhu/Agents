@@ -365,7 +365,7 @@ requests and checks: read):
 - the newest closed pull requests into `main`, most recently updated first, until a page holds the
   last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
   into `main` from them;
-- the repository's issue comments of the last 14 days, newest first, up to six pages of 100;
+- the repository's issue comments of the last 14 days, newest first, up to seven pages of 100;
 - the `autodev:close-report` issues, newest first, one page of 100, and the open `autodev:risk`
   issues, one page of 50;
 - for each open pull request toward `dev` that a member opened from a branch of this repository
@@ -390,8 +390,9 @@ these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists an
 pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve, before the
 read again was added, far below the token's 1,000 requests an hour. On 2026-12-24 the repository
 had 545 issue comments in the last 14 days and 32 close reports, more than the five pages of
-comments and the one page of 30 close reports read until then; six pages hold 600 comments and a
-page of 100 close reports. A list cut at its bound is named on the map, and so are a checked pull
+comments and the one page of 30 close reports read until then, and the comments grew by about 90 a
+week. Seven pages hold 700 comments and a page of 100 close reports; the seventh page comes from the
+closed issues, which take two pages instead of three (75 had closed since the snapshot). A list cut at its bound is named on the map, and so are a checked pull
 request's check runs, reviews or review comments when one page does not hold them all; a head with
 more check runs or review comments than the page holds is not ready to merge, since what lies past
 it is not seen. When more than twelve pull requests could be checked, the map's notes say how many

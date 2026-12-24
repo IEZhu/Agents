@@ -449,8 +449,8 @@ def test_the_comments_and_close_reports_hold_the_measured_volume_and_name_a_cut_
 
     assert read(545, 32) == (545, 32, [])
     # A list that fills its bound exactly holds everything; one item past it is a cut, still named on the map.
-    assert read(600, 100) == (600, 100, [])
-    assert read(601, 101) == (600, 100, ["comments", "close_reports"])
+    assert read(700, 100) == (700, 100, [])
+    assert read(701, 101) == (700, 100, ["comments", "close_reports"])
 
 
 def test_open_pull_requests_are_read_newest_update_first():
