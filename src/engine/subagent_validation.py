@@ -181,9 +181,13 @@ def _identity_given(result: Any) -> list[tuple[str, Any]]:
     top-level members, a fence around it ignored. It reads the first MAX_RESULT_CHARS
     characters, all that validation ever reads, and of a JSON object the members that parse
     before the first one that does not, so an object cut short or too long still gives the
-    identity it starts with."""
+    identity it starts with. A text line that the limit cuts holds only a prefix of its value,
+    so it is left out: a cut JSON string never parses, and is left out the same way."""
     if is_text_result(result):
-        header = header_values(result[:MAX_RESULT_CHARS])
+        head = result[:MAX_RESULT_CHARS]
+        if len(result) > MAX_RESULT_CHARS:
+            head = head[:head.rfind("\n") + 1]  # no newline at all leaves nothing to read
+        header = header_values(head)
         return [(field, value) for key, field in TEXT_IDENTITY.items() for value in header.get(key, ())]
     if not isinstance(result, str):
         return []

@@ -1778,3 +1778,22 @@ def test_only_a_readable_value_that_differs_names_another_identity(worker_tree):
     # The diagnostics still decide on their own, and a contract that is no object compares nothing.
     assert names(own, [diagnostic("$.result.task_id", "identity_mismatch", "Does not match.")])
     assert not names_another_contract("not a contract", renamed(own, "task", "another-task"), [])
+
+
+def test_a_header_line_cut_by_the_size_limit_names_no_other_identity(worker_tree):
+    """#1048, review round 4: the guard reads a text result's first MAX_RESULT_CHARS characters,
+    so a header line that the limit cuts holds only a prefix of its value. That prefix is not
+    the identity the result gives, and the result keeps its counters; a line that ends before
+    the limit is still read, so another identity there still withholds them."""
+    package = prepared()
+    contract = package.contract.model_dump(mode="json")
+    own = text_result(package)
+    head, _ = own.split("\n", 1)
+    assert head == f"task: {contract['task_id']}"
+    cut_inside = MAX_RESULT_CHARS - len("task: ") - 2  # two characters of the task id stay inside
+    padded = "note: " + "x" * (cut_inside - len("note: \n")) + "\n" + own
+    assert padded[:MAX_RESULT_CHARS].endswith(f"task: {contract['task_id'][:2]}")
+    assert not names_another_contract(contract, padded, [])
+    whole_other = "note: " + "x" * (cut_inside - len("note: \n") - 40) + "\n" + renamed(own, "task", "another-task")
+    assert len(whole_other) > MAX_RESULT_CHARS
+    assert names_another_contract(contract, whole_other, [])
