@@ -72,12 +72,18 @@ FILTERED_EVENTS = ("pull_request", "pull_request_target", "push")
 EXCLUDING_OPTIONS = ("--deselect", "--ignore", "--ignore-glob")
 # pytest options whose next word is a value, never a path to collect. One missing here lets its
 # value count as a path, which matters only where that value spells a test file.
-VALUE_OPTIONS = ("--basetemp", "--capture", "--color", "--confcutdir", "--durations", "--durations-min",
-                 "--import-mode", "--junit-prefix", "--junitxml", "--log-cli-level", "--log-date-format",
-                 "--log-file", "--log-file-level", "--log-format", "--log-level", "--maxfail", "--override-ini",
-                 "--rootdir", "--tb", "-W", "-c", "-k", "-m", "-n", "-o", "-p")
+VALUE_OPTIONS = ("--basetemp", "--capture", "--color", "--confcutdir", "--config-file", "--durations",
+                 "--durations-min", "--import-mode", "--junit-prefix", "--junit-xml", "--junitprefix", "--junitxml",
+                 "--log-auto-indent", "--log-cli-date-format", "--log-cli-format", "--log-cli-level",
+                 "--log-date-format", "--log-disable", "--log-file", "--log-file-date-format", "--log-file-format",
+                 "--log-file-level", "--log-file-mode", "--log-format", "--log-level", "--maxfail",
+                 "--override-ini", "--pythonwarnings", "--report-chars", "--rootdir", "--tb", "-W", "-c", "-k",
+                 "-m", "-n", "-o", "-p", "-r")
 # Interpreter options whose next word is a value, so `python -W error -m pytest` still runs pytest.
-PYTHON_VALUE_OPTIONS = ("-W", "-X", "-c", "-m")
+# Python ends its own options at `-c`, so an interpreter that reaches it runs no module.
+PYTHON_VALUE_OPTIONS = ("-W", "-X")
+# Programs that take the word pytest as an argument without running it: printing or installing it.
+_NOT_RUNNING_PYTEST = ("echo", "pip", "pip3", "printf")
 _GLOB_CHARACTERS = frozenset("*?[")
 _PYTEST_PROGRAM = re.compile(r"(?:\S*/)?pytest")
 _PYTHON_PROGRAM = re.compile(r"(?:\S*/)?python[\d.]*")
@@ -201,14 +207,17 @@ def without_comment(line: str) -> str:
     return line
 
 
-def pytest_arguments(words: Sequence[str]) -> list[str] | None:
-    """pytest's own arguments when a command's words invoke it, otherwise None.
+def script_commands(script: str) -> list[list[str]]:
+    """The words of each command of a step's script, its shell comments dropped."""
+    lines = "\n".join(without_comment(line) for line in script.splitlines())
+    return [command.split() for command in _COMMAND_BREAK.split(lines.replace("\\\n", " "))]
 
-    The program in command position decides: `pytest` or a path ending in it, or a Python
-    interpreter whose `-m` names pytest. Stepped over first are an opening parenthesis, leading
-    `NAME=value` assignments, `env`, `uvx` and `uv run`, the prefixes
-    ``tests/test_content_checks_workflow.py`` accepts too. `echo pytest` and `pip install pytest`
-    run another program, so the words after them name nothing.
+
+def _program_position(words: Sequence[str]) -> int:
+    """The index of the program a command's words start.
+
+    Stepped over are an opening parenthesis, leading `NAME=value` assignments, `env`, `uvx` and
+    `uv run`, the prefixes ``tests/test_content_checks_workflow.py`` accepts too.
     """
     index = 0
     while index < len(words):
@@ -219,24 +228,71 @@ def pytest_arguments(words: Sequence[str]) -> list[str] | None:
             index += 2
         else:
             break
-    program = words[index].lstrip("(").strip("'\"") if index < len(words) else ""
-    if _PYTEST_PROGRAM.fullmatch(program):
-        return list(words[index + 1:])
-    if not _PYTHON_PROGRAM.fullmatch(program):
-        return None
+    return index
+
+
+def _program(words: Sequence[str], index: int) -> str:
+    """The program at ``index``, without an opening parenthesis or quotes."""
+    return words[index].lstrip("(").strip("'\"") if index < len(words) else ""
+
+
+def _python_module(words: Sequence[str], index: int) -> list[str] | None:
+    """The module that the Python interpreter at ``index`` runs with `-m`, and its arguments.
+
+    None when it runs no module: its options end at a script, at `-c` or with no `-m` at all.
+    """
     index += 1
     while index < len(words) and words[index] != "-m":
-        if not words[index].startswith("-"):
+        if not words[index].startswith("-") or words[index] == "-c":
             return None
         index += 2 if words[index] in PYTHON_VALUE_OPTIONS else 1
-    return list(words[index + 2:]) if words[index + 1:index + 2] == ["pytest"] else None
+    return list(words[index + 1:]) or None
+
+
+def pytest_arguments(words: Sequence[str]) -> list[str] | None:
+    """pytest's own arguments when a command's words invoke it, otherwise None.
+
+    The program in command position decides: `pytest` or a path ending in it, or a Python
+    interpreter whose `-m` names pytest. `echo pytest` and `pip install pytest` run another
+    program, so the words after them name nothing.
+    """
+    index = _program_position(words)
+    program = _program(words, index)
+    if _PYTEST_PROGRAM.fullmatch(program):
+        return list(words[index + 1:])
+    if _PYTHON_PROGRAM.fullmatch(program):
+        module = _python_module(words, index)
+        if module and module[0] == "pytest":
+            return module[1:]
+    return None
 
 
 def pytest_commands(script: str) -> list[list[str]]:
     """pytest's arguments in each command of a step's script that invokes it; comments are dropped."""
-    lines = "\n".join(without_comment(line) for line in script.splitlines())
-    commands = (pytest_arguments(command.split()) for command in _COMMAND_BREAK.split(lines.replace("\\\n", " ")))
-    return [arguments for arguments in commands if arguments is not None]
+    return [arguments for words in script_commands(script) if (arguments := pytest_arguments(words)) is not None]
+
+
+def unread_pytest_commands(script: str) -> list[str]:
+    """The commands of a step's script that hold the word pytest and whose program the reader cannot follow.
+
+    A wrapped invocation such as `timeout 600 python -m pytest` would otherwise read as no pytest
+    and take its workflow out of the filter rules without a word, so it is reported instead.
+    Known not to run pytest, and left out: printing or installing it (`echo`, `printf`, `pip`,
+    `uv pip`) and a Python whose `-m` names another module.
+    """
+    unread = []
+    for words in script_commands(script):
+        if pytest_arguments(words) is not None or not any(
+                _PYTEST_PROGRAM.fullmatch(word.strip("'\"()")) for word in words):
+            continue
+        index = _program_position(words)
+        program = _program(words, index)
+        if program in _NOT_RUNNING_PYTEST or (program == "uv" and words[index + 1:index + 2] == ["pip"]):
+            continue
+        if _PYTHON_PROGRAM.fullmatch(program) and (module := _python_module(words, index)) and module[0] != "pytest":
+            continue
+        unread.append(" ".join(words))
+    return unread
 
 
 def _path_of(word: str) -> str:
@@ -303,7 +359,9 @@ def check_test_wiring(root: Path, known_partly_run: Mapping[str, Iterable[str]])
     - a workflow with a `paths:` filter is started by each test file its steps name.
 
     The last two read only a workflow that invokes pytest: a lint job filtered on ``**.py``
-    starts for every test file and is not meant to run one.
+    starts for every test file and is not meant to run one. A command that holds the word pytest
+    and whose program the reader cannot follow is reported rather than guessed, and its workflow
+    is not read further.
     """
     test_files = sorted(path.relative_to(root).as_posix() for path in (root / "tests").glob("test_*.py"))
     errors: list[str] = []
@@ -318,6 +376,11 @@ def check_test_wiring(root: Path, known_partly_run: Mapping[str, Iterable[str]])
         for script in scripts:
             named |= named_test_files(script, test_files)
         named_anywhere |= named
+        unread = [command for script in scripts for command in unread_pytest_commands(script)]
+        if unread:
+            errors.extend(f"{label}: cannot tell whether `{command}` runs pytest; extend the reader in "
+                          "tests/test_prepush_checks.py" for command in unread)
+            continue
         starting: dict[str, set[str]] = {}
         unnamed: dict[str, set[str]] = {}
         if any(pytest_commands(script) for script in scripts):
@@ -635,7 +698,8 @@ def test_only_a_command_whose_program_is_pytest_names_files():
     tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
     for command in ("echo pytest tests/test_b.py", "pip install pytest tests/test_b.py",
                     "python -m pip install pytest tests/test_b.py", "python -c pytest tests/test_b.py",
-                    "python tests/test_b.py -m pytest", "uv pip install pytest tests/test_b.py"):
+                    "python tests/test_b.py -m pytest", "uv pip install pytest tests/test_b.py",
+                    "python -c pass -m pytest tests/test_b.py"):
         assert named_test_files(command, tests) == set(), command
     for command in ("LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_b.py -q",
                     "env A=1 B=2 uv run pytest tests/test_b.py", "uvx pytest tests/test_b.py",
@@ -644,12 +708,44 @@ def test_only_a_command_whose_program_is_pytest_names_files():
         assert named_test_files(command, tests) == {"tests/test_b.py"}, command
 
 
+def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
+    """A wrapped step would otherwise take its workflow out of the filter rules without a word."""
+    for command in ("timeout 600 python -B -m pytest tests/test_a.py", "coverage run -m pytest tests/test_a.py",
+                    "xvfb-run -a .venv/bin/pytest tests/test_a.py", "python -c 'import pytest'"):
+        assert unread_pytest_commands(command) == [command], command
+    for command in ("python -m pytest tests/test_a.py", "echo pytest", "printf pytest", "pip install pytest",
+                    "pip3 install -U pytest", "uv pip install pytest", "python -m pip install pytest",
+                    "python3 -W error -m pip install pytest pytest-asyncio", "# timeout 600 pytest",
+                    "pip install pytest-asyncio", "ls tests/test_pytest.py"):
+        assert unread_pytest_commands(command) == [], command
+    assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
+        "time pytest tests/a.py", "exec pytest"]
+
+
+def test_a_workflow_with_a_wrapped_pytest_step_is_reported(tmp_path):
+    workflow = FOCUSED.replace("python -B -m pytest", "timeout 600 python -B -m pytest")
+    root = _tree(tmp_path, {"focused.yml": workflow, "full.yml": FULL_SUITE},
+                 ["test_queue_store.py", "test_queue_tools.py", "test_queue_integrity.py"])
+    assert check_test_wiring(root, {"focused.yml": ["tests/test_queue*.py"]}) == [
+        ".github/workflows/focused.yml: cannot tell whether `timeout 600 python -B -m pytest "
+        "tests/test_queue_store.py tests/test_queue_tools.py -q -p no:cacheprovider` runs pytest; extend the reader "
+        "in tests/test_prepush_checks.py"]
+
+
 def test_a_shell_comment_hands_nothing_after_it_to_pytest():
     tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
     for command in ("python -m pytest tests/test_a.py # tests/test_b.py",
                     "python -m pytest tests/test_a.py #tests/test_b.py && pytest tests/test_c.py",
                     "pytest tests/test_a.py # a comment ends the line \\\n  tests/test_b.py",
-                    "pytest tests/test_a.py;# tests/test_b.py"):
+                    # Each operator, a tab and the start of a line begin a word, so the `#` after them
+                    # begins a comment; a backslash inside single quotes escapes nothing.
+                    "pytest tests/test_a.py;# x && pytest tests/test_b.py",
+                    "pytest tests/test_a.py&# x; pytest tests/test_b.py",
+                    "pytest tests/test_a.py|# x; pytest tests/test_b.py",
+                    "(pytest tests/test_a.py)# x; pytest tests/test_b.py",
+                    "pytest tests/test_a.py\t# tests/test_b.py",
+                    "pytest -k 'a\\' tests/test_a.py # tests/test_b.py",
+                    "pytest tests/test_a.py \\\n# tests/test_b.py"):
         assert named_test_files(command, tests) == {"tests/test_a.py"}, command
     # A `#` inside quotes, escaped, or inside a word begins no comment.
     assert named_test_files('pytest -k "x #y" tests/test_a.py', tests) == {"tests/test_a.py"}
@@ -687,10 +783,13 @@ def test_a_quoted_glob_and_the_value_of_an_option_name_nothing():
     tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
     # The shell hands a quoted glob to pytest as it is, and pytest finds no such file.
     assert named_test_files("pytest 'tests/test_[ab].py' \"tests/test_*.py\" 'tests/test_?.py'", tests) == set()
-    for option in ("--basetemp", "--capture", "--color", "--confcutdir", "--durations", "--durations-min",
-                   "--import-mode", "--junit-prefix", "--junitxml", "--log-cli-level", "--log-date-format",
-                   "--log-file", "--log-file-level", "--log-format", "--log-level", "--maxfail", "--override-ini",
-                   "--rootdir", "--tb", "-W", "-c", "-k", "-m", "-n", "-o", "-p"):
+    for option in ("--basetemp", "--capture", "--color", "--confcutdir", "--config-file", "--durations",
+                   "--durations-min", "--import-mode", "--junit-prefix", "--junit-xml", "--junitprefix", "--junitxml",
+                   "--log-auto-indent", "--log-cli-date-format", "--log-cli-format", "--log-cli-level",
+                   "--log-date-format", "--log-disable", "--log-file", "--log-file-date-format", "--log-file-format",
+                   "--log-file-level", "--log-file-mode", "--log-format", "--log-level", "--maxfail",
+                   "--override-ini", "--pythonwarnings", "--report-chars", "--rootdir", "--tb", "-W", "-c", "-k",
+                   "-m", "-n", "-o", "-p", "-r"):
         assert named_test_files(f"pytest {option} tests tests/test_a.py", tests) == {"tests/test_a.py"}, option
         assert named_test_files(f"pytest {option} tests/test_b.py tests/test_a.py", tests) == {
             "tests/test_a.py"}, option
@@ -712,6 +811,7 @@ def test_consecutive_double_stars_become_one_quantifier():
     assert filter_pattern("docs/**/**").pattern == filter_pattern("docs/******").pattern == "docs/.*"
     assert filter_pattern("**/" * 40 + "x").pattern == "(?:.*/)?x"
     assert filter_pattern("a/**/b/**").pattern == "a/(?:.*/)?b/.*"
+    assert filter_pattern("docs/****/x").pattern == filter_pattern("docs/**/**x").pattern == "docs/.*x"
     for path in ("a.py", "x/a.py", "x/y/a.py"):
         assert filter_matches(["**/**/a.py"], path), path
     assert not filter_matches(["**/**/a.py"], "x/ba.py")
