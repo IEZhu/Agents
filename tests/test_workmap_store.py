@@ -254,7 +254,8 @@ def test_a_contracts_result_record_says_when_it_was_recorded_and_whether_the_nod
     assert store.result_record(TASK, FIRST) is None  # prepared, nothing submitted
     submit(store)
     assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED,
-                                                "at": store_module._iso(store.clock()), "current": True}
+                                                "at": store_module._iso(store.clock()), "current": True,
+                                                "known_claims": []}
     assert store.result_record(TASK, SECOND) is None
     store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
     prepare(store, revision=SECOND, attempt="2")
@@ -276,7 +277,28 @@ def test_a_result_whose_stamp_the_store_did_not_write_has_no_time(store, tmp_pat
     map_file(tmp_path).write_text("".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
                                   encoding="utf-8")
     assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED, "at": None,
-                                                "current": True}
+                                                "current": True, "known_claims": []}
+
+
+KEYS = ["0123456789abcdef", "fedcba9876543210"]
+
+
+def test_a_contracts_result_record_carries_the_claim_keys_its_prepared_event_recorded(store):
+    plan(store)
+    store.check_preparable(TASK, "map-code", [])
+    store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity=None,
+                          known_claims=KEYS)
+    submit(store)
+    assert store.result_record(TASK, FIRST)["known_claims"] == KEYS
+    # The keys are the server's record of the package, kept in its event, not in the node the views show.
+    assert store.load(TASK).nodes["map-code"]["refs"] == {"contract_revision": FIRST, "attempt_id": "1",
+                                                          "result_sha256": MAPPED}
+    # Another attempt's package pinned none, and the first contract keeps its own keys.
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    prepare(store, revision=SECOND, attempt="2")
+    submit(store, revision=SECOND)
+    assert store.result_record(TASK, SECOND)["known_claims"] == []
+    assert store.result_record(TASK, FIRST)["known_claims"] == KEYS
 
 
 def test_a_new_attempt_starts_again_at_v0(store):
@@ -1195,6 +1217,11 @@ RESULT = {"op": "result", "id": "a", "contract_revision": FIRST, "attempt_id": "
      "rev": 4},
     {"op": "prepared", "id": "a", "contract_revision": SECOND, "attempt_id": "2", "complexity": None,
      "inputs": {"B C": MAPPED}, "rev": 4},
+    # Known claims as the server records them: a nonempty list of distinct claim keys.
+    *[{"op": "prepared", "id": "a", "contract_revision": SECOND, "attempt_id": "2", "complexity": None,
+       "known_claims": keys, "rev": 4}
+      for keys in (["not-a-key"], [], ["0123456789abcdef", "0123456789abcdef"], "0123456789abcdef",
+                   [["0123456789abcdef"]])],
     # The worker's own status is one the result schema allows, and an escalation has only the
     # validation's keys, each one line.
     {**RESULT, "result_status": "trusted\nforged: line", "rev": 4},
@@ -1242,6 +1269,11 @@ def test_a_package_or_result_the_fold_would_skip_is_never_written(store):
         with pytest.raises(WorkmapError) as raised:
             store.record_prepared(TASK, "write", contract_revision=revision, attempt_id=attempt, complexity=None,
                                   inputs=inputs)
+        assert raised.value.code == "invalid_request"
+    for keys in (["not-a-key"], ["0123456789abcdef", "0123456789abcdef"], "0123456789abcdef"):
+        with pytest.raises(WorkmapError) as raised:
+            store.record_prepared(TASK, "write", contract_revision=FIRST, attempt_id="1", complexity=None,
+                                  known_claims=keys)
         assert raised.value.code == "invalid_request"
     prepare(store)
     with pytest.raises(WorkmapError) as raised:  # a result for another attempt than the node holds

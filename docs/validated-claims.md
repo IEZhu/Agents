@@ -34,7 +34,9 @@ The artifact and its manifest entry are data, as the worker's rules treat every
 pinned artifact. The instruction is the parent's, so the server adds it as one line
 of the assignment's `context` (counted in its limit of 50): do not spend work proving
 these again, and if the work contradicts one, begin the result's summary with
-`contradicts <key>` and give the evidence. The key goes first because the work map
+`contradicts <key>` and give the evidence. The line names the artifact by the purpose
+the package lists for it, not by its name, which the artifact store keeps from the
+first time those bytes were published. The key goes first because the work map
 keeps only the first 300 characters of a summary. The text depends only on the
 recorded verdicts, so the same keys over unchanged claims give the same artifact.
 
@@ -87,22 +89,38 @@ derives the key from the subject and statement, so take both exactly from
 
 The key in the worker's summary is the worker's word, so the server does not take it on
 trust. A `refuted` verdict that cites a worker result is written only when the server
-can show both that the claim is one of the known claims the contract's package pinned,
-which it reads from the pinned facts, and that the contract's node still holds that
-contract's result under the cited hash, which it reads from the work map. A node keeps
+can show both that the claim is one of the known claims it pinned in the contract's
+package and that the contract's node still holds that contract's result under the
+cited hash. It reads both from the work map: the keys from the node's `prepared` event,
+where the server recorded them when it rendered and pinned their facts, and the result
+from the node. It never takes the keys from the package's manifest, whose entries carry
+the names and purposes their publisher chose: a manifest a caller built to look like the
+facts pins no claim, and facts whose exact bytes were published earlier under another
+name, which the artifact store keeps under that first name, still count. A node keeps
 one result per attempt, so the result it holds then is the one its `workmap_view`
 served. Anything else is refused, and nothing is written:
 
 | Code | What the server found |
 |---|---|
-| `not_pinned` | The claim is not among the package's facts: a key the worker was never given, a reworded subject or statement, which names another claim, or a package that pinned no known claims |
+| `not_pinned` | The claim is not among the keys the package's `prepared` event recorded: a key the worker was never given, a reworded subject or statement, which names another claim, or a package that pinned no known claims, such as one built on a caller's own `artifact_manifest` |
 | `no_result`, `result_mismatch`, `stale_contract` | The map holds no result of that contract, holds another hash for it, or the node was prepared again and serves another attempt |
 | `workmap_unbound` | The package was bound to no work-map node, so the server holds no result of it |
 | `contract_unknown` | The installation stores no contract for that revision (packages are kept seven days), so nothing says what its package pinned |
 | `workspace_mismatch` | The package pinned the claims of another workspace |
 | `stale_evidence` | The claim was confirmed at or after the time the result was recorded, so that check is newer than the result |
 | `invalid_request` | `contract_revision` or `result_sha256` is missing: a refutation cites both or neither |
-| `artifact_unavailable` or another store code | The pinned facts could not be read: their manifest expired or was released, or the store failed. `workmap_unavailable` is the same for the map |
+| `workmap_unavailable` or another store code | The work map could not be read, or does not say when the result was recorded |
+
+The server runs these checks inside the claims store's write: under its lock, once it
+found that the claim does not already hold that result's refutation, and immediately
+before it appends, with nothing awaited in between. A node prepared again before that
+moment refuses the refutation as `stale_contract`. The two stores share no lock, though,
+so a writer in another session that prepares the node again in the instant between that
+read of the map and the append is not seen, and the refutation is recorded although its
+node moved on. A parent that records the contradiction before it re-attempts the node,
+as the [orchestrate flow](../flows/orchestrate.md) orders, never meets this; a
+re-attempt sent alongside the refutation, or by a parent in another session that works
+on the same map, can.
 
 A refused contradiction is a report to check, not a verdict to record another way:
 verify the claim and record what that check finds. A worker's result refutes only a

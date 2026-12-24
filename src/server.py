@@ -85,7 +85,7 @@ from src.decisions.trust import Trust
 from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
-                                   ClientContext, WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
+                                   WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
 from src import flow_persona
 from src.flows import MAX_FLOW_BYTES, FlowCatalog, FlowError, execution_bundle
 from src.user_flows import FlowLibrary
@@ -1607,9 +1607,11 @@ async def get_subagent_context(
         receipt = None
     if workmap_root is not None:
         try:
+            # known_claims are the keys whose facts the manifest prepare returned pins: the prepared
+            # event is the server's record of them, which claim_record checks a cited refutation against.
             await asyncio.to_thread(WorkmapStore(workmap_root).record_prepared, task_id, workmap_node,
                                     contract_revision=result.contract_revision, attempt_id=result.attempt_id,
-                                    complexity=complexity, inputs=pinned_inputs)
+                                    complexity=complexity, inputs=pinned_inputs, known_claims=known_claims)
         except WorkmapError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 error.code, str(error), "$.workmap_node"))))
@@ -2709,14 +2711,14 @@ def _fit_claims(payload: dict, field: str) -> dict:
 
 
 async def _claim_store(ctx: Context | None, workspace: Optional[str], *,
-                       writing: bool = False) -> tuple[ClaimStore, dict, ClientContext]:
+                       writing: bool = False) -> tuple[ClaimStore, dict]:
     client = await resolve_client_context(ctx, workspace)
     root = client.require_root()
     if writing:
         # A verdict checked in another repository must not land in this one's store (#576):
         # the writer refuses where the reader only notes.
         client.require_workspace_match()
-    return ClaimStore(root), _workspace_report(client, root), client
+    return ClaimStore(root), _workspace_report(client, root)
 
 
 @mcp.tool(**TOOL_HINTS["claim_record"])
@@ -2791,27 +2793,29 @@ async def claim_record(
     workspace_mismatch, or one of the refusals above), error}.
     """
     try:
-        store, workspace_report, client = await _claim_store(ctx, workspace, writing=True)
+        store, workspace_report = await _claim_store(ctx, workspace, writing=True)
         debug_log("claim_record", "req", {"verdict": verdict, "level": level, "importance": importance,
                                           "volatility": volatility})
         contract_revision = (contract_revision or "").strip() or None
         result_sha256 = (result_sha256 or "").strip() or None
-        evidence_at = None
+        evidence_check = None
         if verdict == "refuted" and (contract_revision is not None or result_sha256 is not None):
-            evidence_at = await workmap_binding.contradiction(
-                ctx, client, store, key=checked_key(subject, claim), contract_revision=contract_revision,
+            # The check runs inside record, under the store's lock and right before the append, so that
+            # nothing is awaited between its read of the node and the write.
+            evidence_check = workmap_binding.contradiction(
+                store.root, key=checked_key(subject, claim), contract_revision=contract_revision,
                 result_sha256=result_sha256)
         result = await asyncio.get_running_loop().run_in_executor(None, lambda: store.record(
             subject=subject, claim=claim, verdict=verdict, level=level,
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
             evidence=evidence, contract_revision=contract_revision, result_sha256=result_sha256,
-            evidence_at=evidence_at))
+            evidence_check=evidence_check))
         result.update(workspace_report)
         debug_log("claim_record", "res", {"status": result["status"], "key": result["claim"]["key"],
                                           "state": result["claim"]["state"],
                                           "contradiction": result.get("contradiction")})
         return to_json(result)
-    except (ClaimError, ArtifactError) as error:
+    except ClaimError as error:
         payload = {"status": "error", "code": error.code, "error": str(error)}
         debug_log("claim_record", "error", payload)
         return to_json(payload)
@@ -2868,7 +2872,7 @@ async def claim_lookup(
     workspace), error}.
     """
     try:
-        store, workspace_report, _client = await _claim_store(ctx, workspace)
+        store, workspace_report = await _claim_store(ctx, workspace)
         key = (key or "").strip().lower() or None
         state = (state or "").strip().lower() or None
         query = (query or "").strip() or None

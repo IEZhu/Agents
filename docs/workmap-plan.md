@@ -221,7 +221,11 @@ the map, and a bound package uses `result_format` text.
   the session, never a caller's value. The node becomes `prepared`, keeping the highest
   complexity it was ever prepared with (a new attempt after an escalation passes the
   escalation's complexity, which the node record shows), and a bound package states the full
-  `contract_revision` and the submission instruction below. A map that cannot be read or
+  `contract_revision` and the submission instruction below. With `known_claims`, the node's
+  `prepared` event also records the keys of the claims whose facts the server pinned: the
+  record `claim_record` checks a refutation citing the node's result against
+  ([validated claims](validated-claims.md#facts-a-worker-does-not-re-prove)), which the
+  node's record does not show. A map that cannot be read or
   written answers `workmap_unavailable`. A bound package needs its stored contract, so
   when the exchange directory cannot store it the request is refused with
   `exchange_unwritable` for either delivery, before the node is marked.

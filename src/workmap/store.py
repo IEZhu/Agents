@@ -23,6 +23,7 @@ import time
 from typing import Callable
 
 from src import safe_store
+from src.claims.store import KEY as CLAIM_KEY
 from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
@@ -291,10 +292,11 @@ def _is_identifier(value: object) -> bool:
     return isinstance(value, str) and TASK_ID.fullmatch(value) is not None
 
 
-def _package_problem(contract_revision: object, attempt_id: object, inputs: object) -> str | None:
+def _package_problem(contract_revision: object, attempt_id: object, inputs: object,
+                     known_claims: object = None) -> str | None:
     """Why a prepared package's references are not what get_subagent_context gives, or None: a
-    contract revision of 64 hex digits, an attempt id of a task id's form, and inputs that pin
-    node ids to result hashes."""
+    contract revision of 64 hex digits, an attempt id of a task id's form, inputs that pin
+    node ids to result hashes, and known claims as a nonempty list of distinct claim keys."""
     if not _is_revision(contract_revision):
         return "a contract revision is 64 lowercase hex digits"
     if not _is_identifier(attempt_id):
@@ -302,6 +304,11 @@ def _package_problem(contract_revision: object, attempt_id: object, inputs: obje
     if inputs is not None and not (isinstance(inputs, dict) and all(
             isinstance(key, str) and NODE_ID.fullmatch(key) and _is_revision(value) for key, value in inputs.items())):
         return "inputs pin node ids to 64-hex result hashes"
+    if known_claims is not None and not (
+            isinstance(known_claims, list) and known_claims
+            and all(isinstance(key, str) and CLAIM_KEY.fullmatch(key) for key in known_claims)
+            and len(set(known_claims)) == len(known_claims)):
+        return "known claims are distinct claim keys"
     return None
 
 
@@ -426,7 +433,7 @@ def _check_event(workmap: WorkMap, event: dict) -> None:
         if node["kind"] == "goal" or node["status"] not in PREPARABLE:
             raise ValueError("prepared event for a node that takes no package")
         contract, attempt = event.get("contract_revision"), event.get("attempt_id")
-        problem = _package_problem(contract, attempt, event.get("inputs"))
+        problem = _package_problem(contract, attempt, event.get("inputs"), event.get("known_claims"))
         if problem is not None:
             raise ValueError(problem)
         # record_prepared's refusals: a spent contract, another contract for the attempt the node holds.
@@ -1106,20 +1113,28 @@ class WorkmapStore:
     def result_record(self, task_id: object, contract_revision: object) -> dict | None:
         """What the map recorded as a contract's result, or None when it has none.
 
-        {node, result_sha256, at, current}: ``at`` is when the result was recorded, as the store
-        stamped it, or None for a stamp the store does not write; ``current`` says whether the node
-        still runs that contract, which is when the result is the one the node holds and serves.
+        {node, result_sha256, at, current, known_claims}: ``at`` is when the result was recorded, as
+        the store stamped it, or None for a stamp the store does not write; ``current`` says whether
+        the node still runs that contract, which is when the result is the one the node holds and
+        serves; ``known_claims`` are the claim keys whose facts the server pinned in the contract's
+        package, as the contract's prepared event recorded them, and empty when it pinned none.
         """
         task_id = _task_id(task_id)
         records = self._read(f"{map_key(task_id)}.jsonl")
         workmap = self._existing_map(records, task_id)
-        event = _result_of(records, contract_revision)
+        found: dict[str, dict] = {}  # the contract's last committed prepared and result events
+        for _, commit in _applied(records):
+            for event in commit:
+                if event.get("op") in ("prepared", "result") and event.get("contract_revision") == contract_revision:
+                    found[event["op"]] = event
+        event = found.get("result")
         if event is None:
             return None
         node = workmap.nodes[event["id"]]
         return {"node": node["id"], "result_sha256": event["result_sha256"],
                 "at": event["at"] if _is_stamp(event.get("at")) else None,
-                "current": node["refs"].get("contract_revision") == contract_revision}
+                "current": node["refs"].get("contract_revision") == contract_revision,
+                "known_claims": list(found.get("prepared", {}).get("known_claims") or [])}
 
     # --- parent writes -------------------------------------------------------------
 
@@ -1204,10 +1219,17 @@ class WorkmapStore:
         return texts
 
     def record_prepared(self, task_id: object, node_id: object, *, contract_revision: str,
-                        attempt_id: str, complexity: str | None, inputs: dict[str, str] | None = None) -> int:
-        """Mark the node prepared; ``inputs`` are the pinned {node: result sha256} the worker was given."""
+                        attempt_id: str, complexity: str | None, inputs: dict[str, str] | None = None,
+                        known_claims: list[str] | None = None) -> int:
+        """Mark the node prepared; ``inputs`` are the pinned {node: result sha256} the worker was given.
+
+        ``known_claims`` are the keys of the claims whose facts the server rendered and pinned in the
+        package (#998). The event is the server's own record of them, which a refutation citing the
+        contract's result is checked against (result_record), so that no manifest entry a caller
+        named or described like those facts can stand in for them.
+        """
         task_id = _task_id(task_id)
-        problem = _package_problem(contract_revision, attempt_id, inputs or None)
+        problem = _package_problem(contract_revision, attempt_id, inputs or None, known_claims or None)
         if problem is not None:  # the fold would skip such an event, so it is never written
             raise WorkmapError("invalid_request", problem)
         name = f"{map_key(task_id)}.jsonl"
@@ -1227,6 +1249,8 @@ class WorkmapStore:
                      "complexity": complexity}
             if inputs:
                 event["inputs"] = dict(inputs)
+            if known_claims:
+                event["known_claims"] = list(known_claims)
             _would_apply(workmap, [event])
             return self._commit(handle, name, [event])
 
