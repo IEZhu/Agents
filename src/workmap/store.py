@@ -1026,11 +1026,12 @@ class WorkmapStore:
         changes the node again, as the fold applied it, so a skipped or torn commit shows no step
         either; ``at`` and
         ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
-        when it leaves a prepared node prepared, since it starts a new attempt, so the steps count the
-        attempts and date the current one; the same package issued again under the contract the
-        node already runs is no new attempt and no step. Issued again after a change of status, as
-        when the parent set the node back to ``planned``, it is a step but still no new attempt, and
-        ``reissued`` holds its revision. A verdict counts while its verifier still
+        when it leaves a prepared node prepared, since it starts a new attempt, so the prepared steps
+        outside ``reissued`` count the attempts and date the current one; the same package issued
+        again under the contract the node already runs is no new attempt and no step. Issued again
+        after a change of status, as when the parent set the node back to ``planned``, it is a step,
+        since the status changed, but still no new attempt, and ``reissued`` holds its revision.
+        A verdict counts while its verifier still
         runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
         An invalid submission is (contract revision, codes) and a verdict on a node (result_sha256,
         status), every one the fold applied, in order, also when its verifier was prepared again.

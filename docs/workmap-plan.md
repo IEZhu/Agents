@@ -643,10 +643,12 @@ The data comes from `GET /ui/api/workmap/maps`, `/ui/api/workmap/map?workspace=&
 reads. They address a workspace by its registry id, never by a path, and none of them
 writes. Beside the stored fields a node carries the states the store derives (`settled`,
 `ready`, `stale`, `attention`), the time of its current status and its number of attempts
-(the same package issued again is no new attempt), so the page repeats none of the store's
-rules and needs no request per node; the map carries the nodes its last commit touched and
-the verdicts each verifier's current attempt recorded. No answer names a path: a store
-refusal says what failed instead.
+(the same package issued again while the node is still prepared is no new attempt; issued
+again after a change of status, the page counts it once more, though the
+[loops and stalls](#loops-and-stalls) signals read it as the same attempt), so the page
+repeats none of the store's rules and needs no request per node; the map carries the nodes
+its last commit touched and the verdicts each verifier's current attempt recorded. No
+answer names a path: a store refusal says what failed instead.
 
 The page polls, so the routes fold a map file once per change: a cache keyed on the
 file's device, inode, size and modification time answers a poll of an unchanged map with

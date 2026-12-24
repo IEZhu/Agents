@@ -216,12 +216,12 @@ def test_a_contract_issued_again_after_another_one_is_a_new_attempt(store, clock
     prepare(store, 2)  # the first attempt replaced before any outcome
     clock.now = START + 10 * 60
     prepare(store, 1)  # the first package again, after the second: a third attempt
-    history = store.history(TASK)
-    assert history.reissued == set()
-    assert [step["at"] for step in history.steps["a"] if step["op"] == "prepared"][-1] == "2025-11-24T16:10:00Z"
+    assert store.history(TASK).reissued == set()
+    clock.now = START + 10 * 60 + stalls.PREPARED_SECONDS
+    assert found(store, clock) == {"a": [CHECK, "prepared 1h 0m ago"]}  # aged from its own preparation
     prepare(store, 3)
     assert found(store, clock) == {"a": [CHECK, "3 attempts in a row without a settled result"]}
-    clock.now = START + 10 * 60 + stalls.PREPARED_SECONDS
+    clock.now += stalls.PREPARED_SECONDS
     assert found(store, clock) == {"a": [CHECK, "3 attempts in a row without a settled result", "prepared 1h 0m ago"]}
 
 
