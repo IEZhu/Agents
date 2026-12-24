@@ -26,7 +26,8 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    earlier ones `workmap_inputs`, and those keys as `known_claims`, which the server pins
    as facts the worker does not re-prove; rate `complexity`. A key whose claim is not
    `supported` now, or was refuted since its last confirmation, is refused: check the
-   claim again or leave it out. Launch the worker
+   claim again or leave it out. When no key covers the stage's risk, or none is left,
+   omit `known_claims`: an empty list is refused with `invalid_request`. Launch the worker
    in the background with the receipt's `launch` text and `execution.spawn` arguments, and
    keep working.
 3. **Read the node, not the result.** A bound worker submits its result with

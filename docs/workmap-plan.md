@@ -235,10 +235,13 @@ the map, and a bound package uses `result_format` text.
   first, before anything is published; the agent profile, the request's size and the
   context budget are checked after the inputs are published, so a request refused there
   can leave published input artifacts behind. A retry whose attempt already holds a
-  contract that pins other inputs or facts, or that the node no longer reuses, is refused
-  with `attempt_reused` before anything is published; otherwise `attempt_reused` needs the
-  contract's revision, which exists only once the package is assembled, so it is found
-  after that and before the node is marked.
+  contract that pins other inputs or facts, that the node no longer reuses, or whose
+  manifest the artifact store reports as expired or released, is refused with
+  `attempt_reused` before anything is published; one whose manifest the store cannot
+  verify, because the store cannot be reached or fails in another way, answers the
+  store's own error, and nothing is published either. Otherwise `attempt_reused` needs
+  the contract's revision, which exists only once the package is assembled, so it is
+  found after that and before the node is marked.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its

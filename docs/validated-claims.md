@@ -52,15 +52,18 @@ no verdict.
 A retry with the same `task_id`, `attempt_id` and keys over unchanged claims keeps
 its `contract_revision` while it can reuse the manifest it pinned. A work-map node
 finds that manifest in its attempt's contract and reuses it while it is still active
-(not past its `ttl_seconds`, 24 hours by default, and not released); when the
-contract pins other texts, other facts or inputs, the retry is refused with
-`attempt_reused` before anything is published, and a changed package needs a new
+(not past its `ttl_seconds`, 24 hours by default, and not released); once it is not,
+or when the contract pins other texts, other facts or inputs, the retry is refused
+with `attempt_reused` before anything is published, and a new package needs a new
 `attempt_id`. A package bound to no node finds its manifest in the server process's
 memory, which holds the 256 most recent, is lost at a restart and reuses one only
 while at least 12 hours of its lifetime remain; a request without `task_id` is never
 reused, and otherwise the retry pins a new manifest, which makes a new contract. Every
 unbound package of one task with the same keys shares that one manifest, so releasing
-it ends every such worker's access. Pinning is not free: each distinct
+it ends every such worker's access. A retry of either kind whose manifest the artifact
+store cannot verify, because the store cannot be reached or fails in another way,
+answers the store's own error and pins nothing, so the next retry still finds that
+manifest. Pinning is not free: each distinct
 facts text takes one of the workspace's 256 artifacts and each manifest one of its
 256 manifests, which keep counting after they expire or are released because the
 store has no garbage collection ([storage and lifetime](shared-artifacts.md#storage-and-lifetime)),

@@ -1,4 +1,5 @@
 """known_claims: the parent's supported claims pinned into a worker package as one facts artifact (#998)."""
+import asyncio
 import json
 import time
 
@@ -6,6 +7,7 @@ import pytest
 from pydantic import ValidationError
 
 import src.server as server
+from src.artifacts.service import ArtifactService
 from src.claims.store import ClaimStore
 from src.workmap import binding
 from src.schemas.subagent import PreparationRequest
@@ -65,6 +67,33 @@ def published_artifacts(service_state_dir):
 
 def manifests(service_state_dir):
     return sorted(path.name for path in service_state_dir.rglob("manifest_*.json"))
+
+
+# A store that gives no answer about a manifest: it cannot be resolved, or it is reached and fails with
+# anything but its own artifact_unavailable. Each case is the store call that fails, what that call
+# raises and the (code, message) the preparation answers: the store's own, or the one binding gives a
+# failure that has none.
+UNRESOLVED = binding.ArtifactError("artifact_unavailable", "Artifact storage is unavailable.")
+BUSY = binding.ArtifactError("store_busy", "The artifact store is busy; retry the request.")
+COULD_NOT_VERIFY = ("artifact_unavailable", "The artifact store could not verify the manifest.")
+NO_ANSWER = [pytest.param("resolve_service", UNRESOLVED, (UNRESOLVED.code, UNRESOLVED.message), id="unresolved"),
+             pytest.param("resolve_service", OSError("down"), COULD_NOT_VERIFY, id="unresolved-os-error"),
+             pytest.param("verify_snapshot", BUSY, (BUSY.code, BUSY.message), id="busy"),
+             pytest.param("verify_snapshot", OSError("down"), COULD_NOT_VERIFY, id="os-error")]
+
+
+def fail_once(monkeypatch, where, failure):
+    """Make the artifact store's next ``where`` call raise ``failure``; the calls after it work again,
+    so a preparation that went on to pin after it would pin a new manifest."""
+    owner = binding.artifact_tools if where == "resolve_service" else ArtifactService
+    real, pending = getattr(owner, where), [failure]
+
+    async def flaky(*args, **kwargs):
+        if pending:
+            raise pending.pop()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(owner, where, flaky)
 
 
 @pytest.mark.asyncio
@@ -275,6 +304,26 @@ async def test_a_bound_retry_after_its_manifest_was_released_is_refused_before_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("where, failure, answered", NO_ANSWER)
+async def test_a_bound_retry_whose_manifest_the_store_cannot_verify_gets_the_store_error_before_pinning(
+        artifact_worker_tree, served, two_claims, monkeypatch, service_state_dir, where, failure, answered):
+    first = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert first["status"] == "prepared", first
+    published, pinned = published_artifacts(service_state_dir), manifests(service_state_dir)
+    fail_once(monkeypatch, where, failure)
+    again = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert again["status"] == "error", again
+    error = again["errors"][0]
+    assert (error["code"], error["message"]) == answered and error["path"] == "$.workmap_node"
+    # The store took requests again right after, yet nothing was pinned: a replacement manifest would
+    # only have made a contract that the node refuses as attempt_reused.
+    assert published_artifacts(service_state_dir) == published and manifests(service_state_dir) == pinned
+    assert node_of(served)["refs"]["contract_revision"] == first["contract_revision"]
+    retried = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert retried["status"] == "prepared" and retried["contract_revision"] == first["contract_revision"], retried
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("hours_later, kept", [(11, True), (13, False)])
 async def test_a_remembered_manifest_is_reused_only_while_half_its_lifetime_remains(
         artifact_worker_tree, served, two_claims, monkeypatch, hours_later, kept):
@@ -373,3 +422,47 @@ async def test_a_retry_reuses_the_manifest_another_preparation_stored_while_it_a
     assert again["status"] == "prepared" and again["contract_revision"] == first["contract_revision"], again
     assert len(calls) == 2 and manifests(service_state_dir) == pinned
     assert binding._FACTS_MANIFESTS[memo] is not held  # the peer's entry, not dropped with the stale one
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("where, failure, answered", NO_ANSWER)
+async def test_a_remembered_manifest_the_store_cannot_verify_is_kept_and_the_retry_gets_the_store_error(
+        artifact_worker_tree, served, two_claims, monkeypatch, service_state_dir, where, failure, answered):
+    first = await call("get_subagent_context", request(known_claims=two_claims))
+    assert first["status"] == "prepared", first
+    (memo, held), = binding._FACTS_MANIFESTS.items()
+    pinned = manifests(service_state_dir)
+    fail_once(monkeypatch, where, failure)
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "error", again
+    error = again["errors"][0]
+    assert (error["code"], error["message"]) == answered and error["path"] == "$.known_claims"
+    # No answer about the manifest is no reason to give it up: it stays remembered and nothing replaces
+    # it, so the retry that reaches the store keeps the contract.
+    assert binding._FACTS_MANIFESTS[memo] is held and manifests(service_state_dir) == pinned
+    retried = await call("get_subagent_context", request(known_claims=two_claims))
+    assert retried["status"] == "prepared" and retried["contract_revision"] == first["contract_revision"], retried
+
+
+@pytest.mark.asyncio
+async def test_two_overlapping_identical_preparations_get_the_same_facts_manifest(
+        artifact_worker_tree, served, two_claims, monkeypatch, service_state_dir):
+    resolve, arrived, both = binding.artifact_tools.resolve_service, [], asyncio.Event()
+
+    async def together(ctx, client=None):
+        arrived.append(client)
+        if len(arrived) == 2:
+            both.set()
+        await asyncio.wait_for(both.wait(), timeout=10)  # each has missed the memo before either pins
+        return await resolve(ctx, client)
+
+    monkeypatch.setattr(binding.artifact_tools, "resolve_service", together)
+    one, other = await asyncio.gather(*(call("get_subagent_context", request(known_claims=two_claims))
+                                        for _ in range(2)))
+    assert one["status"] == other["status"] == "prepared", (one, other)
+    assert len(manifests(service_state_dir)) == 2  # the overlap happened: each pinned a manifest of its own
+    assert one["contract_revision"] == other["contract_revision"]
+    (kept,) = binding._FACTS_MANIFESTS.values()
+    assert contract_of(one)["artifact_manifest"] == kept
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "prepared" and again["contract_revision"] == one["contract_revision"], again

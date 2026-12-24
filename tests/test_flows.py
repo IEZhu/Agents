@@ -630,6 +630,17 @@ def test_delegated_step_flows_defer_to_the_prepared_package():
     assert "role activation do not apply" in delegated
 
 
+def test_orchestrate_omits_known_claims_when_no_key_passes_the_risk_filter():
+    """A stage's risk can leave no key to pass, and get_subagent_context refuses an empty known_claims."""
+    orchestrate = " ".join(FlowCatalog().load("orchestrate").content.split())
+    start = orchestrate.index("**Launch the ready stages.**")
+    launch = orchestrate[start:orchestrate.index("**Read the node, not the result.**", start)]
+    for phrase in ("keep the keys whose `usable_for` covers the stage's risk",
+                   "When no key covers the stage's risk, or none is left, omit `known_claims`: an empty list "
+                   "is refused with `invalid_request`"):
+        assert phrase in launch, phrase
+
+
 def test_readme_catalog_lists_every_builtin_flow():
     catalog = FlowCatalog()
     readme = (catalog.directory / "README.md").read_text(encoding="utf-8")
