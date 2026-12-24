@@ -48,8 +48,15 @@ drifted is never pinned without the parent knowing. For a package bound to a wor
 node the claim must also cover the node's risk when the server reads it: the parent
 keeps the keys whose `usable_for` covers that risk, but confidence ages between its
 lookup and the preparation, so the server applies the same rule to the claims as they
-are then and refuses by name one that does not cover it. A package bound to no node has
-no stage whose risk a claim would have to cover. The artifact goes into the
+are then and refuses by name one that does not cover it. The node must still have that
+risk when the server records the package on it: a writer that changes the risk in
+between, such as `workmap_update` from another session, makes the server refuse the
+package with `risk_changed`, and preparing it again checks the claims at the new risk.
+A risk changed after the package is recorded does not reach the worker that already has
+it: a critical stage still needs V3 or V4 to settle, but nothing makes that worker check
+the pinned claims again, so prepare a new attempt to have them checked at the new risk.
+A package bound to no node has no stage whose risk a claim would have to cover. The
+artifact goes into the
 manifest that `workmap_inputs` builds, or, for a package without inputs, into a new
 manifest for the task; `known_claims` together with `artifact_manifest` is refused,
 and the parent then publishes the facts with its other artifacts. Nothing is
@@ -64,7 +71,11 @@ and reuses it while it is still active
 (not past its `ttl_seconds`, 24 hours by default, and not released); once it is not,
 or when the contract pins other texts, other facts or inputs, the retry is refused
 with `attempt_reused` before anything is published, and a new package needs a new
-`attempt_id`. A package bound to no node finds its manifest in the server process's
+`attempt_id`. So is a retry with keys whose attempt's contract was first prepared
+without them, such as one on a caller's `artifact_manifest` that holds the same facts
+text, once its package is assembled: a contract never gains known claims after its
+first preparation, nor loses them. A package bound to no node finds its manifest in
+the server process's
 memory, which holds the 256 most recent, is lost at a restart and reuses one only
 while at least 12 hours of its lifetime remain; a request without `task_id` is never
 reused, and otherwise the retry pins a new manifest, which makes a new contract. Every
@@ -91,9 +102,12 @@ The key in the worker's summary is the worker's word, so the server does not tak
 trust. A `refuted` verdict that cites a worker result is written only when the server
 can show both that the claim is one of the known claims it pinned in the contract's
 package and that the contract's node still holds that contract's result under the
-cited hash. It reads both from the work map: the keys from the node's `prepared` event,
-where the server recorded them when it rendered and pinned their facts, and the result
-from the node. It never takes the keys from the package's manifest, whose entries carry
+cited hash. It reads both from the work map: the keys from the contract's first
+`prepared` event, where the server recorded them when it rendered and pinned their facts,
+and the result from the node. Preparing the same contract again, such as on its own
+manifest and stored context through `artifact_manifest`, gives the same package, so the
+keys stay those of the first event. It never takes the keys from the package's
+manifest, whose entries carry
 the names and purposes their publisher chose: a manifest a caller built to look like the
 facts pins no claim, and facts whose exact bytes were published earlier under another
 name, which the artifact store keeps under that first name, still count. A node keeps
@@ -102,7 +116,7 @@ served. Anything else is refused, and nothing is written:
 
 | Code | What the server found |
 |---|---|
-| `not_pinned` | The claim is not among the keys the package's `prepared` event recorded: a key the worker was never given, a reworded subject or statement, which names another claim, or a package that pinned no known claims, such as one built on a caller's own `artifact_manifest` |
+| `not_pinned` | The claim is not among the keys the contract's first `prepared` event recorded: a key the worker was never given, a reworded subject or statement, which names another claim, or a package that pinned no known claims, such as one built on a caller's own `artifact_manifest` |
 | `no_result`, `result_mismatch`, `stale_contract` | The map holds no result of that contract, holds another hash for it, or the node was prepared again and serves another attempt |
 | `workmap_unbound` | The package was bound to no work-map node, so the server holds no result of it |
 | `contract_unknown` | The installation stores no contract for that revision (packages are kept seven days), so nothing says what its package pinned |

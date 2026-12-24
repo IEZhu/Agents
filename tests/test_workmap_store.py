@@ -287,7 +287,7 @@ def test_a_contracts_result_record_carries_the_claim_keys_its_prepared_event_rec
     plan(store)
     store.check_preparable(TASK, "map-code", [])
     store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity=None,
-                          known_claims=KEYS)
+                          known_claims=KEYS, risk="routine")
     submit(store)
     assert store.result_record(TASK, FIRST)["known_claims"] == KEYS
     # The keys are the server's record of the package, kept in its event, not in the node the views show.
@@ -299,6 +299,40 @@ def test_a_contracts_result_record_carries_the_claim_keys_its_prepared_event_rec
     submit(store, revision=SECOND)
     assert store.result_record(TASK, SECOND)["known_claims"] == []
     assert store.result_record(TASK, FIRST)["known_claims"] == KEYS
+
+
+def test_a_contracts_keys_are_the_ones_its_first_prepared_event_recorded(store):
+    plan(store)
+    store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity=None,
+                          known_claims=KEYS, risk="routine")
+    # The same contract prepared again, as a retry on its own manifest through artifact_manifest prepares it,
+    # is the same package: the event records no keys and the contract keeps the ones it pinned.
+    prepare(store)
+    submit(store)
+    assert store.result_record(TASK, FIRST)["known_claims"] == KEYS
+    # A contract first prepared without known claims pins none, and a write that would add them is refused.
+    prepare(store, node="write", revision=SECOND)
+    revision = store.load(TASK).revision
+    with pytest.raises(WorkmapError) as raised:
+        store.record_prepared(TASK, "write", contract_revision=SECOND, attempt_id="1", complexity=None,
+                              known_claims=KEYS, risk="load_bearing")
+    assert raised.value.code == "attempt_reused" and store.load(TASK).revision == revision
+    submit(store, node="write", revision=SECOND)
+    assert store.result_record(TASK, SECOND)["known_claims"] == []
+
+
+def test_known_claims_are_recorded_only_at_the_risk_they_were_checked_at(store):
+    plan(store)  # map-code is routine
+    for checked in ("load_bearing", None):
+        with pytest.raises(WorkmapError) as raised:
+            store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity=None,
+                                  known_claims=KEYS, risk=checked)
+        assert raised.value.code == "risk_changed" and store.load(TASK).nodes["map-code"]["status"] == "planned"
+    store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity=None,
+                          known_claims=KEYS, risk="routine")
+    # A package without known claims depends on no risk.
+    store.record_prepared(TASK, "write", contract_revision=SECOND, attempt_id="1", complexity=None, risk="critical")
+    assert store.load(TASK).nodes["write"]["status"] == "prepared"
 
 
 def test_a_new_attempt_starts_again_at_v0(store):

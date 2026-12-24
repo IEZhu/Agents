@@ -1542,6 +1542,7 @@ async def get_subagent_context(
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
+    checked_risk = None
     bound = workmap_node is not None or workmap_inputs is not None
     try:
         if known_claims is not None:
@@ -1557,7 +1558,7 @@ async def get_subagent_context(
                                            f"{workmap_known_claims.MAX_CONTEXT_LINES}")
                 arguments["context"] = [*context, workmap_known_claims.CONTEXT_RULE]
         if bound:
-            workmap_root, inputs_manifest, pinned_inputs = await workmap_binding.prepare(
+            workmap_root, inputs_manifest, pinned_inputs, checked_risk = await workmap_binding.prepare(
                 ctx, arguments, workmap_node, workmap_inputs, artifact_manifest, workspace=workspace,
                 known_claims=known_claims)
         elif known_claims is not None:
@@ -1609,9 +1610,11 @@ async def get_subagent_context(
         try:
             # known_claims are the keys whose facts the manifest prepare returned pins: the prepared
             # event is the server's record of them, which claim_record checks a cited refutation against.
+            # checked_risk is the node's risk they were checked at, which the node must still have.
             await asyncio.to_thread(WorkmapStore(workmap_root).record_prepared, task_id, workmap_node,
                                     contract_revision=result.contract_revision, attempt_id=result.attempt_id,
-                                    complexity=complexity, inputs=pinned_inputs, known_claims=known_claims)
+                                    complexity=complexity, inputs=pinned_inputs, known_claims=known_claims,
+                                    risk=checked_risk)
         except WorkmapError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
                 error.code, str(error), "$.workmap_node"))))

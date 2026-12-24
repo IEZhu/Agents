@@ -44,8 +44,9 @@ _clock = time.time
 
 async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
                   artifact_manifest: dict | None, *, workspace: str | None = None,
-                  known_claims: list[str] | None = None) -> tuple[str, dict | None, dict | None]:
-    """Check the request, the node and its inputs; return the workspace root, the inputs' manifest and pins.
+                  known_claims: list[str] | None = None) -> tuple[str, dict | None, dict | None, str | None]:
+    """Check the request, the node and its inputs; return the workspace root, the inputs' manifest, the
+    pins and the node's risk the known claims were checked at.
 
     ``workspace`` finds the map as the work-map tools find it: resolved against the session's grant,
     and refused with WorkspaceMismatch when the grant does not cover it, since preparing writes.
@@ -57,7 +58,9 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
 
     ``known_claims``, the keys checked_keys returned, adds the facts text to the same manifest; the
     claims are read only after the node and its inputs passed, and before anything is published. Each
-    must be usable at the node's risk now, which is the rule the parent's lookup applied to them.
+    must be usable at the node's risk now, which is the rule the parent's lookup applied to them. That
+    risk is returned, None without known claims, so that record_prepared refuses the package if
+    another writer changed the node's risk before it is recorded.
     """
     task_id = arguments.get("task_id")
     if task_id is None:
@@ -78,14 +81,15 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
                                                 result_type=arguments.get("result_type") or "generic"))
     except OSError:
         raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.") from None
-    record, known = None, None
+    record, known, risk = None, None, None
     if known_claims is not None:
         record = await _node_record(root, task_id, node)
         if record is None:
             raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.")
-        known = await asyncio.to_thread(facts.facts_text, root, known_claims, record["risk"])
+        risk = record["risk"]
+        known = await asyncio.to_thread(facts.facts_text, root, known_claims, risk)
     if not texts and known is None:
-        return str(root), None, None
+        return str(root), None, None, None
     pins = {node_id: _sha256(text) for node_id, text in texts}
     expected = {*pins.values(), *([_sha256(known)] if known is not None else [])}
     attempt_id = arguments.get("attempt_id") or "1"
@@ -97,7 +101,7 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
         # that makes, so the store's error is the answer while the attempt's contract fits.
         reused = await _verified(ctx, client, candidate)
         if reused is not None:
-            return str(root), reused, pins or None
+            return str(root), reused, pins or None, risk
         # The contract fits the retry but the store answered that its manifest expired or was
         # released: a new manifest would make a new contract, which record_prepared refuses, so
         # refusing here spends none of the workspace's manifests on it.
@@ -111,7 +115,7 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
         raise WorkmapError("attempt_reused", f"node {node} already holds another contract for attempt "
                                              f"{attempt_id}; a changed package needs a new attempt_id")
     manifest, pins = await _pin(ctx, task_id, texts, client, known=known)
-    return str(root), manifest, pins or None
+    return str(root), manifest, pins or None, risk
 
 
 async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspace: str | None = None) -> dict:

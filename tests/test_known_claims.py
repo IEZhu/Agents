@@ -617,6 +617,31 @@ async def test_a_node_whose_risk_cannot_be_read_pins_nothing(artifact_worker_tre
     assert published_artifacts(service_state_dir) == []
 
 
+@pytest.mark.asyncio
+async def test_a_risk_raised_while_the_package_is_prepared_refuses_it(artifact_worker_tree, served, monkeypatch):
+    key = confirmed(served, "src/a.py", "A holds")  # a fresh V2 covers a load_bearing stage, not a critical one
+    record, raced = WorkmapStore.record_prepared, []
+
+    def raised_first(self, *args, **kwargs):
+        # Another writer raises the stage's risk after the server checked the claim at the old one and before
+        # the package is recorded on the node.
+        if not raced:
+            raced.append(True)
+            WorkmapStore(served).apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+        return record(self, *args, **kwargs)
+
+    monkeypatch.setattr(WorkmapStore, "record_prepared", raised_first)
+    refused = await call("get_subagent_context", request(workmap_node="map-code", known_claims=[key]))
+    assert raced and refused["status"] == "error", refused
+    assert (refused["errors"][0]["code"], refused["errors"][0]["path"]) == ("risk_changed", "$.workmap_node")
+    assert node_of(served)["status"] == "planned"
+    # Preparing again checks the claim at the risk the node has now, which it does not cover.
+    again = await call("get_subagent_context", request(workmap_node="map-code", known_claims=[key]))
+    assert again["status"] == "error", again
+    assert (again["errors"][0]["code"], again["errors"][0]["path"]) == ("invalid_request", "$.known_claims")
+    assert "not for this critical stage" in again["errors"][0]["message"]
+
+
 def prepared_event(root, contract_revision):
     """The last prepared event the node's map holds for a contract, as the server wrote it."""
     lines = (root / "data" / "workmap" / f"{map_key(TASK)}.jsonl").read_text(encoding="utf-8").splitlines()
@@ -890,6 +915,60 @@ async def test_a_manifest_the_caller_made_to_look_like_the_facts_pins_no_claim(a
     refused = await refute(LIMIT, receipt["contract_revision"], submitted["result_sha256"])
     assert refused["status"] == "error" and refused["code"] == "not_pinned", refused
     assert stored_claims(served) == before
+
+
+@pytest.mark.asyncio
+async def test_a_contract_prepared_again_on_its_own_manifest_keeps_the_keys_it_pinned(artifact_worker_tree, served,
+                                                                                    held_claims):
+    first = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims))
+    assert first["status"] == "prepared", first
+    revision, contract = first["contract_revision"], contract_of(first)
+    # The same package through artifact_manifest: the manifest the server pinned and the context it stored,
+    # its known-claims line included, give the same contract, and this preparation records no keys.
+    again = await call("get_subagent_context", request(workmap_node="map-code", context=contract["context"],
+                                                       artifact_manifest=contract["artifact_manifest"]))
+    assert again["status"] == "prepared" and again["contract_revision"] == revision, again
+    assert "known_claims" not in prepared_event(served, revision)
+    text = text_result_for(first).replace("Checked the log path.", f"contradicts {held_claims[0]}: the value is 60000.")
+    submitted = await call("workmap_submit", {"contract_revision": revision, "result": text})
+    assert submitted["valid"] is True and "refused" not in submitted["workmap"], submitted
+    # The keys are those the contract's own first prepared event recorded, which the later one leaves alone.
+    recorded = await refute(LIMIT, revision, submitted["result_sha256"])
+    assert recorded["status"] == "recorded" and recorded["claim"]["key"] == held_claims[0], recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("required, purpose", [(False, FACTS_PURPOSE), (True, "Background notes"),
+                                               (True, FACTS_PURPOSE)], ids=["optional", "described", "look-alike"])
+async def test_a_retry_with_known_claims_never_adopts_a_contract_prepared_without_them(
+        artifact_worker_tree, served, held_claims, service_state_dir, required, purpose):
+    # The exact facts bytes in a manifest of the caller's, which may not tell the worker to read them as
+    # required or name them as the facts, prepared with the known-claims line the server would add.
+    text = known_claims.facts_text(served, sorted(held_claims))
+    published = await call("artifact_publish", {"content": text, "name": FACTS_NAME,
+                                                "media_type": "text/markdown"})
+    assert published["status"] == "ok", published
+    artifact = published["data"]
+    made = await call("artifact_manifest_create", {"task_id": TASK, "entries": [
+        {"artifact_id": artifact["artifact_id"], "sha256": artifact["sha256"], "required": required,
+         "purpose": purpose}]})
+    assert made["status"] == "ok", made
+    manual = await call("get_subagent_context", request(workmap_node="map-code", artifact_manifest=made["data"],
+                                                        context=[CONTEXT_RULE]))
+    assert manual["status"] == "prepared", manual
+    published_before, pinned_before = published_artifacts(service_state_dir), manifests(service_state_dir)
+    # A retry of that attempt with the keys finds the same texts in its contract, and reusing it would record
+    # the keys for a package the server never pinned.
+    retry = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims))
+    assert retry["status"] == "error", retry
+    assert (retry["errors"][0]["code"], retry["errors"][0]["path"]) == ("attempt_reused", "$.workmap_node")
+    assert "known_claims" not in prepared_event(served, manual["contract_revision"])
+    assert published_artifacts(service_state_dir) == published_before
+    assert manifests(service_state_dir) == pinned_before
+    renewed = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims,
+                                                         attempt_id="2"))
+    assert renewed["status"] == "prepared", renewed
+    assert prepared_event(served, renewed["contract_revision"])["known_claims"] == sorted(held_claims)
 
 
 @pytest.mark.asyncio
