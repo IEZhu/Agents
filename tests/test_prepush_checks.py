@@ -253,9 +253,10 @@ def line_commands(line: str) -> list[list[str]]:
 
 
 def ends_inside_quote(line: str) -> bool:
-    """Whether a script line ends with a quote still open, as the reader's POSIX quoting reads it.
+    """Whether a script line ends with a quote still open, under the reader's line-local quoting.
 
-    A runner's shell can quote otherwise: in PowerShell a backslash escapes nothing, and in bash's
+    The reader takes backslashes and single and double quotes as POSIX does, within one line. A
+    runner's shell can quote otherwise: in PowerShell a backslash escapes nothing, and in bash's
     `$'...'` an escaped `\\'` stays inside the string while this reader takes it for the closing
     quote. Then the open part may hold commands that run.
     """
@@ -347,9 +348,10 @@ def unread_pytest_commands(script: str) -> list[str]:
     run pytest itself (`python -m coverage run -m pytest`), so it is reported. The word counts
     inside a quoted argument too, where `python -c 'import pytest; pytest.main()'` may run it. A
     line's last command whose quote stays open gets no exemption: under another shell's quoting,
-    `echo "C:\\dir\\"; pytest tests/x.py` in PowerShell, the open part is a command that runs. A
-    string that a quote carries onto the next line is reported for the same reason: a needless
-    report is loud, a dropped command would be silent.
+    `echo "C:\\dir\\"; pytest tests/x.py` in PowerShell, the open part is a command that runs. So
+    the first line of a string that a quote carries onto the next one is reported too when it holds
+    the word pytest; the line it continues on is read as unquoted, since quotes are tracked within
+    a line.
     """
     unread = []
     for line in script_lines(script):
@@ -886,8 +888,9 @@ def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
     # Only the command the open quote runs into loses its exemption, and a quote holds the other kind.
     assert unread_pytest_commands('echo "pytest"; echo "x; pytest tests/a.py') == ['echo "x; pytest tests/a.py']
     assert unread_pytest_commands("echo \"it's pytest\"") == []
+    # An escaped quote opens none.
     assert unread_pytest_commands("echo it\\'s pytest") == []
-    # A string carried onto the next line is reported: the trade-off of a loud report for a silent drop.
+    # The first line of a string that a quote carries onto the next is reported when it holds pytest.
     assert unread_pytest_commands('echo "Run pytest\nlater"') == ['echo "Run pytest']
     assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
         "time pytest tests/a.py", "exec pytest"]
@@ -1117,7 +1120,7 @@ def test_a_link_inside_an_html_comment_is_not_read(tmp_path):
         "<!-- opens [docs/old.md](new.md)\nand closes --> on another line,\n"
         "<!-- one --> text <!-- [docs/old.md](new.md) --> two on a line,\n"
         "[docs/old.md]<!-- -->(new.md) forms no link across a comment.\n\n"
-        "text <!-- one\ntwo [docs/old.md](new.md)\nthree --> closes two lines later.\n\n"  # 10-13
+        "text <!-- one\ntwo [docs/old.md](new.md)\nthree --> closes two lines later.\n\n"  # 11-14
         "  <!-- an indented opening starts its line\n\n[docs/old.md](new.md)\n\n-->\n", encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == [_mismatch("docs/guide.md:5", "docs/a.md", "docs/new.md")]
 
