@@ -159,11 +159,13 @@ search ignored `since`: a probe with `since=2026-12-07` returned entries from 14
   the rest: the note comes when the range starts at or before that entry, or before
   that month. The oldest indexed entry bounds nothing, since turns moved in from the
   fallback journal keep their earlier times. The note always comes while a pending
-  rotation exists or an archive cannot be listed or read, whose reach is unknown. It
-  names the oldest indexed entry's time, or says that the index holds no entry now,
-  and tells the caller to repeat the call without `query` from `offset` 0 and page
-  on until a page comes back short, because a recency read applies `offset` to its
-  own order and lists the range newest first.
+  rotation exists or the archive directory cannot be listed, whose reach is unknown,
+  and for a range that starts before the month after the newest archive when that
+  archive cannot be read. It names the oldest indexed entry's time, or says that the
+  index holds no entry now, and tells the caller to repeat the call without `query`
+  from `offset` 0 and to raise `offset` by each page's `total` until a page comes
+  back with `total` 0: a recency read applies `offset` to its own order, lists the
+  range newest first, and the result budget can cut a page below `limit`.
 - A recency read stops reading older months once its page is full and therefore
   does not count what the range left out. The fallback journal's text match is such
   a read as well.

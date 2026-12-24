@@ -2309,11 +2309,12 @@ class HistoryStore:
         ``first`` falls inside that month. The index's oldest entry bounds nothing: adoption from
         the fallback journal appends entries to ``history.md`` with their earlier times. Coverage
         that cannot be read reaches every range: the pending ``history.md.rotating`` that an
-        interrupted rotation leaves, possibly before the first archive exists, and an archive that
-        cannot be listed or read, which a recency read reports as an error. The pending file is
-        checked first, because rotation moves the archive into place before it discards the
-        pending file: in that order, once history.md has been moved aside, no step of a rotation
-        hides its entries."""
+        interrupted rotation leaves, possibly before the first archive exists, and an archive
+        directory that cannot be listed, which a recency read reports as an error. A newest
+        archive that cannot be read reaches every range that starts before the month after it,
+        since no archive holds anything later. The pending file is checked first, because
+        rotation moves the archive into place before it discards the pending file: in that order,
+        once history.md has been moved aside, no step of a rotation hides its entries."""
         if os.path.lexists(self.history_path + ".rotating"):
             return True
         try:
