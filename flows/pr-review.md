@@ -353,7 +353,7 @@ For each available bot, distinguish these states:
 | Review completed for an earlier head | Obtain a review covering the current head |
 | Current-head review has findings | Read and handle every finding |
 | Current-head approval or completed review with no actionable findings | Record completion for that bot and head |
-| Explicit quota exhaustion, rate limit, service failure, or unavailable integration | Record the evidence, pause that bot as described below, and continue with the other available bots; when Copilot cannot review the head, use [a second vendor's reviewer](#a-second-vendors-reviewer-from-the-command-line) |
+| Explicit quota exhaustion, rate limit, service failure, or unavailable integration | Record the evidence, pause that bot as described below, and continue with the other available bots; when the head still needs a review and Copilot cannot give it, use [a second vendor's reviewer](#a-second-vendors-reviewer-from-the-command-line) |
 
 ### Verify completion evidence
 
@@ -647,77 +647,95 @@ with its evidence and next attempt time, in the final report.
 ### A second vendor's reviewer from the command line
 
 When Copilot cannot review the current head, because its allowance is exhausted,
-it is paused or it is not installed, and CodeRabbit cannot review it either, ask
-a command-line reviewer whose model comes from another vendor than the model
-that wrote the change. The order is Copilot, then this reviewer, then waiting for
-whichever bot's window opens first. A model tends to miss in review what it
-missed while writing, so a worker of the writer's own family does not take this
-place. Only an interactive run uses it: a runner session in
-[autodev mode](#autodev-mode) does not start it.
+it is paused or it is not installed, and the head still needs a review that
+CodeRabbit does not give (it is paused as well, or the
+[merge conditions](#5-merge-when-ready) ask for a second one), ask a command-line
+reviewer whose model comes from another vendor than the model that wrote the
+change. A worker of the writer's own model family does not take this place: it is
+likely to miss what the writer missed. When this reviewer is unavailable too, the
+[quota rules](#quota-rate-limits-and-errors) say when to ask which bot again.
+[Autodev mode](#autodev-mode) never uses it, in a runner session or an interactive
+run.
 
 The route tried here is Gemini through the Antigravity CLI (`agy`), for a change
-that a Claude or GPT model wrote. Check these before the first run, and when one
-fails, report the reviewer as unavailable and go on to wait for a bot:
+that a Claude or GPT model wrote. Check these first, and when one fails, report
+the reviewer as unavailable:
 
 - `agy login --status` reports a signed-in account and `agy models` lists the
   Gemini model you name. Never sign in, install the CLI or change its settings
   yourself: ask the owner.
-- `agy usage` shows allowance left under "Gemini Models". The allowance belongs
-  to the signed-in account and is shared by every session, so claim it like any
-  other ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)),
-  under `quota.quota_key('github.com', 'OWNER', 'antigravity-cli')`.
-- The repository is public, or its owner has agreed that its code may go to this
-  vendor and has turned the CLI's telemetry off. The reviewer sends the diff and
-  every file it reads to the vendor.
+- The code may go to this vendor. The reviewer sends the diff, the prepared
+  package and every file it reads. A public repository qualifies, which
+  `gh repo view OWNER/REPO --json visibility` shows; for any other the owner has
+  to agree, and to confirm that telemetry is off in the CLI's `/config`, which no
+  command reports.
+- `agy usage` shows allowance left under "Gemini Models". It belongs to the
+  signed-in account, not to the repository owner, so its key is
+  `quota.quota_key('antigravity.google', 'ACCOUNT', 'antigravity-cli')`, with the
+  account's address as `ACCOUNT` and a hyphen for every character that is not a
+  letter, digit, dot, underscore or hyphen. Claim it, start the run, publish the
+  run as consumed and release the claim
+  ([Claim a reviewer's allowance](#claim-a-reviewers-allowance-before-spending-it)):
+  a claim does not outlast a review of several minutes without heartbeats.
 
 Prepare the review as any delegated one: `get_subagent_context` for
-`code_reviewer` with `result_type="review"`, a read-only scope, and a task that
-names the range `<base>..<head>` by full SHA and says what the change is for.
-Name races and private data leaving the machine among the criteria. Require
-`status: prepared`, and keep the receipt's `contract_revision` and `context_path`.
-Then run the reviewer in a repository that holds only this range, so that it sees
-neither other branches nor later commits:
+`code_reviewer` with `result_type="review"` and a read-only scope. The reviewer
+gets no shell, so the task names the range by full SHA, says what the change is
+for, and points to `REVIEW/commits.txt` and `REVIEW/diff.patch` in the working
+directory. Name races and private data leaving the machine among the criteria,
+and put nothing private in the package. Require `status: prepared`, and keep the
+receipt's `contract_revision` and `context_path`. `HEAD_SHA` is the pull request's
+current head and `BASE_SHA` its merge base with the target, or the newest head
+that a bot fully reviewed. Fetch both from the platform, so that nothing unpushed
+is sent, and run the last command in the background:
 
 ```bash
-REVIEW=$(mktemp -d)
-git init -q "$REVIEW/repo" && cd "$REVIEW/repo"
-git fetch -q "$TARGET_REPO" BASE_SHA HEAD_SHA && git checkout -q --detach HEAD_SHA
-cat > "$REVIEW/settings.json" <<'JSON'
-{"permissions": {
-  "allow": ["command(git diff)", "command(git log)", "command(git show)", "command(git grep)",
-            "command(grep)", "command(cat)", "command(ls)", "command(sed -n)"],
-  "deny": ["mcp(*)", "write_file(*)", "read_url(*)", "execute_url(*)",
-           "command(git push)", "command(gh)", "command(curl)"]}}
+RUN=$(mktemp -d)
+git init -q "$RUN/repo" && cd "$RUN/repo"
+git fetch -q REPOSITORY_URL BASE_SHA HEAD_SHA && git checkout -q --detach HEAD_SHA
+mkdir REVIEW && git log --stat BASE_SHA..HEAD_SHA > REVIEW/commits.txt
+git diff BASE_SHA HEAD_SHA > REVIEW/diff.patch
+cat > "$RUN/settings.json" <<JSON
+{"agentMode": "", "toolPermission": "request-review",
+ "permissions": {"deny": ["command(*)", "write_file(*)", "read_url(*)",
+                          "execute_url(*)", "mcp(*)", "read_file($HOME)"]}}
 JSON
-agy -p "$(cat CONTEXT_PATH)" --model gemini-4-neon-high --sandbox \
-  --settings "$REVIEW/settings.json" --output-format json --print-timeout 25m > "$REVIEW/run.json"
-jq -r .response "$REVIEW/run.json" > "$REVIEW/result.txt"
+agy -p "$(cat "CONTEXT_PATH")" --model gemini-4-neon-high --sandbox \
+  --settings "$RUN/settings.json" --output-format json --print-timeout 25m > "$RUN/run.json" &&
+  jq -er 'select(.status == "SUCCESS" and .response != "") | .response' "$RUN/run.json" > "$RUN/result.txt"
 ```
 
 Always name the model: the CLI also serves models of other vendors, and its
-default can be one of them. The deny list keeps the CLI from starting the MCP
-servers configured for it and from writing files. It also loads the permissions
-saved by the Antigravity app, so ask the owner to review those with
-`/permissions` once. Run it in the background; a review of about 550 added lines
-took 9.5 minutes and 3 percent of the weekly allowance.
+default can be one of them. Keep `agentMode` and the deny rules as they are.
+`--sandbox` alone holds nothing back: in the CLI's default `auto` mode the
+reviewer ran commands outside the sandbox and read files outside its directory.
+With these settings both are refused, whatever permissions the owner has saved in
+the app, because a deny rule wins over an allow rule. A read outside both the
+working directory and the home directory ends the run with the status `SUCCESS`
+and an empty response, listed in `denied_actions`; the `jq` filter fails on it.
+The CLI's session hooks still run: the
+[readiness hook](../docs/session-readiness.md) adds the user name, host name and
+local address to what the vendor receives.
 
-The review counts only when the command exited with 0, `status` in `run.json` is
-`SUCCESS`, and `validate_subagent_result` returns `valid: true` for
-`result.txt` as `result_ref` with the receipt's `contract_revision`. Then it is an
-independent review of that range under the [merge conditions](#5-merge-when-ready),
-and the head counts as a round. It posts nothing on the pull request: put its
-findings in the working list, handle them as in
-[step 4](#4-resolve-findings-and-repeat), and name them, the model and the
-reviewed range in the final report. Fixes for its findings get the session's own
-review, not another run. An allowance refusal is an entry for the last row of the
-[quota table](#quota-rate-limits-and-errors).
+The review counts only when the last command exited with 0 and
+`validate_subagent_result` returns `valid: true` for `result.txt` as `result_ref`
+with the receipt's `contract_revision`. Then it is an independent review of that
+range under the [merge conditions](#5-merge-when-ready). Read the pull request's
+head again first: commits pushed during the run are not covered and need a review
+of their own. The review posts nothing on the pull request, so it is not a round,
+which later sessions count from the bots' reviews. Check and fix its findings as
+in [step 4](#4-resolve-findings-and-repeat), without the thread replies, write a
+finding you move out into the Follow-ups in full, and give the findings with
+their outcome, the model and the reviewed range in the final report. Fixes for
+them get the session's own review, not another run.
 
 Do not read a clean result as proof. In the one comparison made so far
 ([#981](https://github.com/IEZhu/Agents/pull/981) at `640f04bf`, 2026-12-24), it
 found 9 of the 14 defects that CodeRabbit and Copilot had reported there and one
 that both had missed, and reported none that was false. It missed both defects
 that Copilot called critical, a race and private files uploaded without a new
-approval, so check for those two yourself.
+approval, so check for those two yourself. That run could still search the
+repository from a shell, which these settings refuse.
 
 ### Optional GitHub helpers from the Agents-Core installation
 
