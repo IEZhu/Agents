@@ -1590,6 +1590,18 @@ async def get_subagent_context(
     result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
+    if workmap_root is not None and artifact_manifest is not None:
+        # The caller's manifest may be a contract's own, prepared again with its stored context: that
+        # contract's known claims are checked again at the node's risk, and recorded with it below.
+        try:
+            known_claims, checked_risk = await workmap_binding.recheck_known_claims(
+                workmap_root, task_id, workmap_node, result.contract_revision)
+        except workmap_known_claims.KnownClaimsError as error:  # before WorkmapError, the class it extends
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, str(error), "$.artifact_manifest"))))
+        except WorkmapError as error:
+            return PreparationResponse(PreparationError(errors=diagnostics(ContractError(
+                error.code, str(error), "$.workmap_node"))))
     await asyncio.to_thread(subagent_ledger.record_prepared, result)
     try:
         receipt = await asyncio.to_thread(subagent_exchange.store, result)
@@ -2782,8 +2794,7 @@ async def claim_record(
     Otherwise it is refused: not_pinned (also for a reworded statement, which is another
     claim, and for a package without known claims), no_result, result_mismatch,
     stale_contract (the node was prepared again), workmap_unbound (the package served no
-    node), contract_unknown (this installation stores no such contract), stale_evidence (the
-    claim was confirmed at or after the time the result was recorded), invalid_request (one
+    node), contract_unknown (this installation stores no such contract), invalid_request (one
     of the two references is missing), or the code of a store that could not be read. Check
     a refused claim yourself and record what you find without the references. A
     confirmation's references are kept as given.
@@ -2801,18 +2812,18 @@ async def claim_record(
                                           "volatility": volatility})
         contract_revision = (contract_revision or "").strip() or None
         result_sha256 = (result_sha256 or "").strip() or None
-        evidence_check = None
+        check = None
         if verdict == "refuted" and (contract_revision is not None or result_sha256 is not None):
             # The check runs inside record, under the store's lock and right before the append, so that
             # nothing is awaited between its read of the node and the write.
-            evidence_check = workmap_binding.contradiction(
+            check = workmap_binding.contradiction(
                 store.root, key=checked_key(subject, claim), contract_revision=contract_revision,
                 result_sha256=result_sha256)
         result = await asyncio.get_running_loop().run_in_executor(None, lambda: store.record(
             subject=subject, claim=claim, verdict=verdict, level=level,
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
             evidence=evidence, contract_revision=contract_revision, result_sha256=result_sha256,
-            evidence_check=evidence_check))
+            check=check))
         result.update(workspace_report)
         debug_log("claim_record", "res", {"status": result["status"], "key": result["claim"]["key"],
                                           "state": result["claim"]["state"],

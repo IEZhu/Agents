@@ -653,11 +653,12 @@ def test_orchestrate_records_a_contradiction_through_the_servers_check():
     for phrase in ("citing the node's `contract_revision` and `result_sha256`",
                    "the claim must be one of those the node's package pinned, and the node must still hold "
                    "that contract's result under that hash",
-                   "(`not_pinned`)", "(`stale_contract`, `no_result`, `result_mismatch`)", "(`stale_evidence`)",
+                   "(`not_pinned`)", "(`stale_contract`, `no_result`, `result_mismatch`)",
                    "A refused contradiction is a report to check, not a verdict to record without the "
                    "references",
                    "repeat it: a claim takes one result's refutation once, and the repeat answers `duplicate`"):
         assert phrase in read, phrase
+    assert "stale_evidence" not in orchestrate  # the server compares no result time with the claim's verdicts
     start = orchestrate.index("**Accept.**")
     accept = orchestrate[start:orchestrate.index("**Repeat until settled.**", start)]
     assert ("A `refuted` verdict cites a node only as the contradiction of a fact its package pinned (step 3): "

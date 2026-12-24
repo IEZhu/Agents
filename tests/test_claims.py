@@ -497,43 +497,22 @@ def test_another_result_or_another_verdict_is_a_verdict_of_its_own(store):
     assert claim.attested("refuted", "e" * 64, "b" * 64) is None
 
 
-def at(seconds):
-    """An evidence check that passes and says the evidence came to exist at ``seconds``."""
-    return lambda: seconds
-
-
-def test_evidence_older_than_an_opposite_verdict_is_refused_as_stale(store, clock):
+def test_a_checked_refutation_in_the_second_of_a_confirmation_is_recorded_and_a_replay_writes_nothing(store):
     key = record(store)["claim"]["key"]
-    seen = clock.now  # the cited result was recorded in the very second of that confirmation ...
-    with pytest.raises(ClaimError) as raised:
-        record(store, verdict="refuted", evidence_check=at(seen), **CITED)
-    assert raised.value.code == "stale_evidence" and "confirmed" in str(raised.value)
-    clock.advance(5)
-    record(store)  # ... and the claim was confirmed again after it
-    with pytest.raises(ClaimError) as raised:
-        record(store, verdict="refuted", evidence_check=at(seen + 1), **CITED)
-    assert raised.value.code == "stale_evidence"
-    assert [event["verdict"] for event in store.get(key).events] == ["confirmed", "confirmed"]
+    checks = []
+    # The store's clock stands still, so the refutation shares the confirmation's second. No evidence time
+    # is compared: the refutation is written and filed when it is recorded, as every verdict is.
+    first = record(store, verdict="refuted", check=lambda: checks.append(True), **CITED)
+    assert first["status"] == "recorded" and first["claim"]["last_verdict"] == "refuted" and checks == [True]
+    events = store.get(key).events
+    assert [event["verdict"] for event in events] == ["confirmed", "refuted"] and events[0]["at"] == events[1]["at"]
+    written = store.path.read_bytes()
+    again = record(store, verdict="refuted", check=lambda: checks.append(True), **CITED)
+    assert again["status"] == "duplicate" and again["event_id"] == first["event_id"] and checks == [True]
+    assert store.path.read_bytes() == written
 
 
-def test_evidence_newer_than_every_opposite_verdict_is_recorded(store, clock):
-    record(store)
-    clock.advance(1)
-    result = record(store, verdict="refuted", evidence_check=at(clock.now), **CITED)
-    assert result["status"] == "recorded" and result["claim"]["last_verdict"] == "refuted"
-    # A verdict of the same kind is never in the way, whenever it was recorded.
-    assert record(store, verdict="refuted", evidence_check=at(clock.now - 10),
-                  contract_revision="c" * 64, result_sha256="b" * 64)["status"] == "recorded"
-    # The rule holds the other way round: a confirmation from before that refutation does not bury it.
-    with pytest.raises(ClaimError) as raised:
-        record(store, evidence_check=at(clock.now), contract_revision="d" * 64, result_sha256="b" * 64)
-    assert raised.value.code == "stale_evidence" and "refuted" in str(raised.value)
-    # And a claim nobody recorded yet has nothing newer than the evidence.
-    assert record(store, subject="other", verdict="refuted", evidence_check=at(0.0), **CITED)["status"] == "recorded"
-
-
-def test_the_evidence_check_runs_under_the_lock_after_the_duplicate_check_and_before_the_append(
-        store, clock, monkeypatch):
+def test_the_check_runs_under_the_lock_after_the_duplicate_check_and_before_the_append(store, monkeypatch):
     held, exclusive = [], safe_store.exclusive
 
     @contextlib.contextmanager
@@ -551,13 +530,12 @@ def test_the_evidence_check_runs_under_the_lock_after_the_duplicate_check_and_be
     def check():
         assert held == [store.path]  # under the store's lock: no other writer is between it and the append
         seen.append(store.path.read_bytes() if store.path.exists() else b"")
-        return clock.now
 
-    first = record(store, verdict="refuted", evidence_check=check, **CITED)
+    first = record(store, verdict="refuted", check=check, **CITED)
     assert first["status"] == "recorded" and len(seen) == 1
     assert first["event_id"].encode() not in seen[0] and first["event_id"].encode() in store.path.read_bytes()
     # A refutation the claim already holds is answered as one before the check runs, whatever it would say.
-    again = record(store, verdict="refuted", evidence_check=check, **CITED)
+    again = record(store, verdict="refuted", check=check, **CITED)
     assert again["status"] == "duplicate" and len(seen) == 1
     written = store.path.read_bytes()
 
@@ -565,7 +543,7 @@ def test_the_evidence_check_runs_under_the_lock_after_the_duplicate_check_and_be
         raise ClaimError("stale_contract", "the node was prepared again")
 
     with pytest.raises(ClaimError) as raised:
-        record(store, verdict="refuted", evidence_check=refusing, contract_revision="c" * 64,
+        record(store, verdict="refuted", check=refusing, contract_revision="c" * 64,
                result_sha256="b" * 64)
     assert raised.value.code == "stale_contract" and store.path.read_bytes() == written
 

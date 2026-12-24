@@ -248,13 +248,12 @@ def test_a_verified_critical_node_is_accepted_without_v4(store):
     assert node["status"] == "accepted" and node["level"] == "V3" and settled(node)
 
 
-def test_a_contracts_result_record_says_when_it_was_recorded_and_whether_the_node_still_holds_it(store):
+def test_a_contracts_result_record_says_whether_the_node_still_holds_it(store):
     plan(store)
     prepare(store)
     assert store.result_record(TASK, FIRST) is None  # prepared, nothing submitted
     submit(store)
-    assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED,
-                                                "at": store_module._iso(store.clock()), "current": True,
+    assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED, "current": True,
                                                 "known_claims": []}
     assert store.result_record(TASK, SECOND) is None
     store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
@@ -265,19 +264,6 @@ def test_a_contracts_result_record_says_when_it_was_recorded_and_whether_the_nod
     with pytest.raises(WorkmapError) as raised:
         store.result_record("no-such-task", FIRST)
     assert raised.value.code == "unknown_map"
-
-
-def test_a_result_whose_stamp_the_store_did_not_write_has_no_time(store, tmp_path):
-    plan(store)
-    prepare(store)
-    submit(store)
-    events = [json.loads(line) for line in map_file(tmp_path).read_text(encoding="utf-8").splitlines()]
-    assert events[-1]["op"] == "result"
-    events[-1]["at"] = "yesterday"  # the fold never reads a stamp, so the event still applies
-    map_file(tmp_path).write_text("".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
-                                  encoding="utf-8")
-    assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED, "at": None,
-                                                "current": True, "known_claims": []}
 
 
 KEYS = ["0123456789abcdef", "fedcba9876543210"]
@@ -305,13 +291,16 @@ def test_a_contracts_keys_are_the_ones_its_first_prepared_event_recorded(store):
     plan(store)
     store.record_prepared(TASK, "map-code", contract_revision=FIRST, attempt_id="1", complexity=None,
                           known_claims=KEYS, risk="routine")
-    # The same contract prepared again, as a retry on its own manifest through artifact_manifest prepares it,
-    # is the same package: the event records no keys and the contract keeps the ones it pinned.
+    # The same contract prepared again is the same package: a later event that records no keys, as a retry
+    # on its own manifest through artifact_manifest wrote before the server checked its claims again, leaves
+    # the contract the keys it pinned.
     prepare(store)
+    assert store.pinned_claims(TASK, FIRST) == KEYS
     submit(store)
     assert store.result_record(TASK, FIRST)["known_claims"] == KEYS
     # A contract first prepared without known claims pins none, and a write that would add them is refused.
     prepare(store, node="write", revision=SECOND)
+    assert store.pinned_claims(TASK, SECOND) == [] and store.pinned_claims(TASK, "c" * 64) == []
     revision = store.load(TASK).revision
     with pytest.raises(WorkmapError) as raised:
         store.record_prepared(TASK, "write", contract_revision=SECOND, attempt_id="1", complexity=None,

@@ -1,9 +1,10 @@
 """Ties prepared packages to work-map nodes and records what their workers submit.
 
 It also pins the parent's known claims (#998): into the manifest a node's inputs build, or, for a
-package with no inputs to pin, into a manifest of their own. And it checks the references of a
-refutation that cites a worker's result (contradiction) against what the server recorded when it
-prepared that worker's package.
+package with no inputs to pin, into a manifest of their own, and checks them again when a node's
+contract is prepared again on its own manifest (recheck_known_claims). And it checks the references
+of a refutation that cites a worker's result (contradiction) against what the server recorded when
+it prepared that worker's package.
 """
 from __future__ import annotations
 
@@ -116,6 +117,32 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
                                              f"{attempt_id}; a changed package needs a new attempt_id")
     manifest, pins = await _pin(ctx, task_id, texts, client, known=known)
     return str(root), manifest, pins or None, risk
+
+
+async def recheck_known_claims(root: str, task_id: str, node: str,
+                               contract_revision: str) -> tuple[list[str] | None, str | None]:
+    """For a node's package prepared on a caller's artifact_manifest: the keys its contract pinned and the
+    node's risk, once those claims passed again at that risk, or (None, None) when it pinned none.
+
+    A retry through artifact_manifest on the manifest and stored context of a contract first prepared with
+    known_claims is that contract again, whose context still tells its worker not to re-prove the facts
+    the manifest pins. The keys the contract's first prepared event recorded are therefore checked as a
+    retry that names them is checked, at the node's risk now (facts.facts_text), and one that no longer
+    passes is refused by name. The caller hands the keys and that risk to record_prepared, which refuses
+    the package under the map's lock if the risk changed since. Any other contract pinned no claims the
+    server checked, so its manifest is the caller's like any other.
+    """
+    try:
+        keys = await asyncio.to_thread(WorkmapStore(root).pinned_claims, task_id, contract_revision)
+    except OSError:
+        raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.") from None
+    if not keys:
+        return None, None
+    record = await _node_record(root, task_id, node)
+    if record is None:
+        raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.")
+    await asyncio.to_thread(facts.facts_text, root, keys, record["risk"])
+    return keys, record["risk"]
 
 
 async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspace: str | None = None) -> dict:
@@ -303,7 +330,7 @@ def _data(answer: dict) -> dict:
 
 
 def contradiction(root: Path | str, *, key: str, contract_revision: str | None,
-                  result_sha256: str | None) -> Callable[[], float]:
+                  result_sha256: str | None) -> Callable[[], None]:
     """The check of a refutation that cites a worker result, for ClaimStore.record to run.
 
     A worker told what the parent already holds names a fact it found false by that fact's key, and
@@ -319,12 +346,13 @@ def contradiction(root: Path | str, *, key: str, contract_revision: str | None,
     pinned no known claims, one bound to no node, and a contract this installation does not store (it
     expired or was prepared elsewhere), whose package nothing describes.
 
-    Only the references' presence is checked here. The returned check reads the rest and returns
-    when the result was recorded; ClaimStore.record calls it under its lock, once it found no
-    duplicate, so a refutation the claim already holds is answered as one whatever became of the
-    contract and its node since, and immediately before it appends. That is as close to the write as
-    two stores without a common lock allow: a writer in another session can still prepare the node
-    again between the check's read of the map and the append (docs/validated-claims.md).
+    Only the references' presence is checked here. The returned check reads the rest and raises its
+    refusal; ClaimStore.record calls it under its lock, once it found no duplicate, so a refutation the
+    claim already holds is answered as one whatever became of the contract and its node since, and
+    immediately before it appends. That is as close to the write as two stores without a common lock
+    allow: a writer in another session can still prepare the node again between the check's read of
+    the map and the append (docs/validated-claims.md). The check does not compare the result's time
+    with the claim's verdicts: a refutation that passes is filed when it is recorded, as any verdict is.
     """
     if contract_revision is None or result_sha256 is None:
         raise WorkmapError("invalid_request", "a refutation that cites a worker result names both the "
@@ -333,8 +361,8 @@ def contradiction(root: Path | str, *, key: str, contract_revision: str | None,
     return partial(_cited, Path(root), key, contract_revision, result_sha256)
 
 
-def _cited(root: Path, key: str, contract_revision: str, result_sha256: str) -> float:
-    """``contradiction``'s check: raise its refusal, or return when the cited result was recorded."""
+def _cited(root: Path, key: str, contract_revision: str, result_sha256: str) -> None:
+    """``contradiction``'s check: raise its refusal, or return when the refutation may be written."""
     without = "record what your own check finds without contract_revision and result_sha256"
     try:
         contract = subagent_exchange.load_contract(contract_revision)
@@ -367,9 +395,6 @@ def _cited(root: Path, key: str, contract_revision: str, result_sha256: str) -> 
         raise WorkmapError("result_mismatch", f"node {node} holds result {recorded['result_sha256'][:12]} "
                                               f"of this contract, not {result_sha256[:12]}: cite the "
                                               "contract's own result")
-    if recorded["at"] is None:
-        raise WorkmapError("workmap_unavailable", f"the work map does not say when node {node}'s result "
-                                                  "was recorded")
     if not recorded["known_claims"]:
         raise WorkmapError("not_pinned", "this contract's package pinned no known claims, so its result "
                                          f"contradicts none: {without}")
@@ -377,7 +402,6 @@ def _cited(root: Path, key: str, contract_revision: str, result_sha256: str) -> 
         raise WorkmapError("not_pinned", f"claim {key} is not one of the known claims this contract's "
                                          "package pinned: a worker's result refutes only a fact it was "
                                          f"given, under that fact's own subject and statement; {without}")
-    return datetime.fromisoformat(recorded["at"].replace("Z", "+00:00")).timestamp()
 
 
 def _escalation(response: ValidationResponse) -> dict | None:

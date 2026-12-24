@@ -1,5 +1,6 @@
 """known_claims: the parent's supported claims pinned into a worker package as one facts artifact (#998)."""
 import asyncio
+from datetime import datetime
 import json
 import time
 
@@ -776,16 +777,29 @@ async def test_a_replayed_contradiction_writes_no_second_verdict_and_leaves_a_ne
     assert again["workspace"]["root"] == str(served)
 
 
+def result_second(root, contract_revision):
+    """The second the node's map stamped on a contract's result event."""
+    lines = (root / "data" / "workmap" / f"{map_key(TASK)}.jsonl").read_text(encoding="utf-8").splitlines()
+    (event,) = [event for event in map(json.loads, lines)
+                if event["op"] == "result" and event["contract_revision"] == contract_revision]
+    return datetime.fromisoformat(event["at"].replace("Z", "+00:00")).timestamp()
+
+
 @pytest.mark.asyncio
-async def test_a_contradiction_older_than_a_confirmation_is_refused_as_stale(artifact_worker_tree, served,
-                                                                            held_claims):
+async def test_a_contradiction_whose_result_shares_a_second_with_a_confirmation_is_recorded_once(
+        artifact_worker_tree, served, held_claims):
     revision, sha = await contradicting("map-code", held_claims, held_claims[0])
-    confirmed(served, SUBJECT, LIMIT)  # the write was interrupted, and the claim was checked again meanwhile
+    # The claim is confirmed in the very second the map stamped on the worker's result. No result time is
+    # compared with it, so the refutation is written all the same, filed when it is recorded.
+    stamped = result_second(served, revision)
+    ClaimStore(served, clock=lambda: stamped).record(subject=SUBJECT, claim=LIMIT, verdict="confirmed", level="V2")
+    first = await refute(LIMIT, revision, sha)
+    assert first["status"] == "recorded" and first["claim"]["last_verdict"] == "refuted", first
+    assert last_verdict(served, held_claims[0]) == ("refuted", {"contract_revision": revision, "result_sha256": sha})
     before = stored_claims(served)
-    refused = await refute(LIMIT, revision, sha)
-    assert refused["status"] == "error" and refused["code"] == "stale_evidence", refused
+    again = await refute(LIMIT, revision, sha)
+    assert again["status"] == "duplicate" and again["event_id"] == first["event_id"], again
     assert stored_claims(served) == before
-    assert (await looked_up(held_claims[0]))["last_verdict"] == "confirmed"
 
 
 @pytest.mark.asyncio
@@ -924,17 +938,62 @@ async def test_a_contract_prepared_again_on_its_own_manifest_keeps_the_keys_it_p
     assert first["status"] == "prepared", first
     revision, contract = first["contract_revision"], contract_of(first)
     # The same package through artifact_manifest: the manifest the server pinned and the context it stored,
-    # its known-claims line included, give the same contract, and this preparation records no keys.
+    # its known-claims line included, give the same contract, whose keys the server checks again and records
+    # again, as they are, with this preparation.
     again = await call("get_subagent_context", request(workmap_node="map-code", context=contract["context"],
                                                        artifact_manifest=contract["artifact_manifest"]))
     assert again["status"] == "prepared" and again["contract_revision"] == revision, again
-    assert "known_claims" not in prepared_event(served, revision)
+    assert prepared_event(served, revision)["known_claims"] == sorted(held_claims)
     text = text_result_for(first).replace("Checked the log path.", f"contradicts {held_claims[0]}: the value is 60000.")
     submitted = await call("workmap_submit", {"contract_revision": revision, "result": text})
     assert submitted["valid"] is True and "refused" not in submitted["workmap"], submitted
-    # The keys are those the contract's own first prepared event recorded, which the later one leaves alone.
+    # The keys are those the contract's own first prepared event recorded.
     recorded = await refute(LIMIT, revision, submitted["result_sha256"])
     assert recorded["status"] == "recorded" and recorded["claim"]["key"] == held_claims[0], recorded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["risk_raised", "refuted_since"])
+async def test_a_contract_prepared_again_on_its_own_manifest_checks_its_claims_again(artifact_worker_tree, served,
+                                                                                   held_claims, change):
+    first = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims))
+    assert first["status"] == "prepared", first
+    contract = contract_of(first)
+    if change == "risk_raised":  # an hour-old V2 confirmation covers a load_bearing stage, not a critical one
+        WorkmapStore(served).apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+    else:
+        ClaimStore(served).record(subject=SUBJECT, claim=LIMIT, verdict="refuted", level="V2")
+    revision = WorkmapStore(served).load(TASK).revision
+    # Delivered again to a worker that has not run, the package would tell it not to re-prove claims that no
+    # longer pass, so they are checked as a retry that names them is, and nothing is recorded on the node.
+    again = await call("get_subagent_context", request(workmap_node="map-code", context=contract["context"],
+                                                       artifact_manifest=contract["artifact_manifest"]))
+    assert again["status"] == "error", again
+    error = again["errors"][0]
+    assert (error["code"], error["path"]) == ("invalid_request", "$.artifact_manifest")
+    assert held_claims[0] in error["message"]
+    assert WorkmapStore(served).load(TASK).revision == revision
+
+
+@pytest.mark.asyncio
+async def test_a_risk_raised_while_a_contract_is_prepared_again_on_its_own_manifest_refuses_it(
+        artifact_worker_tree, served, held_claims, monkeypatch):
+    first = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims))
+    assert first["status"] == "prepared", first
+    contract = contract_of(first)
+    record, raced = WorkmapStore.record_prepared, []
+
+    def raised_first(self, *args, **kwargs):
+        # Another writer raises the stage's risk after the claims passed again and before the package is recorded.
+        raced.append(True)
+        WorkmapStore(served).apply(TASK, [{"op": "update_node", "id": "map-code", "risk": "critical"}])
+        return record(self, *args, **kwargs)
+
+    monkeypatch.setattr(WorkmapStore, "record_prepared", raised_first)
+    again = await call("get_subagent_context", request(workmap_node="map-code", context=contract["context"],
+                                                       artifact_manifest=contract["artifact_manifest"]))
+    assert raced and again["status"] == "error", again
+    assert (again["errors"][0]["code"], again["errors"][0]["path"]) == ("risk_changed", "$.workmap_node")
 
 
 @pytest.mark.asyncio
@@ -986,16 +1045,12 @@ async def test_a_contradiction_recorded_in_another_workspace_is_refused(artifact
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [OSError("disk gone"), {"node": "map-code", "result_sha256": None,
-                                                           "at": None, "current": True}])
 async def test_a_contradiction_whose_result_record_cannot_be_read_is_refused(artifact_worker_tree, served,
-                                                                            held_claims, monkeypatch, answer):
+                                                                            held_claims, monkeypatch):
     revision, sha = await contradicting("map-code", held_claims, held_claims[0])
 
     def unreadable(self, task_id, contract_revision):
-        if isinstance(answer, Exception):
-            raise answer
-        return {**answer, "result_sha256": sha}
+        raise OSError("disk gone")
 
     monkeypatch.setattr(WorkmapStore, "result_record", unreadable)
     before = stored_claims(served)

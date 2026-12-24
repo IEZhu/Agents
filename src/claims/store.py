@@ -303,7 +303,7 @@ class ClaimStore:
     def record(self, *, subject: object, claim: object, verdict: object, level: object,
                importance: object = "load_bearing", volatility: object = "normal",
                evidence: object = None, contract_revision: object = None,
-               result_sha256: object = None, evidence_check: Callable[[], float] | None = None) -> dict:
+               result_sha256: object = None, check: Callable[[], None] | None = None) -> dict:
         """Append one verdict and return the claim's state before and after it.
 
         A verdict that cites a worker result, by both ``contract_revision`` and ``result_sha256``,
@@ -311,14 +311,12 @@ class ClaimStore:
         citing the same result again writes nothing and answers ``duplicate`` with the claim as it
         stands. A caller that cannot tell whether its write arrived repeats it.
 
-        ``evidence_check`` checks the cited evidence, for a caller whose evidence can stop holding
-        while the verdict waits (a worker's result, whose node another session may prepare again:
+        ``check`` checks the cited evidence, for a caller whose evidence can stop holding while the
+        verdict waits (a worker's result, whose node another session may prepare again:
         binding.contradiction). It is called under the store's lock, after the duplicate check and
-        immediately before the append, so nothing is awaited between what it reads and the write.
-        It raises to refuse the verdict, or returns when the evidence came to exist (the time the
-        worker's result was recorded). A claim that holds the opposite verdict from that time on
-        was checked after the evidence, so the verdict is refused with ``stale_evidence`` instead
-        of becoming the newest one and burying that check.
+        immediately before the append, so nothing is awaited between what it reads and the write,
+        and it raises to refuse the verdict. It does not place the verdict by when its evidence came
+        to exist: a verdict that passes is filed at the time it is recorded, as every verdict is.
         """
         subject = _text("subject", subject, SUBJECT_MAX)
         claim = _text("claim", claim, CLAIM_MAX)
@@ -347,15 +345,8 @@ class ClaimStore:
                 held = existing.attested(verdict, contract_revision, result_sha256)
                 if held is not None:
                     return {"status": "duplicate", "event_id": held["id"], "claim": view(existing, before)}
-            evidence_at = evidence_check() if evidence_check is not None else None
-            if existing is not None and evidence_at is not None:
-                later = next((other for other in reversed(existing.events)
-                              if other["verdict"] != verdict and _seconds(other["at"]) >= evidence_at), None)
-                if later is not None:
-                    raise ClaimError("stale_evidence",
-                                     f"the claim was {later['verdict']} at {later['at']}, not before this "
-                                     f"evidence of {_iso(evidence_at)}: that check is the newer one, so check "
-                                     "the claim again instead of recording the older evidence")
+            if check is not None:
+                check()
             event = {"v": FORMAT_VERSION, "id": uuid.uuid4().hex[:12], "key": key, "at": _iso(now),
                      "subject": subject, "claim": claim, "verdict": verdict, "level": level,
                      "importance": importance, "volatility": volatility, "evidence": evidence,

@@ -57,9 +57,8 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    key is the worker's word, so the server checks such a refutation before it writes it:
    the claim must be one of those the node's package pinned, and the node must still hold
    that contract's result under that hash. It refuses a key the package never held and a
-   reworded statement, which is another claim (`not_pinned`); references that are not the
-   node's current result (`stale_contract`, `no_result`, `result_mismatch`); and a claim
-   confirmed again since the result was recorded (`stale_evidence`). A refused
+   reworded statement, which is another claim (`not_pinned`), and references that are not
+   the node's current result (`stale_contract`, `no_result`, `result_mismatch`). A refused
    contradiction is a report to check, not a verdict to record without the references.
    When you cannot tell whether the call arrived, repeat it: a claim takes one result's
    refutation once, and the repeat answers `duplicate`. A claim that turns `contested` is a

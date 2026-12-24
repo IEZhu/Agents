@@ -74,11 +74,20 @@ with `attempt_reused` before anything is published, and a new package needs a ne
 `attempt_id`. So is a retry with keys whose attempt's contract was first prepared
 without them, such as one on a caller's `artifact_manifest` that holds the same facts
 text, once its package is assembled: a contract never gains known claims after its
-first preparation, nor loses them. A package bound to no node finds its manifest in
+first preparation, nor loses them. The other way round, the manifest and stored context
+of a contract first prepared with keys, passed back through `artifact_manifest`, give
+that same contract, whose context still tells a worker that has not run yet not to
+re-prove the pinned facts. So the server checks the keys its first `prepared` event
+recorded as it checks a retry that names them, at the node's current risk, refuses one
+that no longer passes with the same `invalid_request` (at `$.artifact_manifest`), and
+records the package only while the node still has that risk (`risk_changed`). A
+package bound to no node finds its manifest in
 the server process's
 memory, which holds the 256 most recent, is lost at a restart and reuses one only
 while at least 12 hours of its lifetime remain; a request without `task_id` is never
-reused, and otherwise the retry pins a new manifest, which makes a new contract. Every
+reused, and otherwise the retry pins a new manifest, which makes a new contract. Nothing
+records which keys an unbound package pinned, so one prepared again through
+`artifact_manifest` is checked as any caller's manifest is, for its integrity only. Every
 unbound package of one task with the same keys shares that one manifest, so releasing
 it ends every such worker's access. Two such preparations that overlap each pin a
 manifest, and the one that finishes second takes the manifest stored first only while
@@ -121,9 +130,8 @@ served. Anything else is refused, and nothing is written:
 | `workmap_unbound` | The package was bound to no work-map node, so the server holds no result of it |
 | `contract_unknown` | The installation stores no contract for that revision (packages are kept seven days), so nothing says what its package pinned |
 | `workspace_mismatch` | The package pinned the claims of another workspace |
-| `stale_evidence` | The claim was confirmed at or after the time the result was recorded, so that check is newer than the result |
 | `invalid_request` | `contract_revision` or `result_sha256` is missing: a refutation cites both or neither |
-| `workmap_unavailable` or another store code | The work map could not be read, or does not say when the result was recorded |
+| `workmap_unavailable` or another store code | The work map could not be read |
 
 The server runs these checks inside the claims store's write: under its lock, once it
 found that the claim does not already hold that result's refutation, and immediately
@@ -136,11 +144,27 @@ as the [orchestrate flow](../flows/orchestrate.md) orders, never meets this; a
 re-attempt sent alongside the refutation, or by a parent in another session that works
 on the same map, can.
 
+The checks compare no times. A refutation that passes them is filed when it is
+recorded, as every verdict is, also when the claim was confirmed after the worker's
+result was recorded or in the same second: it then becomes the claim's newest verdict,
+and a claim it turns `contested` is a reason to verify again. Placing late evidence, a
+verdict whose evidence is older than a verdict the claim already holds, is the claims
+store's evidence-date rule (#875), not this check's; the store itself files every
+verdict at the time it is recorded, never before the claim's newest one.
+
 A refused contradiction is a report to check, not a verdict to record another way:
 verify the claim and record what that check finds. A worker's result refutes only a
 fact its package pinned, so a refutation of any other claim cites no worker result: it
-is recorded with its evidence and without the two references. A confirmation's
-references stay as the caller gives them.
+is recorded with its evidence and without the two references. That is a deliberate
+change: before `known_claims` (#998), `claim_record` kept a refutation's two references
+as given for any claim. A refutation that cites a worker result now needs a known claim
+that the package pinned, on a package bound to a work-map node, because only then does
+the server hold a record that shows the worker was given the fact and that the result is
+its node's. A parent that records an ordinary worker's refutation, from a package bound to
+no node or of a claim its package did not pin, gives the result as ordinary evidence,
+where it can name it as text; without the references such a verdict gets no `duplicate`
+answer, so it is repeated only once `claim_lookup` shows that the first call did not
+arrive. A confirmation's references stay as the caller gives them, as before.
 
 The work map and the claims store are written separately, so a parent interrupted
 between the two cannot tell whether its refutation arrived. It repeats the call: a

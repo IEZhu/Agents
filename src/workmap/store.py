@@ -1129,12 +1129,11 @@ class WorkmapStore:
     def result_record(self, task_id: object, contract_revision: object) -> dict | None:
         """What the map recorded as a contract's result, or None when it has none.
 
-        {node, result_sha256, at, current, known_claims}: ``at`` is when the result was recorded, as
-        the store stamped it, or None for a stamp the store does not write; ``current`` says whether
-        the node still runs that contract, which is when the result is the one the node holds and
-        serves; ``known_claims`` are the claim keys whose facts the server pinned in the contract's
-        package, as the contract's first prepared event recorded them (_pinned_claims), and empty when
-        it pinned none.
+        {node, result_sha256, current, known_claims}: ``current`` says whether the node still runs
+        that contract, which is when the result is the one the node holds and serves;
+        ``known_claims`` are the claim keys whose facts the server pinned in the contract's package,
+        as the contract's first prepared event recorded them (_pinned_claims), and empty when it
+        pinned none.
         """
         task_id = _task_id(task_id)
         records = self._read(f"{map_key(task_id)}.jsonl")
@@ -1144,9 +1143,17 @@ class WorkmapStore:
             return None
         node = workmap.nodes[event["id"]]
         return {"node": node["id"], "result_sha256": event["result_sha256"],
-                "at": event["at"] if _is_stamp(event.get("at")) else None,
                 "current": node["refs"].get("contract_revision") == contract_revision,
                 "known_claims": _pinned_claims(records, contract_revision) or []}
+
+    def pinned_claims(self, task_id: object, contract_revision: object) -> list[str]:
+        """The claim keys whose facts the server pinned in a contract's package, as the contract's first
+        prepared event recorded them (_pinned_claims); empty when it pinned none or the map holds no
+        prepared event of it."""
+        task_id = _task_id(task_id)
+        records = self._read(f"{map_key(task_id)}.jsonl")
+        self._existing_map(records, task_id)
+        return _pinned_claims(records, contract_revision) or []
 
     # --- parent writes -------------------------------------------------------------
 
