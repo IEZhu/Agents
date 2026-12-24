@@ -751,7 +751,7 @@ any other.
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
   with the context-size audit before merging.
-  `carry` took the `workmap_update` description to about 1,940 characters, counted with
+  `carry` took the `workmap_update` description to about 1,960 characters, counted with
   the docstring indent an interpreter before Python 3.13 keeps; a test holds it below the
   2,048 at which Claude Code cuts a description, so a further sentence there needs one
   taken out.
