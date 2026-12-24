@@ -17,15 +17,16 @@ There are two answers, chosen by what the finding leaves open:
   parent expects.
 
 Everything here is deterministic: patterns over the brief's own English words first, then
-read-only git queries about a worktree the brief names, when it is a checkout of the
-caller's workspace repository. No model reads the brief, so a pattern can miss a
+read-only git queries about a worktree the brief names, when the caller's workspace
+repository lists it as a checkout. No model reads the brief, so a pattern can miss a
 paraphrase and can match a sentence that only mentions the rule. An entry that names the
 result format is therefore taken to have settled its relation to it and is not refused;
 that is also the sentence a worker needs to read next to the ban.
 """
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+import contextvars
 from dataclasses import dataclass
 from itertools import islice
 import logging
@@ -102,6 +103,12 @@ def _ban(named: str, companions: str, literal: str = "") -> re.Pattern[str]:
     en dashes or em dashes" does; a comma right after the prohibition ends it ("No, use
     headings"). ``literal`` is a spelling that counts only as the object of the first order:
     an em dash followed by "not" is ordinary punctuation.
+
+    A run of these words reads one way only: no spelling in the lists is also a run of others,
+    and none is listed twice, so "bullet lists" is "bullet" and then "lists". A spelling that
+    could be read two ways would double the readings of every repetition of it, and a long run
+    that bans nothing would then keep the search going longer than any request can wait
+    (CWE-1333).
     """
     filler = rf"(?:(?:{_VERB}|{_WORD}|{companions}){_GAP})*"
     things = f"{named}|{literal}" if literal else named
@@ -116,7 +123,8 @@ _SEPARATOR_BAN = _ban(
     literal="\N{EM DASH}(?=['\"`)\\]]|\\s*(?:characters?|chars?|symbols?|signs?)\\b)")
 _HEADINGS_BAN = _ban(
     r"(?:(?:sub-?)?headings?|(?:markdown|md|section)[ -]headers?)\b",
-    r"markdown|md|section|sections|h[1-6]|top-level|title|bold|italics?|lists?|bullets?|bullet (?:points?|lists?)"
+    # "bullet lists" is "bullet" and "lists" here: a two-word spelling of it would read it twice over.
+    r"markdown|md|section|sections|h[1-6]|top-level|title|bold|italics?|lists?|bullets?|bullet points?"
     r"|tables?|lead-ins?|formatting|emphasis|numbered|nested")
 _JSON = r"(?<![\w./-])json\b"  # the word, not the end of config.json
 _JSON_KIND = r"(?:(?:valid|raw|pure|strict|plain|bare|a|an|one|single)\s+)*"
@@ -411,30 +419,61 @@ def _common_dir(workspace: str) -> str | None:
     return os.path.join(gitdir, common) if common else None
 
 
-def _belongs(path: str, common: str) -> bool:
-    """Whether ``path`` is a checkout of the repository whose common directory is ``common``.
+def _key(path: str) -> str:
+    """``path`` as a string to compare: normalized, and in one case where the system ignores case.
 
-    The path comes from a brief, so of it only what this repository names is read: the main
-    checkout's .git is ``common`` itself, and each linked worktree's entry in ``common``
-    names the .git file of its checkout (``gitdir``), which is then read to confirm that it
-    names that entry back. Another directory is told apart by file identity, without a read.
+    Nothing is looked up, so a symlink or another spelling of a directory is another key.
     """
-    dot_git = os.path.join(path, ".git")
-    if os.path.isdir(dot_git):
-        return _same(dot_git, common)
-    if not os.path.isfile(dot_git):
-        return False
+    return os.path.normcase(os.path.normpath(path))
+
+
+# A UNC share or a Windows device path (\\server\share, //server/share, \\?\, \\.\): a lookup there
+# can contact another machine.
+_REMOTE = re.compile(r"[\\/]{2}")
+
+
+def _checkouts(common: str, workspace: str) -> dict[str, str | None]:
+    """The checkouts of the repository whose common directory is ``common``, by ``_key``.
+
+    Each linked worktree has an entry in ``common``/worktrees whose ``gitdir`` file names the
+    .git file of its checkout, absolute or relative to the entry; the checkout maps to its
+    entry. The workspace, and the main checkout when ``common`` is a .git directory, are the
+    repository's own and map to None. Only the workspace and the repository's files are read
+    here, never a path a brief names.
+    """
+    common = os.path.normpath(common)
+    listed: dict[str, str | None] = {}
     try:
         with os.scandir(os.path.join(common, "worktrees")) as listing:
             entries = [entry.path for entry in islice(listing, MAX_LINKED_WORKTREES)]
     except OSError:
-        return False
+        entries = []
     for entry in entries:
-        named = _pointer(os.path.join(entry, "gitdir"))  # absolute, or relative to the entry
-        if named is not None and _same(os.path.join(entry, named), dot_git):
-            gitdir = _gitdir(path)
-            return gitdir is not None and _same(gitdir, entry)
-    return False
+        named = _pointer(os.path.join(entry, "gitdir"))
+        if named is not None:
+            listed[_key(os.path.dirname(os.path.normpath(os.path.join(entry, named))))] = entry
+    if os.path.basename(common) == ".git":
+        listed[_key(os.path.dirname(common))] = None
+    listed[_key(workspace)] = None
+    return listed
+
+
+def _belongs(path: str, checkouts: dict[str, str | None]) -> bool:
+    """Whether ``path``, a path a brief names, is one of the repository's ``checkouts``.
+
+    It is compared with them as a string before anything touches it: a UNC or device path,
+    and a path that no checkout has (another spelling of one included), are skipped without a
+    lookup, so a brief can make the server neither contact a network share nor read another
+    directory. A linked worktree that matches is then confirmed from its own side: its .git
+    file has to name the entry that lists it.
+    """
+    if _REMOTE.match(path) or (key := _key(path)) not in checkouts:
+        return False
+    entry = checkouts[key]
+    if entry is None:
+        return True
+    gitdir = _gitdir(path)
+    return gitdir is not None and _same(gitdir, entry)
 
 
 # --- the base of a named worktree ----------------------------------------------------------------
@@ -543,25 +582,29 @@ def base_mismatch(named: NamedWorktree, deadline: float = float("inf")) -> Diagn
 def _inspected(worktrees: tuple[NamedWorktree, ...], workspace: str, deadline: float) -> list[Diagnostic]:
     """The refusals for those of ``worktrees`` that are checkouts of the workspace's repository."""
     common = _common_dir(workspace)
+    checkouts = _checkouts(common, workspace) if common is not None else {}
     found = []
-    for named in worktrees if common is not None else ():
+    for named in worktrees if checkouts else ():
         if time.monotonic() >= deadline:
             break
-        if _belongs(named.path, common) and (refusal := base_mismatch(named, deadline)) is not None:
+        if _belongs(named.path, checkouts) and (refusal := base_mismatch(named, deadline)) is not None:
             found.append(refusal)
     return found
 
 
-def inspect_worktrees(preflight: Preflight, workspace: str | None) -> Preflight:
+def inspect_worktrees(preflight: Preflight, workspace: str | Callable[[], str | None] | None) -> Preflight:
     """``preflight`` with the base of its worktrees checked, of those in the workspace's repository.
 
-    ``workspace`` is the directory the caller is granted. A named worktree is inspected only
-    when it is a checkout of the repository holding it (``_belongs``); any other is skipped
-    without a diagnostic, and so is every worktree when there is no workspace. The inspection
-    reads the disk and asks git about paths a brief chose, so it runs in a thread of its own
-    and is given up after DEADLINE seconds in all: a stalled filesystem then holds that thread
-    and no shared worker, and the worktrees stay unchecked. While MAX_INSPECTIONS such threads
-    are running, nothing more is inspected.
+    ``workspace`` is the directory the caller is granted, or a function that finds it, which
+    is then called in the inspection's own thread and under its deadline: the MCP endpoint
+    resolves its caller's workspace there, so that a path lookup that stalls holds neither the
+    server's loop nor a shared worker. A named worktree is inspected only when the workspace's
+    repository lists it as a checkout (``_belongs``); any other is skipped without a
+    diagnostic, and so is every worktree when there is no workspace. The inspection reads the
+    disk and asks git about paths a brief chose, so it runs in a thread of its own and is given
+    up after DEADLINE seconds in all, finding the workspace included: a stalled filesystem then
+    holds that thread and no shared worker, and the worktrees stay unchecked. While
+    MAX_INSPECTIONS such threads are running, nothing more is inspected.
     """
     unchecked = Preflight(preflight.refusals, preflight.warnings)
     if not preflight.worktrees or preflight.refusals or workspace is None or not _SLOTS.acquire(blocking=False):
@@ -570,7 +613,9 @@ def inspect_worktrees(preflight: Preflight, workspace: str | None) -> Preflight:
 
     def run() -> None:
         try:
-            found.extend(_inspected(preflight.worktrees, workspace, deadline))
+            root = workspace() if callable(workspace) else workspace
+            if root is not None:
+                found.extend(_inspected(preflight.worktrees, root, deadline))
         except Exception:  # advisory: whatever goes wrong leaves the worktrees unchecked
             logger.warning("The brief preflight could not inspect the named worktrees", exc_info=True)
         finally:
@@ -578,7 +623,9 @@ def inspect_worktrees(preflight: Preflight, workspace: str | None) -> Preflight:
             done.set()
 
     try:
-        threading.Thread(target=run, name="brief-preflight", daemon=True).start()
+        # In the caller's context: finding the workspace may read the request's own variables.
+        threading.Thread(target=contextvars.copy_context().run, args=(run,), name="brief-preflight",
+                         daemon=True).start()
     except RuntimeError:  # no thread to be had
         _SLOTS.release()
         return unchecked

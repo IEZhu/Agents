@@ -169,22 +169,30 @@ three named worktrees are checked. Whatever git cannot answer leaves the worktre
 unchecked and the package prepared: a directory that is absent on the server's machine, is
 no repository or is one git distrusts, a parent the repository does not know, no default
 branch, no git, a query that takes over three seconds, or an inspection that has not
-finished within five seconds in all. The inspection, from the first directory lookup to
-the last git query, runs in a thread of its own that the preparation stops waiting for at
-that deadline, so a stalled filesystem holds no shared worker; at most four such threads
-run at once, and while four are held nothing more is inspected. A worktree the host
+finished within five seconds in all. The inspection, from resolving the caller's
+workspace to the last git query, runs in a thread of its own that the preparation stops
+waiting for at that deadline, so a stalled filesystem holds neither the server's event
+loop nor a shared worker; at most four such threads run at once, and while four are held
+nothing more is inspected and no workspace is resolved for it. A worktree the host
 creates when it launches the worker does not exist at preparation and cannot be checked
 here.
 
-**Only the workspace's repository.** A worktree is inspected only when it is a checkout of
-the caller's workspace repository: its main checkout, whose `.git` directory is the
-repository's, or a linked worktree, wherever it lies, that the repository's own list
-(`.git/worktrees/*/gitdir`) names and whose `.git` file names that entry back. The
-workspace is the root the call resolves, with `workspace` read as the work-map tools read
-it, and its repository is the one that root is a checkout of, never one above it; a
-workspace argument outside the registered root does not widen it. Any other directory is
-skipped without a diagnostic: git never runs in it, and of a directory the repository's
-list does not name no file is read, so no answer tells anything about another
+**Only the workspace's repository.** A worktree is inspected only when the caller's
+workspace repository lists it as a checkout: the workspace itself, the main checkout (the
+directory that holds the repository's `.git` directory), or a linked worktree, wherever it
+lies, whose checkout the repository's own list names (`.git/worktrees/*/gitdir`, absolute
+or relative to the entry). The path the brief names is compared with these as a string,
+normalized (on Windows also case-folded) but never resolved, before anything touches it,
+so a worktree has to be named as the list records it, which is how `git worktree list`
+prints it: a symlink to a checkout, or another spelling of one, is skipped. A linked
+worktree that matches is then confirmed from its own side, whose `.git` file has to name
+that entry back. A UNC or device path (`\\server\share\...`, `//server/share/...`,
+`\\?\...`, `\\.\...`) is skipped before any lookup, even where the list names it, since
+on Windows a lookup there can contact another machine. The workspace is the root the call
+resolves, with `workspace` read as the work-map tools read it, and its repository is the
+one that root is a checkout of, never one above it; a workspace argument outside the
+registered root does not widen it. Any other directory is skipped without a diagnostic:
+it is never looked up and git never runs in it, so no answer tells anything about another
 repository's refs. A caller whose workspace does not resolve, or is no checkout, gets no
 worktree inspected.
 

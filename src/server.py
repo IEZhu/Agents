@@ -1486,10 +1486,48 @@ async def _with_drift_warnings(response: str) -> str:
         return response
 
 
-async def _preflight_workspace(ctx, workspace) -> str | None:
-    """The caller's workspace root, whose repository alone the brief preflight inspects; None when none resolves."""
+class _ServerLoopSession:
+    """An MCP session for a resolution that runs in another thread: roots/list is sent from the server's loop."""
+
+    def __init__(self, session, loop):
+        self._session, self._loop = session, loop
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._session, name)
+
+    async def list_roots(self):
+        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(self._session.list_roots(), self._loop))
+
+
+class _ServerLoopContext:
+    """``ctx`` for a resolution that runs in another thread, whose session is used from the server's loop."""
+
+    def __init__(self, ctx, loop):
+        self._ctx, self._loop = ctx, loop
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return getattr(self._ctx, name)
+
+    @property
+    def session(self):
+        return _ServerLoopSession(self._ctx.session, self._loop)
+
+
+def _preflight_workspace(ctx, workspace, loop) -> str | None:
+    """The caller's workspace root, whose repository alone the brief preflight inspects; None when none resolves.
+
+    Called in the preflight's inspection thread, under its deadline (CR #1056): the path lookups
+    of the resolution then block that thread instead of ``loop``, the server's, while the one
+    request the resolution may make of the client, roots/list, is still sent from ``loop``,
+    where the session lives.
+    """
     try:
-        client = await resolve_client_context(ctx, workspace, allow_install_fallback=False)
+        client = asyncio.run(resolve_client_context(_ServerLoopContext(ctx, loop), workspace,
+                                                    allow_install_fallback=False))
         return str(client.workspace_root())
     except (WorkspaceError, OSError, RuntimeError):
         return None
@@ -1539,9 +1577,10 @@ async def get_subagent_context(
     `worktree <absolute path>` and its required parent in the same sentence as
     `cut from <ref> <commit>`, or `cut from <ref>` alone: a worktree that git shows lacks
     that commit, or without a commit holds nothing of that ref beyond the default branch, is
-    refused (worktree_base_mismatch); one that is no checkout of the workspace's repository,
-    or that the server cannot read, is not checked. A write path that is not absolute still
-    prepares, and the receipt's warnings name it (relative_write_path).
+    refused (worktree_base_mismatch); one that the workspace's repository does not list as a
+    checkout under that path, a UNC or device path, or one that the server cannot read is not
+    checked. A write path that is not absolute still prepares, and the receipt's warnings name
+    it (relative_write_path).
 
     workspace finds that repository and, with workmap_node, the map as workmap_update does:
     there a workspace outside the registered root is refused with workspace_mismatch, and
@@ -1563,8 +1602,10 @@ async def get_subagent_context(
                                                 ("artifact_manifest", artifact_manifest)) if value is not None}
     preflight = await asyncio.to_thread(subagent_preflight.check_arguments, {**arguments, **supplied})
     if preflight is not None and preflight.worktrees:
+        # The workspace is found in the inspection's thread, under its deadline, never on this loop.
+        loop = asyncio.get_running_loop()
         preflight = await asyncio.to_thread(subagent_preflight.inspect_worktrees, preflight,
-                                            await _preflight_workspace(ctx, workspace))
+                                            lambda: _preflight_workspace(ctx, workspace, loop))
     if preflight is not None and preflight.refusals:
         return PreparationResponse(PreparationError(errors=list(preflight.refusals)))
     workmap_root = None

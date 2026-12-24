@@ -1,8 +1,11 @@
 """The brief preflight of get_subagent_context (#895): what is refused, what is warned about, what passes."""
+import asyncio
 import builtins
+import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -165,7 +168,8 @@ def test_the_settlement_covers_only_its_own_entry(worker_tree):
     "brief_forbids_headings": [
         "no headings", "without headings", "Do not use headings", "Don't add headings", "no markdown headings",
         "avoid headings and bullet lists", "No bold, lists or headings", "headings are not allowed",
-        "never use markdown headers", "no section headers", "No H2 headings"],
+        "never use markdown headers", "no section headers", "No H2 headings", "No bullet lists or headings.",
+        "No bullet points, tables or headings"],
     "brief_demands_json": [
         "JSON only", "Respond with JSON only.", "Return only JSON", "Reply in JSON", "Answer in JSON.",
         "Reply with a single JSON object", "Return your answer as JSON", "Your reply must be valid JSON",
@@ -193,6 +197,50 @@ def test_the_ways_a_brief_states_the_rule(code, text):
 ])
 def test_a_sentence_that_only_mentions_the_thing_is_no_conflict(text):
     assert conflicts(text) == set()
+
+
+def search_seconds(cases, timeout=20):
+    """How long the search of each (pattern, text) in ``cases`` takes, timed in a child process.
+
+    A search that backtracks without end cannot hang the suite there: the child is stopped
+    after ``timeout`` seconds and the test fails.
+    """
+    program = ("import json, re, sys, time\n"
+               "seconds = []\n"
+               "for source, flags, text in json.load(sys.stdin):\n"
+               "    pattern = re.compile(source, flags)\n"
+               "    started = time.perf_counter()\n"
+               "    pattern.search(text)\n"
+               "    seconds.append(time.perf_counter() - started)\n"
+               "print(json.dumps(seconds))\n")
+    payload = json.dumps([[pattern.pattern, pattern.flags, text] for pattern, text in cases])
+    try:
+        done = subprocess.run([sys.executable, "-I", "-c", program], input=payload, capture_output=True, text=True,
+                              timeout=timeout, check=True)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"A pattern of the preflight was still searching after {timeout} seconds")
+    return json.loads(done.stdout)
+
+
+# A run of words that a ban may hold between the prohibition and its object, with no object after it
+# (CR #1056): every way the filler can read the run is tried before the search gives up.
+LONG_RUNS = ["No " + "bullet lists " * 100 + "x", "No " + "bullet lists " * 307 + "x",
+             "No " + "bullet points " * 285 + "x", "No " + "en dashes " * 399 + "x",
+             "Do not use " + "use any " * 498 + "x", "Reply only " + "only valid " * 362 + "x"]
+
+
+def test_a_long_run_of_filler_is_answered_at_once():
+    """Each run of words reads one way only, so a run near the 4,000-character limit of an entry that
+    bans nothing costs as little as a short one; it used to backtrack for longer than any request waits."""
+    assert max(map(len, LONG_RUNS)) <= 4000
+    cases = [(rule.pattern, subagent_preflight._plain(text)) for rule in subagent_preflight.format_rules()
+             for text in LONG_RUNS]
+    seconds = search_seconds(cases)
+    assert max(seconds) < 0.25, seconds
+    for text in LONG_RUNS[:2]:  # and the preparation's own check, now that it cannot hang
+        started = time.monotonic()
+        assert conflicts(text) == set()
+        assert time.monotonic() - started < 1
 
 
 def test_the_separator_rule_follows_the_separator_the_format_writes(monkeypatch):
@@ -559,6 +607,101 @@ def test_a_git_file_that_points_into_the_repository_does_not_make_a_checkout(wor
     assert not [command for command in queried if "-C" in command]
 
 
+def spy_on_lookups(monkeypatch):
+    """Record every path that is looked up or opened while the test runs, in any thread."""
+    touched = []
+
+    def recording(function):
+        def record(*args, **kwargs):
+            if args and isinstance(args[0], (str, bytes, os.PathLike)):
+                touched.append(os.fsdecode(args[0]))
+            return function(*args, **kwargs)
+        return record
+
+    for module, names in ((os, ("stat", "lstat", "scandir", "listdir")),
+                          (os.path, ("exists", "lexists", "isdir", "isfile", "islink", "samefile", "realpath"))):
+        for name in names:
+            monkeypatch.setattr(module, name, recording(getattr(module, name)))
+    monkeypatch.setattr(subagent_preflight, "open", recording(builtins.open), raising=False)
+    return touched
+
+
+def under(paths, *roots):
+    """Those of ``paths`` that are one of ``roots`` or lie inside one."""
+    roots = [str(root) for root in roots]
+    return [path for path in paths if any(path == root or path.startswith(root + os.sep) for root in roots)]
+
+
+def test_a_path_the_repository_does_not_list_is_never_looked_up(worker_tree, trees, tmp_path, monkeypatch):
+    """Membership is told from the repository's own worktree list and the workspace, compared as strings
+    before the named path is touched (CR #1056): a directory the list does not name is never looked up,
+    whatever it holds, and git never runs there."""
+    plain, other, rogue = tmp_path / "plain", tmp_path / "other", tmp_path / "rogue"
+    for directory in (plain, other, rogue):
+        directory.mkdir()
+    git(other, "init", "-q", "-b", "main")  # another repository
+    commit(other, "other.txt")
+    entry = (trees.on_default / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip()
+    (rogue / ".git").write_text(f"gitdir: {entry}\n", encoding="utf-8")  # names an entry of the repository
+    unlisted = [plain, other, rogue, tmp_path / "absent"]
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(trees.on_default, target_is_directory=True)  # a listed checkout spelled another way
+        unlisted.append(alias)
+    except OSError:  # no symlinks without the privilege on Windows
+        pass
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    touched = spy_on_lookups(monkeypatch)
+    for path in unlisted:
+        assert prepared_in(trees.main, request(scope=[named(path, "cut from feature")])).warnings is None, path
+    assert under(touched, *unlisted) == []
+    assert not [command for command in queried if "-C" in command]
+    # The checkout the list names is looked up, inspected and refused.
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))) == {
+        "worktree_base_mismatch"}
+    assert under(touched, trees.on_default)
+
+
+@pytest.mark.parametrize("path", ["\\\\server\\share\\unc-1", "//server/share/unc-2", "/\\server\\share\\unc-3",
+                                  "\\\\?\\UNC\\server\\share\\unc-4", "\\\\?\\C:\\repos\\device-5",
+                                  "\\\\.\\C:\\repos\\device-6"])
+def test_a_unc_or_device_path_is_refused_before_any_lookup(worker_tree, trees, monkeypatch, path):
+    """A UNC share or a device path is skipped before anything is looked up, even where the repository's
+    list names it (CR #1056): on Windows a lookup there can contact another machine."""
+    entry = trees.main / ".git" / "worktrees" / "remote"
+    entry.mkdir()
+    (entry / "gitdir").write_text(path + "/.git\n", encoding="utf-8")
+    scope = [f"Work in the worktree {path} (cut from feature)."]
+    assert [worktree.path for worktree in subagent_preflight.check(PreparationRequest.model_validate(
+        request(scope=scope))).worktrees] == [path]
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    touched = spy_on_lookups(monkeypatch)
+    assert prepared_in(trees.main, request(scope=scope)).warnings is None
+    name = re.split(r"[\\/]", path)[-1]
+    assert not [looked_up for looked_up in touched if name in looked_up]
+    assert not [command for command in queried if "-C" in command]
+
+
+def test_a_worktree_listed_by_a_relative_path_is_found(worker_tree, trees):
+    """git may record a checkout relative to its entry (worktree.useRelativePaths): it is the same one."""
+    relative = trees.main.parent / "relative"
+    git(trees.main, "-c", "worktree.useRelativePaths=true", "worktree", "add", "-q", "-b", "work-5", str(relative),
+        "main")
+    if os.path.isabs((trees.main / ".git" / "worktrees" / "relative" / "gitdir").read_text(encoding="utf-8").strip()):
+        pytest.skip("this git records a worktree by its absolute path only")
+    assert codes(prepare_in(trees.main, request(scope=[named(relative, "cut from feature")]))) == {
+        "worktree_base_mismatch"}
+
+
+def test_a_listed_path_that_holds_another_checkout_now_is_not_inspected(worker_tree, trees, monkeypatch):
+    """The checkout at a listed path has to name its entry back: one put there since is no worktree of it."""
+    (trees.on_default / ".git").unlink()
+    git(trees.on_default, "init", "-q", "-b", "main")
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    assert prepared_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")])).warnings is None
+    assert not [command for command in queried if "-C" in command]
+
+
 def test_a_stalled_filesystem_is_given_up_after_the_deadline(worker_tree, trees, monkeypatch):
     """A lookup that never returns costs the caller DEADLINE seconds and leaves the worktree unchecked."""
     release = threading.Event()
@@ -585,7 +728,10 @@ def test_no_git_query_outlasts_the_deadline(worker_tree, trees, monkeypatch):
     real = subprocess.run
 
     def run(command, **options):
-        timeouts.append(options["timeout"])
+        # The preflight's own queries, which name their worktree; not the search for git, whose probe
+        # of macOS's /usr/bin/git runs xcode-select with a timeout of its own (CR #1056).
+        if "-C" in command:
+            timeouts.append(options["timeout"])
         return real(command, **options)
 
     monkeypatch.setattr(subagent_preflight, "DEADLINE", 2)
@@ -796,6 +942,84 @@ async def test_the_workspace_is_resolved_only_for_a_worktree_to_inspect(worker_t
     await call("get_subagent_context", request(scope=[named(trees.on_feature, "cut from feature")],
                                                workspace=str(trees.main)))
     assert resolved == [str(trees.main)]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_workspace_resolution_holds_neither_the_loop_nor_the_preparation(worker_tree, trees,
+                                                                                         monkeypatch, workspace_of):
+    """The caller's workspace is resolved in the inspection's own thread, under its deadline (CR #1056): a
+    path lookup there that never returns leaves the worktree unchecked, and the server's loop goes on
+    serving other work meanwhile."""
+    workspace_of(trees.main)
+    release, real = threading.Event(), server.resolve_client_context
+
+    async def stalled(ctx, workspace, **options):
+        release.wait(10)  # a path lookup that does not return, as synchronous as a stalled resolve()
+        return await real(ctx, workspace, **options)
+
+    monkeypatch.setattr(subagent_preflight, "DEADLINE", 0.5)
+    monkeypatch.setattr(server, "resolve_client_context", stalled)
+    ticks = []
+
+    async def tick():
+        while True:
+            ticks.append(time.monotonic())
+            await asyncio.sleep(0.05)
+
+    ticker = asyncio.create_task(tick())
+    started = time.monotonic()
+    try:
+        response = await call("get_subagent_context", request(scope=[named(trees.on_default, "cut from feature")]))
+        elapsed = time.monotonic() - started
+    finally:
+        ticker.cancel()
+        release.set()
+        join_inspections()
+    # Unchecked, since it fails open, and answered once the deadline passes, not when the lookup returns.
+    assert response["status"] == "prepared" and elapsed < subagent_preflight.DEADLINE + 1.5, (response, elapsed)
+    assert len(ticks) > 2 and max(later - earlier for earlier, later in zip(ticks, ticks[1:])) < 0.5, ticks
+
+
+@pytest.mark.asyncio
+async def test_a_client_with_roots_is_asked_for_them_on_the_servers_loop(worker_tree, trees, monkeypatch):
+    """Resolved in the inspection's thread, the workspace of a stdio client that declares MCP roots still
+    comes from those roots, which the server asks for on its own loop, where the session lives."""
+    for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
+        monkeypatch.delenv(name, raising=False)
+    engine_config._reset_client_repo_root_cache()
+    loop, asked = asyncio.get_running_loop(), []
+
+    async def list_roots():
+        asked.append(asyncio.get_running_loop() is loop)
+        return SimpleNamespace(roots=[SimpleNamespace(uri=trees.main.as_uri())])
+
+    ctx = SimpleNamespace(session=SimpleNamespace(check_client_capability=lambda capability: True,
+                                                  list_roots=list_roots))
+    try:
+        response = await server.get_subagent_context(**request(scope=[named(trees.on_default, "cut from feature")]),
+                                                     ctx=ctx, workspace=str(trees.main))
+    finally:
+        engine_config._reset_client_repo_root_cache()
+    answer = response.model_dump(mode="json")
+    assert [error["code"] for error in answer["errors"]] == ["worktree_base_mismatch"] and asked == [True]
+
+
+@pytest.mark.asyncio
+async def test_a_workspace_bound_to_the_request_reaches_the_inspection_thread(worker_tree, trees, monkeypatch):
+    """A stdio call whose workspace a hook verified carries it in the request's context, which the
+    inspection's thread runs in as well."""
+    from src import stdio_workspace
+    for name in ("AGENTS_CLIENT_REPO_ROOT", "CLAUDE_PROJECT_DIR", "AGENTS_TRANSPORT"):
+        monkeypatch.delenv(name, raising=False)
+    engine_config._reset_client_repo_root_cache()
+    token = stdio_workspace.request_workspace.set(stdio_workspace.RequestWorkspace(root=trees.main))
+    try:
+        response = await server.get_subagent_context(**request(scope=[named(trees.on_default, "cut from feature")]))
+    finally:
+        stdio_workspace.request_workspace.reset(token)
+        engine_config._reset_client_repo_root_cache()
+    answer = response.model_dump(mode="json")
+    assert [error["code"] for error in answer.get("errors", [])] == ["worktree_base_mismatch"]
 
 
 # --- the codes are documented ---------------------------------------------------------------------
