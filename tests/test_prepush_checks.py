@@ -82,14 +82,26 @@ VALUE_OPTIONS = ("--basetemp", "--capture", "--color", "--confcutdir", "--config
 # Interpreter options whose next word is a value, so `python -W error -m pytest` still runs pytest.
 # Python ends its own options at `-c`, so an interpreter that reaches it runs no module.
 PYTHON_VALUE_OPTIONS = ("-W", "-X")
+
+
+def _program_pattern(names: str) -> re.Pattern[str]:
+    """A program by name, after a directory in either separator and with or without `.exe`.
+
+    A Windows runner spells `.venv\\Scripts\\pytest.exe` for what Linux spells `.venv/bin/pytest`.
+    """
+    return re.compile(rf"(?:\S*[/\\])?(?:{names})(?:\.exe)?")
+
+
 # Programs that take the word pytest as an argument without running it: printing or installing it.
-_NOT_RUNNING_PYTEST = re.compile(r"(?:\S*/)?(?:echo|printf|pip[\d.]*)")
+_NOT_RUNNING_PYTEST = _program_pattern(r"echo|printf|pip[\d.]*")
 _GLOB_CHARACTERS = frozenset("*?[")
-_PYTEST_PROGRAM = re.compile(r"(?:\S*/)?pytest")
-_PYTHON_PROGRAM = re.compile(r"(?:\S*/)?python[\d.]*")
+_PYTEST_PROGRAM = _program_pattern("pytest")
+_PYTHON_PROGRAM = _program_pattern(r"python[\d.]*")
 _ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
-# Where one shell command ends and the next begins.
-_COMMAND_BREAK = re.compile(r"&&|\|\||[;|&\n]")
+# Where one shell command ends and the next begins, when unquoted.
+_COMMAND_BREAKS = frozenset(";&|")
+# What separates the words of a quoted argument, where the word pytest may still stand.
+_INNER_BREAK = re.compile(r"[\s;&|]+")
 # After these, or at the start of a line, an unquoted `#` begins a comment.
 _WORD_BOUNDARY = frozenset(" \t;&|()")
 _UNSUPPORTED_FILTER_SYNTAX = re.compile(r"[?+\[\]{}!\\]")
@@ -181,36 +193,69 @@ def workflow_scripts(document: Mapping) -> list[str]:
     return scripts
 
 
-def without_comment(line: str) -> str:
-    """A script line without its shell comment: from an unquoted, unescaped `#` that begins a word.
+def shell_units(line: str) -> Iterator[tuple[str, bool]]:
+    """A script line in the units the shell quotes by, each with whether it stands unquoted.
 
-    Quotes are tracked within the line only, which is all a pytest command here needs.
+    A unit is one character, or a backslash with the character it escapes: any character outside
+    quotes, the next one inside double quotes, none inside single quotes. Quote characters, what
+    they enclose and escaped characters are not unquoted. Quotes are tracked within the line only,
+    which is all a pytest command here needs; the comment and command readers share this one.
     """
     quote = None
-    at_word_start = True
     position = 0
     while position < len(line):
         character = line[position]
-        if quote:
-            if character == quote:
+        if character == "\\" and quote != "'":
+            unit, unquoted = line[position:position + 2], False
+        else:
+            unit, unquoted = character, quote is None and character not in "'\""
+            if quote is None and character in "'\"":
+                quote = character
+            elif character == quote:
                 quote = None
-            elif character == "\\" and quote == '"':
-                position += 1
-        elif character in "'\"":
-            quote = character
-        elif character == "\\":
-            position += 1
-        elif character == "#" and at_word_start:
+        yield unit, unquoted
+        position += len(unit)
+
+
+def without_comment(line: str) -> str:
+    """A script line without its shell comment: from an unquoted, unescaped `#` that begins a word."""
+    at_word_start = True
+    position = 0
+    for unit, unquoted in shell_units(line):
+        if unit == "#" and unquoted and at_word_start:
             return line[:position]
-        at_word_start = quote is None and character in _WORD_BOUNDARY
-        position += 1
+        at_word_start = unquoted and unit in _WORD_BOUNDARY
+        position += len(unit)
     return line
+
+
+def line_commands(line: str) -> list[list[str]]:
+    """The words of each command of one script line.
+
+    A command ends at an unquoted `;`, `&` or `|` (`&&` and `||` included), a word at an unquoted
+    blank, so a quoted argument stays one word whatever it holds. The words keep their quotes:
+    ``named_test_files`` reads a quoted glob as naming nothing.
+    """
+    commands: list[list[str]] = [[]]
+    word: str | None = None
+    for unit, unquoted in shell_units(line):
+        if unquoted and (unit.isspace() or unit in _COMMAND_BREAKS):
+            if word is not None:
+                commands[-1].append(word)
+                word = None
+            if unit in _COMMAND_BREAKS:
+                commands.append([])
+        else:
+            word = (word or "") + unit
+    if word is not None:
+        commands[-1].append(word)
+    return [words for words in commands if words]
 
 
 def script_commands(script: str) -> list[list[str]]:
     """The words of each command of a step's script, its shell comments dropped."""
-    lines = "\n".join(without_comment(line) for line in script.splitlines())
-    return [command.split() for command in _COMMAND_BREAK.split(lines.replace("\\\n", " "))]
+    lines = "\n".join(without_comment(line) for line in script.splitlines()).replace("\\\n", " ")
+    return [words for line in lines.split("\n") for words in line_commands(line)]
 
 
 def _program_position(words: Sequence[str]) -> int:
@@ -279,12 +324,13 @@ def unread_pytest_commands(script: str) -> list[str]:
     and take its workflow out of the filter rules without a word, so it is reported instead.
     Known not to run pytest, and left out: printing or installing it (`echo`, `printf`, `pip` and
     `python -m pip`, by any path or version, and `uv pip`). A Python running another module may
-    run pytest itself (`python -m coverage run -m pytest`), so it is reported.
+    run pytest itself (`python -m coverage run -m pytest`), so it is reported. The word counts
+    inside a quoted argument too, where `python -c 'import pytest; pytest.main()'` may run it.
     """
     unread = []
     for words in script_commands(script):
         if pytest_arguments(words) is not None or not any(
-                _PYTEST_PROGRAM.fullmatch(word.strip("'\"()")) for word in words):
+                _PYTEST_PROGRAM.fullmatch(part.strip("'\"()")) for word in words for part in _INNER_BREAK.split(word)):
             continue
         index = _program_position(words)
         program = _program(words, index)
@@ -497,20 +543,59 @@ def _inline_links(line: str) -> list[tuple[str, str]]:
     return links
 
 
+def _comment_opening(text: str) -> int | None:
+    """Where the first HTML comment in a stretch of prose opens: a `<!--` neither escaped nor code."""
+    spans = [match.span() for match in _CODE_SPAN.finditer(text)]
+    position = text.find("<!--")
+    while position >= 0:
+        if not _escaped(text, position) and not any(start <= position < end for start, end in spans):
+            return position
+        position = text.find("<!--", position + 1)
+    return None
+
+
+def without_html_comments(lines: Iterable[tuple[int, str]]) -> Iterator[tuple[int, str]]:
+    """The numbered prose lines with the text of each HTML comment replaced by a blank.
+
+    A comment runs from `<!--` to the next `-->`, across lines, and `<!-->` is a whole one, as
+    CommonMark has it. An opening that is escaped or shown as inline code is text; inside a
+    comment, backticks mean nothing. The blank keeps a link from forming across a removed comment.
+    """
+    inside = False
+    for number, line in lines:
+        kept: list[str] = []
+        position = 0
+        while True:
+            if inside:
+                end = line.find("-->", position)
+                if end < 0:
+                    break
+                inside, position = False, end + 3
+            else:
+                start = _comment_opening(line[position:])
+                if start is None:
+                    kept.append(line[position:])
+                    break
+                kept.append(line[position:position + start] + " ")
+                inside, position = True, position + start + 2
+        yield number, "".join(kept)
+
+
 def check_link_labels(root: Path, documents: Iterable[Path]) -> list[str]:
     """One line per inline link whose label spells a repository path other than its destination.
 
     The label may be the destination's path from the repository root, any trailing part of it
     (``pr-review.md`` for ``flows/pr-review.md``) or the path from the document's own directory.
-    External links, links with ordinary text, fenced examples and links shown as inline code are
-    not read; whether the destination exists is what ``scripts/check_docs.py`` checks. A label
+    External links, links with ordinary text, fenced examples, links inside HTML comments and links
+    shown as inline code are not read; whether the destination exists is what
+    ``scripts/check_docs.py`` checks. A label
     that is a path on purpose and leads elsewhere (a file name that links to the guide about it)
     is reported too, and ``LABEL_ADVICE`` in the line says what to do.
     """
     root = root.resolve()
     errors: list[str] = []
     for document in documents:
-        for number, line in prose_lines(document.read_text(encoding="utf-8")):
+        for number, line in without_html_comments(prose_lines(document.read_text(encoding="utf-8"))):
             for text, destination in _inline_links(line):
                 label = path_label(text)
                 url = urlsplit(destination)
@@ -706,7 +791,11 @@ def test_only_a_command_whose_program_is_pytest_names_files():
     for command in ("LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_b.py -q",
                     "env A=1 B=2 uv run pytest tests/test_b.py", "uvx pytest tests/test_b.py",
                     "python3.11 -W error -X dev -B -m pytest tests/test_b.py", "( pytest tests/test_b.py )",
-                    "'pytest' tests/test_b.py"):
+                    "'pytest' tests/test_b.py",
+                    # A Windows runner spells the program with backslashes and `.exe`.
+                    "pytest.exe tests/test_b.py", ".venv\\Scripts\\pytest.exe tests/test_b.py",
+                    ".venv\\Scripts\\python.exe -m pytest tests/test_b.py",
+                    "C:/Python311/python3.11.exe -m pytest tests/test_b.py"):
         assert named_test_files(command, tests) == {"tests/test_b.py"}, command
 
 
@@ -720,8 +809,12 @@ def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
                     "pip3 install -U pytest", "uv pip install pytest", "python -m pip install pytest",
                     "python3 -W error -m pip install pytest pytest-asyncio", "# timeout 600 pytest",
                     "pip install pytest-asyncio", "ls tests/test_pytest.py", ".venv/bin/pip install pytest",
-                    "pip3.11 install pytest", "/usr/bin/echo pytest"):
+                    "pip3.11 install pytest", "/usr/bin/echo pytest", ".venv\\Scripts\\pip.exe install pytest",
+                    ".venv\\Scripts\\pytest.exe tests/test_a.py", 'echo "run; pytest tests/test_a.py"'):
         assert unread_pytest_commands(command) == [], command
+    # The word pytest inside a quoted argument still counts: that code may run it.
+    for command in ("python -c 'import pytest; pytest.main([\"tests/test_a.py\"])'", 'sh -c "pytest tests/test_a.py"'):
+        assert unread_pytest_commands(command) == [command], command
     assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
         "time pytest tests/a.py", "exec pytest"]
 
@@ -759,6 +852,23 @@ def test_a_shell_comment_hands_nothing_after_it_to_pytest():
     assert named_test_files("pytest -k x\\ #y tests/test_a.py", tests) == {"tests/test_a.py"}
     assert named_test_files("pytest -k x#y tests/test_a.py", tests) == {"tests/test_a.py"}
     assert without_comment("pytest -k \"a \\\" #b\" tests/test_a.py # c") == "pytest -k \"a \\\" #b\" tests/test_a.py "
+
+
+def test_a_quoted_argument_stays_one_word_whatever_it_holds():
+    """Commands and words split only outside quotes, so a quoted value names no file and ends no command."""
+    tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    for command in ('pytest -o "cache_dir=x tests/test_b.py" tests/test_a.py',
+                    "pytest -k 'a or tests/test_b.py' tests/test_a.py",
+                    'pytest -k "a;b" tests/test_a.py', "pytest -k 'a && b || c | d & e' tests/test_a.py",
+                    'echo "run; pytest tests/test_b.py" && pytest tests/test_a.py',
+                    "echo 'x | pytest tests/test_b.py'; pytest tests/test_a.py",
+                    'pytest -k "a \\" ; tests/test_b.py" tests/test_a.py'):
+        assert named_test_files(command, tests) == {"tests/test_a.py"}, command
+    # An escaped separator outside quotes ends no command either, and an unquoted one does.
+    assert named_test_files("pytest -k a\\;b tests/test_a.py", tests) == {"tests/test_a.py"}
+    assert named_test_files("pytest tests/test_a.py;pytest tests/test_b.py|pytest tests/test_c.py", tests) == set(tests)
+    assert script_commands('echo "a; b" && pytest -k "x y" tests/test_a.py') == [
+        ["echo", '"a; b"'], ["pytest", "-k", '"x y"', "tests/test_a.py"]]
 
 
 def test_what_a_command_leaves_out_follows_pytest():
@@ -921,6 +1031,33 @@ def test_links_the_check_does_not_read_are_left_alone(tmp_path):
         "~~~\n[docs/old.md](new.md)\n```\n[docs/old.md](new.md)\n~~~\n"
         "````markdown\n```\n[docs/old.md](new.md)\n```\n[docs/old.md](new.md)\n````\n", encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == []
+
+
+def test_a_link_inside_an_html_comment_is_not_read(tmp_path):
+    document = tmp_path / "docs" / "guide.md"
+    document.parent.mkdir()
+    document.write_text(
+        "<!-- [docs/old.md](new.md) --> a comment on one line,\n"
+        "text <!-- [docs/old.md](new.md 'Title') --> inside a paragraph,\n"
+        "<!--\n[docs/old.md](new.md)\n`-->` ends it even in backticks: [docs/a.md](new.md)\n"
+        "<!-- opens [docs/old.md](new.md)\nand closes --> on another line,\n"
+        "<!-- one --> text <!-- [docs/old.md](new.md) --> two on a line,\n"
+        "[docs/old.md]<!-- -->(new.md) forms no link across a comment.\n", encoding="utf-8")
+    assert check_link_labels(tmp_path, [document]) == [_mismatch("docs/guide.md:5", "docs/a.md", "docs/new.md")]
+
+
+def test_only_a_real_html_comment_hides_a_link(tmp_path):
+    document = tmp_path / "docs" / "guide.md"
+    document.parent.mkdir()
+    document.write_text(
+        "<!-- a comment --> [docs/old.md](new.md) after it,\n"
+        "the marker `<!--` shown as code opens none: [docs/old.md](new.md),\n"
+        "an escaped one \\<!-- opens none: [docs/old.md](new.md),\n"
+        "<!--> is a whole comment: [docs/old.md](new.md),\n"
+        "```\n<!--\n```\na comment opened in a fence is code: [docs/old.md](new.md)\n"
+        "-->\n", encoding="utf-8")
+    assert check_link_labels(tmp_path, [document]) == [
+        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (1, 2, 3, 4, 8)]
 
 
 def test_a_mismatch_is_reported_in_every_form_a_link_is_written_in(tmp_path):
