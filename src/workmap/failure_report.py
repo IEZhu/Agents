@@ -15,9 +15,11 @@ what the maps hold, and a 7-day period is a calendar week. A failure whose first
 readable time is counted as ``undated``. Printed per period, the newest first: each class tagged
 in it, the number of failures and their share of the period's failures.
 
-The report is evidence only. A class is the parent model's own reading of a failure and never a
-gate: decide on shares that hold from period to period, and spot-check single tags against the
-nodes they name, which ``--json`` lists with the revision of each first tag.
+The report is evidence only. Its shares are of the tagged failures: a failure nobody tagged is in
+none of them, and nothing here says how many there are. A class is the parent model's own reading
+of a failure and never a gate: decide on shares that hold from period to period, and spot-check
+single tags against the nodes they name, which ``--json`` lists with the revision of each first
+tag.
 
     python -m src.workmap.failure_report --workspace /path/to/repository
     python -m src.workmap.failure_report --workspace /path/to/repository --days 7 --json
@@ -145,8 +147,9 @@ def format_table(summary: dict, maps: int, unreadable: list[str]) -> str:
         lines += ["  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip() for line in table]
     if unreadable:
         lines.append(f"{len(unreadable)} map files could not be read: {', '.join(unreadable)}")
-    lines.append("Evidence only: a class is the parent model's reading of a failure, never a gate; "
-                 "decide on shares that hold from period to period.")
+    lines.append("Evidence only: the shares are of tagged failures, and a failure nobody tagged is in none of "
+                 "them. A class is the parent model's reading, never a gate; decide on shares that hold from "
+                 "period to period.")
     return "\n".join(lines)
 
 
@@ -162,13 +165,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.days <= MAX_PERIOD_DAYS:
         parser.error(f"--days is 1 to {MAX_PERIOD_DAYS}")
-    workspace = args.workspace.resolve()
-    if not workspace.joinpath(*DIRECTORY).is_dir():
-        parser.error(f"no work maps in {workspace}: no {'/'.join(DIRECTORY)} directory")
-    try:
+    try:  # a path the system refuses ends the run like a store that does, not in a traceback
+        workspace = args.workspace.resolve()
+        if not workspace.joinpath(*DIRECTORY).is_dir():
+            parser.error(f"no work maps in {workspace}: no {'/'.join(DIRECTORY)} directory; a session in a "
+                         "linked worktree keeps its maps in the main checkout")
         failures, maps, unreadable = read_failures(workspace)
     except (StoreError, OSError) as error:
-        parser.error(f"cannot read the work maps of {workspace}: {error}")
+        parser.error(f"cannot read the work maps of {args.workspace}: {error}")
     failures.sort(key=lambda failure: (failure.at is None, failure.at or "", failure.task_id, failure.rev))
     summary = summarize(failures, args.days)
     if args.json:

@@ -77,17 +77,27 @@ async def test_workmap_update_takes_a_failure_class_of_the_closed_set_on_a_node_
     assert "failure class" not in json.loads(await server.workmap_view(task_id=TASK, node="x"))["view"]
 
 
-def test_the_tool_text_names_every_failure_class_and_the_page_that_defines_them():
+@pytest.mark.asyncio
+async def test_the_tool_text_names_every_failure_class_and_the_page_that_defines_them():
+    """The classes and their rules stand in the ops argument: the description, which Claude Code cuts
+    at 2,048 characters, only names the field, so that it keeps its room."""
     from pathlib import Path
 
-    docstring = " ".join(server.workmap_update.__doc__.split())
+    tool = {tool.name: tool for tool in await server.mcp.list_tools()}["workmap_update"]
+    argument = tool.inputSchema["properties"]["ops"]["description"]
     pointer = "docs/workmap-plan.md#failure-classes"
-    assert pointer in docstring and "never a gate" in docstring and "invalid_transition" in docstring
-    assert "before the node's next package, which clears it, as acceptance does" in docstring
+    assert pointer in argument and "never a gate" in argument and "invalid_transition" in argument
+    assert "before the node's next package, which clears it, as acceptance does" in argument
+    description = " ".join(tool.description.split())
+    assert "update_node also takes failure_class (see ops): triage, never a gate." in description
+    # The bound of tests/test_read_history_size.py, counted as Python 3.11 serves the text.
+    import sys
+    stripped_indent = 4 * tool.description.count("\n") if sys.version_info >= (3, 13) else 0
+    assert len(tool.description) + stripped_indent < 2_048
     page = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")
     assert "\n### Failure classes\n" in page
     for failure_class in FAILURE_CLASSES:
-        assert failure_class in docstring, failure_class
+        assert failure_class in argument and failure_class not in description, failure_class
         assert f"\n| `{failure_class}` | " in page, failure_class
 
 

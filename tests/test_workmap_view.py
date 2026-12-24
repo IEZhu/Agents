@@ -336,8 +336,8 @@ def test_the_report_prints_a_table_or_json(tagged, capsys):
         "2027-01-18..2027-01-31  step_repetition          2         50%",
         "2027-01-18..2027-01-31  no_verification          1         25%",
         "2027-01-18..2027-01-31  specification_violation  1         25%",
-        "Evidence only: a class is the parent model's reading of a failure, never a gate; decide on shares "
-        "that hold from period to period."]
+        "Evidence only: the shares are of tagged failures, and a failure nobody tagged is in none of them. "
+        "A class is the parent model's reading, never a gate; decide on shares that hold from period to period."]
     # The module runs as the documentation says, from the checkout, and lists every failure for a spot check.
     run = subprocess.run([sys.executable, "-m", "src.workmap.failure_report", "--workspace", str(tagged), "--days",
                           "7", "--json"], capture_output=True, text=True, check=True,
@@ -398,6 +398,14 @@ def test_a_map_file_the_system_refuses_is_named_and_the_others_still_count(tagge
         failure_report.main(["--workspace", str(tagged)])
     assert raised.value.code == 2 and "cannot read the work maps of" in capsys.readouterr().err
 
+    def is_dir(self, **kwargs):  # a data directory of another account refuses the look itself
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    with pytest.raises(SystemExit) as raised:
+        failure_report.main(["--workspace", str(tagged)])
+    assert raised.value.code == 2 and "cannot read the work maps of" in capsys.readouterr().err
+
 
 def test_an_undated_failure_is_counted_apart(tmp_path):
     failures = [Failure(TASK, "a", "task_drift", None, 3), Failure(TASK, "b", "task_drift", "2027-01-18T08:00:00Z", 4)]
@@ -429,7 +437,7 @@ def test_no_period_boundary_depends_on_what_the_maps_hold():
 @pytest.mark.parametrize("arguments, message", [
     (["--days", "0"], "--days is 1 to 366"),
     (["--days", "367"], "--days is 1 to 366"),
-    ([], "no data/workmap directory"),
+    ([], "no data/workmap directory; a session in a linked worktree keeps its maps in the main checkout"),
 ])
 def test_the_report_refuses_a_bad_period_or_a_workspace_without_maps(tmp_path, capsys, arguments, message):
     with pytest.raises(SystemExit) as raised:

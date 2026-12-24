@@ -399,14 +399,19 @@ the one before, and none can be withdrawn. The node keeps its class until it is 
 again or the parent accepts it: both clear it, and the events stay in the log. Every
 `prepared` event clears it, also the same package issued again, which the Work map tab does
 not count as a new attempt. So the parent tags a failure before it prepares the node's next
-package: a class set afterwards would describe the new attempt. The node record of
-`workmap_view` shows it as `failure class: <class>` between the summary and the reason; the
-map's lines and the Work map tab do not.
+package: a class set afterwards would describe the new attempt. A result does not clear
+it, so a class set on a node whose worker still delivers stays, and counts. The fold
+refuses a class it does not know, as it refuses every value the writer would not write: a
+later change to the set has to reach every server that reads a map before one writes the
+new value. The node record of `workmap_view` shows it as `failure class: <class>` between
+the summary and the reason; the map's lines and the Work map tab do not.
 
 The class is the parent model's own reading of a failure, so it is triage and never a gate:
 it changes no status, level or readiness, and nothing refuses or prepares a node because of
-it. What it feeds is a frequency report, run from an Agents-Core checkout with Python 3.11
-or later and nothing beyond the standard library and the checkout's `src/`:
+it. The description of `workmap_update` only names the field; the ten names and the rules
+stand in its `ops` argument, because Claude Code cuts a tool description at 2,048
+characters. What it feeds is a frequency report, run from an Agents-Core checkout with
+Python 3.11 or later and nothing beyond the standard library and the checkout's `src/`:
 
 ```bash
 python -m src.workmap.failure_report --workspace <repository>
@@ -424,7 +429,13 @@ a calendar week. The table prints, per period and newest first, each class with 
 of failures and its share of the period's failures; `--json` adds every tagged failure
 (`task_id`, `node`, `failure_class`, and the time `at` and revision `rev` of its first
 tag), which is the list to spot-check tags against their nodes. Decide on shares that hold
-from period to period, not on single tags.
+from period to period, not on single tags. The periods do not start with the tagging: a
+reading of its first two weeks adds the counts of the two periods it spans, unless it began
+on one of their Mondays. The shares are of the tagged failures only: a failure nobody
+tagged is in none of them, and the report does not say how many there are. It reads the
+directory it is given, and a session in a linked worktree keeps its maps in the main
+checkout. A failure's log is `data/workmap/<key>.jsonl`, the key as under
+[Storage](#storage), and `rev` is the revision of the tagging event in it.
 
 ### Web view and footer link
 

@@ -2899,7 +2899,7 @@ async def _store_call(tool: str, ctx: Context | None, workspace: Optional[str], 
 @mcp.tool(**TOOL_HINTS["workmap_update"])
 async def workmap_update(
     task_id: Annotated[str, Field(description="The map's task ID, the one its packages use.")],
-    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all.",
+    ops: ta.unparsed_arg("array", "1 to 50 operations applied together or not at all. update_node's failure_class tags why a node's work failed (it needs attention, is disputed or stalled, or you refute or block it): specification_violation, step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch, premature_stop, no_verification, wrong_verification or infrastructure, defined in docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate. Set it before the node's next package, which clears it, as acceptance does; an accepted node takes none (invalid_transition).",
                          items={"type": "object"}),
     expected_revision: ta.unparsed_arg("integer", "Optional revision the map must be at.") = None,
     ctx: Context | None = None,
@@ -2918,13 +2918,7 @@ async def workmap_update(
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
     goal, which never settles. The first call creates the map.
 
-    update_node also takes failure_class, which tags why a node's work failed (it needs
-    attention, is disputed or stalled, or you refute or block it): specification_violation,
-    step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch,
-    premature_stop, no_verification, wrong_verification or infrastructure, defined in
-    docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate;
-    an accepted node takes none (invalid_transition). Set it before the node's next package,
-    which clears it, as acceptance does.
+    update_node also takes failure_class (see ops): triage, never a gate.
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
