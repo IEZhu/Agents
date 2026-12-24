@@ -1,9 +1,16 @@
-"""Work-map views: dependency order, budgets, deltas and node records."""
+"""Work-map views: dependency order, budgets, deltas, node records and the failure-class report."""
 import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
 import time
 
 import pytest
 
+from src.workmap import failure_report
+from src.workmap import store as store_module
+from src.workmap.failure_report import Failure
 from src.workmap.store import INVALID_LIMIT, WorkmapStore, fold, map_key
 from src.workmap.view import ordered, render_list, render_map, render_node
 
@@ -225,6 +232,8 @@ def test_a_node_view_shows_each_input_pin_with_its_result():
     assert "inputs map-code=" + "b" * 12 in render_node(fold(events), "check")
 
 
+# --- the failure class in a node record, and its frequency report (src/workmap/failure_report.py) ---
+
 def test_a_node_record_shows_its_failure_class_before_the_reason(store):
     assert "failure class" not in render_node(store.load(TASK), "write")
     store.apply(TASK, [{"op": "update_node", "id": "write", "status": "blocked", "reason": "No access",
@@ -232,3 +241,155 @@ def test_a_node_record_shows_its_failure_class_before_the_reason(store):
     lines = render_node(store.load(TASK), "write").splitlines()
     assert lines[2:5] == ["summary: The change itself", "failure class: infrastructure", "reason: No access"]
     assert "infrastructure" not in render_map(store.load(TASK))  # the map's lines stay as they were
+
+
+DAY = 86_400
+START = 1_800_000_000.0  # 2027-01-15T08:00:00Z, the first day of the first period
+OUTCOME = {"status": "validated", "level": "V2", "summary": "Done",
+           "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None, "limitations": 0}
+
+
+def tag(store, task, node, failure_class, **more):
+    store.apply(task, [{"op": "update_node", "id": node, "failure_class": failure_class, **more}])
+
+
+@pytest.fixture
+def tagged(tmp_path):
+    """Two maps tagged over five weeks: a correction, a second failure of one node, an ended span
+    and a period without any tag."""
+    clock = [START]
+    store = WorkmapStore(tmp_path, clock=lambda: clock[0])
+    store.apply(TASK, [{"op": "add_node", "id": node, "title": node.upper(), "risk": "routine"} for node in "abc"])
+    store.apply("task-2", [{"op": "add_node", "id": "x", "title": "X", "risk": "routine"}])
+    tag(store, TASK, "a", "premature_stop")
+    tag(store, TASK, "b", "premature_stop")
+    clock[0] = START + DAY  # a correction: the same failure, under the class set last
+    tag(store, TASK, "a", "specification_violation")
+    clock[0] = START + 3 * DAY  # a new attempt ends that failure of a
+    store.record_prepared(TASK, "a", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    clock[0] = START + 5 * DAY
+    tag(store, "task-2", "x", "step_repetition")
+    clock[0] = START + 13 * DAY  # a fails again, on the first period's last day
+    tag(store, TASK, "a", "step_repetition")
+    clock[0] = START + 14 * DAY  # the second period's first day
+    tag(store, TASK, "c", "infrastructure", status="blocked", reason="No runner")
+    clock[0] = START + 30 * DAY  # the third period: a late correction of b, and x settled and accepted
+    tag(store, TASK, "b", "no_verification")
+    store.record_prepared("task-2", "x", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    store.record_result("task-2", "x", contract_revision="b" * 64, attempt_id="1", text="done", sha256=digest("done"),
+                        outcome=OUTCOME, handback="line")
+    store.apply("task-2", [{"op": "update_node", "id": "x", "status": "accepted"}])
+    return tmp_path
+
+
+def test_the_report_counts_classes_per_period(tagged):
+    failures, maps, unreadable = failure_report.read_failures(tagged)
+    assert (maps, unreadable) == (2, [])
+    assert failure_report.summarize(failures) == {"period_days": 14, "tagged": 5, "periods": [
+        {"start": "2027-01-29", "end": "2027-02-11", "tagged": 1,
+         "classes": [{"class": "infrastructure", "count": 1, "share": 1.0}]},
+        {"start": "2027-01-15", "end": "2027-01-28", "tagged": 4,
+         # The most frequent class first, then the others by name.
+         "classes": [{"class": "step_repetition", "count": 2, "share": 0.5},
+                     {"class": "no_verification", "count": 1, "share": 0.25},
+                     {"class": "specification_violation", "count": 1, "share": 0.25}]}]}
+    # A week as the period moves the second failure of a into a period of its own.
+    weekly = failure_report.summarize(failures, days=7)
+    assert [(period["start"], period["end"], period["tagged"]) for period in weekly["periods"]] == [
+        ("2027-01-29", "2027-02-04", 1), ("2027-01-22", "2027-01-28", 1), ("2027-01-15", "2027-01-21", 3)]
+
+
+def test_a_tagged_failure_is_the_span_in_which_a_node_carries_a_class(tagged):
+    failures = sorted(failure_report.read_failures(tagged)[0], key=lambda failure: (failure.at, failure.task_id))
+    assert failures == [
+        # Dated by its first tag and counted under its last: the correction made no second failure.
+        Failure(TASK, "a", "specification_violation", "2027-01-15T08:00:00Z"),
+        Failure(TASK, "b", "no_verification", "2027-01-15T08:00:00Z"),
+        Failure("task-2", "x", "step_repetition", "2027-01-20T08:00:00Z"),  # counted though accepted later
+        Failure(TASK, "a", "step_repetition", "2027-01-28T08:00:00Z"),  # the attempt after the first failed too
+        Failure(TASK, "c", "infrastructure", "2027-01-29T08:00:00Z")]
+
+
+def test_a_failure_ends_where_the_map_clears_the_class():
+    def event(rev, **fields):
+        return {"id": "a", "rev": rev, "at": "2027-01-15T08:00:00Z", **fields}
+
+    tagged_and_accepted = [event(3, op="update_node", failure_class="task_drift"),
+                           event(4, op="update_node", status="accepted", reason=None)]
+    retagged = [event(5, op="update_node", status="refuted", reason="Wrong", failure_class="context_loss")]
+    again = [event(6, op="prepared"), event(7, op="update_node", failure_class="step_repetition", at="no time")]
+    # One call that tags and accepts still counts its failure; the tags after it are failures of their own.
+    assert failure_report.map_failures(TASK, [tagged_and_accepted, retagged, again]) == [
+        Failure(TASK, "a", "task_drift", "2027-01-15T08:00:00Z"),
+        Failure(TASK, "a", "context_loss", "2027-01-15T08:00:00Z"),
+        Failure(TASK, "a", "step_repetition", None)]  # a time the store never writes dates nothing
+    assert failure_report.map_failures(TASK, [[event(3, op="prepared")]]) == []
+
+
+def test_the_report_prints_a_table_or_json(tagged, capsys):
+    assert failure_report.main(["--workspace", str(tagged)]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "tagged failures: 5; work maps read: 2; period: 14 days (UTC)",
+        "period                  class                    failures  share",
+        "2027-01-29..2027-02-11  infrastructure           1         100%",
+        "2027-01-15..2027-01-28  step_repetition          2         50%",
+        "2027-01-15..2027-01-28  no_verification          1         25%",
+        "2027-01-15..2027-01-28  specification_violation  1         25%",
+        "Evidence only: a class is the parent model's reading of a failure, never a gate; decide on shares "
+        "that hold from period to period."]
+    # The module runs as the documentation says, from the checkout, and lists every failure for a spot check.
+    run = subprocess.run([sys.executable, "-m", "src.workmap.failure_report", "--workspace", str(tagged), "--days",
+                          "7", "--json"], capture_output=True, text=True, check=True,
+                         cwd=Path(__file__).resolve().parents[1])
+    payload = json.loads(run.stdout)
+    assert payload["workspace"] == str(tagged.resolve()) and payload["maps"] == 2 and payload["unreadable"] == []
+    assert payload["period_days"] == 7 and payload["tagged"] == 5 and len(payload["periods"]) == 3
+    assert payload["failures"][0] == {"task_id": TASK, "node": "a", "failure_class": "specification_violation",
+                                      "at": "2027-01-15T08:00:00Z"}
+    assert [failure["at"] for failure in payload["failures"]] == sorted(
+        failure["at"] for failure in payload["failures"])
+
+
+def test_the_report_counts_only_what_a_map_committed(tagged, monkeypatch):
+    directory = tagged / "data" / "workmap"
+    log = directory / f"{map_key(TASK)}.jsonl"
+    # Another task's log under a name that is not its own is no map of this workspace.
+    (directory / ("0" * 16 + ".jsonl")).write_bytes(log.read_bytes())
+    # A torn commit applies none of its events, so its tags were never set.
+    WorkmapStore(tagged, clock=lambda: START + 31 * DAY).apply(TASK, [
+        {"op": "update_node", "id": "b", "failure_class": "task_drift"},
+        {"op": "update_node", "id": "c", "failure_class": "task_drift"}])
+    raw = log.read_bytes()
+    log.write_bytes(raw[:raw.rindex(b"\n", 0, len(raw) - 1) + 20])
+    failures, maps, unreadable = failure_report.read_failures(tagged)
+    assert (len(failures), maps, unreadable) == (5, 2, [])
+    assert "task_drift" not in {failure.failure_class for failure in failures}
+    # A log the store refuses to read is named, not skipped in silence.
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", 10)
+    failures, maps, unreadable = failure_report.read_failures(tagged)
+    assert (failures, maps) == ([], 0) and len(unreadable) == 3
+    table = failure_report.format_table(failure_report.summarize(failures), maps, unreadable)
+    assert table.splitlines()[0] == "tagged failures: 0; work maps read: 0; period: 14 days (UTC)"
+    assert f"3 map files could not be read: {', '.join(sorted(unreadable))}" in table.splitlines()
+
+
+def test_an_undated_failure_is_counted_apart(tmp_path):
+    failures = [Failure(TASK, "a", "task_drift", None), Failure(TASK, "b", "task_drift", "2027-01-15T08:00:00Z")]
+    summary = failure_report.summarize(failures)
+    assert summary["periods"] == [
+        {"start": "2027-01-15", "end": "2027-01-28", "tagged": 1,
+         "classes": [{"class": "task_drift", "count": 1, "share": 1.0}]},
+        {"start": None, "end": None, "tagged": 1, "classes": [{"class": "task_drift", "count": 1, "share": 1.0}]}]
+    assert failure_report.format_table(summary, 1, []).splitlines()[3].split() == ["undated", "task_drift", "1", "100%"]
+    assert failure_report.summarize([]) == {"period_days": 14, "tagged": 0, "periods": []}
+
+
+@pytest.mark.parametrize("arguments, message", [
+    (["--days", "0"], "--days is 1 to 366"),
+    (["--days", "367"], "--days is 1 to 366"),
+    ([], "no data/workmap directory"),
+])
+def test_the_report_refuses_a_bad_period_or_a_workspace_without_maps(tmp_path, capsys, arguments, message):
+    with pytest.raises(SystemExit) as raised:
+        failure_report.main(["--workspace", str(tmp_path), *arguments])
+    assert raised.value.code == 2 and message in capsys.readouterr().err

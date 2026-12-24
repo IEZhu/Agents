@@ -56,8 +56,8 @@ VERDICT_TARGETS = ("validated", "verified", "disputed")
 UNSETTLING = ("refuted", "superseded", "disputed")
 LEVELS = ("V0", "V1", "V2", "V3", "V4")
 COMPLEXITIES = ("low", "standard", "high")
-# Why a node's work failed, as its parent tags it with update_node: triage for a frequency report
-# and never a gate. The set is closed, so shares compare from period to period.
+# Why a node's work failed, as its parent tags it with update_node: triage for the frequency report
+# (failure_report.py) and never a gate. The set is closed, so shares compare from period to period.
 FAILURE_CLASSES = ("specification_violation", "step_repetition", "context_loss", "no_clarification", "task_drift",
                    "reasoning_action_mismatch", "premature_stop", "no_verification", "wrong_verification",
                    "infrastructure")
@@ -364,7 +364,8 @@ def _takes_submission(workmap: WorkMap, node: dict, contract_revision: object) -
 
 def ends_failure(event: dict) -> bool:
     """Whether an applied event ends what a node's failure class describes: a package starts a new
-    attempt, or the parent accepts the node. The fold clears the class there."""
+    attempt, or the parent accepts the node. The fold clears the class there, and the frequency
+    report closes its count of that failure at the same event."""
     op = event.get("op")
     return op == "prepared" or (op == "update_node" and event.get("status") == "accepted")
 
@@ -1106,6 +1107,18 @@ class WorkmapStore:
         if history.workmap is not None and history.workmap.task_id != task_id:
             raise WorkmapError("key_collision", "another task's map holds this file; choose another task_id")
         return history
+
+    def applied_commits(self, name: str) -> tuple[str | None, list[list[dict]]]:
+        """One map file's task id and the commits that applied, oldest first, each as its events;
+        ``(None, [])`` for a file that holds no map. A report over the log reads these: a commit
+        the fold skips is in none of them, as it is in no view."""
+        if not MAP_FILE.fullmatch(name):
+            raise WorkmapError("invalid_request", f"{name!r} is not a work map file")
+        task_id, commits = None, []
+        for workmap, commit in _applied(self._read(name)):
+            task_id = workmap.task_id
+            commits.append(commit)
+        return task_id, commits
 
     def stored_result(self, task_id: object, node: dict) -> str | None:
         """The stored text of the result ``node`` holds, from a map already read."""

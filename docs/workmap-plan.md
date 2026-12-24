@@ -402,7 +402,23 @@ map's lines and the Work map tab do not.
 
 The class is the parent model's own reading of a failure, so it is triage and never a gate:
 it changes no status, level or readiness, and nothing refuses or prepares a node because of
-it.
+it. What it feeds is a frequency report, run from an Agents-Core checkout with Python 3.11
+or later and nothing beyond the standard library and the checkout's `src/`:
+
+```bash
+python -m src.workmap.failure_report --workspace <repository>
+python -m src.workmap.failure_report --workspace <repository> --days 7 --json
+```
+
+It reads every map log of the workspace and writes none. A tagged failure is the span in
+which a node carries a class: it starts at the event that tags an untagged node and is dated
+by that event, a class set again within the span corrects it, and the span ends where the
+map clears the class, so a node that fails and is tagged again counts again. Failures are
+grouped into periods of `--days` days (14 by default), counted in UTC from the day of the
+earliest one. The table prints, per period and newest first, each class with its number of
+failures and its share of the period's failures; `--json` adds every tagged failure
+(`task_id`, `node`, `failure_class`, `at`), which is the list to spot-check tags against
+their nodes. Decide on shares that hold from period to period, not on single tags.
 
 ### Web view and footer link
 

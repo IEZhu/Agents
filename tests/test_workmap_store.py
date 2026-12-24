@@ -181,6 +181,23 @@ def test_a_committed_failure_class_on_an_accepted_node_is_skipped(store, tmp_pat
             handle.write(json.dumps({"by": "parent", **event, "rev": revision + 1}).encode("utf-8") + b"\n")
         workmap = store.load(TASK)
         assert workmap.revision == revision and workmap.nodes["map-code"]["failure_class"] is None
+    assert store.applied_commits(map_file(tmp_path).name)[1][-1][-1]["rev"] == revision
+
+
+def test_the_applied_commits_of_a_map_file_leave_out_a_torn_one(store, tmp_path):
+    plan(store)
+    store.apply(TASK, [{"op": "update_node", "id": "write", "failure_class": "task_drift"},
+                       {"op": "update_node", "id": "map-code", "failure_class": "context_loss"}])
+    name = map_file(tmp_path).name
+    task_id, commits = store.applied_commits(name)
+    assert task_id == TASK and [[event["rev"] for event in commit] for commit in commits] == [[1, 2, 3, 4, 5], [6, 7]]
+    raw = map_file(tmp_path).read_bytes()
+    map_file(tmp_path).write_bytes(raw[:raw.rindex(b"\n", 0, len(raw) - 1) + 20])  # the last line torn
+    assert [len(commit) for commit in store.applied_commits(name)[1]] == [5]
+    assert store.applied_commits("0" * 16 + ".jsonl") == (None, [])
+    with pytest.raises(WorkmapError) as raised:
+        store.applied_commits("../history.md")
+    assert raised.value.code == "invalid_request"
 
 
 def test_a_depends_on_cycle_is_refused(store):
