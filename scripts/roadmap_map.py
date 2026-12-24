@@ -59,6 +59,10 @@ CHECK_FAILED = frozenset({"failure", "timed_out", "action_required", "startup_fa
 CODERABBIT_CHECK = ("CodeRabbit", "coderabbitai")  # the check run's name and its GitHub App's slug
 # A bot account's fixed login, matched to recognise Copilot's reviews; no login is ever published.
 COPILOT_REVIEWER = "copilot-pull-request-reviewer[bot]"
+# How Copilot opens an answer that it could not review, which GitHub records as a review of the head with a body.
+# The reason that follows, a quota or an error, changes its wording and is left out here: src/cooperation/quota.py
+# knows the quota ones, for the pause they start.
+COPILOT_REFUSAL = re.compile(r"\s*Copilot (?:encountered an error and )?was unable to review this pull request\b")
 HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 # The default of max_bot_rounds, the autodev flows' bot-round limit, past which the gate never resumes a pull
 # request. The runner's configuration is private, so the map assumes it unless a state comment names its own.
@@ -1073,19 +1077,25 @@ def ci_summary(check_runs) -> dict:
                 state=state)
 
 
+def copilot_answers(head: str, reviews: list) -> list[str]:
+    """The bodies of Copilot's reviews of the head, its refusals (COPILOT_REFUSAL) among them; without the empty
+    COMMENTED reviews it leaves when it only replies in a thread."""
+    return [review["body"] for review in reviews
+            if isinstance(review, dict) and (review.get("user") or {}).get("login") == COPILOT_REVIEWER
+            and bool(head) and review.get("commit_id") == head
+            and isinstance(review.get("body"), str) and review["body"].strip()]
+
+
 def bot_state(head: str, check_runs, reviews) -> dict:
     """Whether each trusted review bot finished on the head, or None when its answer was not read:
-    CodeRabbit by its check run's success, Copilot by a review of that head with a body, since it leaves
-    an empty COMMENTED review when it only replies in a thread."""
+    CodeRabbit by its check run's success, Copilot by an answer on that head that is not a refusal."""
     runs = check_runs.get("check_runs") if isinstance(check_runs, dict) else None
     name, slug = CODERABBIT_CHECK
     coderabbit = None if not isinstance(runs, list) else any(
         isinstance(run, dict) and run.get("name") == name and (run.get("app") or {}).get("slug") == slug
         and run.get("conclusion") == "success" for run in runs)
     copilot = None if not isinstance(reviews, list) else any(
-        isinstance(review, dict) and (review.get("user") or {}).get("login") == COPILOT_REVIEWER
-        and bool(head) and review.get("commit_id") == head
-        and isinstance(review.get("body"), str) and bool(review["body"].strip()) for review in reviews)
+        not COPILOT_REFUSAL.match(body) for body in copilot_answers(head, reviews))
     return {"coderabbit": coderabbit, "copilot": copilot}
 
 
@@ -1130,7 +1140,9 @@ def merge_ready(head: str, check_runs, reviews, comments, cut: bool = False) -> 
     if bots["copilot"] is None:
         return False, "its reviews were not read"
     if not bots["copilot"]:
-        return False, "Copilot has not reviewed its head with a body"
+        # Whatever Copilot answered on a head it has not reviewed is a refusal.
+        return False, ("Copilot answered that it was unable to review its head" if copilot_answers(head, reviews)
+                       else "Copilot has not reviewed its head with a body")
     threads = thread_summary(comments, cut)
     if not threads["read"]:
         return False, "its review comments were not read"

@@ -150,7 +150,8 @@ its base changed while the map read it, and on that head:
 - both trusted review bots finished: the `CodeRabbit` check run of the `coderabbitai` app
   concluded `success`, and `copilot-pull-request-reviewer[bot]` left a review of that head (its
   `commit_id`) with a body. Copilot leaves an empty `COMMENTED` review when it only replies in a
-  thread, so an empty one does not count;
+  thread, so an empty one does not count, and neither does its answer that it "was unable to review
+  this pull request", for a quota or an error, which GitHub records as a review with a body;
 - no review thread is open on its current lines.
 
 GitHub's REST answers do not say whether a review thread is resolved; its GraphQL API does, and the

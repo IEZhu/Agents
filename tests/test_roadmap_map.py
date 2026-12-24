@@ -669,6 +669,19 @@ def copilot_review(sha, body="## Pull request overview\n\nThe change is small.")
     return {"user": {"login": rm.COPILOT_REVIEWER}, "state": "COMMENTED", "commit_id": sha, "body": body}
 
 
+# Copilot's answers that it could not review, verbatim from the review bodies of this repository's pull requests.
+# On 2026-12-24 there were 179 of them in these four wordings, among 1,377 Copilot reviews.
+_COPILOT_QUOTA = "Copilot was unable to review this pull request because the user who requested the review has "
+COPILOT_REFUSALS = {
+    "quota limit reached": _COPILOT_QUOTA + "reached their quota limit.",
+    "insufficient quota": _COPILOT_QUOTA + "insufficient remaining quota.",
+    "insufficient quota for the effort": (_COPILOT_QUOTA + "insufficient remaining quota. Try requesting a review at "
+                                          "a lower effort level."),
+    "error": ("Copilot encountered an error and was unable to review this pull request. You can try again by "
+              "re-requesting a review."),
+}
+
+
 def with_ready_pull(source, number, sha, **changes):
     """source plus a member's open pull request into dev that no issue names and whose head is ready to
     merge: green checks, both review bots on it, and no review thread."""
@@ -780,6 +793,36 @@ def test_an_outdated_thread_leaves_a_pull_request_ready_and_unread_threads_do_no
         False, "its review comments were not read")
     assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], [], cut=True) == (
         False, "its review comments fill more than the page read")
+
+
+@pytest.mark.parametrize("refusal", sorted(COPILOT_REFUSALS))
+def test_a_copilot_refusal_is_no_review_of_the_head_and_the_reason_names_it(refusal):
+    # GitHub records the refusal as a COMMENTED review of the head with a body, like a finished review.
+    body = COPILOT_REFUSALS[refusal]
+    source = with_ready_pull(rm.read_fixture(FIXTURE), 840, SHA840)
+    source["reviews"]["840"] = [copilot_review(SHA840, body)]
+    data = build(copy.deepcopy(source))
+    pull = next(pull for pull in data["owner_pulls"] if pull["number"] == 840)
+    assert 840 not in [item["number"] for item in data["owner"]["ready"]]
+    assert (pull["ready"], pull["bots"]) == (False, {"coderabbit": True, "copilot": False})
+    assert pull["why"] == "Copilot answered that it was unable to review its head"
+    # A refusal of an earlier head says nothing about this one.
+    source["reviews"]["840"] = [copilot_review(SHA841, body)]
+    assert rm.merge_ready(SHA840, source["check_runs"][SHA840], source["reviews"]["840"], []) == (
+        False, "Copilot has not reviewed its head with a body")
+
+
+def test_a_copilot_review_of_the_head_counts_beside_a_refusal_and_when_it_quotes_one():
+    runs, refusals = green_runs(SHA840), [copilot_review(SHA840, body) for body in COPILOT_REFUSALS.values()]
+    review = copilot_review(SHA840)
+    # A repeated request refused after the review, or one answered after a refusal, leaves the head reviewed.
+    for reviews in ([review], [review, *refusals], [*refusals, review]):
+        assert rm.bot_state(SHA840, runs, reviews) == {"coderabbit": True, "copilot": True}
+        assert rm.merge_ready(SHA840, runs, reviews, [])[0]
+    # Only an answer that opens with the refusal is one: a review of a change to these texts may quote them.
+    for body in COPILOT_REFUSALS.values():
+        quoting = [copilot_review(SHA840, f"## Pull request overview\n\nThe map stops counting this answer:\n\n{body}")]
+        assert rm.merge_ready(SHA840, runs, quoting, [])[0]
 
 
 @pytest.mark.parametrize("changes", [
