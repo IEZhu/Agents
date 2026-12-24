@@ -2480,16 +2480,16 @@ async def read_history(
       embedding configuration changes.
     - ``tag`` keeps entries with exactly that tag, ``#`` optional.
     - ``offset`` skips that many of the newest (or nearest) entries first.
-    - With ``entry_id``: that entry with its full text, also an archived one;
-      the other arguments are ignored.
+    - With ``entry_id``: that entry whole, also an archived one; the other
+      arguments are ignored.
 
     A listing stays under Claude Code's 50,000-character result limit: outcome
     up to 600 characters, intent and action up to 300, files and tags up to 20
-    items, and ``truncated`` gives a shortened entry's full lengths. If that is
-    still too long, previews shrink and the last entries are left out
+    items, and ``truncated`` gives a shortened entry's full lengths. If still
+    too long, previews shrink and the last entries are left out
     (``omitted``; ``instruction`` says how to read them).
 
-    With user library sync, the entries the user's machines shared for this
+    With user library sync, entries the user's machines shared for this
     repository are merged in, one per entry hash; ``machine`` keeps one
     machine label's entries, or ``local`` this checkout's own.
 
@@ -2497,7 +2497,7 @@ async def read_history(
     the entries kept for the same claimed directory, ``query`` as a text match.
 
     Returns JSON: {entries, total, mode, omitted?, instruction?, workspace,
-    workspace_note? (a workspace argument outside the registered root was ignored),
+    workspace_note? (a workspace argument outside the registered root, ignored),
     pid, history_last_error?}; mode is recency, semantic or entry. Entries
     (machine: null for this checkout's own):
     - recency and entry: {id, timestamp, intent, action, outcome, files, tags, metadata, machine};
