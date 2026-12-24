@@ -2918,6 +2918,13 @@ async def workmap_update(
     with status_reserved. A depends_on cycle is refused, and so is a depends_on edge onto a
     goal, which never settles. The first call creates the map.
 
+    update_node also takes failure_class, which tags why a node's work failed (it needs
+    attention, is disputed or stalled, or you refute or block it): specification_violation,
+    step_repetition, context_loss, no_clarification, task_drift, reasoning_action_mismatch,
+    premature_stop, no_verification, wrong_verification or infrastructure, defined in
+    docs/workmap-plan.md#failure-classes. It is triage for a frequency report, never a gate;
+    an accepted node takes none (invalid_transition).
+
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.
 

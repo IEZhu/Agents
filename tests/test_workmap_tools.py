@@ -8,7 +8,7 @@ import src.server as server
 from src.engine import config as engine_config
 from src.result_size import RESULT_SIZE_CEILING
 from src.schemas.subagent import MAX_RESULT_CHARS
-from src.workmap.store import WorkmapStore
+from src.workmap.store import FAILURE_CLASSES, WorkmapStore
 from src.workmap.view import DEFAULT_BUDGET
 
 TASK = "task-1"
@@ -44,6 +44,50 @@ async def test_a_refused_operation_is_an_error_payload(served):
         {"op": "add_node", "id": "x", "title": "X"},
         {"op": "update_node", "id": "x", "status": "validated"}]))
     assert payload == {"status": "error", "code": "status_reserved", "error": "ops[1]: only the server sets validated"}
+
+
+@pytest.mark.asyncio
+async def test_workmap_update_takes_a_failure_class_of_the_closed_set_on_a_node_that_is_not_accepted(served):
+    await server.workmap_update(task_id=TASK, ops=[{"op": "add_node", "id": "x", "title": "X", "risk": "routine"}])
+    for failure_class in FAILURE_CLASSES:
+        tagged = json.loads(await server.workmap_update(task_id=TASK, ops=[
+            {"op": "update_node", "id": "x", "failure_class": failure_class}]))
+        assert tagged["status"] == "applied" and tagged["changed"] == ["x"]
+    view = json.loads(await server.workmap_view(task_id=TASK, node="x"))["view"]
+    assert f"failure class: {FAILURE_CLASSES[-1]}" in view.splitlines()
+    for value in ("made_up", "", None):
+        refused = json.loads(await server.workmap_update(task_id=TASK, ops=[
+            {"op": "update_node", "id": "x", "failure_class": value}]))
+        assert refused["status"] == "error" and refused["code"] == "invalid_request"
+        assert all(name in refused["error"] for name in FAILURE_CLASSES)
+    # Settle and accept the node as a worker's result and the parent would.
+    store = WorkmapStore(served)
+    text = "done"
+    store.record_prepared(TASK, "x", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.record_result(TASK, "x", contract_revision="a" * 64, attempt_id="1", text=text,
+                        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                        outcome={"status": "validated", "level": "V2", "summary": "Done",
+                                 "checks": {"passed": 1, "failed": 0, "not_run": 0}, "findings": None,
+                                 "limitations": 0}, handback="line")
+    await server.workmap_update(task_id=TASK, ops=[{"op": "update_node", "id": "x", "status": "accepted"}])
+    refused = json.loads(await server.workmap_update(task_id=TASK, ops=[
+        {"op": "update_node", "id": "x", "failure_class": "task_drift"}]))
+    assert refused == {"status": "error", "code": "invalid_transition",
+                       "error": "ops[0]: a failure class tags a node that is not accepted"}
+    assert "failure class" not in json.loads(await server.workmap_view(task_id=TASK, node="x"))["view"]
+
+
+def test_the_tool_text_names_every_failure_class_and_the_page_that_defines_them():
+    from pathlib import Path
+
+    docstring = " ".join(server.workmap_update.__doc__.split())
+    pointer = "docs/workmap-plan.md#failure-classes"
+    assert pointer in docstring and "never a gate" in docstring and "invalid_transition" in docstring
+    page = (Path(__file__).resolve().parents[1] / "docs" / "workmap-plan.md").read_text(encoding="utf-8")
+    assert "\n### Failure classes\n" in page
+    for failure_class in FAILURE_CLASSES:
+        assert failure_class in docstring, failure_class
+        assert f"\n| `{failure_class}` | " in page, failure_class
 
 
 @pytest.mark.asyncio

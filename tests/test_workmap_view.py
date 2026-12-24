@@ -223,3 +223,12 @@ def test_a_node_view_shows_each_input_pin_with_its_result():
               {"op": "prepared", "id": "check", "contract_revision": "a" * 64, "attempt_id": "1",
                "complexity": None, "inputs": {"map-code": "b" * 64}, "rev": 3}]
     assert "inputs map-code=" + "b" * 12 in render_node(fold(events), "check")
+
+
+def test_a_node_record_shows_its_failure_class_before_the_reason(store):
+    assert "failure class" not in render_node(store.load(TASK), "write")
+    store.apply(TASK, [{"op": "update_node", "id": "write", "status": "blocked", "reason": "No access",
+                        "failure_class": "infrastructure"}])
+    lines = render_node(store.load(TASK), "write").splitlines()
+    assert lines[2:5] == ["summary: The change itself", "failure class: infrastructure", "reason: No access"]
+    assert "infrastructure" not in render_map(store.load(TASK))  # the map's lines stay as they were

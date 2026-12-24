@@ -152,6 +152,8 @@ def render_node(workmap: WorkMap, node_id: str) -> str:
              f"title: {node['title']}"]
     if node["summary"]:
         lines.append(f"summary: {node['summary']}")
+    if node.get("failure_class"):
+        lines.append(f"failure class: {node['failure_class']}")
     if node["reason"]:
         lines.append(f"reason: {node['reason']}")
     relations = [("after", workmap.targets(node_id, "depends_on")),

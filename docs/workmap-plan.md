@@ -103,6 +103,7 @@ One map per workspace and `task_id`. It holds nodes and edges.
 | `risk` | `routine`, `load_bearing` (default) or `critical`, the importance scale of validated claims |
 | `status` | See the table below |
 | `level` | `V0` to `V4`, the thread-close and claims scale: V0 claimed, V1 read, V2 executed, V3 independently reviewed, V4 accepted by the owner |
+| `failure_class` | Why the node's work failed, as the parent tagged it: one of the ten [failure classes](#failure-classes), or none |
 | `refs` | `contract_revision` and `attempt_id` of the current attempt, the `inputs` pinned for it as `{node: result_sha256}`, and the recorded `result_sha256` |
 | `checks` | Counts only: passed, failed, not run; plus the count of limitations and of findings by severity |
 | `handback`, `result_status`, `question`, `escalation` | Whether the result arrived as the worker's one line or in full, the worker's own status, its question cut to 300 characters and the escalation validation named |
@@ -176,7 +177,10 @@ already exists, and any other `expected_revision` refuses a stale write the same
 server-owned status is refused with `status_reserved`, `accepted` on a node that is not
 `validated`, `verified` or `accepted` with `invalid_transition`, a `depends_on` cycle with `cycle`, a
 `depends_on` edge onto a goal with `invalid_request`, and any write to a closed map with
-`map_closed`. The parent sets level `V4` only together with `accepted`.
+`map_closed`. The parent sets level `V4` only together with `accepted`. `update_node` also
+takes a [`failure_class`](#failure-classes): one outside the closed set is refused with
+`invalid_request`, and one on a node the operation leaves `accepted` with
+`invalid_transition`.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
@@ -370,6 +374,35 @@ description of `validate_subagent_result` states the exception for bound package
 
 By default the parent does not read results or evidence; `detail="result"` is a decision
 it states.
+
+### Failure classes
+
+A node that is not accepted says in its status that something went wrong, not what. The
+parent can tag why with `update_node` and `failure_class`, alone or together with a status,
+on any node the operation does not leave `accepted`:
+
+| Class | The node's work failed because |
+|---|---|
+| `specification_violation` | the result breaks a requirement the assignment or its package states |
+| `step_repetition` | the worker repeated steps it had already done, or looped |
+| `context_loss` | the worker lost or ignored context it had been given or had produced earlier |
+| `no_clarification` | the worker guessed where the assignment was unclear instead of asking |
+| `task_drift` | the worker did other work than the assignment |
+| `reasoning_action_mismatch` | what the worker did differs from what it reasoned or reported |
+| `premature_stop` | the worker stopped before the work was done |
+| `no_verification` | the result came back without the checks it needed |
+| `wrong_verification` | a check or a verifier passed wrong work, or failed work that was right |
+| `infrastructure` | a tool, the host, a limit or the network failed, not the worker |
+
+The set is closed, so that shares compare from period to period; a class set again replaces
+the one before. The node keeps its class until a package starts its next attempt or the
+parent accepts it: both clear it, and the events stay in the log. The node record of
+`workmap_view` shows it as `failure class: <class>` between the summary and the reason; the
+map's lines and the Work map tab do not.
+
+The class is the parent model's own reading of a failure, so it is triage and never a gate:
+it changes no status, level or readiness, and nothing refuses or prepares a node because of
+it.
 
 ### Web view and footer link
 
