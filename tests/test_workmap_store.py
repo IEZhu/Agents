@@ -1788,9 +1788,20 @@ def test_a_carry_leaves_out_the_nodes_it_is_told_to(store):
     # docs waited for write, which stays behind unfinished: the answer names it with the two nodes whose
     # dependency was refuted or superseded. The settled map-code costs nobody a dependency.
     assert carried["replan"] == {"count": 3, "ids": ["docs", "release", "notes"]}
-    # docs was blocked already and keeps the parent's reason; it is not offered as ready either way.
-    assert workmap.nodes["docs"]["reason"] == "Waiting for the wording"
+    # docs was blocked already: its reason names what it lost first, then the parent's own.
+    assert workmap.nodes["docs"]["reason"] == (
+        f"Carried from {TASK} at revision {source.revision} without write, which it needed there, and blocked "
+        "there: Waiting for the wording")
     assert "prepared" not in carried["was"] and carried["was"]["validated"] == {"count": 1, "ids": ["survey"]}
+
+
+def test_a_node_that_waited_for_the_parent_and_loses_what_it_verifies_names_both(store):
+    source = worked(store)
+    store.apply(NEXT, [{"op": "carry", "from": TASK, "except": ["survey"]}])
+    node = store.load(NEXT).nodes["bench"]
+    assert node["status"] == "blocked" and node["reason"] == (
+        f"Carried from {TASK} at revision {source.revision}, where it was needs_attention, without survey: "
+        "decide there, plan it again, then set it to planned")
 
 
 def test_a_carry_answers_within_bounds_however_many_nodes_it_left_out(store, monkeypatch):
@@ -1920,19 +1931,45 @@ def test_a_carry_names_the_copied_verifier_of_a_node_left_behind(store):
     assert workmap.targets("check-open", "verifies") == ["open"] and workmap.nodes["check-open"]["status"] == "planned"
 
 
-def test_a_carry_names_lost_ids_within_the_reason_bound(store):
-    # The longest task id and node ids, and more lost dependencies than the reason has room for.
+def test_every_carry_reason_fits_for_the_longest_ids(store):
+    # The longest task id and node ids, a parent's reason of nearly the whole limit, and more lost
+    # dependencies than any reason has room for.
     source_id = "t" * 128
     lost = [f"{index:02d}" + "d" * 38 for index in range(8)]
-    store.apply(source_id, [{"op": "add_node", "id": "keep", "title": "Keep"}]
-                + [{"op": "add_node", "id": node_id, "title": "Old"} for node_id in lost]
-                + [{"op": "add_edge", "from": "keep", "to": node_id, "type": "depends_on"} for node_id in lost])
+    ops = [{"op": "add_node", "id": node_id, "title": "Old"} for node_id in lost]
+    for node_id in ("plain", "parked", "stuck"):
+        ops.append({"op": "add_node", "id": node_id, "title": "Keep"})
+        ops += [{"op": "add_edge", "from": node_id, "to": target, "type": "depends_on"} for target in lost]
+    ops.append({"op": "update_node", "id": "parked", "status": "blocked", "reason": "Waiting " + "x" * 290})
+    store.apply(source_id, ops)
+    store.record_prepared(source_id, "stuck", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    store.record_result(source_id, "stuck", contract_revision="b" * 64, attempt_id="1", text="half",
+                        sha256=digest("half"), outcome=NEEDS_ATTENTION, handback="line")
+    revision = store.load(source_id).revision
     store.apply(NEXT, [{"op": "carry", "from": source_id, "except": lost}])
-    reason = store.load(NEXT).nodes["keep"]["reason"]
-    assert len(reason) <= store_module.REASON_MAX
-    assert reason == (f"Carried from {source_id} at revision {store.load(source_id).revision} without {lost[0]} "
-                      "and 7 more, which it needed "
-                      "there: plan it again, then set it to planned")
+    nodes = store.load(NEXT).nodes  # the fold read every reason back
+    assert all(len(nodes[node_id]["reason"]) <= store_module.REASON_MAX for node_id in ("plain", "parked", "stuck"))
+    where = f"Carried from {source_id} at revision {revision}"
+    assert nodes["plain"]["reason"] == (f"{where} without {lost[0]} and 7 more, which it needed there: plan it "
+                                        "again, then set it to planned")
+    # The lost ids come first; the parent's reason is cut to the room they leave.
+    parked = nodes["parked"]["reason"]
+    assert parked.startswith(f"{where} without {lost[0]} and 7 more, which it needed there, and blocked there: "
+                             "Waiting xx") and parked.endswith("x…") and len(parked) == store_module.REASON_MAX
+    stuck = nodes["stuck"]["reason"]
+    assert stuck.startswith(f"{where}, where it was needs_attention, without ")
+    assert stuck.endswith(": decide there, plan it again, then set it to planned")
+
+
+def test_a_reason_names_every_lost_id_that_fits_and_counts_the_rest():
+    naming = store_module._naming
+    assert naming("lost ", ["a", "b"], ".") == "lost a, b."
+    ids = [f"n{index:05d}" for index in range(20_000)]
+    named = naming("h" * 100, ids, "t" * 100)
+    assert named == "h" * 100 + ", ".join(ids[:10]) + " and 19990 more" + "t" * 100
+    # Without room for one id, only the count is left.
+    assert naming("h" * 250, ["a" * 40, "b" * 40], "t" * 30) == "h" * 250 + "2 nodes" + "t" * 30
+    assert naming("h" * 250, ["a" * 40], "t" * 30) == "h" * 250 + "1 node" + "t" * 30
 
 
 @pytest.mark.parametrize("closed", [False, True])

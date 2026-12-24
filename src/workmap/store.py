@@ -917,18 +917,52 @@ def _carry_plan(source: WorkMap, skip: set[str]) -> tuple[list[dict], list[tuple
     return kept, [edge for edge in source.edges if edge[0] in ids and edge[1] in ids], left_out, replan
 
 
-def _replan_reason(source: WorkMap, lost: list[str]) -> str:
-    """The reason a copied node that loses what it needs arrives blocked with: the map, its revision
-    and as many of the lost ids as REASON_MAX leaves room for, counting the rest. One id always fits,
-    since a task id, a revision and a node id are bounded."""
-    head = f"Carried from {source.task_id} at revision {source.revision} without "
-    tail = ", which it needed there: plan it again, then set it to planned"
-    for count in range(len(lost), 0, -1):
+def _naming(head: str, lost: list[str], tail: str) -> str:
+    """``head``, the ids in ``lost`` and ``tail`` as one reason within REASON_MAX: every id when they
+    fit, else as many as fit with the rest counted, else only their count.
+
+    Below the last id, each id named adds at least three characters while the count of the rest loses
+    at most one, so the first count that does not fit ends the search: it tries at most as many counts
+    as fit in the reason, however many ids a node lost."""
+    def reason(count: int) -> str:
         more = f" and {len(lost) - count} more" if count < len(lost) else ""
-        reason = f"{head}{', '.join(lost[:count])}{more}{tail}"
-        if len(reason) <= REASON_MAX:
-            return reason
-    raise ValueError("a carry's replan reason exceeds REASON_MAX")
+        return f"{head}{', '.join(lost[:count])}{more}{tail}"
+    if len(every := reason(len(lost))) <= REASON_MAX:
+        return every
+    fitting = None
+    for count in range(1, len(lost)):
+        if len(candidate := reason(count)) > REASON_MAX:
+            break
+        fitting = candidate
+    return fitting or f"{head}{len(lost)} node{'s' if len(lost) > 1 else ''}{tail}"
+
+
+def _carry_reason(source: WorkMap, node: dict, lost: list[str]) -> str | None:
+    """The reason a copied node arrives blocked with, or None when it arrives planned.
+
+    A node the parent blocked keeps its reason, one that waited for the parent's decision gets one
+    that names where it was, and one that loses what it needs gets one that names what it lost. A
+    node with two of these gets one reason that names both, the lost ids first: the parent's reason
+    is cut to the room they leave, and the map it came from keeps it whole. Each form fits in
+    REASON_MAX for any task id, revision and node id a map can hold."""
+    where = f"Carried from {source.task_id} at revision {source.revision}"
+    if node["status"] in CARRY_BLOCKED:
+        if not lost:
+            return f"{where}, where it was {node['status']}: decide there, then set it to planned"
+        return _naming(f"{where}, where it was {node['status']}, without ", lost,
+                       ": decide there, plan it again, then set it to planned")
+    if node["status"] != "blocked":
+        return _naming(f"{where} without ", lost, ", which it needed there: plan it again, then set it to "
+                                                  "planned") if lost else None
+    if not lost:
+        return node["reason"]
+    head, joint = f"{where} without ", ", which it needed there, and blocked there: "
+    # The parent's reason gets the room the first lost id leaves, with the rest counted: at least 27
+    # characters for the longest task id, revision and node id.
+    first = lost[0] + (f" and {len(lost) - 1} more" if len(lost) > 1 else "")
+    room = REASON_MAX - len(head) - len(first) - len(joint)
+    own = node["reason"] if len(node["reason"]) <= room else node["reason"][:room - 1].rstrip() + "…"
+    return _naming(head, lost, joint + own)
 
 
 def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str, str]],
@@ -938,28 +972,21 @@ def _carry_events(source: WorkMap, kept: list[dict], edges: list[tuple[str, str,
     They are the events the parent's own operations write, so a reader that knows no carry folds
     them all the same. A node arrives as the parent planned it: no contract, no result and none of
     a result's fields, since its worker belongs to the map it came from, and the summary is the
-    parent's own. A blocked node stays blocked with its reason. One that waited for the parent's
-    decision (CARRY_BLOCKED) arrives blocked too, with a reason that names where it was: copied as
-    planned it would be offered as ready, and a new worker would be launched in place of that
-    decision. So does one that loses a dependency that was not settled or a node it verifies
-    (``replan``), with a reason that names what it lost: without the edge it would be offered as
-    ready, and the map itself, not only the answer, keeps that it has to be planned again. Every
-    other status becomes planned. What the node needs stays: its risk, and in its origin the
-    complexity it was prepared with."""
+    parent's own. A blocked node stays blocked. One that waited for the parent's decision
+    (CARRY_BLOCKED) arrives blocked too: copied as planned it would be offered as ready, and a new
+    worker would be launched in place of that decision. So does one that loses a dependency that was
+    not settled or a node it verifies (``replan``): without the edge it would be offered as ready.
+    The reason says why (_carry_reason), so the map itself, not only the answer, keeps every node to
+    plan again. Every other status becomes planned. What the node needs stays: its risk, and in its
+    origin the complexity it was prepared with."""
     events: list[dict] = []
     for node in kept:
         events.append({"op": "add_node", "by": "parent", "id": node["id"], "kind": node["kind"],
                        "title": node["title"], "summary": node["planned_summary"], "risk": node["risk"],
                        "carried": {"from": source.task_id, "revision": source.revision, "status": node["status"],
                                    "complexity": node["complexity"]}})
-        if node["status"] == "blocked":
-            reason = node["reason"]
-        elif node["status"] in CARRY_BLOCKED:
-            reason = (f"Carried from {source.task_id} at revision {source.revision}, where it was "
-                      f"{node['status']}: decide there, then set it to planned")
-        elif node["id"] in replan:
-            reason = _replan_reason(source, replan[node["id"]])
-        else:
+        reason = _carry_reason(source, node, replan.get(node["id"], []))
+        if reason is None:
             continue
         events.append({"op": "update_node", "by": "parent", "id": node["id"], "status": "blocked",
                        "reason": reason})

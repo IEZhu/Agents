@@ -196,7 +196,7 @@ open or closed, and never writes it.
   `workmap_inputs` cannot pin it here, so read it there with
   `workmap_view(node=..., detail="result")`, or finish the stage that needs it there.
 - **The status a node arrives with.** `planned` stays `planned` and `blocked` stays
-  `blocked` with its reason. A `needs_attention` or `disputed` node waited for the
+  `blocked` with its reason, unless it also loses what it needs (below). A `needs_attention` or `disputed` node waited for the
   parent's decision, so it arrives `blocked` too, with the reason `Carried from <task_id>
   at revision <n>, where it was <status>: decide there, then set it to planned`: copied as
   `planned` it would be listed as ready and a new worker launched in place of that
@@ -214,11 +214,17 @@ open or closed, and never writes it.
   no longer waits for one that was left behind unsettled, because it was refuted,
   superseded or named in `except`, and no longer shows `stale`; and a copied verifier of a
   node left behind has nothing to verify. Such a node would be listed as ready, so it
-  arrives `blocked` with a reason that names what it lost, unless it arrives blocked for
-  one of the reasons above already, which then stays. So the map itself keeps every node
-  to plan again, past the answer's cap and after the other map moves on. The answer names
-  those nodes in `replan`: re-plan them, or add the edge again with `add_edge` when this
-  map has the node, then set them to `planned`.
+  arrives `blocked` with a reason that names what it lost. One that arrives blocked for
+  another reason as well gets one reason that names both, the lost ids first: `Carried
+  from <task_id> at revision <n>, where it was <status>, without <ids>: decide there, plan
+  it again, then set it to planned` for a node that waited for the parent, and `Carried
+  from <task_id> at revision <n> without <ids>, which it needed there, and blocked there:
+  <reason>` for one the parent had blocked, its reason cut with `…` to the room the ids
+  leave; the map it came from keeps that reason whole. When not even one id fits, a reason
+  gives their count. So the map itself keeps every node to plan again, past the answer's
+  cap and after the other map moves on. The answer names those nodes in `replan`: re-plan
+  them, or add the edge again with `add_edge` when this map has the node, then set them
+  to `planned`.
 - **What it records.** Each copied node holds `carried`: the map it came from, that map's
   revision, and the node's status and complexity there; `workmap_view` shows the first
   three on the node's record. A node carried again names the map it was copied from last,
