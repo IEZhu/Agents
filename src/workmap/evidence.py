@@ -50,8 +50,9 @@ def _finding_text(label: str, explanation: str, recommendation: str) -> str:
     """A finding's citing text within ``CITING_MAX``, its explanation and fix line sharing the room.
 
     The parser gives a finding the ids its fix line cites as well, so a long explanation must not
-    push the fix line out: each part keeps at least half of the room, and a part that needs less
-    leaves the rest to the other. A label too long to leave any room is clipped with the rest.
+    push the fix line out: each part keeps at least half of the room (the explanation's half
+    rounded down), and a part that needs less leaves the rest to the other. A label too long to
+    leave any room is clipped with the rest.
     """
     label = " ".join(label.split()) + " "  # measured as shown: every label ends with ": "
     explanation, recommendation = " ".join(explanation.split()), " ".join(recommendation.split())

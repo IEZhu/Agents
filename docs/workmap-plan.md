@@ -393,7 +393,9 @@ description of `validate_subagent_result` states the exception for bound package
    only inside the repository or on a host the task allows, and report `k of n held` with
    the one-sided 95% upper bound on the miss rate, which a sample holding every evidence
    item does not need; any miss, a result without evidence and an unreadable result lead
-   to a new attempt or a verifier.
+   to a new attempt or a verifier. The map keeps no trace of the check, so a parent that
+   resumes the task, or no longer holds a check's report, repeats it before launching a
+   stage that depends on the node; the same result gives the same sample.
 7. Report to the user from the view, and close the map.
 
 By default the parent does not read results; `detail="result"` is a decision it states,
