@@ -399,12 +399,14 @@ description of `validate_subagent_result` states the exception for bound package
    makes the node `verified` or the user accepts it (V4). The map keeps no trace of the
    check, so a parent that resumes the task, or no longer holds a check's report, repeats
    it before launching a stage that depends on the node, an `accepted` one below V3
-   included, which takes no verdict and so goes to a new attempt after a miss; a view
-   that leaves lines out (`… N more nodes`) is read with a larger budget or node by node
-   until each such dependency is found. The same result gives the same sample, and a
-   result type other than research, review or null has no check to repeat.
+   included, which takes no verdict and so goes to a new attempt after a miss or an
+   unsettled check; a view read with `since`, or one that leaves lines out
+   (`… N more nodes`), is read again without `since`, with a larger budget or node by
+   node, until each such dependency is found. The same result gives the same sample, and
+   a result type other than research, review or null has no check to repeat.
 7. Once every stage and verifier is settled or set aside and every spot check of step 6
-   is answered, report to the user from the view, and close the map.
+   is answered, report to the user from the view, and close the map; when a blocker
+   needs the user, report it and keep the map open.
 
 By default the parent does not read results; `detail="result"` is a decision it states,
 and `detail="evidence"` reads only the spot-check sample of step 6.
