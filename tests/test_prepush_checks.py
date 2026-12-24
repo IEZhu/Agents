@@ -655,6 +655,7 @@ def test_a_shell_comment_hands_nothing_after_it_to_pytest():
     assert named_test_files('pytest -k "x #y" tests/test_a.py', tests) == {"tests/test_a.py"}
     assert named_test_files("pytest -k 'x #y' tests/test_a.py", tests) == {"tests/test_a.py"}
     assert named_test_files("pytest -k x \\#y tests/test_a.py", tests) == {"tests/test_a.py"}
+    assert named_test_files("pytest -k x\\ #y tests/test_a.py", tests) == {"tests/test_a.py"}
     assert named_test_files("pytest -k x#y tests/test_a.py", tests) == {"tests/test_a.py"}
     assert without_comment("pytest -k \"a \\\" #b\" tests/test_a.py # c") == "pytest -k \"a \\\" #b\" tests/test_a.py "
 
