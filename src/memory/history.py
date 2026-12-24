@@ -2303,21 +2303,34 @@ class HistoryStore:
         """Whether entries at or after ``first`` (None: from the start) may lie where rotation moved
         them out of ``history.md``, beyond this index.
 
-        An archive ``history/YYYY-MM.md`` holds nothing later than its month, so the newest one
-        bounds them. The index's oldest entry bounds nothing: adoption from the fallback journal
-        appends entries to ``history.md`` with their earlier times. Coverage that cannot be read
-        reaches every range: the pending ``history.md.rotating`` that an interrupted rotation
-        leaves, possibly before the first archive exists, and an archive directory that cannot be
-        listed, which a recency read reports as an error. The pending file is checked first,
-        because rotation moves the archive into place before it discards the pending file: in
-        that order, once history.md has been moved aside, no step of a rotation hides its entries."""
+        An archive ``history/YYYY-MM.md`` holds nothing later than its month, so the archives of
+        earlier months end before the newest archive's month begins, and that archive's own
+        newest entry bounds the rest; it is read through the shared parse cache only when
+        ``first`` falls inside that month. The index's oldest entry bounds nothing: adoption from
+        the fallback journal appends entries to ``history.md`` with their earlier times. Coverage
+        that cannot be read reaches every range: the pending ``history.md.rotating`` that an
+        interrupted rotation leaves, possibly before the first archive exists, and an archive that
+        cannot be listed or read, which a recency read reports as an error. The pending file is
+        checked first, because rotation moves the archive into place before it discards the
+        pending file: in that order, once history.md has been moved aside, no step of a rotation
+        hides its entries."""
         if os.path.lexists(self.history_path + ".rotating"):
             return True
         try:
             names = _archive_names(self.archive_dir)
+            if not names:
+                return False
+            month = names[-1][:7]
+            if first is None or first < f"{month}-01T00:00:00":
+                return True
+            if first >= _month_after(month):
+                return False
+            parsed = parsed_file(os.path.join(self.archive_dir, names[-1]),
+                                 root=_archive_root(self.history_path, self.archive_dir))
         except OSError:
             return True
-        return bool(names) and (first is None or first < _month_after(names[-1][:7]))
+        clocks = [entry.timestamp[:19] for entry in parsed[1] if entry.timestamp] if parsed else []
+        return not clocks or first <= max(clocks)
 
     def ensure_index(self, embed_texts=None):
         """Build / refresh the vector index when its content fingerprint changes.

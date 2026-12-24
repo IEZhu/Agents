@@ -2438,11 +2438,13 @@ def _unsearched_note(oldest: str) -> str:
     """What a bounded search says when entries in its range may lie in archives or a pending rotation
     the semantic index does not hold: an empty or short page must not read as "nothing was recorded
     then" (#867). ``oldest`` is the clock reading of the index's first entry, or "" when it holds
-    none. A recency read applies ``offset`` to its own order, so the repeat starts at offset 0."""
+    none. A recency read applies ``offset`` to its own order and lists the range newest first, so
+    the repeat starts at offset 0 and pages on until a page comes back short."""
     held = f"whose entries start at {oldest}Z" if oldest else "which holds no entry now"
     return (f"This search covers history.md alone, {held}: entries in the range may also lie in what rotation "
-            "moved out of history.md, which no search covers. Repeat the call without query and with offset 0 "
-            "to list them.")
+            "moved out of history.md, which no search covers. Repeat the call without query and with offset 0: "
+            "it lists the range newest first, so raise offset by limit until a page holds fewer than limit "
+            "entries.")
 
 
 def _server_clock() -> tuple[float, dict]:

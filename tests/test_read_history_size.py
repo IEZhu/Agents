@@ -419,6 +419,7 @@ async def test_a_search_whose_range_reaches_into_rotated_months_says_what_it_did
     assert (searched["total"], searched["range_excluded"]) == (0, 2)
     assert "history.md alone, whose entries start at 2026-12-07T00:00:00Z" in searched["instruction"]
     assert "without query and with offset 0" in searched["instruction"] and "unsearched_before" not in searched
+    assert "raise offset by limit until a page holds fewer than limit entries" in searched["instruction"]
     listed = json.loads(await server.read_history(until="2026-11-30"))  # what the note tells the caller to do
     assert [entry["id"] for entry in listed["entries"]] == ["bbbbbbbbbbb2", "aaaaaaaaaaa1"] and "instruction" not in listed
     inside = json.loads(await server.read_history(query="release plan", since="2026-12-07"))

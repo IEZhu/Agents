@@ -525,12 +525,16 @@ class TestSemanticStore:
         assert rotated(since="2026-11-20") == (["ccccccccccc3", "ddddddddddd4"],
                                                {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"})
         assert rotated(until="2026-12-08")[1] == {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"}
+        # The newest archived entry is 24 November 18:30:00, and a bound at that very second reaches it.
+        assert rotated(since="2026-11-24T18:30:00")[1] == {"range_excluded": 0,
+                                                          "unsearched_before": "2026-12-07T00:00:00"}
 
     def test_a_range_inside_the_index_or_no_range_says_nothing_of_archives(self, rotated):
         assert rotated(since="2026-12-07") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
-        # The archive of November holds nothing later than November, so a range from 2 December
-        # is covered although it starts before the oldest indexed entry.
+        # The archive of November holds nothing later than its newest entry, 24 November 18:30:00,
+        # so these ranges are covered although they start before the oldest indexed entry.
         assert rotated(since="2026-12-02") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+        assert rotated(since="2026-11-24T18:30:01") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
         assert rotated(since="2026-12-08", until="2026-12-31") == (["ddddddddddd4"], {"range_excluded": 1})
         assert rotated() == (["ccccccccccc3", "ddddddddddd4"], {})
 
@@ -601,6 +605,67 @@ class TestSemanticStore:
         assert store.search("anything", limit=5, since="2026-11-10", until="2026-11-30", counts=counts,
                             embed_query=embedder.embed_query, embed_texts=embedder.embed_texts) == []
         assert counts == {"range_excluded": 2, "unsearched_before": "2026-11-01T08:00:00"}
+
+    def test_the_newest_archive_bounds_the_older_ones(self, tmp_path, history_path):
+        """Review of #1050: September's archive ends before November's month begins, so a range
+        from 15 October reaches November's archive, which only the newest name tells."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-09.md").write_text(_block("aaaaaaaaaaa1", "2026-09-10T09:00:00+00:00"))
+        (tmp_path / "history" / "2026-11.md").write_text(_block("bbbbbbbbbbb2", "2026-11-14T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block("ccccccccccc3", "2026-12-07T00:00:00+00:00"))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        store.search("anything", limit=5, since="2026-10-15", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_an_archive_whose_own_month_was_deleted_does_not_hide_the_older_ones(self, tmp_path, history_path):
+        """An entry deleted from an archive leaves its name: November's archive may then hold only
+        an October entry older than October's archive holds, so only the month bounds them."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-10.md").write_text(_block("aaaaaaaaaaa1", "2026-10-20T09:00:00+00:00"))
+        (tmp_path / "history" / "2026-11.md").write_text(_block("bbbbbbbbbbb2", "2026-10-05T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + _block("ccccccccccc3", "2026-12-07T00:00:00+00:00"))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        store.search("anything", limit=5, since="2026-10-15", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_a_rotation_inside_this_month_does_not_announce_the_days_after_it(self, tmp_path, history_path):
+        """Review of #1050: a rotation on 3 December names its archive 2026-12, and a search of
+        the days after it is covered by the index, so it says nothing of archives."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-12.md").write_text(_block("aaaaaaaaaaa1", "2026-12-03T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + "".join((
+            _block("bbbbbbbbbbb2", "2026-12-10T09:00:00+00:00"),
+            _block("ccccccccccc3", "2026-12-20T09:00:00+00:00"))))
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        store.search("anything", limit=5, since="2026-12-15", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 1}
+        counts = {}
+        store.search("anything", limit=5, since="2026-12-03", counts=counts,
+                     embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-10T09:00:00"}
+
+    def test_an_archive_that_cannot_be_read_is_announced(self, rotated, monkeypatch):
+        """A range inside the newest archive's month needs that archive's newest entry; when it
+        cannot be read, the reach is unknown and the search says so."""
+        import src.memory.history as history
+
+        assert rotated(since="2026-11-25") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+
+        def refused(path, **options):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(history, "parsed_file", refused)
+        assert rotated(since="2026-11-25") == (["ccccccccccc3", "ddddddddddd4"],
+                                               {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"})
 
     def test_a_merged_history_searches_its_archives_and_says_nothing(self, rotated, history_path):
         class Sync:
