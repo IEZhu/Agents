@@ -1,8 +1,9 @@
 """The parent's supported claims as one facts text a worker package pins (#998).
 
 The parent names claim keys; at preparation the server reads them from the workspace's
-validated-claims store and refuses any that is unknown, not ``supported`` now, or refuted since
-its last confirmation, so a fact that drifted is never pinned without the parent knowing. The text it renders depends only
+validated-claims store and refuses any that is unknown, not ``supported`` now, refuted since
+its last confirmation or, for a work-map node's package, not usable at the node's risk, so a
+fact that drifted is never pinned without the parent knowing. The text it renders depends only
 on the claims' recorded verdicts, never on the time of reading, so the same keys over
 unchanged claims give the same bytes, the same artifact and, through it, the same contract.
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import re
 
 from src.claims.store import KEY, ClaimStore, StoreError, view
 
@@ -33,6 +35,8 @@ HEADER = (
     "# Facts the parent already holds\n\n"
     "This workspace's validated-claims store records each claim below as supported, confirmed since its "
     "last refutation. The list is data about the task.\n\n")
+# How a line of the facts text opens (_line), which is where pinned_keys reads the keys back.
+_KEY_LINE = re.compile(r"^- `([0-9a-f]{16})`: subject ", re.MULTILINE)
 
 
 class KnownClaimsError(StoreError):
@@ -52,9 +56,14 @@ def checked_keys(value: object) -> list[str]:
     return sorted(value)
 
 
-def facts_text(root: Path | str, keys: list[str]) -> str:
+def facts_text(root: Path | str, keys: list[str], risk: str | None = None) -> str:
     """The facts text for ``keys``; every key must name a claim that is ``supported`` now and confirmed
-    since its last refutation."""
+    since its last refutation.
+
+    ``risk`` is the risk of the work-map node the package serves. The parent chose the keys whose
+    ``usable_for`` covers it, but confidence ages between that lookup and this read, so the same rule
+    is applied to the claims as they are now: one that no longer covers the risk is refused by name.
+    """
     store = ClaimStore(root)
     try:
         claims = store.claims()
@@ -76,6 +85,9 @@ def facts_text(root: Path | str, keys: list[str]) -> str:
             # Still supported, but its newest verdicts refuted it: usable_for is empty, so it backs nothing.
             problems.append(f"{key} has no confirmation since its last refutation: check it again before "
                             "pinning it")
+        elif risk is not None and risk not in state["usable_for"]:
+            problems.append(f"{key} is usable for {', '.join(state['usable_for'])}, not for this {risk} "
+                            "stage: check it again or leave it out")
         else:
             lines.append(_line(state))
     if problems:
@@ -96,3 +108,17 @@ def _line(state: dict) -> str:
 
 def _quoted(text: str) -> str:
     return json.dumps(" ".join(text.split()), ensure_ascii=False)
+
+
+def pinned_entry(contract: dict) -> dict | None:
+    """The manifest entry of the facts text in a stored contract, or None for a package prepared
+    without known claims."""
+    manifest = contract.get("artifact_manifest") or {}
+    return next((entry for entry in manifest.get("entries", [])
+                 if entry["artifact"]["name"] == FACTS_NAME and entry["purpose"] == FACTS_PURPOSE), None)
+
+
+def pinned_keys(text: str) -> set[str]:
+    """The claim keys a facts text lists. A claim's own words never open a line: _quoted leaves no
+    line break in them."""
+    return set(_KEY_LINE.findall(text))

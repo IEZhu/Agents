@@ -238,10 +238,10 @@ the map, and a bound package uses `result_format` text.
   contract that pins other inputs or facts, that the node no longer reuses, or whose
   manifest the artifact store reports as expired or released, is refused with
   `attempt_reused` before anything is published; one whose manifest the store cannot
-  verify, because the store cannot be reached or fails in another way, answers the
-  store's own error, and nothing is published either. Otherwise `attempt_reused` needs
-  the contract's revision, which exists only once the package is assembled, so it is
-  found after that and before the node is marked.
+  verify, because the store cannot be reached, is stopping or fails in another way,
+  answers the store's own error, and nothing is published either. Otherwise
+  `attempt_reused` needs the contract's revision, which exists only once the package is
+  assembled, so it is found after that and before the node is marked.
 
 **`workmap_submit(contract_revision, result | result_ref)`** validates exactly as
 `validate_subagent_result` does, which keeps its arguments, its structural checks and its

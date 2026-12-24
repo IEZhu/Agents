@@ -98,6 +98,28 @@ async def test_capture_publish_manifest_read_verify_release_survive_new_service(
 
 
 @pytest.mark.asyncio
+async def test_a_closed_service_answers_stopping_under_the_code_of_a_missing_manifest(tmp_path):
+    from src.artifacts.service import ServiceStopping
+
+    client = workspace(tmp_path)
+    service = ArtifactService((tmp_path / "store").resolve())
+    pinned = await manifest_for(service, client, await publish(service, client))
+    await service.close()
+    # The manifest is still there: the service refuses without having looked, and says so by its class.
+    with pytest.raises(ServiceStopping) as stopping:
+        await service.verify_snapshot(client, pinned)
+    assert (stopping.value.code, stopping.value.message) == ("artifact_unavailable", "Artifact storage is stopping.")
+    refused = await service.call("artifact_manifest_get", client, reference(pinned))
+    assert refused["error"] == {"code": "artifact_unavailable", "message": "Artifact storage is stopping.",
+                                "retryable": False}
+    fresh = ArtifactService(service.directory)
+    try:
+        assert await fresh.verify_snapshot(client, pinned) == pinned
+    finally:
+        await fresh.close()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["workspace_required", "workspace_invalid", "workspace_unsafe"])
 async def test_workspace_refusal_does_not_touch_storage(tmp_path, code):
     service = ArtifactService(tmp_path / "must-not-exist")

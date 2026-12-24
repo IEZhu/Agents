@@ -67,7 +67,7 @@ text. Preserve the repository's client-compatible schema conventions.
 | `non_goals` | Explicit excluded work, default empty |
 | `result_type` | `generic`, `review`, `implementation`, or `research`; default `generic` |
 | `artifact_manifest` | Optional complete active manifest (`data` from `artifact_manifest_create` or `artifact_manifest_get`); pins exact inputs and adds required read instructions. Requires a valid workspace; omit `task_id` to inherit the manifest task or supply the same ID. |
-| `known_claims` | Optional 1 to 20 distinct claim keys, each `supported` now in the workspace's [claims store](validated-claims.md#facts-a-worker-does-not-re-prove); the server pins them as one facts artifact, in the manifest `workmap_inputs` builds or else in a new one, and adds one `context` line with the rule for them, so `context` then holds at most 49 lines of the caller's. Refused with `invalid_request` for an unknown claim, one that is not supported, one refuted since its last confirmation, and together with `artifact_manifest`; writes no verdict |
+| `known_claims` | Optional 1 to 20 distinct claim keys, each `supported` now in the workspace's [claims store](validated-claims.md#facts-a-worker-does-not-re-prove); the server pins them as one facts artifact, in the manifest `workmap_inputs` builds or else in a new one, and adds one `context` line with the rule for them, so `context` then holds at most 49 lines of the caller's. Refused with `invalid_request` for an unknown claim, one that is not supported, one refuted since its last confirmation, with `workmap_node` one that does not cover the node's risk, and together with `artifact_manifest`; writes no verdict |
 | `max_skills` | Default 3, range 0..5 |
 | `max_implants` | Default 0, range 0..2 |
 | `max_context_chars` | Default 24000, range 2000..64000; complete worker-context character budget |
@@ -145,9 +145,10 @@ input artifacts behind. A retry whose attempt already holds a contract that pins
 inputs or facts, that the node no longer reuses, or whose manifest the artifact store
 reports as expired or released, is refused with `attempt_reused` before anything is
 published; one whose manifest the store cannot verify, because the store cannot be
-reached or fails in another way, answers the store's own error, and nothing is published
-either. A spent contract is found only once the package is assembled, since that needs
-the contract's revision. The node becomes `prepared` only after the contract is stored.
+reached, is stopping or fails in another way, answers the store's own error, and nothing
+is published either. A spent contract is found only once the package is assembled, since
+that needs the contract's revision. The node becomes `prepared` only after the contract is
+stored.
 
 The package tells the worker to submit its result with `workmap_submit(contract_revision,
 result)` and to hand back one line, `submitted <task>/<node> <sha> <status>`; if the call

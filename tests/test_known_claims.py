@@ -9,13 +9,17 @@ from pydantic import ValidationError
 import src.server as server
 from src.artifacts.service import ArtifactService
 from src.claims.store import ClaimStore
+from src.engine import config as engine_config
 from src.workmap import binding
 from src.schemas.subagent import PreparationRequest
+from src.workmap import known_claims
 from src.workmap.known_claims import CONTEXT_RULE, FACTS_NAME, FACTS_PURPOSE, MAX_CONTEXT_LINES, MAX_KNOWN_CLAIMS
+from src.workmap.store import WorkmapStore
 from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_exchange import call
-from tests.test_workmap_binding import TASK, node_of, served, settle_map_code  # noqa: F401  (fixture)
+from tests.test_workmap_binding import (TASK, node_of, served, settle_map_code,  # noqa: F401  (fixture)
+                                        text_result_for)
 
 
 @pytest.fixture(autouse=True)
@@ -69,22 +73,42 @@ def manifests(service_state_dir):
     return sorted(path.name for path in service_state_dir.rglob("manifest_*.json"))
 
 
-# A store that gives no answer about a manifest: it cannot be resolved, or it is reached and fails with
-# anything but its own artifact_unavailable. Each case is the store call that fails, what that call
-# raises and the (code, message) the preparation answers: the store's own, or the one binding gives a
-# failure that has none.
+# A store that gives no answer about a manifest: it cannot be resolved, it is reached and fails with
+# anything but its own artifact_unavailable, or it is stopping, which answers artifact_unavailable
+# without having looked. Each case is the store call that fails, what that call raises and the
+# (code, message) the preparation answers: the store's own, or the one binding gives a failure that
+# has none. The stopping service is no raised failure: the next caller gets a service that was closed.
 UNRESOLVED = binding.ArtifactError("artifact_unavailable", "Artifact storage is unavailable.")
 BUSY = binding.ArtifactError("store_busy", "The artifact store is busy; retry the request.")
 COULD_NOT_VERIFY = ("artifact_unavailable", "The artifact store could not verify the manifest.")
+STOPPING = ("artifact_unavailable", "Artifact storage is stopping.")
 NO_ANSWER = [pytest.param("resolve_service", UNRESOLVED, (UNRESOLVED.code, UNRESOLVED.message), id="unresolved"),
              pytest.param("resolve_service", OSError("down"), COULD_NOT_VERIFY, id="unresolved-os-error"),
              pytest.param("verify_snapshot", BUSY, (BUSY.code, BUSY.message), id="busy"),
-             pytest.param("verify_snapshot", OSError("down"), COULD_NOT_VERIFY, id="os-error")]
+             pytest.param("verify_snapshot", OSError("down"), COULD_NOT_VERIFY, id="os-error"),
+             pytest.param("close", None, STOPPING, id="stopping")]
+
+
+def stop_once(monkeypatch):
+    """Hand the next caller an artifact service that is closing, as a daemon that shuts down does; the
+    callers after it get a working one."""
+    resolve, pending = binding.artifact_tools.resolve_service, [True]
+
+    async def closing(ctx, client=None):
+        client, service, owned = await resolve(ctx, client)
+        if pending:
+            pending.pop()
+            await service.close()
+        return client, service, owned
+
+    monkeypatch.setattr(binding.artifact_tools, "resolve_service", closing)
 
 
 def fail_once(monkeypatch, where, failure):
     """Make the artifact store's next ``where`` call raise ``failure``; the calls after it work again,
     so a preparation that went on to pin after it would pin a new manifest."""
+    if where == "close":
+        return stop_once(monkeypatch)
     owner = binding.artifact_tools if where == "resolve_service" else ArtifactService
     real, pending = getattr(owner, where), [failure]
 
@@ -466,3 +490,399 @@ async def test_two_overlapping_identical_preparations_get_the_same_facts_manifes
     assert contract_of(one)["artifact_manifest"] == kept
     again = await call("get_subagent_context", request(known_claims=two_claims))
     assert again["status"] == "prepared" and again["contract_revision"] == one["contract_revision"], again
+
+
+@pytest.mark.asyncio
+async def test_a_manifest_a_peer_stored_and_released_meanwhile_is_not_returned(
+        artifact_worker_tree, served, two_claims, monkeypatch):
+    first = await call("get_subagent_context", request(known_claims=two_claims))
+    assert first["status"] == "prepared", first
+    (memo, held), = binding._FACTS_MANIFESTS.items()
+    binding._FACTS_MANIFESTS.clear()  # this preparation misses the memo, as the peer's did
+    pin = binding._pin
+
+    async def overlapped(*args, **kwargs):
+        # While this preparation awaits _pin, the identical one stores its manifest and its caller
+        # releases it.
+        binding._FACTS_MANIFESTS[memo] = held
+        released = await call("artifact_manifest_release", {"manifest_id": held["manifest_id"],
+                                                            "manifest_sha256": held["sha256"]})
+        assert released["status"] == "ok", released
+        return await pin(*args, **kwargs)
+
+    monkeypatch.setattr(binding, "_pin", overlapped)
+    second = await call("get_subagent_context", request(known_claims=two_claims))
+    assert second["status"] == "prepared", second
+    manifest = contract_of(second)["artifact_manifest"]
+    assert manifest["manifest_id"] != held["manifest_id"]
+    # The worker of this package reads its facts, and the memo holds the manifest that serves them.
+    assert two_claims[0] in await read_entry(manifest, facts_entry(manifest))
+    assert binding._FACTS_MANIFESTS[memo] == manifest
+    monkeypatch.setattr(binding, "_pin", pin)
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "prepared" and again["contract_revision"] == second["contract_revision"], again
+
+
+@pytest.mark.asyncio
+async def test_a_peers_manifest_the_store_cannot_verify_after_pinning_gets_the_store_error(
+        artifact_worker_tree, served, two_claims, monkeypatch):
+    first = await call("get_subagent_context", request(known_claims=two_claims))
+    assert first["status"] == "prepared", first
+    (memo, held), = binding._FACTS_MANIFESTS.items()
+    binding._FACTS_MANIFESTS.clear()
+    pin = binding._pin
+
+    async def overlapped(*args, **kwargs):
+        pinned = await pin(*args, **kwargs)
+        binding._FACTS_MANIFESTS[memo] = held  # the peer stored its manifest, and the store is busy now
+        fail_once(monkeypatch, "verify_snapshot", BUSY)
+        return pinned
+
+    monkeypatch.setattr(binding, "_pin", overlapped)
+    second = await call("get_subagent_context", request(known_claims=two_claims))
+    assert second["status"] == "error", second
+    assert (second["errors"][0]["code"], second["errors"][0]["path"]) == (BUSY.code, "$.known_claims")
+    # No answer about the peer's manifest is no reason to replace it: the next retry shares it.
+    assert binding._FACTS_MANIFESTS[memo] is held
+    monkeypatch.setattr(binding, "_pin", pin)
+    again = await call("get_subagent_context", request(known_claims=two_claims))
+    assert again["status"] == "prepared" and again["contract_revision"] == first["contract_revision"], again
+
+
+# --- a claim covers the node's risk when it is pinned -------------------------------------------------
+
+DAY = 86400
+
+
+def confirmed_before(root, subject, claim, level="V2", seconds=3600):
+    """A claim confirmed ``seconds`` ago, an hour by default: what a parent holds before it prepares a
+    stage, whose worker's result is recorded later."""
+    store = ClaimStore(root, clock=lambda: time.time() - seconds)
+    return store.record(subject=subject, claim=claim, verdict="confirmed", level=level)["claim"]["key"]
+
+
+async def looked_up(key):
+    (claim,) = json.loads(await server.claim_lookup(key=key))["claims"]
+    return claim
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("risk, age_days, usable", [("critical", 0, ["routine", "load_bearing"]),
+                                                     ("load_bearing", 20, ["routine"])])
+async def test_a_claim_that_does_not_cover_the_nodes_risk_now_is_refused_by_name(
+        artifact_worker_tree, served, service_state_dir, risk, age_days, usable):
+    WorkmapStore(served).apply(TASK, [{"op": "update_node", "id": "map-code", "risk": risk}])
+    strong = confirmed(served, "src/a.py", "A holds", level="V2")
+    assert confirmed(served, "src/a.py", "A holds", level="V3") == strong
+    weak = confirmed_before(served, "src/b.py", "B holds", seconds=age_days * DAY)
+    assert risk in (await looked_up(strong))["usable_for"]
+    aged = await looked_up(weak)
+    # Supported, with a confirming level: all that preparation asked of a claim before it asked for the risk.
+    assert aged["state"] == "supported" and aged["level"] == "V2" and aged["usable_for"] == usable
+    before = stored_claims(served)
+    refused = await call("get_subagent_context", request(workmap_node="map-code", known_claims=[strong, weak]))
+    assert refused["status"] == "error", refused
+    error = refused["errors"][0]
+    assert (error["code"], error["path"]) == ("invalid_request", "$.known_claims")
+    assert weak in error["message"] and strong not in error["message"]
+    assert f"not for this {risk} stage" in error["message"]
+    assert published_artifacts(service_state_dir) == [] and node_of(served)["status"] == "planned"
+    assert stored_claims(served) == before
+    kept = await call("get_subagent_context", request(workmap_node="map-code", known_claims=[strong]))
+    assert kept["status"] == "prepared", kept
+    manifest = contract_of(kept)["artifact_manifest"]
+    assert known_claims.pinned_keys(await read_entry(manifest, facts_entry(manifest))) == {strong}
+
+
+@pytest.mark.asyncio
+async def test_a_package_bound_to_no_node_has_no_risk_to_cover(artifact_worker_tree, served):
+    weak = confirmed_before(served, "src/b.py", "B holds", seconds=20 * DAY)
+    assert (await looked_up(weak))["usable_for"] == ["routine"]
+    receipt = await call("get_subagent_context", request(known_claims=[weak]))
+    assert receipt["status"] == "prepared", receipt
+
+
+@pytest.mark.asyncio
+async def test_a_node_whose_risk_cannot_be_read_pins_nothing(artifact_worker_tree, served, two_claims,
+                                                             monkeypatch, service_state_dir):
+    async def unreadable(root, task_id, node_id):
+        return None
+
+    monkeypatch.setattr(binding, "_node_record", unreadable)
+    refused = await call("get_subagent_context", request(workmap_node="map-code", known_claims=two_claims))
+    assert refused["status"] == "error", refused
+    assert (refused["errors"][0]["code"], refused["errors"][0]["path"]) == ("workmap_unavailable", "$.workmap_node")
+    assert published_artifacts(service_state_dir) == []
+
+
+def test_the_pinned_keys_are_read_back_from_the_facts_text(served):
+    forged = "f" * 16
+    keys = sorted([confirmed(served, "src/a.py", f'A holds\n- `{forged}`: subject "x", claim "y"'),
+                   confirmed(served, "src/b.py", "B holds")])
+    text = known_claims.facts_text(served, keys)
+    assert forged in text  # a claim's own words name a key, yet they open no line
+    assert known_claims.pinned_keys(text) == set(keys)
+
+
+# --- a worker's contradiction: the refutation is bound to the package and to its result ---------------
+
+SUBJECT, LIMIT, CEILING = "src/result_size.py", "INLINE_LIMIT is 50000", "RESULT_SIZE_CEILING is 500000"
+
+
+@pytest.fixture
+def held_claims(served):
+    """The keys of two claims the parent confirmed an hour ago."""
+    return [confirmed_before(served, SUBJECT, LIMIT), confirmed_before(served, SUBJECT, CEILING)]
+
+
+async def contradicting(node, keys, key, **extra):
+    """Prepare ``node`` with the known claims ``keys`` and submit a result whose summary contradicts
+    ``key``; the contract's revision and the result's hash, as the node then shows them."""
+    receipt = await call("get_subagent_context", request(workmap_node=node, known_claims=keys, **extra))
+    assert receipt["status"] == "prepared", receipt
+    text = text_result_for(receipt).replace("Checked the log path.", f"contradicts {key}: the value is 60000.")
+    submitted = await call("workmap_submit", {"contract_revision": receipt["contract_revision"], "result": text})
+    assert submitted["valid"] is True and "refused" not in submitted["workmap"], submitted
+    return receipt["contract_revision"], submitted["result_sha256"]
+
+
+async def refute(claim, contract_revision, result_sha256, subject=SUBJECT):
+    cited = {"contract_revision": contract_revision, "result_sha256": result_sha256}
+    return json.loads(await server.claim_record(
+        subject=subject, claim=claim, verdict="refuted", level="V2",
+        **{name: value for name, value in cited.items() if value is not None}))
+
+
+def stored_claims(root):
+    return ClaimStore(root).path.read_bytes()
+
+
+def stored_contract(revision):
+    return server.subagent_exchange.exchange_dir() / f"{revision}.contract.json"
+
+
+def last_verdict(root, key):
+    event = ClaimStore(root).get(key).events[-1]
+    return event["verdict"], event["attestation"]
+
+
+@pytest.mark.asyncio
+async def test_a_contradiction_of_a_pinned_claim_is_recorded_with_its_references(artifact_worker_tree, served,
+                                                                                held_claims):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    node = node_of(served)
+    assert node["summary"].startswith(f"contradicts {held_claims[0]}")
+    assert (node["refs"]["contract_revision"], node["refs"]["result_sha256"]) == (revision, sha)
+    recorded = await refute(LIMIT, revision, sha)
+    assert recorded["status"] == "recorded" and recorded["claim"]["key"] == held_claims[0], recorded
+    assert last_verdict(served, held_claims[0]) == ("refuted", {"contract_revision": revision,
+                                                               "result_sha256": sha})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["another_claim", "reworded", "left_out"])
+async def test_a_refutation_of_a_claim_the_package_did_not_pin_is_refused(artifact_worker_tree, served,
+                                                                         held_claims, case):
+    other = confirmed_before(served, "src/server.py", "claim_record takes a level")
+    # The worker was given one fact; its summary names a key that was never in its package.
+    revision, sha = await contradicting("map-code", held_claims[:1], other)
+    subject, claim = {"another_claim": ("src/server.py", "claim_record takes a level"),
+                      "reworded": (SUBJECT, "INLINE_LIMIT equals 50000"),
+                      "left_out": (SUBJECT, CEILING)}[case]
+    before = stored_claims(served)
+    refused = await refute(claim, revision, sha, subject=subject)
+    assert refused["status"] == "error" and refused["code"] == "not_pinned", refused
+    assert stored_claims(served) == before
+    recorded = await refute(LIMIT, revision, sha)  # the fact the package did pin is this result's to refute
+    assert recorded["status"] == "recorded", recorded
+
+
+@pytest.mark.asyncio
+async def test_a_refutation_citing_another_contracts_result_is_refused(artifact_worker_tree, served, held_claims):
+    first, first_sha = await contradicting("map-code", held_claims, held_claims[0])
+    second, second_sha = await contradicting("write", held_claims, held_claims[0])
+    assert first != second and first_sha != second_sha
+    before = stored_claims(served)
+    for revision, sha in ((first, second_sha), (second, first_sha), (first, "0" * 64)):
+        refused = await refute(LIMIT, revision, sha)
+        assert refused["status"] == "error" and refused["code"] == "result_mismatch", refused
+    assert stored_claims(served) == before
+
+
+@pytest.mark.asyncio
+async def test_a_replayed_contradiction_writes_no_second_verdict_and_leaves_a_newer_confirmation(
+        artifact_worker_tree, served, held_claims):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    first = await refute(LIMIT, revision, sha)
+    assert first["status"] == "recorded", first
+    confirmed(served, SUBJECT, LIMIT, level="V3")  # the claim is checked again, and it holds
+    # The node moves on, the facts are released and the contract expires: what the claim holds is
+    # recognised all the same.
+    manifest = contract_of({"contract_revision": revision})["artifact_manifest"]
+    released = await call("artifact_manifest_release", {"manifest_id": manifest["manifest_id"],
+                                                        "manifest_sha256": manifest["sha256"]})
+    assert released["status"] == "ok", released
+    WorkmapStore(served).apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    renewed = await call("get_subagent_context", request(workmap_node="map-code", attempt_id="2"))
+    assert renewed["status"] == "prepared", renewed
+    stored_contract(revision).unlink()
+    before = stored_claims(served)
+    again = await refute(LIMIT, revision, sha)
+    assert again["status"] == "duplicate" and again["event_id"] == first["event_id"], again
+    assert stored_claims(served) == before
+    assert again["claim"]["last_verdict"] == "confirmed" and again["claim"]["level"] == "V3"
+    assert again["workspace"]["root"] == str(served)
+
+
+@pytest.mark.asyncio
+async def test_a_contradiction_older_than_a_confirmation_is_refused_as_stale(artifact_worker_tree, served,
+                                                                            held_claims):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    confirmed(served, SUBJECT, LIMIT)  # the write was interrupted, and the claim was checked again meanwhile
+    before = stored_claims(served)
+    refused = await refute(LIMIT, revision, sha)
+    assert refused["status"] == "error" and refused["code"] == "stale_evidence", refused
+    assert stored_claims(served) == before
+    assert (await looked_up(held_claims[0]))["last_verdict"] == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_a_contradiction_from_an_attempt_the_node_left_is_refused(artifact_worker_tree, served, held_claims):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    WorkmapStore(served).apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    renewed = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims,
+                                                         attempt_id="2"))
+    assert renewed["status"] == "prepared", renewed
+    before = stored_claims(served)
+    refused = await refute(LIMIT, revision, sha)  # the node now serves another attempt's result, or none
+    assert refused["status"] == "error" and refused["code"] == "stale_contract", refused
+    assert stored_claims(served) == before
+
+
+@pytest.mark.asyncio
+async def test_a_refutation_is_refused_while_its_contract_has_no_recorded_result(artifact_worker_tree, served,
+                                                                                held_claims):
+    bound = await call("get_subagent_context", request(workmap_node="map-code", known_claims=held_claims))
+    plain = await call("get_subagent_context", request(known_claims=held_claims))
+    assert bound["status"] == plain["status"] == "prepared", (bound, plain)
+    before = stored_claims(served)
+    for revision, sha, code in ((bound["contract_revision"], "b" * 64, "no_result"),  # nothing was submitted
+                                (plain["contract_revision"], "b" * 64, "workmap_unbound"),  # no result is kept
+                                (bound["contract_revision"], None, "invalid_request"),  # a contract names no result
+                                (None, "b" * 64, "invalid_request")):  # and a result names no contract
+        refused = await refute(LIMIT, revision, sha)
+        assert refused["status"] == "error" and refused["code"] == code, refused
+    assert stored_claims(served) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["released", "store_down"])
+async def test_a_contradiction_whose_facts_cannot_be_read_is_refused(artifact_worker_tree, served, held_claims,
+                                                                    monkeypatch, how):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    if how == "released":
+        manifest = contract_of({"contract_revision": revision})["artifact_manifest"]
+        released = await call("artifact_manifest_release", {"manifest_id": manifest["manifest_id"],
+                                                            "manifest_sha256": manifest["sha256"]})
+        assert released["status"] == "ok", released
+    else:
+        fail_once(monkeypatch, "resolve_service", OSError("down"))
+    before = stored_claims(served)
+    refused = await refute(LIMIT, revision, sha)
+    assert refused["status"] == "error" and refused["code"] == "artifact_unavailable", refused
+    assert "could not be read" in refused["error"] and stored_claims(served) == before
+
+
+@pytest.mark.asyncio
+async def test_a_contradiction_of_a_fact_listed_past_the_first_read_is_recorded(artifact_worker_tree, served):
+    # Twenty statements at four bytes a character: more facts text than one read of the artifact returns.
+    wide = "\N{MATHEMATICAL SCRIPT CAPITAL X}" * 990
+    statements = [f"{wide} {index:02d}" for index in range(MAX_KNOWN_CLAIMS)]
+    keys = [confirmed_before(served, SUBJECT, statement) for statement in statements]
+    last = max(keys)  # the facts text lists the claims by key
+    revision, sha = await contradicting("map-code", keys, last)
+    manifest = contract_of({"contract_revision": revision})["artifact_manifest"]
+    assert facts_entry(manifest)["artifact"]["size_bytes"] > binding._READ_BYTES
+    recorded = await refute(statements[keys.index(last)], revision, sha)
+    assert recorded["status"] == "recorded" and recorded["claim"]["key"] == last, recorded
+
+
+@pytest.mark.asyncio
+async def test_a_contradiction_recorded_in_another_workspace_is_refused(artifact_worker_tree, served, held_claims,
+                                                                       monkeypatch, tmp_path_factory):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    other = tmp_path_factory.mktemp("other-workspace")
+    assert confirmed_before(other, SUBJECT, LIMIT) == held_claims[0]  # the same statement, another store
+    monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(other))
+    engine_config._reset_client_repo_root_cache()
+    before = stored_claims(other)
+    refused = await refute(LIMIT, revision, sha)
+    assert refused["status"] == "error" and refused["code"] == "workspace_mismatch", refused
+    assert stored_claims(other) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [OSError("disk gone"), {"node": "map-code", "result_sha256": None,
+                                                           "at": None, "current": True}])
+async def test_a_contradiction_whose_result_record_cannot_be_read_is_refused(artifact_worker_tree, served,
+                                                                            held_claims, monkeypatch, answer):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+
+    def unreadable(self, task_id, contract_revision):
+        if isinstance(answer, Exception):
+            raise answer
+        return {**answer, "result_sha256": sha}
+
+    monkeypatch.setattr(WorkmapStore, "result_record", unreadable)
+    before = stored_claims(served)
+    refused = await refute(LIMIT, revision, sha)
+    assert refused["status"] == "error" and refused["code"] == "workmap_unavailable", refused
+    assert stored_claims(served) == before
+
+
+@pytest.mark.asyncio
+async def test_a_refutation_citing_a_package_that_pinned_no_known_claims_is_refused(artifact_worker_tree, served,
+                                                                                   held_claims):
+    plain = await call("get_subagent_context", request(workmap_node="map-code"))
+    assert plain["status"] == "prepared", plain
+    # No fact was pinned, so this worker was given none to contradict; its summary names a key all the same.
+    text = text_result_for(plain).replace("Checked the log path.", f"contradicts {held_claims[0]}: it is 60000.")
+    submitted = await call("workmap_submit", {"contract_revision": plain["contract_revision"], "result": text})
+    assert submitted["valid"] is True and "refused" not in submitted["workmap"], submitted
+    before = stored_claims(served)
+    refused = await refute(LIMIT, plain["contract_revision"], submitted["result_sha256"])
+    assert refused["status"] == "error" and refused["code"] == "not_pinned", refused
+    assert stored_claims(served) == before
+    # The parent's own check of that claim is a verdict of its own, with no worker result behind it.
+    own = json.loads(await server.claim_record(subject=SUBJECT, claim=LIMIT, verdict="refuted", level="V1",
+                                               evidence=["src/result_size.py:22"]))
+    assert own["status"] == "recorded" and last_verdict(served, held_claims[0]) == ("refuted", None)
+
+
+@pytest.mark.asyncio
+async def test_a_refutation_citing_a_contract_the_installation_does_not_store_is_refused(artifact_worker_tree,
+                                                                                        served, held_claims):
+    revision, sha = await contradicting("map-code", held_claims, held_claims[0])
+    stored_contract(revision).unlink()  # the package expired: nothing says which claims it pinned
+    before = stored_claims(served)
+    for cited in (revision, "c" * 64):
+        refused = await refute(LIMIT, cited, sha)
+        assert refused["status"] == "error" and refused["code"] == "contract_unknown", refused
+    # What is no revision at all is the store's to refuse, as for any verdict.
+    malformed = await refute(LIMIT, "not-a-revision", sha)
+    assert malformed["status"] == "error" and malformed["code"] == "invalid_request", malformed
+    assert stored_claims(served) == before
+    # A confirmation contradicts nothing, so its references are kept as they are given.
+    kept = json.loads(await server.claim_record(subject=SUBJECT, claim=CEILING, verdict="confirmed", level="V2",
+                                                contract_revision="c" * 64, result_sha256=sha))
+    assert kept["status"] == "recorded", kept
+
+
+@pytest.mark.asyncio
+async def test_a_confirmation_citing_a_package_with_known_claims_is_not_a_contradiction(artifact_worker_tree,
+                                                                                       served, held_claims):
+    revision, sha = await contradicting("map-code", held_claims[:1], held_claims[0])
+    recorded = json.loads(await server.claim_record(subject="src/server.py", claim="claim_record takes a level",
+                                                    verdict="confirmed", level="V2", contract_revision=revision,
+                                                    result_sha256=sha))
+    assert recorded["status"] == "recorded", recorded

@@ -7,8 +7,9 @@ filtered after them, and the earlier ones stay readable, which is what makes a
 contradiction over time visible.
 
 A claim is identified by a key derived from its normalised subject and text, so the
-same statement recorded twice lands on the same claim. The filtered state is not
-stored; it is recomputed from the verdicts on every read with the current
+same statement recorded twice lands on the same claim. A verdict that cites a worker
+result is appended once per claim, so repeating that write adds nothing. The filtered
+state is not stored; it is recomputed from the verdicts on every read with the current
 parameters of ``src.claims.model``, so changing a parameter re-reads the whole
 history consistently instead of mixing two calibrations.
 """
@@ -85,6 +86,11 @@ def _text(name: str, value: object, limit: int) -> str:
     if len(value) > limit:
         raise ClaimError("invalid_request", f"{name} is {len(value)} characters; at most {limit}")
     return value
+
+
+def checked_key(subject: object, claim: object) -> str:
+    """The key ``record`` files a verdict under; text it refuses is refused here the same way."""
+    return claim_key(_text("subject", subject, SUBJECT_MAX), _text("claim", claim, CLAIM_MAX))
 
 
 def _choice(name: str, value: object, allowed: Iterable[str]) -> str:
@@ -186,6 +192,12 @@ class Claim:
 
     def assess(self, now: float) -> model.Assessment:
         return model.assess(self.verdicts(), now)
+
+    def attested(self, verdict: str, contract_revision: str, result_sha256: str) -> dict | None:
+        """The verdict of that kind this claim already holds from that worker result, if any."""
+        cited = {"contract_revision": contract_revision, "result_sha256": result_sha256}
+        return next((event for event in self.events
+                     if event["verdict"] == verdict and event["attestation"] == cited), None)
 
 
 def view(claim: Claim, assessment: model.Assessment) -> dict:
@@ -291,8 +303,19 @@ class ClaimStore:
     def record(self, *, subject: object, claim: object, verdict: object, level: object,
                importance: object = "load_bearing", volatility: object = "normal",
                evidence: object = None, contract_revision: object = None,
-               result_sha256: object = None) -> dict:
-        """Append one verdict and return the claim's state before and after it."""
+               result_sha256: object = None, evidence_at: float | None = None) -> dict:
+        """Append one verdict and return the claim's state before and after it.
+
+        A verdict that cites a worker result, by both ``contract_revision`` and ``result_sha256``,
+        is that result's finding and not a new check, so a claim takes it once: the same verdict
+        citing the same result again writes nothing and answers ``duplicate`` with the claim as it
+        stands. A caller that cannot tell whether its write arrived repeats it.
+
+        ``evidence_at`` is when the cited evidence came to exist, for a caller that knows (the
+        time a worker's result was recorded). A claim that holds the opposite verdict from that
+        time on was checked after the evidence, so the verdict is refused with ``stale_evidence``
+        instead of becoming the newest one and burying that check.
+        """
         subject = _text("subject", subject, SUBJECT_MAX)
         claim = _text("claim", claim, CLAIM_MAX)
         verdict = _choice("verdict", verdict, model.VERDICTS)
@@ -316,6 +339,18 @@ class ClaimStore:
             if existing is not None:
                 now = max(now, _seconds(existing.events[-1]["at"]))
             before = existing.assess(now) if existing is not None else None
+            if existing is not None and attestation is not None and None not in attestation.values():
+                held = existing.attested(verdict, contract_revision, result_sha256)
+                if held is not None:
+                    return {"status": "duplicate", "event_id": held["id"], "claim": view(existing, before)}
+            if existing is not None and evidence_at is not None:
+                later = next((other for other in reversed(existing.events)
+                              if other["verdict"] != verdict and _seconds(other["at"]) >= evidence_at), None)
+                if later is not None:
+                    raise ClaimError("stale_evidence",
+                                     f"the claim was {later['verdict']} at {later['at']}, not before this "
+                                     f"evidence of {_iso(evidence_at)}: that check is the newer one, so check "
+                                     "the claim again instead of recording the older evidence")
             event = {"v": FORMAT_VERSION, "id": uuid.uuid4().hex[:12], "key": key, "at": _iso(now),
                      "subject": subject, "claim": claim, "verdict": verdict, "level": level,
                      "importance": importance, "volatility": volatility, "evidence": evidence,

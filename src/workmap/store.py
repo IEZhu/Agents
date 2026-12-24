@@ -1103,6 +1103,24 @@ class WorkmapStore:
         workmap = self._existing_map(self._read(f"{map_key(task_id)}.jsonl"), task_id)
         return self._result(task_id, _existing(workmap, node_id, "node"))
 
+    def result_record(self, task_id: object, contract_revision: object) -> dict | None:
+        """What the map recorded as a contract's result, or None when it has none.
+
+        {node, result_sha256, at, current}: ``at`` is when the result was recorded, as the store
+        stamped it, or None for a stamp the store does not write; ``current`` says whether the node
+        still runs that contract, which is when the result is the one the node holds and serves.
+        """
+        task_id = _task_id(task_id)
+        records = self._read(f"{map_key(task_id)}.jsonl")
+        workmap = self._existing_map(records, task_id)
+        event = _result_of(records, contract_revision)
+        if event is None:
+            return None
+        node = workmap.nodes[event["id"]]
+        return {"node": node["id"], "result_sha256": event["result_sha256"],
+                "at": event["at"] if _is_stamp(event.get("at")) else None,
+                "current": node["refs"].get("contract_revision") == contract_revision}
+
     # --- parent writes -------------------------------------------------------------
 
     def apply(self, task_id: object, ops: object, expected_revision: object = None) -> dict:

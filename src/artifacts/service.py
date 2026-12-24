@@ -89,6 +89,14 @@ def success(data):
     return {"schema": SCHEMA, "status": "ok", "data": data}
 
 
+class ServiceStopping(ArtifactError):
+    """A closing service admits no more work. It answers the code of a missing artifact or manifest
+    without having looked for one, so a caller that must tell the two apart checks for this class."""
+
+    def __init__(self):
+        super().__init__("artifact_unavailable", "Artifact storage is stopping.")
+
+
 def failure(error):
     return {"schema": SCHEMA, "status": "error", "error": {
         "code": error.code, "message": error.message,
@@ -117,7 +125,7 @@ class ArtifactService:
         await self._slots.acquire()
         if self._closed:
             self._slots.release()
-            raise ArtifactError("artifact_unavailable", "Artifact storage is stopping.")
+            raise ServiceStopping()
         task = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
         self._pending.add(task)
 

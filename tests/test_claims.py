@@ -464,6 +464,67 @@ def test_attestation_is_kept_with_the_verdict(store):
     assert event["attestation"] == {"contract_revision": revision, "result_sha256": digest}
 
 
+# --- a verdict that cites a worker result ------------------------------------------------------------
+
+CITED = {"contract_revision": "a" * 64, "result_sha256": "b" * 64}
+
+
+def test_the_same_result_gives_a_claim_one_verdict_of_a_kind(store, clock):
+    first = record(store, verdict="refuted", **CITED)
+    clock.advance(1)
+    record(store)  # a check of its own confirms the claim in between
+    clock.advance(1)
+    written = store.path.read_bytes()
+    again = record(store, verdict="refuted", level="V1", evidence=["sent again"], **CITED)
+    assert again == {"status": "duplicate", "event_id": first["event_id"], "claim": again["claim"]}
+    assert store.path.read_bytes() == written
+    # The confirmation recorded in between stays the newest verdict, and counts for reuse.
+    assert again["claim"]["last_verdict"] == "confirmed" and again["claim"]["level"] == "V2"
+    assert again["claim"]["checks"] == 2
+
+
+def test_another_result_or_another_verdict_is_a_verdict_of_its_own(store):
+    key = record(store, verdict="refuted", **CITED)["claim"]["key"]
+    for change in ({"verdict": "confirmed"}, {"result_sha256": "c" * 64}, {"contract_revision": "d" * 64},
+                   {"result_sha256": None}, {"result_sha256": None},  # a contract alone names no result
+                   {"contract_revision": None, "result_sha256": None}):
+        assert record(store, **{"verdict": "refuted", **CITED, **change})["status"] == "recorded", change
+    assert len(store.get(key).events) == 7
+    claim = store.get(key)
+    assert claim.attested("refuted", **CITED) == claim.events[0]
+    assert claim.attested("refuted", "e" * 64, "b" * 64) is None
+
+
+def test_evidence_older_than_an_opposite_verdict_is_refused_as_stale(store, clock):
+    key = record(store)["claim"]["key"]
+    seen = clock.now  # the cited result was recorded in the very second of that confirmation ...
+    with pytest.raises(ClaimError) as raised:
+        record(store, verdict="refuted", evidence_at=seen, **CITED)
+    assert raised.value.code == "stale_evidence" and "confirmed" in str(raised.value)
+    clock.advance(5)
+    record(store)  # ... and the claim was confirmed again after it
+    with pytest.raises(ClaimError) as raised:
+        record(store, verdict="refuted", evidence_at=seen + 1, **CITED)
+    assert raised.value.code == "stale_evidence"
+    assert [event["verdict"] for event in store.get(key).events] == ["confirmed", "confirmed"]
+
+
+def test_evidence_newer_than_every_opposite_verdict_is_recorded(store, clock):
+    record(store)
+    clock.advance(1)
+    result = record(store, verdict="refuted", evidence_at=clock.now, **CITED)
+    assert result["status"] == "recorded" and result["claim"]["last_verdict"] == "refuted"
+    # A verdict of the same kind is never in the way, whenever it was recorded.
+    assert record(store, verdict="refuted", evidence_at=clock.now - 10,
+                  contract_revision="c" * 64, result_sha256="b" * 64)["status"] == "recorded"
+    # The rule holds the other way round: a confirmation from before that refutation does not bury it.
+    with pytest.raises(ClaimError) as raised:
+        record(store, evidence_at=clock.now, contract_revision="d" * 64, result_sha256="b" * 64)
+    assert raised.value.code == "stale_evidence" and "refuted" in str(raised.value)
+    # And a claim nobody recorded yet has nothing newer than the evidence.
+    assert record(store, subject="other", verdict="refuted", evidence_at=0.0, **CITED)["status"] == "recorded"
+
+
 # --- the tools ---------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -520,6 +581,26 @@ async def test_a_plain_evidence_string_stays_one_item(served):
                                                     evidence=output))
     found = json.loads(await server.claim_lookup(key=recorded["claim"]["key"]))
     assert found["verdicts"][0]["evidence"] == [output]
+
+
+@pytest.mark.asyncio
+async def test_the_record_tool_answers_duplicate_for_a_result_the_claim_already_holds(served):
+    arguments = {"subject": "s", "claim": "c", "verdict": "confirmed", "level": "V2", **CITED}
+    first = json.loads(await server.claim_record(**arguments))
+    again = json.loads(await server.claim_record(**arguments))
+    assert first["status"] == "recorded" and again["status"] == "duplicate", (first, again)
+    assert again["event_id"] == first["event_id"] and again["claim"]["checks"] == 1
+    assert again["workspace"]["root"] == str(served)
+
+
+@pytest.mark.asyncio
+async def test_the_record_tool_refuses_unusable_text_before_it_reads_a_contract(served, monkeypatch):
+    def unread(revision):
+        raise AssertionError("a contract was loaded for a claim the store refuses")
+
+    monkeypatch.setattr(server.subagent_exchange, "load_contract", unread)
+    payload = json.loads(await server.claim_record(subject=" ", claim="c", verdict="refuted", level="V2", **CITED))
+    assert payload["status"] == "error" and payload["code"] == "invalid_request" and "subject" in payload["error"]
 
 
 @pytest.mark.asyncio

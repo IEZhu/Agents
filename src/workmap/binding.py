@@ -1,7 +1,8 @@
 """Ties prepared packages to work-map nodes and records what their workers submit.
 
 It also pins the parent's known claims (#998): into the manifest a node's inputs build, or, for a
-package with no inputs to pin, into a manifest of their own.
+package with no inputs to pin, into a manifest of their own. And it checks the references of a
+refutation that cites a worker's result (contradiction).
 """
 from __future__ import annotations
 
@@ -10,16 +11,18 @@ from collections import OrderedDict
 from datetime import datetime
 from functools import partial
 import hashlib
+from pathlib import Path
 import time
 import uuid
 
 from pydantic import ValidationError
 
 from src.artifacts import tools as artifact_tools
+from src.artifacts.service import ServiceStopping
 from src.artifacts.store import ArtifactError
 from src.daemon.workspaces import WorkspaceError, resolve_client_context
 from src.engine import subagent_exchange
-from src.engine.subagent_validation import canonical_json, parsed_report
+from src.engine.subagent_validation import ContractError, canonical_json, parsed_report
 from src.schemas.subagent import PreparationRequest, ValidationResponse, WorkmapReceipt
 from src.workmap import known_claims as facts
 from src.workmap.store import QUESTION_MAX, SUMMARY_MAX, WorkmapError, WorkmapStore
@@ -35,6 +38,8 @@ _FACTS_MANIFESTS_MAX = 256
 # so a package prepared late never pins one that expires while its worker reads it.
 _REUSE_MARGIN_SECONDS = 12 * 3600
 _clock = time.time
+# The most one artifact_read returns; the facts text of 20 long claims takes more than one.
+_READ_BYTES = 65536
 
 
 async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
@@ -51,7 +56,8 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
     {input node: the sha256 of the stored result that was published for it}.
 
     ``known_claims``, the keys checked_keys returned, adds the facts text to the same manifest; the
-    claims are read only after the node and its inputs passed, and before anything is published.
+    claims are read only after the node and its inputs passed, and before anything is published. Each
+    must be usable at the node's risk now, which is the rule the parent's lookup applied to them.
     """
     task_id = arguments.get("task_id")
     if task_id is None:
@@ -72,13 +78,18 @@ async def prepare(ctx, arguments: dict, node: str | None, inputs: list | None,
                                                 result_type=arguments.get("result_type") or "generic"))
     except OSError:
         raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.") from None
-    known = None if known_claims is None else await asyncio.to_thread(facts.facts_text, root, known_claims)
+    record, known = None, None
+    if known_claims is not None:
+        record = await _node_record(root, task_id, node)
+        if record is None:
+            raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.")
+        known = await asyncio.to_thread(facts.facts_text, root, known_claims, record["risk"])
     if not texts and known is None:
         return str(root), None, None
     pins = {node_id: _sha256(text) for node_id, text in texts}
     expected = {*pins.values(), *([_sha256(known)] if known is not None else [])}
     attempt_id = arguments.get("attempt_id") or "1"
-    record = await _node_record(root, task_id, node)
+    record = record or await _node_record(root, task_id, node)
     candidate = await asyncio.to_thread(_contract_manifest, record, attempt_id, pins, expected)
     if candidate is not None:
         # A store that gave no answer about the manifest raises its own error here. Pinning instead
@@ -128,9 +139,17 @@ async def prepare_known_claims(ctx, arguments: dict, keys: list[str], *, workspa
         return reused
     manifest, _ = await _pin(ctx, task_id, [], client, known=known)
     # An identical preparation that missed the memo as well may have stored its manifest while this
-    # one awaited _pin: the manifest stored first serves both, so that both get the same contract.
-    # The other manifest stays unused in the store, which has no way to take one back.
-    manifest = _FACTS_MANIFESTS.setdefault(memo, manifest)
+    # one awaited _pin: the manifest stored first serves both, so that both get the same contract,
+    # but only while it still verifies. Its holder may have released it since, and a package pinning
+    # it would leave its worker without the facts: one the store reports gone gives way to the
+    # manifest pinned here, and a store that gives no answer about it raises its own error, as for
+    # any remembered manifest. The manifest left unused stays in the store, which has no way to take
+    # one back.
+    while memo in _FACTS_MANIFESTS:
+        stored = await _remembered(ctx, client, memo)
+        if stored is not None:
+            return stored
+    _FACTS_MANIFESTS[memo] = manifest
     while len(_FACTS_MANIFESTS) > _FACTS_MANIFESTS_MAX:
         _FACTS_MANIFESTS.popitem(last=False)
     return manifest
@@ -215,10 +234,11 @@ def _pinned(manifest: dict) -> set[str] | None:
 async def _verified(ctx, client, manifest: dict) -> dict | None:
     """The manifest as the artifact store verifies it now, or None when the store answered that it is gone.
 
-    Gone means the store was reached and refused the manifest as artifact_unavailable: it expired, was
-    released or no longer matches (a store that is stopping answers the same code). A store that could
-    not be resolved, or failed in any other way, gave no answer about the manifest: its own error is
-    raised, as _pin raises it, so that the caller neither reuses the manifest nor gives it up.
+    Gone means the store looked and refused the manifest as artifact_unavailable: it expired, was
+    released or no longer matches. A store that could not be resolved, that is stopping (it answers
+    the same code without having looked) or that failed in any other way gave no answer about the
+    manifest: its own error is raised, as _pin raises it, so that the caller neither reuses the
+    manifest nor gives it up.
     """
     owned, service = False, None
     try:
@@ -226,7 +246,7 @@ async def _verified(ctx, client, manifest: dict) -> dict | None:
         try:
             return await service.verify_snapshot(client, manifest)
         except ArtifactError as error:
-            if error.code != "artifact_unavailable":
+            if error.code != "artifact_unavailable" or isinstance(error, ServiceStopping):
                 raise
             return None
     except (ArtifactError, WorkspaceError):
@@ -276,6 +296,108 @@ def _data(answer: dict) -> dict:
         raise ArtifactError(error.get("code", "artifact_unavailable"),
                             error.get("message", "Artifact storage is unavailable."))
     return answer["data"]
+
+
+async def contradiction(ctx, client, claims, *, key: str, contract_revision: str | None,
+                        result_sha256: str | None) -> float | None:
+    """When the worker result a refutation cites was recorded, once its references are shown to hold.
+
+    A worker told what the parent already holds names a fact it found false by that fact's key, and
+    the parent records the refutation citing the worker's contract and result. The key comes from the
+    worker's own text, so a refutation cites a worker result only for what the server can show: claim
+    ``key`` is one of the known claims the contract's package pinned, and the work-map node the
+    contract serves still holds that contract's result under ``result_sha256``, the one the node
+    serves when its result is read. Anything else is refused, since neither a claim the worker was
+    never given nor the result of another attempt backs the verdict; that includes a package that
+    pinned no known claims and a contract this installation does not store (it expired or was
+    prepared elsewhere), whose package nothing describes. The time returned is ClaimStore.record's
+    ``evidence_at``.
+
+    None is returned for what record itself answers: a refutation the claim already holds from that
+    result, a duplicate whatever became of the contract and its node since, and a reference that is
+    no revision at all, which record refuses.
+    """
+    if contract_revision is None or result_sha256 is None:
+        raise WorkmapError("invalid_request", "a refutation that cites a worker result names both the "
+                                              "contract and the result: pass contract_revision and "
+                                              "result_sha256, or neither")
+    held = await asyncio.to_thread(claims.get, key)
+    if held is not None and held.attested("refuted", contract_revision, result_sha256) is not None:
+        return None
+    without = "record what your own check finds without contract_revision and result_sha256"
+    try:
+        contract = await asyncio.to_thread(subagent_exchange.load_contract, contract_revision)
+    except ContractError as error:
+        if error.code == "invalid_revision":
+            return None
+        kept = subagent_exchange.RETENTION_SECONDS // 86400
+        raise WorkmapError("contract_unknown", "no contract is stored here for this revision (packages are "
+                                               f"kept {kept} days), so a refutation cannot be checked "
+                                               f"against its package: {without}") from None
+    entry = facts.pinned_entry(contract)
+    if entry is None:
+        raise WorkmapError("not_pinned", "this contract's package pinned no known claims, so its result "
+                                         f"contradicts none: {without}")
+    bound = contract.get("workmap")
+    if bound is None:
+        raise WorkmapError("workmap_unbound", "this contract serves no work-map node, so the server holds no "
+                                              f"result of it to check a refutation against: {without}")
+    if Path(bound["root"]) != claims.root:
+        raise WorkmapError("workspace_mismatch", "this contract's package pinned the claims of another "
+                                                 "workspace, where its node's map is")
+    try:
+        recorded = await asyncio.to_thread(WorkmapStore(bound["root"]).result_record, contract["task_id"],
+                                           contract_revision)
+    except OSError:
+        raise WorkmapError("workmap_unavailable", "The work map could not be read; try again.") from None
+    node = bound["node"]
+    if recorded is None:
+        raise WorkmapError("no_result", f"the work map holds no result of this contract for node {node}: "
+                                        "submit the worker's result with workmap_submit first")
+    if not recorded["current"]:
+        raise WorkmapError("stale_contract", f"node {node} was prepared again and no longer holds this "
+                                             "contract's result; a result the node does not serve backs "
+                                             "no refutation")
+    if recorded["result_sha256"] != result_sha256:
+        raise WorkmapError("result_mismatch", f"node {node} holds result {recorded['result_sha256'][:12]} "
+                                              f"of this contract, not {result_sha256[:12]}: cite the "
+                                              "contract's own result")
+    if recorded["at"] is None:
+        raise WorkmapError("workmap_unavailable", f"the work map does not say when node {node}'s result "
+                                                  "was recorded")
+    try:
+        pinned = facts.pinned_keys(await _pinned_text(ctx, client, contract["artifact_manifest"], entry))
+    except ArtifactError as error:
+        raise ArtifactError(error.code, "The facts this contract's package pinned could not be read, so the "
+                                        f"claim cannot be shown to be one of them: {error.message}") from None
+    if key not in pinned:
+        raise WorkmapError("not_pinned", f"claim {key} is not one of the known claims this contract's "
+                                         "package pinned: a worker's result refutes only a fact it was "
+                                         f"given, under that fact's own subject and statement; {without}")
+    return datetime.fromisoformat(recorded["at"].replace("Z", "+00:00")).timestamp()
+
+
+async def _pinned_text(ctx, client, manifest: dict, entry: dict) -> str:
+    """The text of one artifact a manifest pins, read as its worker reads it: through the manifest, so
+    the store refuses one that expired, was released or belongs to another workspace."""
+    owned, service = False, None
+    try:
+        client, service, owned = await artifact_tools.resolve_service(ctx, client)
+        parts, offset, complete = [], 0, False
+        while not complete:
+            piece = _data(await service.call("artifact_read", client, {
+                "manifest_id": manifest["manifest_id"], "manifest_sha256": manifest["sha256"],
+                "artifact_id": entry["artifact"]["artifact_id"], "offset": offset, "max_bytes": _READ_BYTES}))
+            parts.append(piece["text"])
+            offset, complete = piece["next_offset"], piece["eof"]
+        return "".join(parts)
+    except (ArtifactError, WorkspaceError):
+        raise
+    except (OSError, ValueError, ValidationError):
+        raise ArtifactError("artifact_unavailable", "The artifact store could not read the artifact.") from None
+    finally:
+        if owned and service is not None:
+            await service.close()
 
 
 def _escalation(response: ValidationResponse) -> dict | None:

@@ -70,8 +70,8 @@ from src.memory import record as turn_record
 from src.memory.history import ENTRY_ID, HistoryReader, HistoryWriter, MemoryWriteRejected
 from src.memory.history_results import listing, to_json
 from src.memory import shared as shared_memory
-from src.claims.store import (ClaimError, ClaimStore, claim_key, history_view as claim_history_view,
-                               view as claim_view)
+from src.claims.store import (ClaimError, ClaimStore, checked_key, claim_key,
+                               history_view as claim_history_view, view as claim_view)
 from src.workmap import binding as workmap_binding
 from src.workmap import known_claims as workmap_known_claims
 from src.workmap import view as workmap_text
@@ -85,7 +85,7 @@ from src.decisions.trust import Trust
 from src.safe_store import StoreError
 from src.result_size import INLINE_LIMIT, RESULT_SIZE_CEILING, shown_size
 from src.daemon.workspaces import (resolve_client_context, workspace_inputs, desktop_started_hint,
-                                   WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
+                                   ClientContext, WorkspaceError, WorkspaceMismatch, HistoryStores, calling_app)
 from src import flow_persona
 from src.flows import MAX_FLOW_BYTES, FlowCatalog, FlowError, execution_bundle
 from src.user_flows import FlowLibrary
@@ -1510,7 +1510,7 @@ async def get_subagent_context(
     result_format: ta.unparsed_arg("string", "text (default): plain-text assignment and result. json: JSON contract, result schema and result, for structured-output runners.") = "text",
     workmap_node: ta.unparsed_arg("string", "Optional work-map node this package serves; needs task_id, the map's task ID. The node becomes prepared, and the worker submits its result to the map with workmap_submit. The map is the one in workspace, resolved as workmap_update resolves it.") = None,
     workmap_inputs: ta.unparsed_arg("array", "Optional 1..10 work-map nodes whose stored results the worker needs, pinned as artifacts by the server. Needs workmap_node; not with artifact_manifest.", items={"type": "string"}) = None,
-    known_claims: ta.unparsed_arg("array", "Optional 1..20 keys of claims the parent already holds, as claim_record or claim_lookup returned them. Each must be supported now in the workspace's claims store and confirmed since its last refutation (usable_for not empty); the server pins them as one facts artifact and adds one context line telling the worker not to re-prove them and to begin its summary with 'contradicts <key>' for one it disproves. Pinned in workmap_inputs' manifest, else in a new one; not with artifact_manifest. Writes no verdict.", items={"type": "string"}) = None,
+    known_claims: ta.unparsed_arg("array", "Optional 1..20 keys of claims the parent already holds, as claim_record or claim_lookup returned them. Each must be supported now in the workspace's claims store and confirmed since its last refutation (usable_for not empty), and with workmap_node usable for the node's risk; the server pins them as one facts artifact and adds one context line telling the worker not to re-prove them and to begin its summary with 'contradicts <key>' for one it disproves. Pinned in workmap_inputs' manifest, else in a new one; not with artifact_manifest. Writes no verdict.", items={"type": "string"}) = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> PreparationResponse:
@@ -2709,14 +2709,14 @@ def _fit_claims(payload: dict, field: str) -> dict:
 
 
 async def _claim_store(ctx: Context | None, workspace: Optional[str], *,
-                       writing: bool = False) -> tuple[ClaimStore, dict]:
+                       writing: bool = False) -> tuple[ClaimStore, dict, ClientContext]:
     client = await resolve_client_context(ctx, workspace)
     root = client.require_root()
     if writing:
         # A verdict checked in another repository must not land in this one's store (#576):
         # the writer refuses where the reader only notes.
         client.require_workspace_match()
-    return ClaimStore(root), _workspace_report(client, root)
+    return ClaimStore(root), _workspace_report(client, root), client
 
 
 @mcp.tool(**TOOL_HINTS["claim_record"])
@@ -2741,7 +2741,8 @@ async def claim_record(
                                 "is one item.") = None,
     contract_revision: ta.opt_str("Optional contract_revision of the validated worker result the "
                                   "verdict comes from.") = None,
-    result_sha256: ta.opt_str("Optional result_sha256 that validate_subagent_result returned for it.") = None,
+    result_sha256: ta.opt_str("Optional result_sha256 of that result, as validate_subagent_result or "
+                              "workmap_submit returned it or its work-map node shows it.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -2765,26 +2766,52 @@ async def claim_record(
     ``workspace_mismatch`` and both roots, and nothing is written: a verdict checked in one
     repository never lands in another's store.
 
+    A verdict that cites a worker result, by contract_revision and result_sha256, is that
+    result's finding and is recorded once per claim: the same verdict citing it again writes
+    nothing and answers ``status: duplicate``. Repeat a call whose answer you did not get.
+
+    A refuted verdict that cites a worker result is a worker's contradiction of a fact its
+    package pinned through known_claims, under a key the worker named, so the server checks
+    it. It is written only when the claim is one of those the contract's package pinned and
+    the contract's work-map node still holds that contract's result under result_sha256.
+    Otherwise it is refused: not_pinned (also for a reworded statement, which is another
+    claim, and for a package without known claims), no_result, result_mismatch,
+    stale_contract (the node was prepared again), workmap_unbound (the package served no
+    node), contract_unknown (this installation stores no such contract), stale_evidence (the
+    claim was confirmed at or after the time the result was recorded), invalid_request (one
+    of the two references is missing), or the code of a store that could not be read. Check
+    a refused claim yourself and record what you find without the references. A
+    confirmation's references are kept as given.
+
     Returns JSON: {status: recorded, event_id, contradiction, predictive (the verdict's
     probability before it arrived), previous: {state, confidence} | null, claim,
-    workspace}. ``claim`` is the state claim_lookup returns.
+    workspace}, or {status: duplicate, event_id (the verdict the claim already holds),
+    claim, workspace}. ``claim`` is the state claim_lookup returns.
     Errors: {status: error, code (invalid_request, store_full, unsafe_store, workspace,
-    workspace_mismatch), error}.
+    workspace_mismatch, or one of the refusals above), error}.
     """
     try:
-        store, workspace_report = await _claim_store(ctx, workspace, writing=True)
+        store, workspace_report, client = await _claim_store(ctx, workspace, writing=True)
         debug_log("claim_record", "req", {"verdict": verdict, "level": level, "importance": importance,
                                           "volatility": volatility})
+        contract_revision = (contract_revision or "").strip() or None
+        result_sha256 = (result_sha256 or "").strip() or None
+        evidence_at = None
+        if verdict == "refuted" and (contract_revision is not None or result_sha256 is not None):
+            evidence_at = await workmap_binding.contradiction(
+                ctx, client, store, key=checked_key(subject, claim), contract_revision=contract_revision,
+                result_sha256=result_sha256)
         result = await asyncio.get_running_loop().run_in_executor(None, lambda: store.record(
             subject=subject, claim=claim, verdict=verdict, level=level,
             importance=(importance or "load_bearing").strip(), volatility=(volatility or "normal").strip(),
-            evidence=evidence, contract_revision=(contract_revision or "").strip() or None,
-            result_sha256=(result_sha256 or "").strip() or None))
+            evidence=evidence, contract_revision=contract_revision, result_sha256=result_sha256,
+            evidence_at=evidence_at))
         result.update(workspace_report)
-        debug_log("claim_record", "res", {"key": result["claim"]["key"], "state": result["claim"]["state"],
-                                          "contradiction": result["contradiction"]})
+        debug_log("claim_record", "res", {"status": result["status"], "key": result["claim"]["key"],
+                                          "state": result["claim"]["state"],
+                                          "contradiction": result.get("contradiction")})
         return to_json(result)
-    except ClaimError as error:
+    except (ClaimError, ArtifactError) as error:
         payload = {"status": "error", "code": error.code, "error": str(error)}
         debug_log("claim_record", "error", payload)
         return to_json(payload)
@@ -2841,7 +2868,7 @@ async def claim_lookup(
     workspace), error}.
     """
     try:
-        store, workspace_report = await _claim_store(ctx, workspace)
+        store, workspace_report, _client = await _claim_store(ctx, workspace)
         key = (key or "").strip().lower() or None
         state = (state or "").strip().lower() or None
         query = (query or "").strip() or None

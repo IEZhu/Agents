@@ -248,6 +248,37 @@ def test_a_verified_critical_node_is_accepted_without_v4(store):
     assert node["status"] == "accepted" and node["level"] == "V3" and settled(node)
 
 
+def test_a_contracts_result_record_says_when_it_was_recorded_and_whether_the_node_still_holds_it(store):
+    plan(store)
+    prepare(store)
+    assert store.result_record(TASK, FIRST) is None  # prepared, nothing submitted
+    submit(store)
+    assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED,
+                                                "at": store_module._iso(store.clock()), "current": True}
+    assert store.result_record(TASK, SECOND) is None
+    store.apply(TASK, [{"op": "update_node", "id": "map-code", "status": "planned"}])
+    prepare(store, revision=SECOND, attempt="2")
+    # The first contract keeps its result, but the node serves another attempt now.
+    assert store.result_record(TASK, FIRST)["current"] is False
+    assert store.result_record(TASK, SECOND) is None
+    with pytest.raises(WorkmapError) as raised:
+        store.result_record("no-such-task", FIRST)
+    assert raised.value.code == "unknown_map"
+
+
+def test_a_result_whose_stamp_the_store_did_not_write_has_no_time(store, tmp_path):
+    plan(store)
+    prepare(store)
+    submit(store)
+    events = [json.loads(line) for line in map_file(tmp_path).read_text(encoding="utf-8").splitlines()]
+    assert events[-1]["op"] == "result"
+    events[-1]["at"] = "yesterday"  # the fold never reads a stamp, so the event still applies
+    map_file(tmp_path).write_text("".join(json.dumps(event, sort_keys=True) + "\n" for event in events),
+                                  encoding="utf-8")
+    assert store.result_record(TASK, FIRST) == {"node": "map-code", "result_sha256": MAPPED, "at": None,
+                                                "current": True}
+
+
 def test_a_new_attempt_starts_again_at_v0(store):
     plan(store)
     prepare(store)

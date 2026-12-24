@@ -25,11 +25,13 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    `get_subagent_context` with `task_id`, `workmap_node`, when the stage builds on
    earlier ones `workmap_inputs`, and those keys as `known_claims`, which the server pins
    as facts the worker does not re-prove; rate `complexity`. A key whose claim is not
-   `supported` now, or was refuted since its last confirmation, is refused: check the
-   claim again or leave it out. When no key covers the stage's risk, or none is left,
-   omit `known_claims`: an empty list is refused with `invalid_request`. Launch the worker
-   in the background with the receipt's `launch` text and `execution.spawn` arguments, and
-   keep working.
+   `supported` now, was refuted since its last confirmation, or does not cover the node's
+   risk when the server reads it (confidence ages between your lookup and the
+   preparation, so the server applies the `usable_for` rule again) is refused with
+   `invalid_request` naming it: check the claim again or leave it out. When no key covers
+   the stage's risk, or none is left, omit `known_claims`: an empty list is refused with
+   `invalid_request`. Launch the worker in the background with the receipt's `launch` text
+   and `execution.spawn` arguments, and keep working.
 3. **Read the node, not the result.** A bound worker submits its result with
    `workmap_submit` and hands back one line: `submitted <task>/<node> <sha> <status>`, or
    `not recorded <task>/<node> <code>` when the map refused a valid result for good
@@ -51,9 +53,18 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    evidence (a reason to tell the user, as the rules below say) and record the
    contradiction with `claim_record` as `refuted`, at the level of the worker's own check,
    citing the node's `contract_revision` and `result_sha256`, before you accept, re-attempt
-   or re-plan. Take the subject and statement exactly from `claim_lookup(key=<key>)`, and
-   check that the `claim.key` it returns is `<key>`; a reworded statement is another claim. A claim that turns `contested` is a reason to verify it, not a verdict; leave
-   it out of the next attempt's `known_claims` until it is checked again.
+   or re-plan. Take the subject and statement exactly from `claim_lookup(key=<key>)`. The
+   key is the worker's word, so the server checks such a refutation before it writes it:
+   the claim must be one of those the node's package pinned, and the node must still hold
+   that contract's result under that hash. It refuses a key the package never held and a
+   reworded statement, which is another claim (`not_pinned`); references that are not the
+   node's current result (`stale_contract`, `no_result`, `result_mismatch`); and a claim
+   confirmed again since the result was recorded (`stale_evidence`). A refused
+   contradiction is a report to check, not a verdict to record without the references.
+   When you cannot tell whether the call arrived, repeat it: a claim takes one result's
+   refutation once, and the repeat answers `duplicate`. A claim that turns `contested` is a
+   reason to verify it, not a verdict; leave it out of the next attempt's `known_claims`
+   until it is checked again.
 4. **Handle what needs you.** The view's `needs attention:` list names nodes in
    `needs_attention` or `disputed`, and every `validated`, `verified` or `accepted` node
    below the level its dependants need (V1, or V2 where the node needs V3). Handle as well a node that stayed
@@ -115,7 +126,9 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    when the user accepted the node.
    V2 is the worker's own report of a passed check, which the server does not rerun.
    Record a fact that outlives the task with `claim_record`, citing the node's
-   `contract_revision` and `result_sha256`.
+   `contract_revision` and `result_sha256`. A `refuted` verdict cites a node only as the
+   contradiction of a fact its package pinned (step 3): record the refutation of any
+   other claim without those references.
 7. **Repeat until settled.** Go back to step 2 after every completed node, accepted node
    or new verifier: wait for the active workers, read the view since the last revision,
    handle what each completed node needs (steps 3 to 6), and launch the stages and
