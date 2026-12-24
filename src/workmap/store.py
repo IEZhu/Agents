@@ -885,6 +885,9 @@ class History:
     # Per node, each verdict given on it in order as (the result hash it judged, disputed or
     # verified), whichever verifier gave it and whatever that verifier did afterwards.
     judged: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    # The revisions of the ``prepared`` steps that issued the contract their node last ran once more
+    # after a change of status: a step, since the status changed, but the same attempt.
+    reissued: set[int] = field(default_factory=set)
 
 
 class WorkmapStore:
@@ -1025,7 +1028,9 @@ class WorkmapStore:
         ``by`` only in the form the writers give them, else None. A ``prepared`` event is a step even
         when it leaves a prepared node prepared, since it starts a new attempt, so the steps count the
         attempts and date the current one; the same package issued again under the contract the
-        node already runs is no new attempt and no step. A verdict counts while its verifier still
+        node already runs is no new attempt and no step. Issued again after a change of status, as
+        when the parent set the node back to ``planned``, it is a step but still no new attempt, and
+        ``reissued`` holds its revision. A verdict counts while its verifier still
         runs the attempt that gave it: {verdict: clean or found, result_sha256: the result it judged}.
         An invalid submission is (contract revision, codes) and a verdict on a node (result_sha256,
         status), every one the fold applied, in order, also when its verifier was prepared again.
@@ -1075,8 +1080,10 @@ class WorkmapStore:
                 steps = history.steps.setdefault(node["id"], [])
                 if event.get("op") == "prepared":
                     contract = event.get("contract_revision")
-                    if steps and steps[-1]["status"] == "prepared" and running.get(node["id"]) == contract:
-                        continue
+                    if running.get(node["id"]) == contract:
+                        if steps and steps[-1]["status"] == "prepared":
+                            continue
+                        history.reissued.add(event["rev"])
                     running[node["id"]] = contract
                 elif steps and (steps[-1]["status"], steps[-1]["level"]) == (status, level):
                     continue

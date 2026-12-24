@@ -191,6 +191,40 @@ def test_preparing_over_a_running_attempt_keeps_the_entry(store, clock):
         CHECK, f"{stalls.FAILED_ATTEMPTS + 1} attempts in a row without a settled result"]}
 
 
+def test_a_contract_issued_again_after_a_change_of_status_is_the_same_attempt(store, clock):
+    """The same package prepared again is no new attempt, also when the node went back to planned
+    in between: it adds nothing to the count and keeps the time the attempt started."""
+    prepare(store, 1)
+    for minute in (10, 20, 30):
+        clock.now = START + minute * 60
+        store.apply(TASK, [{"op": "update_node", "id": "a", "status": "planned"}])
+        prepare(store, 1)
+    history = store.history(TASK)
+    prepared = [step for step in history.steps["a"] if step["op"] == "prepared"]
+    assert len(prepared) == 4  # each one is still a change of status, from planned
+    assert history.reissued == {step["rev"] for step in prepared[1:]}
+    clock.now = START + stalls.PREPARED_SECONDS - 1
+    assert found(store, clock) == {}
+    clock.now = START + stalls.PREPARED_SECONDS
+    assert found(store, clock) == {"a": [CHECK, "prepared 1h 0m ago"]}
+
+
+def test_a_contract_issued_again_after_another_one_is_a_new_attempt(store, clock):
+    """Only the contract the node last ran is the same attempt: one prepared again after another
+    contract starts an attempt of its own, which counts and dates the node."""
+    prepare(store, 1)
+    prepare(store, 2)  # the first attempt replaced before any outcome
+    clock.now = START + 10 * 60
+    prepare(store, 1)  # the first package again, after the second: a third attempt
+    history = store.history(TASK)
+    assert history.reissued == set()
+    assert [step["at"] for step in history.steps["a"] if step["op"] == "prepared"][-1] == "2025-11-24T16:10:00Z"
+    prepare(store, 3)
+    assert found(store, clock) == {"a": [CHECK, "3 attempts in a row without a settled result"]}
+    clock.now = START + 10 * 60 + stalls.PREPARED_SECONDS
+    assert found(store, clock) == {"a": [CHECK, "3 attempts in a row without a settled result", "prepared 1h 0m ago"]}
+
+
 def test_an_attempt_that_ended_settled_ends_the_run(store, clock):
     for attempt in (1, 2):
         prepare(store, attempt)

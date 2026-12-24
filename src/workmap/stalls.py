@@ -56,20 +56,26 @@ def _seconds(stamp: object) -> float | None:
         return None
 
 
-def _failed_attempts(node: dict, steps: list[dict]) -> str | None:
+def _starts_attempt(step: dict, reissued: set[int]) -> bool:
+    """A ``prepared`` step starts an attempt unless it issued the node's last contract once more."""
+    return step["op"] == "prepared" and step["rev"] not in reissued
+
+
+def _failed_attempts(node: dict, steps: list[dict], reissued: set[int]) -> str | None:
     """The node's last attempts each ended without a settled result, ``FAILED_ATTEMPTS`` or more.
 
-    An attempt is a ``prepared`` step, and its outcome the last status of OUTCOMES the node took
-    before the next one. An attempt counts when that outcome is one of FAILED, and when it has
-    none because the node was prepared again first, as after a worker that never answered. One
-    that ended settled ends the run; the last attempt neither counts nor ends it while it has
-    no outcome.
+    An attempt is a ``prepared`` step that starts one, and its outcome the last status of OUTCOMES
+    the node took before the next one. The same contract issued again after a change of status
+    is a step but the same attempt (``History.reissued``). An attempt counts when its outcome is
+    one of FAILED, and when it has none because the node was prepared again first, as after a
+    worker that never answered. One that ended settled ends the run; the last attempt neither
+    counts nor ends it while it has no outcome.
     """
     if node["status"] not in LOOPING:
         return None
     run, outcome, attempted = 0, None, False
     for step in steps:
-        if step["op"] == "prepared":
+        if _starts_attempt(step, reissued):
             if attempted:
                 run = 0 if outcome in SETTLED else run + 1
             outcome, attempted = None, True
@@ -118,11 +124,12 @@ def _same_disputes(node: dict, judged: list[tuple[str, str]]) -> str | None:
     return f"the same result disputed {count} times"
 
 
-def _prepared_age(node: dict, steps: list[dict], now: float) -> str | None:
-    """The node's current attempt was prepared ``PREPARED_SECONDS`` ago or earlier."""
+def _prepared_age(node: dict, steps: list[dict], reissued: set[int], now: float) -> str | None:
+    """The node's current attempt was first prepared ``PREPARED_SECONDS`` ago or earlier: issuing
+    its contract again keeps the time the attempt started."""
     if node["status"] != "prepared":
         return None
-    started = next((_seconds(step["at"]) for step in reversed(steps) if step["op"] == "prepared"), None)
+    started = next((_seconds(step["at"]) for step in reversed(steps) if _starts_attempt(step, reissued)), None)
     if started is None or now - started < PREPARED_SECONDS:
         return None
     return f"prepared {_span(now - started)} ago"
@@ -141,10 +148,10 @@ def signals(history: History, now: float) -> dict[str, list[str]]:
     found: dict[str, list[str]] = {}
     for node_id, node in workmap.nodes.items():
         steps = history.steps.get(node_id, [])
-        reasons = [reason for reason in (_failed_attempts(node, steps),
+        reasons = [reason for reason in (_failed_attempts(node, steps, history.reissued),
                                          _same_codes(workmap, node, history.invalid.get(node_id, [])),
                                          _same_disputes(node, history.judged.get(node_id, [])),
-                                         _prepared_age(node, steps, now)) if reason is not None]
+                                         _prepared_age(node, steps, history.reissued, now)) if reason is not None]
         if reasons:
             found[node_id] = ([CHECK_WORKER] if node["status"] == "prepared" else []) + reasons
     return found
