@@ -2643,8 +2643,8 @@ async def read_shared_memory(
     scope, skipped?, index?, note?, workspace?, workspace_note? (a ``workspace`` argument outside
     the registered root was ignored; that root was read)}. A fact: {id, name, description, type,
     modified, scope, sources, text, truncated?, score?, match?, similar?, actuality?, superseded_by?
-    (its replacements; a query ranks them above)}. A listing stays under Claude Code's
-    50,000-character limit: previews shrink, then the last facts are left out.
+    (its replacements)}. A listing stays under Claude Code's 50,000-character limit: previews
+    shrink, then the last facts are left out.
     """
     try:
         root, workspace_report, unresolved = None, {}, None

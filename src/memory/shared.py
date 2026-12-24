@@ -24,9 +24,8 @@ them to every client through ``read_shared_memory``:
 5. **Actuality.** A note may say under ``metadata`` when it was observed, until when it holds, when
    to review it and which notes of its own memory directory it ``supersedes``, by file name
    (``native.actuality``, #876). A fact shows what its note says in ``actuality``; a fact a visible
-   note replaces shows ``superseded_by`` and, in a query, never ranks above its replacement: facts
-   that replace one another share out the ranks they hold, replacements first
-   (``entry_actuality.exchange``).
+   note replaces shows ``superseded_by`` and, in a query, never ranks above a listed fact that
+   replaces it: the replacement moves up to its rank (``entry_actuality.exchange``).
 
 Scope: ``project`` (the default) keeps the facts of the caller's project and the user-level ones,
 ``user`` only the user-level ones, ``all`` every project's.
@@ -960,7 +959,7 @@ def read(*, root: Optional[Path], scope: str = "project", client: Optional[str] 
     if problem:
         report["index"] = {**report["index"], "semantic_error": problem}
     if replaced_by:
-        # A replaced note never ranks above its replacement (#876); every other fact keeps its rank.
+        # A replaced note never ranks above a listed one that replaces it (#876).
         ranked = [ranked[index] for index in
                   entry_actuality.exchange([[item["fact"].id] for item in ranked], replaced_by)]
     rows, matrices = [], {}

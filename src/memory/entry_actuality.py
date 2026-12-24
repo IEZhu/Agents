@@ -19,16 +19,17 @@ A semantic search then arranges its rows (``arrange``):
 
 1. **Copies of one turn are folded.** Entries of one machine with the same intent, logged
    within ``COPY_WINDOW_SECONDS`` of the first of them, are answers to one request, unless
-   a Stop hook logged them for different prompts (``turn_keys``). One row stays, at the best
-   rank any of them had. The turn's newest answer decides which: when an entry replaced it,
-   that answer stays, so the row stands below what replaced it; otherwise the closest copy
-   that no entry replaces stays. The row lists the others in ``copies``, with their times,
-   so a later answer to the same request is one ``read_history(entry_id=...)`` away.
-2. **A replaced entry ranks below its replacement.** Rows that replace one another,
-   directly or through a chain, share out the ranks they hold (``exchange``): replacements
-   first, otherwise in their old order, so a replaced entry and a replacement ranked below
-   it change places. Every other row keeps its rank. The replaced row names its
-   replacements in ``superseded_by``. Nothing is hidden.
+   a Stop hook logged them with different prompt ids (``turn_keys``). One row stays, at the
+   best rank any of them had. The turn's newest answer decides which: when an entry replaced
+   it, that answer stays, so the row stands below what replaced it; otherwise the closest
+   copy that no entry replaces stays. The row lists the others in ``copies``, with their
+   times, so a later answer to the same request is one ``read_history(entry_id=...)`` away.
+2. **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked
+   below a row it replaces, directly or through a chain, moves up to that row's rank, and
+   the rows tied to it by such chains move down within the ranks they hold between them
+   (``exchange``). Rows that are in order stay, and a row tied to no other row keeps its
+   rank. The replaced row names its replacements in ``superseded_by``, also one that is not
+   among the rows. Nothing is hidden.
 
 ``exchange`` knows nothing of journals: shared memory uses it for notes whose frontmatter
 names the notes they replace (``src/memory/shared.py``).
@@ -41,7 +42,6 @@ journal can be edited by hand, and a segment comes from another machine.
 from __future__ import annotations
 
 import datetime as _dt
-import heapq
 import re
 import sys
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
@@ -216,15 +216,20 @@ def exchange(stands_for: Sequence[Sequence[str]], replaced_by: Mapping[str, Sequ
 
     ``stands_for[i]`` holds the ids row ``i`` answers for, its own first: one id, or a folded
     row's id and those of its copies. A row is replaced by the rows that answer for an id
-    replacing its own id, directly or through a chain, also a chain through entries no row
-    answers for. The answer lists the row indices in their new order.
+    replacing its own id, directly or through a chain. A chain goes on from a row by that row's
+    own id, never by a copy folded into it, and passes through entries no row answers for. The
+    answer lists the row indices in their new order.
 
-    Rows that replace one another share out the ranks they hold between them: at each of those
-    ranks stands the best-ranked row whose replacements are all placed already. So rows that are
-    in order stay where they are, and every other row keeps its rank. Rows that replace one
-    another in a circle, which ``replacements`` never yields among dated entries, keep their
-    ranks with every row that hangs on them: no order satisfies them. Each declaration the rows
-    reach is read once, so a long chain costs its length, not its square.
+    Rows that such chains tie together share out the ranks they hold, in one stable sort: a row
+    counts as ranking where the best-ranked of itself and the rows it replaces ranked, among
+    rows that count alike a replacement comes before what it replaces, and otherwise the old
+    order holds. So a replacement ranked below a row it replaces moves up to that row's rank
+    and the rows after it move down within the same ranks; rows that are in order stay; and a
+    row tied to no other row keeps its rank, also when an entry that is not among the rows
+    replaces it. Rows that replace one another in a circle keep their ranks, and so do the rows
+    they replace: no order satisfies them. ``replacements`` yields no circle among dated
+    entries, and folding ties rows into one only through copies logged in one second. Each
+    declaration the rows reach is read once, so a long chain costs its length.
     """
     order = list(range(len(stands_for)))
     replaced = [index for index, ids in enumerate(stands_for) if ids and ids[0] in replaced_by]
@@ -236,9 +241,28 @@ def exchange(stands_for: Sequence[Sequence[str]], replaced_by: Mapping[str, Sequ
             owner.setdefault(entry_id, index)
     # A node is a row's index, or the id of an entry no row answers for, which only passes a chain on.
     nodes: List[Any] = list(replaced)
-    group: Dict[Any, Any] = {index: index for index in replaced}  # union-find over the nodes reached
-    waits: Dict[Any, int] = {}  # node -> how many of the nodes that replace it are not placed yet
+    reached: Set[Any] = set(replaced)
+    above: Dict[Any, List[Any]] = {}  # node -> the nodes that replace it
     below: Dict[Any, List[Any]] = {}  # node -> the nodes it replaces
+    for node in nodes:  # grows while it is walked: every node is read once
+        own = stands_for[node][0] if isinstance(node, int) else node
+        above[node] = sorted({owner.get(replacer, replacer) for replacer in replaced_by.get(own, ())} - {node},
+                             key=str)
+        for replacer in above[node]:
+            below.setdefault(replacer, []).append(node)
+            if replacer not in reached:
+                reached.add(replacer)
+                nodes.append(replacer)
+    # Replacements first: a node is settled once every node that replaces it is. What a circle
+    # holds back is never settled and keeps its rank.
+    waits = {node: len(above[node]) for node in nodes}
+    settled = [node for node in nodes if not waits[node]]
+    for node in settled:  # grows while it is walked
+        for lower in below.get(node, ()):
+            waits[lower] -= 1
+            if not waits[lower]:
+                settled.append(lower)
+    group: Dict[Any, Any] = {}  # union-find over the settled nodes that a row ties together
 
     def root(node: Any) -> Any:
         while group[node] != node:
@@ -246,42 +270,28 @@ def exchange(stands_for: Sequence[Sequence[str]], replaced_by: Mapping[str, Sequ
             node = group[node]
         return node
 
-    for node in nodes:  # grows while it is walked: every node is read once
-        own = stands_for[node][0] if isinstance(node, int) else node
-        replacers = {owner.get(replacer, replacer) for replacer in replaced_by.get(own, ())} - {node}
-        waits[node] = len(replacers)
-        for replacer in sorted(replacers, key=str):
-            below.setdefault(replacer, []).append(node)
-            if replacer not in group:
-                group[replacer] = replacer
-                nodes.append(replacer)
-            group[root(replacer)] = root(node)
-
-    def rank(node: Any) -> int:
-        return node if isinstance(node, int) else -1  # an entry without a row holds no rank: placed at once
-
-    free = [(rank(node), number, node) for number, node in enumerate(nodes) if not waits[node]]
-    heapq.heapify(free)
-    number = len(nodes)
-    placed: Dict[Any, List[int]] = {}  # group -> its rows in their new order
-    while free:
-        _, _, node = heapq.heappop(free)
-        if isinstance(node, int):
-            placed.setdefault(root(node), []).append(node)
-        for lower in below.get(node, ()):
-            waits[lower] -= 1
-            if not waits[lower]:
-                number += 1
-                heapq.heappush(free, (rank(lower), number, lower))
+    depth: Dict[Any, int] = {}  # node -> the longest chain of replacements above it
+    tied: Dict[Any, bool] = {}  # node -> whether it is a row or has a row above it
+    for node in settled:
+        group[node] = node
+        depth[node] = 1 + max((depth[replacer] for replacer in above[node]), default=-1)
+        tied[node] = isinstance(node, int)
+        for replacer in above[node]:
+            if tied[replacer]:  # an entry with no row above it ties nothing together
+                tied[node] = True
+                group[root(replacer)] = root(node)
+    counts: Dict[Any, int] = {}  # node -> the best rank among the node and the rows it replaces
+    for node in reversed(settled):
+        counts[node] = min([node if isinstance(node, int) else len(stands_for),
+                            *(counts[lower] for lower in below.get(node, ()) if lower in counts)])
     members: Dict[Any, List[int]] = {}
-    for node in nodes:
+    for node in settled:
         if isinstance(node, int):
             members.setdefault(root(node), []).append(node)
-    for key, rows in members.items():
-        if len(placed.get(key, ())) != len(rows):
-            continue  # a circle held rows back: this group keeps its ranks
-        for position, index in zip(sorted(rows), placed[key]):
-            order[position] = index
+    for rows in members.values():
+        if len(rows) > 1:
+            for position, index in zip(sorted(rows), sorted(rows, key=lambda row: (counts[row], depth[row], row))):
+                order[position] = index
     return order
 
 
@@ -336,9 +346,15 @@ def arrange(rows: Sequence[Mapping[str, Any]], replaced_by: Mapping[str, Sequenc
         indices = [index for _, index in cluster]
         current = [index for index in indices if rows[index].get("id") not in replaced_by]
         newest = [index for moment, index in cluster if moment == cluster[-1][0]]
-        # The newest answer speaks for the turn: replaced, it stays and takes the row below what
-        # replaced it; current, the closest copy that is still current stays.
-        kept = min(current) if any(index in current for index in newest) else min(newest)
+        # The newest answer speaks for the turn: current, the closest copy that is still current
+        # stays; replaced, it stays itself and takes the row below what replaced it. Of several
+        # answers of that last second, the one that no copy of the turn replaces.
+        if any(index in current for index in newest):
+            kept = min(current)
+        else:
+            turn = {rows[index].get("id") for index in indices}
+            kept = min([index for index in newest
+                        if not turn.intersection(replaced_by.get(rows[index].get("id"), ()))] or newest)
         folded[kept] = [index for index in indices if index != kept]
         place[kept] = min(indices)
         dropped.update(folded[kept])

@@ -706,18 +706,23 @@ its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
   what replaced it; otherwise the closest copy that no entry replaces stays. The row lists the
   others in `copies` (`[{id, timestamp}]`, newest first, at most ten, with `copies_total` when
   there are more), so a later answer to the same request is one `read_history(entry_id=...)`
-  away. Entries that a Stop hook logged for different prompts are never copies of each other,
-  whatever their intents: the hook writes one entry per turn with its `session_id` and
-  `prompt_id`. The same short request logged twice within the 15 minutes by the model's own
-  calls, such as "continue", does fold: nothing in those entries tells two turns apart. The
-  15 minutes are a default chosen without a measurement.
-- **A replaced entry ranks below its replacement.** Rows that replace one another, directly or
-  through a chain, share out the ranks they hold: replacements first, otherwise in their old
-  order. So a replaced entry and a replacement ranked below it change places, rows that are in
-  order stay, and every other row keeps its rank. The replaced row names its replacements in
-  `superseded_by` (ids, newest first, at most ten), also one that `tag` or `machine` kept out of
-  the rows. Nothing is hidden. Entries that replace one another in a circle, which dated entries
-  cannot, keep their ranks.
+  away. Entries that a Stop hook logged with different prompt ids are never copies of each
+  other, whatever their intents: the hook writes one entry per turn with its `session_id` and,
+  when the Stop input carries one, its `prompt_id`. The same short request logged twice within
+  the 15 minutes without such an id, by the model's own calls or by a hook whose client sends
+  none, does fold: nothing in those entries tells two turns of "continue" apart. The 15 minutes
+  are a default chosen without a measurement. To replace a folded turn, name its newest answer
+  in `supersedes`: the row's own id, or the first of its `copies` when that is later.
+- **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked below
+  a row it replaces, directly or through a chain, moves up to that row's rank, and the rows
+  tied to it by such chains move down within the ranks they hold between them: each row counts
+  as ranking where the best-ranked of itself and the rows it replaces ranked, a replacement
+  comes before what it replaces, and otherwise the old order holds. Rows that are in order
+  stay, and a row tied to no other row keeps its rank. The replaced row names its replacements
+  in `superseded_by` (ids, newest first, at most ten), also one that `tag` or `machine` kept
+  out of the rows, which then moves nothing. Nothing is hidden. Entries that replace one
+  another in a circle, which dated entries cannot, keep their ranks, and so do the rows they
+  replace.
 
 After either rule the rows are no longer strictly ordered by `distance`. Pages (`offset`, `limit`)
 are cut from the arranged ranking, so a search ranks every indexed entry instead of one page.

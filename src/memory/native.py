@@ -203,21 +203,23 @@ def fields(meta: dict) -> dict:
 # What a note may say under ``metadata`` about how current it is (#876).
 ACTUALITY_MOMENTS = ("observed_at", "valid_until", "review_by")
 MAX_SUPERSEDES = 16  # names a note may list in ``metadata.supersedes``
+MOMENT_CHARS = 64  # a moment's text; a time parses with any number of fraction digits, and a listing shows it whole
 
 
 def actuality(meta: dict) -> dict:
     """``observed_at``, ``valid_until``, ``review_by`` and ``supersedes`` of a frontmatter mapping's
     ``metadata``, each only when present and well formed.
 
-    A moment is a date or a time (``timestamp_of``), returned as its text without the white space
-    around it. ``supersedes`` names the notes this one replaces by file name, as ``MEMORY.md`` links
-    them: one name or a list, of which the first ``MAX_SUPERSEDES`` distinct plain names are kept and
-    the rest is not read."""
+    A moment is a date or a time (``timestamp_of``) of at most ``MOMENT_CHARS`` characters, returned
+    as its text without the white space around it. ``supersedes`` names the notes this one replaces
+    by file name, as ``MEMORY.md`` links them: one name or a list, of which the first
+    ``MAX_SUPERSEDES`` distinct plain names are kept and the rest is not read."""
     metadata = metadata_of(meta)
     out = {}
     for name in ACTUALITY_MOMENTS:
-        if timestamp_of(metadata.get(name)) is not None:
-            out[name] = field_text(metadata[name]).strip()
+        text = (field_text(metadata.get(name)) or "").strip()
+        if text and len(text) <= MOMENT_CHARS and timestamp_of(metadata.get(name)) is not None:
+            out[name] = text
     named = metadata.get("supersedes")
     names = []
     for item in [named] if isinstance(named, str) else named if isinstance(named, list) else []:

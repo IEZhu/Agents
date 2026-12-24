@@ -178,6 +178,8 @@ def test_a_circle_of_replacements_changes_no_rank():
     assert exchange(ranked, {A: (B,), B: (A,)}) == [0, 1, 2, 3]
     assert exchange(ranked, {A: (B,), B: (C,), C: (A,), D: (A,)}) == [0, 1, 2, 3]
     assert exchange(ranked, {A: (A,)}) == [0, 1, 2, 3]  # an entry that names itself
+    # C replaces A and is free to be placed, A and B are not: the group stays whole, no row is lost.
+    assert exchange(ranked, {A: (B, C), B: (A,)}) == [0, 1, 2, 3]
 
 
 def test_related_rows_that_are_in_order_stay_where_they_are():
@@ -188,6 +190,28 @@ def test_related_rows_that_are_in_order_stay_where_they_are():
     shuffled = [[B], [A], ["2" * 12], ["1" * 12]]  # both replaced rows above both replacements
     # The replacements come first, and the rows on either side keep the order they had.
     assert rows_of(exchange(shuffled, relation), shuffled) == ["2" * 12, "1" * 12, B, A]
+
+
+def test_a_replacement_moves_up_to_the_rank_of_the_row_it_replaces():
+    """R replaced X1 and X2 and ranks first; W replaced X1 and ranks last. W takes X1's rank, X1 and
+    X2 follow in their old order, and the unrelated row between them stays third."""
+    ranked = [[A], ["1" * 12], ["0" * 12], ["2" * 12], [B]]  # R, X1, U, X2, W
+    relation = {"1" * 12: (A, B), "2" * 12: (A,)}
+    assert rows_of(exchange(ranked, relation), ranked) == [A, B, "0" * 12, "1" * 12, "2" * 12]
+
+
+def test_an_entry_that_is_not_among_the_rows_ties_no_rows_together():
+    """W replaced X1; Z, which a filter kept out, replaced X1 and X2. X2 has no row above it, so
+    it keeps its rank: only X1 and W change places."""
+    ranked = [["1" * 12], ["0" * 12], ["2" * 12], [B]]  # X1, U, X2, W
+    relation = {"1" * 12: (B, "f" * 12), "2" * 12: ("f" * 12,)}
+    assert rows_of(exchange(ranked, relation), ranked) == [B, "0" * 12, "2" * 12, "1" * 12]
+    rows = [row(entry_id, f"2026-12-07T1{number}:00:00+00:00", f"request {number}")
+            for number, [entry_id] in enumerate(ranked)]
+    arranged = arrange(rows, relation)
+    assert ids(arranged) == [B, "0" * 12, "2" * 12, "1" * 12]
+    assert arranged[2]["superseded_by"] == ["f" * 12]  # named, though it is not among the rows
+    assert arranged[3]["superseded_by"] == [B, "f" * 12]
 
 
 def test_unrelated_replacements_are_settled_apart():
@@ -224,32 +248,47 @@ def test_a_long_chain_costs_its_length_once():
     assert relation.asked <= 4 * length, relation.asked
 
 
-def test_an_exchange_is_a_reordering_that_moves_only_related_rows():
-    """Over random rankings and relations: every row is kept once, no row ranks above a row that
-    replaces it, and a row that takes part in no replacement keeps its rank."""
+def test_an_exchange_is_a_reordering_that_moves_only_tied_rows():
+    """Over random rankings and relations, with entries that are not among the rows: every row is
+    kept once, no row ranks above a row that replaces it through any chain, a row that no chain
+    ties to another row keeps its rank, and an order that already holds is left alone."""
     randomness = random.Random(876)
-    for _ in range(300):
-        ids = [f"{index:012x}" for index in range(randomness.randint(1, 12))]
-        randomness.shuffle(ids)
-        age = {entry_id: index for index, entry_id in enumerate(sorted(ids))}  # a later id is a later entry
+    moved = 0
+    for _ in range(600):
+        entries = [f"{index:012x}" for index in range(randomness.randint(1, 12))]  # a later id is a later entry
         replaced_by = {}
-        for entry_id in ids:
-            later = [other for other in ids if age[other] > age[entry_id]]
+        for index, entry_id in enumerate(entries):
+            later = entries[index + 1:]
             chosen = randomness.sample(later, randomness.randint(0, min(2, len(later))))
             if chosen:
                 replaced_by[entry_id] = tuple(chosen)
+        ids = randomness.sample(entries, randomness.randint(1, len(entries)))  # the rows, best first
         ranked = [[entry_id] for entry_id in ids]
         order = exchange(ranked, replaced_by)
         assert sorted(order) == list(range(len(ids)))
         result = rows_of(order, ranked)
         rank = {entry_id: index for index, entry_id in enumerate(result)}
-        related = set(replaced_by) | {other for others in replaced_by.values() for other in others}
-        for entry_id, others in replaced_by.items():
-            assert all(rank[other] < rank[entry_id] for other in others), (ids, replaced_by, result)
+
+        def chain(entry_id):
+            found, queue = set(), [entry_id]
+            while queue:
+                for replacer in replaced_by.get(queue.pop(), ()):
+                    if replacer not in found:
+                        found.add(replacer)
+                        queue.append(replacer)
+            return found
+
+        above = {entry_id: chain(entry_id) & set(ids) for entry_id in ids}
+        tied = {entry_id for entry_id in ids if above[entry_id]} | set().union(*above.values())
+        for entry_id in ids:
+            assert all(rank[other] < rank[entry_id] for other in above[entry_id]), (ids, replaced_by, result)
         for index, entry_id in enumerate(ids):
-            assert entry_id in related or result[index] == entry_id, (ids, replaced_by, result)
-        settled = [[entry_id] for entry_id in result]  # an order that already holds is left alone
-        assert exchange(settled, replaced_by) == list(range(len(ids))), (ids, replaced_by, result)
+            assert entry_id in tied or result[index] == entry_id, (ids, replaced_by, result)
+        if all(ids.index(other) < ids.index(entry_id) for entry_id in ids for other in above[entry_id]):
+            assert result == ids, (ids, replaced_by, result)
+        assert exchange([[entry_id] for entry_id in result], replaced_by) == list(range(len(ids)))
+        moved += result != ids
+    assert 100 < moved < 500  # the inputs exercise both a change and none
 
 
 # --- copies of one turn -------------------------------------------------------------------------
@@ -370,6 +409,18 @@ def test_copies_of_one_second_stay_current_while_one_of_them_is():
     rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:00:00+00:00")]
     assert ids(arrange(rows, {A: (C,)})) == [B]
     assert ids(arrange(rows, {B: (C,)})) == [A]
+
+
+def test_of_replaced_copies_of_one_second_the_one_no_copy_replaces_stays():
+    """A and B were logged in one second, B replaced A and C replaced B: the row is B, below C,
+    whichever of the two is nearer the query."""
+    copies = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:00:00+00:00")]
+    others = [row("1" * 12, "2026-12-07T09:00:00+00:00", "another question"),
+              row(C, "2026-12-09T09:00:00+00:00", "the request, answered again")]
+    for ranked in (copies + others, copies[::-1] + others):
+        arranged = arrange(ranked, {A: (B,), B: (C,)})
+        assert ids(arranged) == [C, "1" * 12, B], ids(arranged)
+        assert arranged[2]["superseded_by"] == [C]
 
 
 def test_a_long_run_of_copies_lists_the_newest_and_counts_the_rest():
@@ -647,6 +698,14 @@ def test_a_notes_list_is_read_only_up_to_the_limit():
 def test_a_moment_of_a_note_comes_without_the_space_around_it():
     padded = {"metadata": {"observed_at": "   2026-12-07" + " " * 500, "review_by": "\t2027-01-15T00:00:00+00:00\n"}}
     assert native.actuality(padded) == {"observed_at": "2026-12-07", "review_by": "2027-01-15T00:00:00+00:00"}
+
+
+def test_a_moment_of_a_note_is_never_longer_than_a_time_can_be():
+    """A time parses with any number of fraction digits; a listing shows a moment whole."""
+    long = "2026-12-07T10:00:00." + "1" * 60_000 + "+00:00"
+    exact = "2026-12-07T10:00:00.123456+00:00"
+    assert len(exact) <= native.MOMENT_CHARS < len(long)
+    assert native.actuality({"metadata": {"observed_at": long, "valid_until": exact}}) == {"valid_until": exact}
 
 
 def test_a_fact_shows_what_its_note_says_and_what_replaced_it(memory):
