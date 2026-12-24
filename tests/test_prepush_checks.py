@@ -252,10 +252,29 @@ def line_commands(line: str) -> list[list[str]]:
     return [words for words in commands if words]
 
 
+def ends_inside_quote(line: str) -> bool:
+    """Whether a script line ends with a quote still open, as it reads under bash's quoting.
+
+    A runner's shell can quote otherwise (in PowerShell a backslash escapes nothing), so the open
+    part may hold commands that run there.
+    """
+    quote = None
+    for unit, _ in shell_units(line):
+        if quote is None and unit in ("'", '"'):
+            quote = unit
+        elif unit == quote:
+            quote = None
+    return quote is not None
+
+
+def script_lines(script: str) -> list[str]:
+    """A step's script as lines, its shell comments dropped and its continued lines joined."""
+    return "\n".join(without_comment(line) for line in script.splitlines()).replace("\\\n", " ").split("\n")
+
+
 def script_commands(script: str) -> list[list[str]]:
     """The words of each command of a step's script, its shell comments dropped."""
-    lines = "\n".join(without_comment(line) for line in script.splitlines()).replace("\\\n", " ")
-    return [words for line in lines.split("\n") for words in line_commands(line)]
+    return [words for line in script_lines(script) for words in line_commands(line)]
 
 
 def _program_position(words: Sequence[str]) -> int:
@@ -325,22 +344,35 @@ def unread_pytest_commands(script: str) -> list[str]:
     Known not to run pytest, and left out: printing or installing it (`echo`, `printf`, `pip` and
     `python -m pip`, by any path or version, and `uv pip`). A Python running another module may
     run pytest itself (`python -m coverage run -m pytest`), so it is reported. The word counts
-    inside a quoted argument too, where `python -c 'import pytest; pytest.main()'` may run it.
+    inside a quoted argument too, where `python -c 'import pytest; pytest.main()'` may run it. A
+    line's last command whose quote stays open gets no exemption: under another shell's quoting,
+    `echo "C:\\dir\\"; pytest tests/x.py` in PowerShell, the open part is a command that runs.
     """
     unread = []
-    for words in script_commands(script):
-        if pytest_arguments(words) is not None or not any(
-                _PYTEST_PROGRAM.fullmatch(part.strip("'\"()")) for word in words for part in _INNER_BREAK.split(word)):
-            continue
-        index = _program_position(words)
-        program = _program(words, index)
-        if _NOT_RUNNING_PYTEST.fullmatch(program) or (program == "uv" and words[index + 1:index + 2] == ["pip"]):
-            continue
-        if (_PYTHON_PROGRAM.fullmatch(program) and (module := _python_module(words, index))
-                and _NOT_RUNNING_PYTEST.fullmatch(module[0])):
-            continue
-        unread.append(" ".join(words))
+    for line in script_lines(script):
+        commands = line_commands(line)
+        open_quote = ends_inside_quote(line)
+        for position, words in enumerate(commands):
+            if pytest_arguments(words) is not None or not _holds_pytest(words):
+                continue
+            if not _prints_or_installs(words) or (open_quote and position == len(commands) - 1):
+                unread.append(" ".join(words))
     return unread
+
+
+def _holds_pytest(words: Sequence[str]) -> bool:
+    """Whether the word pytest stands in a command's words, a quoted argument's words included."""
+    return any(_PYTEST_PROGRAM.fullmatch(part.strip("'\"()")) for word in words for part in _INNER_BREAK.split(word))
+
+
+def _prints_or_installs(words: Sequence[str]) -> bool:
+    """Whether a command prints or installs what follows: `echo`, `printf`, `pip`, `uv pip`, `python -m pip`."""
+    index = _program_position(words)
+    program = _program(words, index)
+    if _NOT_RUNNING_PYTEST.fullmatch(program) or (program == "uv" and words[index + 1:index + 2] == ["pip"]):
+        return True
+    module = _python_module(words, index) if _PYTHON_PROGRAM.fullmatch(program) else None
+    return bool(module and _NOT_RUNNING_PYTEST.fullmatch(module[0]))
 
 
 def _path_of(word: str) -> str:
@@ -554,15 +586,36 @@ def _comment_opening(text: str) -> int | None:
     return None
 
 
+def _closes_in_paragraph(numbered: Sequence[tuple[int, str]], index: int, offset: int) -> bool:
+    """Whether a `-->` follows ``offset`` of the line at ``index`` before its paragraph ends.
+
+    A paragraph ends at a blank line and at a fenced block, which leaves a gap in the numbers.
+    """
+    number, line = numbered[index]
+    if "-->" in line[offset:]:
+        return True
+    for later, text in numbered[index + 1:]:
+        if later != number + 1 or not text.strip():
+            return False
+        if "-->" in text:
+            return True
+        number = later
+    return False
+
+
 def without_html_comments(lines: Iterable[tuple[int, str]]) -> Iterator[tuple[int, str]]:
     """The numbered prose lines with the text of each HTML comment replaced by a blank.
 
-    A comment runs from `<!--` to the next `-->`, across lines, and `<!-->` is a whole one, as
-    CommonMark has it. An opening that is escaped or shown as inline code is text; inside a
-    comment, backticks mean nothing. The blank keeps a link from forming across a removed comment.
+    A comment runs from `<!--` to the next `-->`, and `<!-->` is a whole one, as CommonMark has
+    it. One that starts a line may run across blank lines, as an HTML block does; one after other
+    text on its line is a comment only when a `-->` closes it inside its paragraph, and is text
+    otherwise, as Markdown renders it. An opening that is escaped or shown as inline code is text;
+    inside a comment, backticks mean nothing. The blank keeps a link from forming across a
+    removed comment.
     """
+    numbered = list(lines)
     inside = False
-    for number, line in lines:
+    for index, (number, line) in enumerate(numbered):
         kept: list[str] = []
         position = 0
         while True:
@@ -572,12 +625,17 @@ def without_html_comments(lines: Iterable[tuple[int, str]]) -> Iterator[tuple[in
                     break
                 inside, position = False, end + 3
             else:
-                start = _comment_opening(line[position:])
-                if start is None:
+                found = _comment_opening(line[position:])
+                if found is None:
                     kept.append(line[position:])
                     break
-                kept.append(line[position:position + start] + " ")
-                inside, position = True, position + start + 2
+                start = position + found
+                if line[:start].strip() and not _closes_in_paragraph(numbered, index, start + 2):
+                    kept.append(line[position:start + 4])
+                    position = start + 4
+                    continue
+                kept.append(line[position:start] + " ")
+                inside, position = True, start + 2
         yield number, "".join(kept)
 
 
@@ -815,6 +873,12 @@ def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
     # The word pytest inside a quoted argument still counts: that code may run it.
     for command in ("python -c 'import pytest; pytest.main([\"tests/test_a.py\"])'", 'sh -c "pytest tests/test_a.py"'):
         assert unread_pytest_commands(command) == [command], command
+    # A quote that bash leaves open may be closed under the runner's shell, where what follows runs:
+    # PowerShell escapes nothing with a backslash, and bash's ANSI-C quoting reads `\'` as a quote.
+    for command in ('echo "C:\\dir\\"; pytest tests/test_b.py', "echo $'a\\'b'; pytest tests/test_b.py",
+                    "pip install 'x; pytest tests/test_b.py"):
+        assert unread_pytest_commands(command) == [command], command
+    assert unread_pytest_commands("echo 'x'; pytest tests/a.py\necho \"y; pytest\"") == []
     assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
         "time pytest tests/a.py", "exec pytest"]
 
@@ -1058,6 +1122,22 @@ def test_only_a_real_html_comment_hides_a_link(tmp_path):
         "-->\n", encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == [
         _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (1, 2, 3, 4, 8)]
+
+
+def test_an_opening_after_text_is_a_comment_only_when_its_paragraph_closes_it(tmp_path):
+    """Markdown renders a `<!--` after other text, with no `-->` in its paragraph, as text."""
+    document = tmp_path / "docs" / "guide.md"
+    document.parent.mkdir()
+    document.write_text(
+        "The marker <!-- opens no comment here.\n\nSee [docs/old.md](new.md).\n\n"  # 1-4
+        "text <!-- opens\n\n[docs/old.md](new.md) between\n\nlater -->\n\n"  # 5-10
+        "[docs/old.md](new.md \"<!--\") with one in its title, and [docs/old.md](new.md) after it.\n\n"  # 11-12
+        "text <!-- [docs/b.md](new.md)\nstill the paragraph --> [docs/old.md](new.md)\n\n"  # 13-15
+        "text <!-- before a fence\n```\n-->\n```\n[docs/old.md](new.md) after it.\n\n"  # 16-21
+        "<!-- a comment that starts its line\n\n[docs/c.md](new.md)\n\nruns across blank lines -->\n",  # 22-26
+        encoding="utf-8")
+    assert check_link_labels(tmp_path, [document]) == [
+        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (3, 7, 11, 11, 14, 20)]
 
 
 def test_a_mismatch_is_reported_in_every_form_a_link_is_written_in(tmp_path):
