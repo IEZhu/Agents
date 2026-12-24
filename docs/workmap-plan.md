@@ -209,8 +209,10 @@ never the raw event log.
 - With `node` and `detail="evidence"`: a fixed sample of the stored result's evidence for
   the parent's spot check (#999), never the whole result. Up to ten items, each
   `{id, reference, description, cited_by, cited_by_total}`, `cited_by` holding the first
-  three conclusions, findings or checks that cite it (an empty list when nothing does);
-  references are cut to 500 characters, descriptions to 300 and citing texts to 400. The
+  three conclusions, findings or checks that cite it (an empty list when nothing does;
+  a finding's text ends with its fix line, whose citations its ids include); references
+  are cut to 500 characters with their spacing kept, since the parent opens them as
+  written, and descriptions and citing texts, whitespace folded, to 300 and 400. The
   items are the evidence ids ordered by the SHA-256 of `<result_sha256>:<id>`, the first
   ten, so the same result always gives the same sample and the parent cannot pick the easy
   ones; the worker writes the text that hash is taken of, so the order guards against the

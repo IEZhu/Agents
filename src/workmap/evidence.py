@@ -35,9 +35,14 @@ def sample_key(result_sha256: str, evidence_id: str) -> str:
     return hashlib.sha256(f"{result_sha256}:{evidence_id}".encode("utf-8")).hexdigest()
 
 
-def _cut(text: str, limit: int) -> str:
-    text = " ".join(text.split())
+def _clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit - 1] + "…"
+
+
+def _cut(text: str, limit: int) -> str:
+    """Prose to show: whitespace folded, then clipped. A reference is only clipped, since the
+    parent opens it as written and a folded space can name another file."""
+    return _clip(" ".join(text.split()), limit)
 
 
 def _parsed_text(text: str, contract_revision: str) -> tuple[str | None, dict]:
@@ -88,8 +93,10 @@ def _citing(payload: dict) -> dict[str, list[str]]:
     result = payload["result"]
     labelled = [(f"conclusion {number}: {item['claim']}", item["evidence_ids"])
                 for number, item in enumerate(result.get("conclusions", []), 1)]
-    labelled += [(f"finding {number} ({item['severity']} {item['location']}): {item['explanation']}",
-                  item["evidence_ids"]) for number, item in enumerate(result.get("findings", []), 1)]
+    # A finding's ids include those its fix line cites, so its text carries that line too.
+    labelled += [(f"finding {number} ({item['severity']} {item['location']}): {item['explanation']} "
+                  f"fix: {item['recommendation']}", item["evidence_ids"])
+                 for number, item in enumerate(result.get("findings", []), 1)]
     labelled += [(f"check {number} ({item['status']}): {item['name']}", item["evidence_ids"])
                  for number, item in enumerate(payload["checks"], 1)]
     for text, ids in labelled:
@@ -118,7 +125,7 @@ def sample(text: str, result_sha256: str, contract_revision: str) -> dict:
         raise WorkmapError("unreadable_result", "the stored result no longer parses as a worker result "
                                                 f"({type(error).__name__}), so it cannot be sampled") from None
     chosen = sorted(evidence, key=lambda evidence_id: sample_key(result_sha256, evidence_id))[:SAMPLE_SIZE]
-    items = [{"id": evidence_id, "reference": _cut(evidence[evidence_id]["reference"], REFERENCE_MAX),
+    items = [{"id": evidence_id, "reference": _clip(evidence[evidence_id]["reference"], REFERENCE_MAX),
               "description": _cut(evidence[evidence_id]["description"], DESCRIPTION_MAX),
               "cited_by": [_cut(citing, CITING_MAX) for citing in cited.get(evidence_id, [])[:CITING_SHOWN]],
               "cited_by_total": len(cited.get(evidence_id, []))}

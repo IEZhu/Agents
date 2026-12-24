@@ -207,7 +207,7 @@ async def test_a_submitted_result_of_every_type_is_sampled_after_its_contract_is
     assert shown["result_type"] == kind and shown["evidence_total"] == 2 and set(cited) == {"e1", "e2"}
     expected = {"generic": [], "implementation": [],
                 "research": ["conclusion 1: The cache is cold.", "conclusion 2: Restart helps."],
-                "review": ["finding 1 (high src/app.py:12): The token is logged."]}[kind]
+                "review": ["finding 1 (high src/app.py:12): The token is logged. fix: Drop it from the message."]}[kind]
     assert cited["e1"] == expected + ["check 1 (passed): Read the code."]
     assert cited["e2"] == (["conclusion 2: Restart helps."] if kind == "research" else [])
 
@@ -225,7 +225,37 @@ async def test_a_json_result_is_sampled_like_a_text_result(served):
     shown = await view_evidence("research")
     assert shown["result_type"] == "review"
     assert shown["sample"] == [{"id": "x", "reference": "src/a.py:3", "description": "two reads",
-                                "cited_by": ["finding 1 (medium src/a.py:3): Reads twice."], "cited_by_total": 1}]
+                                "cited_by": ["finding 1 (medium src/a.py:3): Reads twice. fix: Read once."],
+                                "cited_by_total": 1}]
+
+
+def review_text(finding: list[str], evidence_line: str) -> str:
+    return "\n".join([f"task: {TASK}", "attempt: 1", f"contract: {CONTRACT[:CONTRACT_PREFIX_CHARS]}",
+                      "status: completed", "", "## summary", "Reviewed.", "", "## findings", *finding, "",
+                      "## evidence", evidence_line])
+
+
+@pytest.mark.asyncio
+async def test_a_finding_that_cites_an_item_only_in_its_fix_line_shows_that_line(served):
+    """The parser gives a finding the ids of its fix line too, so the claim the parent compares with
+    the source is that line; the explanation alone would not hold it."""
+    store_result(served, "research", review_text(["- medium src/a.py:3 — Reads the file twice.",
+                                                  "  fix: Read it once, as src/b.py:7 does.[^e1]"],
+                                                 "[^e1]: src/b.py:7 — reads the file once"))
+    shown = await view_evidence("research")
+    assert shown["result_type"] == "review"
+    assert shown["sample"][0]["cited_by"] == [
+        "finding 1 (medium src/a.py:3): Reads the file twice. fix: Read it once, as src/b.py:7 does."]
+
+
+@pytest.mark.asyncio
+async def test_a_reference_keeps_its_spacing_while_prose_is_folded(served):
+    """The parent opens a reference as written: folding the two spaces would name another file."""
+    store_result(served, "research", review_text(["- low docs/a  b.md:1 — Says   it twice.[^e1]", "  fix: Once."],
+                                                 "[^e1]: docs/a  b.md:1 — the   page"))
+    item = (await view_evidence("research"))["sample"][0]
+    assert item["reference"] == "docs/a  b.md:1" and item["description"] == "the page"
+    assert item["cited_by"] == ["finding 1 (low docs/a b.md:1): Says it twice. fix: Once."]
 
 
 @pytest.mark.asyncio
