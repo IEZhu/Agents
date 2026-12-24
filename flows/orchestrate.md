@@ -107,15 +107,22 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    verifiers that became ready. Stop when every stage and verifier the map holds is
    settled or set aside (`refuted`, `superseded` or `blocked` with a reason), or when a
    blocker needs the user; a map with a single stage passes through this step once.
-8. **Report, and close only when done.** Report to the user from the view. `close` the
-   map only when every stage and verifier is settled or set aside, or when the user
-   cancels the task: a closed map refuses every later package and submission. When step 7
-   stopped for the user, keep the map open, report the pending question, and resume at
-   step 2 once the user answers.
+8. **Report, and close only when done.** Report to the user from the whole view,
+   `workmap_view(task_id)` without `since`: how many workers ran, what each was for and,
+   when the view has one below its header, its `cost:` line as it stands. That line
+   totals the usage the server counted, over every attempt that holds counters, and names
+   what it could not count: `<k> without counters`, `<a> of <m> attempts`, attempts
+   without a duration. Never report an uncounted worker as costing nothing; a view
+   without the line has no counted cost to report. Its time is the workers' durations
+   added up, not the time the run took. `close` the map only when every stage and
+   verifier is settled or set aside, or when the user cancels the task: a closed map
+   refuses every later package and submission. When step 7 stopped for the user, keep the
+   map open, report the pending question, and resume at step 2 once the user answers.
 
 ## Rules
 
 - Read a stored result (`workmap_view` with `detail="result"`) only for a reason you state
   to the user; it is the one call that brings a stage's work into your context.
-- Report how many workers ran and what each was for.
+- Report how many workers ran and what each was for, and beside them the view's `cost:`
+  line when it has one.
 - Never set a server-owned status; `workmap_update` refuses it.
