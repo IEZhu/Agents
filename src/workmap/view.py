@@ -89,9 +89,12 @@ def _line(workmap: WorkMap, node: dict, edges: EdgeIndex, *, summary: bool) -> s
     if checked:
         line += f" (verifies {_ids(checked)})"
     origin = node.get("carried")
-    if origin and origin["status"] not in WAITING and node["status"] in WAITING:
+    if (origin and origin["status"] not in WAITING and node["status"] in WAITING
+            and "contract_revision" not in node["refs"]):
         # A carry replaced the status a worker or an acceptance gave the node where it came from:
-        # the line says so until an attempt starts here, since that map may hold its result.
+        # the line says so until an attempt starts here, since that map may hold its result. A
+        # preparation here records its contract, which later status changes keep, so the mark
+        # stays off when the parent sets the node back to planned or blocked.
         line += f" (was {origin['status']})"
     if summary and node["summary"]:
         line += f" — {node['summary']}"

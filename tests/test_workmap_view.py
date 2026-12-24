@@ -155,6 +155,21 @@ def test_the_map_says_what_a_carried_node_was_until_an_attempt_starts_here(store
     assert "(was " not in render_map(store.load(TASK))
 
 
+@pytest.mark.parametrize("update", [{"status": "planned"}, {"status": "blocked", "reason": "Waiting for input"}])
+def test_the_mark_stays_off_once_an_attempt_started_here(store, update):
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    store.apply("task-2", [{"op": "carry", "from": TASK}])
+    store.record_prepared("task-2", "map-code", contract_revision="b" * 64, attempt_id="1", complexity=None)
+    # The parent takes the node back after the attempt here: the status it gives is its own.
+    store.apply("task-2", [{"op": "update_node", "id": "map-code", **update}])
+    carried = store.load("task-2")
+    assert carried.nodes["map-code"]["status"] == update["status"]
+    assert f"[{update['status']} V0] map-code: Map the code" in render_map(carried).splitlines()
+    # The node's record still says where it came from.
+    origin = f"carried from task-1 at revision {store.load(TASK).revision}, where it was prepared"
+    assert origin in render_node(carried, "map-code").splitlines()
+
+
 def test_a_node_record_says_why_its_submissions_were_invalid_in_any_status(store):
     store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
     store.record_invalid(TASK, "map-code", contract_revision="a" * 64, codes=["string_too_long"])

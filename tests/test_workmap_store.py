@@ -1690,8 +1690,8 @@ def test_a_carry_copies_the_open_nodes_and_the_edges_between_them(store, tmp_pat
     source = worked(store)
     before = map_file(tmp_path).read_bytes()
     answer = store.apply(NEXT, [{"op": "carry", "from": TASK}], expected_revision=0)
-    # One open event, nine nodes, the status of the three blocked ones and six edges.
-    assert answer == {"status": "applied", "task_id": NEXT, "revision": 19, "changed": [], "carried": {
+    # One open event, nine nodes, the status of the five blocked ones and six edges.
+    assert answer == {"status": "applied", "task_id": NEXT, "revision": 21, "changed": [], "carried": {
         "from": TASK, "revision": source.revision, "closed": False, "nodes": 9, "edges": 6, "edges_left_out": 6,
         "left_out": {"except": {"count": 0, "ids": []}, "settled": {"count": 2, "ids": ["map-code", "api-check"]},
                      "refuted": {"count": 1, "ids": ["spike"]}, "superseded": {"count": 1, "ids": ["legacy"]}},
@@ -1716,10 +1716,11 @@ def test_a_carry_copies_the_open_nodes_and_the_edges_between_them(store, tmp_pat
         assert {key: node[key] for key in store_module.NO_RESULT} == store_module.NO_RESULT
         assert node["carried"] == {"from": TASK, "revision": source.revision, "status": old["status"],
                                    "complexity": old["complexity"]}
-    # A node that waited for the parent's decision arrives blocked, like one the parent had blocked.
+    # A node that waited for the parent's decision arrives blocked, like one the parent had blocked, and
+    # so does one that loses an unsettled dependency: release the superseded legacy, notes the refuted spike.
     assert {node_id: node["status"] for node_id, node in workmap.nodes.items()} == {
-        "goal": "planned", "write": "planned", "docs": "blocked", "release": "planned", "survey": "planned",
-        "bench": "blocked", "notes": "planned", "api": "blocked", "gate": "planned"}
+        "goal": "planned", "write": "planned", "docs": "blocked", "release": "blocked", "survey": "planned",
+        "bench": "blocked", "notes": "blocked", "api": "blocked", "gate": "planned"}
     assert {node_id: node["carried"]["status"] for node_id, node in workmap.nodes.items()} == {
         "goal": "planned", "write": "prepared", "docs": "blocked", "release": "planned", "survey": "validated",
         "bench": "needs_attention", "notes": "planned", "api": "disputed", "gate": "accepted"}
@@ -1727,15 +1728,19 @@ def test_a_carry_copies_the_open_nodes_and_the_edges_between_them(store, tmp_pat
     assert workmap.nodes["write"]["complexity"] == "high" and required_level(workmap.nodes["write"]) == "V3"
     assert [node_id for node_id, node in workmap.nodes.items() if node["complexity"]] == ["write"]
     where = f"Carried from {TASK} at revision {source.revision}, where it was"
+    without = f"Carried from {TASK} at revision {source.revision} without"
     assert {node_id: node["reason"] for node_id, node in workmap.nodes.items() if node["reason"]} == {
         "docs": "Waiting for the wording",
+        "release": f"{without} legacy, which it needed there: plan it again, then set it to planned",
         "bench": f"{where} needs_attention: decide there, then set it to planned",
+        "notes": f"{without} spike, which it needed there: plan it again, then set it to planned",
         "api": f"{where} disputed: decide there, then set it to planned"}
     assert workmap.nodes["survey"]["summary"] == "Every caller, by module"  # not the result's "Done, nothing run"
     # Its finished dependency stayed behind, so the prepared node is ready to be prepared here, and the
-    # map view says what it was. No node that waited for the parent's decision is offered as ready.
+    # map view says what it was. No node that waited for the parent's decision is offered as ready, and
+    # neither is notes, whose only dependency was refuted and stayed behind.
     assert [node["id"] for node in workmap.nodes.values() if is_ready(workmap, node)] == [
-        "write", "survey", "notes", "gate"]
+        "write", "survey", "gate"]
     lines = render_map(workmap).splitlines()
     assert "[planned V0] write: Write it (was prepared) — The change itself" in lines
     assert "[planned V0] survey: Survey the callers (was validated) — Every caller, by module" in lines
@@ -1743,7 +1748,8 @@ def test_a_carry_copies_the_open_nodes_and_the_edges_between_them(store, tmp_pat
     assert "[blocked V0] api: Shape the API (was disputed)" in lines
     assert "[planned V0] gate: Check the gate (was accepted)" in lines
     assert "[blocked V0] docs: Document it (after write, api)" in lines and "[planned V0] goal: Ship the feature" in lines
-    assert lines[-2:] == ["ready: write, survey, notes, gate", "needs attention: none"]
+    assert "[blocked V0] notes: Write the notes" in lines
+    assert lines[-2:] == ["ready: write, survey, gate", "needs attention: none"]
     assert not any(is_stale(workmap, node) for node in workmap.nodes.values())
     # The map it came from is as it was, and no result text was copied.
     assert map_file(tmp_path).read_bytes() == before
@@ -1757,9 +1763,9 @@ def test_a_carry_is_one_commit_of_events_every_reader_knows(store, tmp_path):
     path = tmp_path / "data" / "workmap" / f"{map_key(NEXT)}.jsonl"
     events = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     blocked = ["add_node", "update_node"]
-    assert [event["op"] for event in events] == ["open"] + ["add_node"] * 2 + blocked + ["add_node"] * 2 + blocked + [
-        "add_node"] + blocked + ["add_node"] + ["add_edge"] * 6
-    assert {event["commit"] for event in events} == {19} and {event["by"] for event in events} == {"parent"}
+    assert [event["op"] for event in events] == ["open"] + ["add_node"] * 2 + blocked * 2 + ["add_node"] + blocked * 3 + [
+        "add_node"] + ["add_edge"] * 6
+    assert {event["commit"] for event in events} == {21} and {event["by"] for event in events} == {"parent"}
     # A write torn anywhere applies none of it: the map is not there at all.
     assert store_module.fold(events[:-1]) is None
     steps = store.history(NEXT).steps["docs"]
@@ -1779,6 +1785,8 @@ def test_a_carry_leaves_out_the_nodes_it_is_told_to(store):
     # docs waited for write, which stays behind unfinished: the answer names it with the two nodes whose
     # dependency was refuted or superseded. The settled map-code costs nobody a dependency.
     assert carried["replan"] == {"count": 3, "ids": ["docs", "release", "notes"]}
+    # docs was blocked already and keeps the parent's reason; it is not offered as ready either way.
+    assert workmap.nodes["docs"]["reason"] == "Waiting for the wording"
     assert "prepared" not in carried["was"] and carried["was"]["validated"] == {"count": 1, "ids": ["survey"]}
 
 
@@ -1792,6 +1800,12 @@ def test_a_carry_answers_within_bounds_however_many_nodes_it_left_out(store, mon
     carried = store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]
     assert carried["left_out"]["superseded"] == {"count": 5, "ids": ["old-0", "old-1"]}
     assert carried["nodes"] == 1 and carried["replan"] == {"count": 1, "ids": ["keep"]} and carried["was"] == {}
+    # The map, not only the answer, names every dependency the node lost, whatever the answer's cap.
+    node = store.load(NEXT).nodes["keep"]
+    assert node["status"] == "blocked" and node["reason"] == (
+        f"Carried from {TASK} at revision {store.load(TASK).revision} without old-0, old-1, old-2, old-3, old-4, "
+        "which it needed there: "
+        "plan it again, then set it to planned")
 
 
 def test_a_carry_with_other_operations_is_all_or_nothing(store):
@@ -1891,11 +1905,31 @@ def test_a_carry_names_the_copied_verifier_of_a_node_left_behind(store):
     record(store, "done", FIRST, OUTCOME, "done")  # validated V2 on a routine node: settled, so it stays behind
     carried = store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]
     assert carried["left_out"]["settled"] == {"count": 1, "ids": ["done"]} and carried["edges"] == 1
-    # check-done has nothing to verify here and would be offered as ready: the answer names it.
+    # check-done has nothing to verify here and would be offered as ready: it arrives blocked, with a
+    # reason that names the node it verified, and the answer names it.
     assert carried["replan"] == {"count": 1, "ids": ["check-done"]}
     workmap = store.load(NEXT)
-    assert workmap.targets("check-done", "verifies") == [] and is_ready(workmap, workmap.nodes["check-done"])
-    assert workmap.targets("check-open", "verifies") == ["open"]
+    node = workmap.nodes["check-done"]
+    assert workmap.targets("check-done", "verifies") == [] and not is_ready(workmap, node)
+    assert node["status"] == "blocked" and node["reason"] == (
+        f"Carried from {TASK} at revision {store.load(TASK).revision} without done, which it needed there: "
+        "plan it again, then set it to planned")
+    assert workmap.targets("check-open", "verifies") == ["open"] and workmap.nodes["check-open"]["status"] == "planned"
+
+
+def test_a_carry_names_lost_ids_within_the_reason_bound(store):
+    # The longest task id and node ids, and more lost dependencies than the reason has room for.
+    source_id = "t" * 128
+    lost = [f"{index:02d}" + "d" * 38 for index in range(8)]
+    store.apply(source_id, [{"op": "add_node", "id": "keep", "title": "Keep"}]
+                + [{"op": "add_node", "id": node_id, "title": "Old"} for node_id in lost]
+                + [{"op": "add_edge", "from": "keep", "to": node_id, "type": "depends_on"} for node_id in lost])
+    store.apply(NEXT, [{"op": "carry", "from": source_id, "except": lost}])
+    reason = store.load(NEXT).nodes["keep"]["reason"]
+    assert len(reason) <= store_module.REASON_MAX
+    assert reason == (f"Carried from {source_id} at revision {store.load(source_id).revision} without {lost[0]} "
+                      "and 7 more, which it needed "
+                      "there: plan it again, then set it to planned")
 
 
 @pytest.mark.parametrize("closed", [False, True])

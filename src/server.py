@@ -2921,7 +2921,8 @@ async def workmap_update(
     carry copies the open nodes of the map of task `from`, which is only read: each node not
     settled, refuted, superseded or named in except, with its id, kind, title, risk, summary
     and the edges between copied nodes, without contract or result. A copied node is planned,
-    or blocked if it was blocked or waited for the parent. One carry per call.
+    or blocked if it was blocked, waited for the parent or lost what it needs. One carry per
+    call.
 
     The map is append-only in data/workmap/ of this workspace. A workspace argument outside
     the registered root is refused with workspace_mismatch, and nothing is written.

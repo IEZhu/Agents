@@ -48,7 +48,8 @@ async def test_a_carry_starts_a_map_from_another_one_and_answers_with_counts(ser
         {"op": "add_edge", "from": "map-code", "to": "old-plan", "type": "depends_on"},
         {"op": "update_node", "id": "old-plan", "status": "superseded", "reason": "Replaced"}])
     carried = json.loads(await server.workmap_update(task_id="task-2", ops=[{"op": "carry", "from": TASK}]))
-    assert carried["status"] == "applied" and carried["changed"] == [] and carried["revision"] == 3
+    # map-code lost its unsettled dependency, so it arrives blocked: one more event than the two nodes.
+    assert carried["status"] == "applied" and carried["changed"] == [] and carried["revision"] == 4
     assert carried["workspace"]["root"] == str(served)
     assert carried["carried"] == {
         "from": TASK, "revision": 6, "closed": False, "nodes": 2, "edges": 0, "edges_left_out": 1,
@@ -57,6 +58,8 @@ async def test_a_carry_starts_a_map_from_another_one_and_answers_with_counts(ser
         "replan": {"count": 1, "ids": ["map-code"]}, "was": {}}
     node = json.loads(await server.workmap_view(task_id="task-2", node="map-code"))
     assert "carried from task-1 at revision 6, where it was planned" in node["view"].splitlines()
+    assert ("reason: Carried from task-1 at revision 6 without old-plan, which it needed there: plan it again, "
+            "then set it to planned") in node["view"].splitlines()
     # The map it came from still reads as it did.
     assert "[superseded V0] old-plan" in json.loads(await server.workmap_view(task_id=TASK))["view"]
     missing = json.loads(await server.workmap_update(task_id="task-3", ops=[{"op": "carry", "from": "task-9"}]))

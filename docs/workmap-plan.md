@@ -200,17 +200,25 @@ open or closed, and never writes it.
   parent's decision, so it arrives `blocked` too, with the reason `Carried from <task_id>
   at revision <n>, where it was <status>: decide there, then set it to planned`: copied as
   `planned` it would be listed as ready and a new worker launched in place of that
-  decision. Every other status (`prepared`, `validated`, an `accepted` node below the
-  level it needs) becomes `planned` at V0, and such a node is ready once nothing it
-  depends on is unsettled here. While a copied node is still `planned` or `blocked`, its
-  line in the map view ends with `(was <status>)` when a worker or an acceptance had given
-  it another status in the map it came from.
+  decision. A node that loses what it needs (see "Edges that are cut") arrives `blocked`
+  as well, with the reason `Carried from <task_id> at revision <n> without <ids>, which it
+  needed there: plan it again, then set it to planned`, which names as many of the lost
+  ids as the reason's 300 characters hold and counts the rest. Every other status
+  (`prepared`, `validated`, an `accepted` node below the level it needs) becomes `planned`
+  at V0, and such a node is ready once nothing it depends on is unsettled here. While a
+  copied node is still `planned` or `blocked` and no attempt has been prepared for it
+  here, its line in the map view ends with `(was <status>)` when a worker or an acceptance
+  had given it another status in the map it came from.
 - **Edges that are cut.** An edge with an end left behind is not copied. A copied node
   therefore no longer waits for a dependency that was settled, which is the point; it also
   no longer waits for one that was left behind unsettled, because it was refuted,
   superseded or named in `except`, and no longer shows `stale`; and a copied verifier of a
-  node left behind has nothing to verify. The answer names those nodes in `replan`:
-  re-plan them, or add the edge again with `add_edge` when this map has the node.
+  node left behind has nothing to verify. Such a node would be listed as ready, so it
+  arrives `blocked` with a reason that names what it lost, unless it arrives blocked for
+  one of the reasons above already, which then stays. So the map itself keeps every node
+  to plan again, past the answer's cap and after the other map moves on. The answer names
+  those nodes in `replan`: re-plan them, or add the edge again with `add_edge` when this
+  map has the node, then set them to `planned`.
 - **What it records.** Each copied node holds `carried`: the map it came from, that map's
   revision, and the node's status and complexity there; `workmap_view` shows the first
   three on the node's record. A node carried again names the map it was copied from last,
@@ -727,8 +735,15 @@ A map written with `carry` reads the same in a version that knows no `carry`, be
 events are the ones every version writes; such a reader only ignores a node's `carried`
 field. It therefore shows no origin, and takes the level a copied node needs from its risk
 alone: a node that needs V3 only because it was once prepared as `high` needs V2 there
-until this version returns. The origin's four fields are fixed: a reader of this version
-skips the whole commit of a node whose origin holds any other.
+until this version returns. Returning restores that requirement but not what was done
+under the lower one, so before rolling back, find the copied nodes whose record names a
+map they were carried from and whose header says `needs V3` while their `risk` is not
+`critical`. While the older version runs, launch and accept no dependant of such a node
+until the node reaches V3. A dependant prepared or accepted in that window anyway built
+on a node this version does not count as settled: once this version returns, start that
+dependant again, or accept it again, after the node reaches V3. The origin's four fields
+are fixed: a reader of this version skips the whole commit of a node whose origin holds
+any other.
 
 ## Cost
 
