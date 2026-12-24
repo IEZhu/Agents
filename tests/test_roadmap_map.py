@@ -409,8 +409,10 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     github = rm.GitHub("token", opener=endless)
     data = rm.read_live(github, REPO, "2026-12-04", NOW)
     # The repository twice, every list at its bound, three reads for each pull request checked, and one page of
-    # the open pull requests read again to confirm their heads.
-    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 <= rm.MAX_REQUESTS == 64
+    # the open pull requests read again to confirm their heads: the whole budget, whose 64th request is admitted
+    # and a 65th refused.
+    assert data["requests"] == 2 + sum(rm.PAGE_BOUNDS.values()) + 3 * rm.CHECKED_PULLS + 1 == 64
+    assert data["requests"] <= rm.MAX_REQUESTS == 64
     # The twelve of the fourteen with the highest numbers: all were updated at once.
     checked = [26, 25, 24, 23, 22, 21, 20, 16, 15, 14, 13, 12]
     assert sorted(data["reviews"], key=int, reverse=True) == [str(number) for number in checked]
@@ -419,6 +421,36 @@ def test_a_live_run_stays_under_its_request_budget_and_reports_truncation():
     # so was every answer about a checked pull request.
     assert set(data["truncated"]) == set(rm.PAGE_BOUNDS) | {f"{kind} of #{number}" for number in checked
                                                             for kind in ("check runs", "reviews", "review comments")}
+
+
+def test_the_comments_and_close_reports_hold_the_measured_volume_and_name_a_cut_past_their_bound():
+    # Measured on 2026-12-24: 545 issue comments in the last 14 days, past the five pages of 100 then read, and 32
+    # close reports, past the one page of 30. GitHub pages each list by the per_page the read asks for.
+    def read(comments, reports):
+        def opener(request, timeout):
+            url = request.full_url
+            if url == f"{rm.API}/repos/{REPO}":
+                return FakeResponse(PUBLIC)
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
+            if "/issues/comments?" in url:
+                total = comments
+            elif query.get("labels") == ["autodev:close-report"]:
+                total = reports
+            else:
+                return FakeResponse([])
+            size, page = int(query["per_page"][0]), int(query.get("page", ["1"])[0])
+            items = [{"id": index, "number": index, "updated_at": "2026-12-06T00:00:00Z", "body": "", "labels": []}
+                     for index in range((page - 1) * size, min(page * size, total))]
+            following = f'<{url.split("&page=")[0]}&page={page + 1}>; rel="next"' if page * size < total else ""
+            return FakeResponse(items, following)
+
+        source = rm.read_live(rm.GitHub("token", opener=opener), REPO, "2026-12-04", NOW)
+        return len(source["comments"]), len(source["close_reports"]), source["truncated"]
+
+    assert read(545, 32) == (545, 32, [])
+    # A list that fills its bound exactly holds everything; one item past it is a cut, still named on the map.
+    assert read(600, 100) == (600, 100, [])
+    assert read(601, 101) == (600, 100, ["comments", "close_reports"])
 
 
 def test_open_pull_requests_are_read_newest_update_first():
@@ -1478,7 +1510,12 @@ def test_the_workflow_names_the_request_budget_the_builder_enforces():
     # The build step's name said 40 after the budget had grown to 64 (Copilot on #960).
     step = next(step for step in load_workflow()["jobs"]["build"]["steps"] if "roadmap_map.py" in step.get("run", ""))
     assert f"at most {rm.MAX_REQUESTS} requests" in step["name"] and rm.MAX_REQUESTS == 64
-    assert f"a budget of {rm.MAX_REQUESTS} requests" in (ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8")
+    text = _words((ROOT / "docs" / "roadmap-map.md").read_text(encoding="utf-8"))
+    assert f"a budget of {rm.MAX_REQUESTS} requests" in text
+    # The count at every bound, and its share for the repository and the lists, as the bounds give them.
+    lists = 2 + sum(rm.PAGE_BOUNDS.values())
+    count = lists + 3 * rm.CHECKED_PULLS + 1
+    assert f"at every bound it makes {count}: {lists} for the repository and the lists" in text
 
 
 def _words(expression: str) -> str:

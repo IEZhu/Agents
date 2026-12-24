@@ -365,8 +365,9 @@ requests and checks: read):
 - the newest closed pull requests into `main`, most recently updated first, until a page holds the
   last promotion and reaches back past the seven days of [Changes](#changes), which takes its merges
   into `main` from them;
-- the repository's issue comments of the last 14 days, newest first;
-- the `autodev:close-report` and open `autodev:risk` issues;
+- the repository's issue comments of the last 14 days, newest first, up to six pages of 100;
+- the `autodev:close-report` issues, newest first, one page of 100, and the open `autodev:risk`
+  issues, one page of 50;
 - for each open pull request toward `dev` that a member opened from a branch of this repository
   and that is not a draft, at most twelve, the self-development ones first and then those updated
   most recently, three requests of one page of 100 each: the check runs on its head
@@ -379,18 +380,23 @@ Commit statuses are not read: every check this repository runs is a check run, a
 status of a head reads `total_count` 0, `state` `pending`.
 
 Every list has a page bound, and a run stays within a budget of 64 requests: at every bound it
-makes 63: 26 for the repository and the lists, 36 for twelve checked pull requests, three reads
+makes 64: 27 for the repository and the lists, 36 for twelve checked pull requests, three reads
 for each, and one that reads the open pull requests again, before the second visibility check, to
-confirm that each checked pull request still has the head its three reads were made for. The
+confirm that each checked pull request still has the head its three reads were made for. That is
+the whole budget: a bound can only be raised by lowering another or raising the budget, and a run
+at every bound that meets a redirect stops at the budget without building. The
 [Changes](#changes) and [Review rounds](#review-rounds) levels add no request: they are built from
 these reads. On 2026-12-15 a run took 51: 18 for the repository and the lists and 33 for the eleven
 pull requests it checked, and a later run with both levels took 54, 18 and 36 for twelve, before the
-read again was added, far below the token's 1,000 requests an hour. A list cut at its bound is named on the
-map, and so are a checked pull request's check runs, reviews or review comments when one page does
-not hold them all; a head with more check runs or review comments than the page holds is not ready
-to merge, since what lies past it is not seen. When more than twelve pull requests could be
-checked, the map's notes say how many were not. The token is sent only to
-`https://api.github.com`, and a redirect is followed only within it and counts as a request.
+read again was added, far below the token's 1,000 requests an hour. On 2026-12-24 the repository
+had 545 issue comments in the last 14 days and 32 close reports, more than the five pages of
+comments and the one page of 30 close reports read until then; six pages hold 600 comments and a
+page of 100 close reports. A list cut at its bound is named on the map, and so are a checked pull
+request's check runs, reviews or review comments when one page does not hold them all; a head with
+more check runs or review comments than the page holds is not ready to merge, since what lies past
+it is not seen. When more than twelve pull requests could be checked, the map's notes say how many
+were not. The token is sent only to `https://api.github.com`, and a redirect is followed only
+within it and counts as a request.
 
 ## What data.json holds
 
