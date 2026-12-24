@@ -236,9 +236,12 @@ result. `usage` holds the usage counters when `validate_subagent_result` or
 `workmap_submit` read the result by `result_ref` from a Claude Code transcript
 (`agent-<id>.jsonl`, or a task's `.output`), and is `null` otherwise: an inline result,
 a plain result file and a Codex rollout record none, and never a zero in its place. It is
-`null` too for a result that names another task, attempt or contract
-(`identity_mismatch`): that transcript is not known to be this contract's worker's, so
-its counters are kept neither here nor on a work-map node.
+`null` too for a result that names another task, attempt, bundle or contract, whichever
+check rejected it: besides an `identity_mismatch` diagnostic, the server reads the
+identity the result gives itself, because a result that also breaks the text format, the
+schema or the size limit can be rejected before its identity is compared
+([usage records](workmap-plan.md#usage-records)). That transcript is not known to be this
+contract's worker's, so its counters are kept neither here nor on a work-map node.
 `src/transcript_usage.py` counts them, and the thread inventory helper counts a
 thread's responses with the same code.
 

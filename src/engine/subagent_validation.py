@@ -5,13 +5,14 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+import re
 from typing import Any
 
 from pydantic import ValidationError
 
 from src.engine import model_tiers
-from src.engine.subagent_text import (TextFormatError, dropped_positions, excerpt,
-                                      is_text_result, parse_result)
+from src.engine.subagent_text import (TextFormatError, dropped_positions, excerpt, header_values,
+                                      is_text_result, parse_result, stands_for, unfence)
 from src.schemas.subagent import (ContractExecution, Diagnostic, Escalation, MAX_ERRORS,
                                   MAX_JSON_DEPTH, MAX_JSON_NODES, MAX_REQUEST_CHARS,
                                   MAX_RESULT_CHARS, RESULT_MODELS,
@@ -140,15 +141,87 @@ def rejection_codes(errors: list[Diagnostic]) -> list[str]:
     return list(dict.fromkeys(error.code for error in errors))
 
 
-def names_another_contract(errors: list[Diagnostic]) -> bool:
-    """Whether a response's diagnostics say the result carries another identity than the retained
-    contract's: another task, attempt, bundle or contract (``identity_mismatch``, which ``capped``
-    reports first, so the cap does not drop it).
+# The header lines that carry a text result's identity, by the field each one gives.
+TEXT_IDENTITY = {"task": "task_id", "attempt": "attempt_id", "contract": "contract_revision"}
+# The identity fields that hold a revision, where a prefix stands for the whole (``stands_for``).
+REVISION_FIELDS = frozenset({"bundle_revision", "contract_revision"})
+
+
+# JSON's insignificant whitespace, which raw_decode does not skip by itself.
+_JSON_SPACE = re.compile(r"[ \t\n\r]*")
+_JSON = json.JSONDecoder()
+
+
+def _members(text: str) -> list[tuple[str, Any]]:
+    """The top-level members of the JSON object ``text`` starts with, in order and a repeated key
+    with each of its values, as far as they parse: reading stops at the first member that does
+    not, so an object cut short or broken further on still gives the members before that."""
+    members: list[tuple[str, Any]] = []
+    index = _JSON_SPACE.match(text, 1).end()  # past the "{" that is_text_result found
+    while True:
+        try:
+            key, index = _JSON.raw_decode(text, index)
+            index = _JSON_SPACE.match(text, index).end()
+            if not isinstance(key, str) or not text.startswith(":", index):
+                break
+            value, index = _JSON.raw_decode(text, _JSON_SPACE.match(text, index + 1).end())
+        except (ValueError, RecursionError):
+            break
+        members.append((key, value))
+        index = _JSON_SPACE.match(text, index).end()
+        if not text.startswith(",", index):
+            break
+        index = _JSON_SPACE.match(text, index + 1).end()
+    return members
+
+
+def _identity_given(result: Any) -> list[tuple[str, Any]]:
+    """Each identity field the result gives, with each value it gives it, read on its own and
+    whatever else in the result fails: a text result's header lines and a JSON object's
+    top-level members, a fence around it ignored. It reads the first MAX_RESULT_CHARS
+    characters, all that validation ever reads, and of a JSON object the members that parse
+    before the first one that does not, so an object cut short or too long still gives the
+    identity it starts with."""
+    if is_text_result(result):
+        header = header_values(result[:MAX_RESULT_CHARS])
+        return [(field, value) for key, field in TEXT_IDENTITY.items() for value in header.get(key, ())]
+    if not isinstance(result, str):
+        return []
+    return [(key, value) for key, value in _members(unfence(result).lstrip()[:MAX_RESULT_CHARS])
+            if key in IDENTITY_FIELDS]
+
+
+def _names_other(contract: dict, field: str, value: Any) -> bool:
+    """Whether one identity value names another than the retained contract's: a string other
+    than the contract's own, or for a revision one that does not stand for it as a text result's
+    prefix does. A value of another type names nothing."""
+    if not isinstance(value, str):
+        return False
+    expected = contract.get(field)
+    if field in REVISION_FIELDS:
+        return not (isinstance(expected, str) and stands_for(value, expected))
+    return value != expected
+
+
+def names_another_contract(contract: Any, result: Any, errors: list[Diagnostic]) -> bool:
+    """Whether a result names another identity than the retained contract's: another task,
+    attempt, bundle or contract, whichever check of the validation rejected it first.
+
+    The diagnostics say so (``identity_mismatch``) only where the identity was compared, and
+    validation reports the first stage that failed, so a result that also breaks the text
+    format, the schema or the size limit can be rejected before that (#1048). The result's own
+    identity fields are therefore read as well (``_identity_given``), and any value there that
+    is not the contract's names another identity. A field the result does not give, or gives in
+    a form that cannot be read, names nothing, so a result whose identity cannot be read at all
+    names no other.
 
     A transcript such a result was read from is not known to be this contract's worker's: it
     may be another worker's, handed in by mistake. So its usage counters are kept nowhere
     under this contract, neither in the tier ledger nor on a work-map node (#1048)."""
-    return any(error.code == "identity_mismatch" for error in errors)
+    if any(error.code == "identity_mismatch" for error in errors):
+        return True
+    return isinstance(contract, dict) and any(_names_other(contract, field, value)
+                                              for field, value in _identity_given(result))
 
 
 def decides_next_action(reported: Diagnostic) -> bool:
