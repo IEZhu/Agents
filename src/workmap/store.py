@@ -68,11 +68,11 @@ OPERATIONS = {
 # counts every id of a list and names at most CARRY_LISTED of them.
 LEFT_OUT = ("except", "settled", "refuted", "superseded")
 CARRY_LISTED = 50
-# The most bytes the one commit of a call that carries may hold: a twentieth of the log's cap. The
-# parent's other operations write at most one event each, MAX_OPS to a call, while a carry writes one
-# per copied node and edge. A write torn part-way applies none of its events but leaves its bytes in
-# the log, so this bounds what one carry, written or torn, takes from the room the map's running
-# attempts record their results in.
+# The most bytes the one write of a call that carries may hold, its commit and the newline that ends
+# a torn last line before it: a twentieth of the log's cap. The parent's other operations write at
+# most one event each, MAX_OPS to a call, while a carry writes one per copied node and edge. A write
+# torn part-way applies none of its events but leaves its bytes in the log, so this bounds what one
+# carry, written or torn, takes from the room the map's running attempts record their results in.
 CARRY_MAX_BYTES = MAX_STORE_BYTES // 20
 CARRY_NAMED = 10  # the ids a carry's refusal names before it counts the rest
 # The statuses that wait for the parent's decision. A carry copies such a node blocked, with a reason
@@ -1091,16 +1091,17 @@ class WorkmapStore:
                 check: Callable[[int], None] | None = None) -> int:
         """Stamp numbered events and append them in one write; returns the last revision.
 
-        ``check`` gets the length of that write in bytes before anything is written, and refuses it
-        by raising. ``first`` runs once the map is known to have room for the events, so what it
-        writes elsewhere is never left without the events that refer to it.
+        ``check`` gets the length of that write in bytes before anything is written, the newline
+        that ends a torn last line included, and refuses it by raising. ``first`` runs once the map
+        is known to have room for the events, so what it writes elsewhere is never left without the
+        events that refer to it.
         """
         now = _iso(self.clock())
         for event in events:
             event.update(v=FORMAT_VERSION, at=now, commit=events[-1]["rev"])
         data = self._encode(events)
         if check is not None:
-            check(len(data))
+            check(safe_store.appended_length(handle, len(data)))
         if first is not None:
             safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.directory / name)
             first()

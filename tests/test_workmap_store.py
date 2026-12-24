@@ -1938,6 +1938,35 @@ def test_a_carry_writes_at_most_its_bound_and_a_longer_one_writes_nothing(tmp_pa
     assert store.apply(NEXT, [{"op": "add_node", "id": "own", "title": "Mine"}])["revision"] == 22
 
 
+def test_the_carry_bound_counts_the_newline_that_ends_a_torn_last_line(tmp_path, monkeypatch):
+    def carried_map(root):
+        return root / "data" / "workmap" / f"{map_key(NEXT)}.jsonl"
+    probe, real = tmp_path / "probe", tmp_path / "real"
+    probe.mkdir()
+    real.mkdir()
+    clock = lambda: 1_800_000_000.0  # noqa: E731: both stores stamp the same time, so their commits match
+    for root in (probe, real):
+        worked(WorkmapStore(root, clock=clock))
+        WorkmapStore(root, clock=clock).apply(NEXT, [{"op": "add_node", "id": "own", "title": "Mine"}])
+    before = len(carried_map(probe).read_bytes())
+    WorkmapStore(probe, clock=clock).apply(NEXT, [{"op": "carry", "from": TASK}])
+    length = len(carried_map(probe).read_bytes()) - before  # the carry's one commit
+    torn = b'{"op": "add_node", "id": "torn"'
+    with open(carried_map(real), "ab") as handle:
+        handle.write(torn)
+    kept = carried_map(real).read_bytes()
+    store = WorkmapStore(real, clock=clock)
+    # After a torn line the write is the commit and the newline that ends that line, one byte more.
+    monkeypatch.setattr(store_module, "CARRY_MAX_BYTES", length)
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(NEXT, [{"op": "carry", "from": TASK}])
+    assert str(raised.value).startswith(f"ops[0]: this call would write {length + 1} bytes, more than the {length}")
+    assert carried_map(real).read_bytes() == kept
+    monkeypatch.setattr(store_module, "CARRY_MAX_BYTES", length + 1)
+    assert store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]["nodes"] == 9
+    assert carried_map(real).read_bytes() == kept + b"\n" + carried_map(probe).read_bytes()[before:]
+
+
 def test_the_carry_bound_is_a_twentieth_of_the_log_cap():
     assert store_module.CARRY_MAX_BYTES == store_module.MAX_STORE_BYTES // 20 == 1024 * 1024
 

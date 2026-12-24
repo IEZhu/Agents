@@ -444,6 +444,12 @@ def _separator(handle) -> bytes:
     return b""
 
 
+def appended_length(handle, length: int) -> int:
+    """The bytes append_line writes for ``length`` bytes of records: those, and the newline it
+    puts before them when an earlier write was torn."""
+    return len(_separator(handle)) + length
+
+
 def require_room(handle, length: int, max_bytes: int, path: Path) -> None:
     """Refuse with ``store_full`` when appending ``length`` bytes would take the file past
     ``max_bytes``; a store writing two files checks the second before it writes the first."""
