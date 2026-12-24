@@ -186,7 +186,11 @@ def _identity_given(result: Any) -> list[tuple[str, Any]]:
     if is_text_result(result):
         head = result[:MAX_RESULT_CHARS]
         if len(result) > MAX_RESULT_CHARS:
-            head = head[:head.rfind("\n") + 1]  # no newline at all leaves nothing to read
+            # Lines end where header_values ends them, at any break splitlines knows.
+            lines = head.splitlines(keepends=True)
+            if lines and lines[-1].splitlines() == [lines[-1]]:  # the last one has no break: cut
+                lines.pop()
+            head = "".join(lines)
         header = header_values(head)
         return [(field, value) for key, field in TEXT_IDENTITY.items() for value in header.get(key, ())]
     if not isinstance(result, str):

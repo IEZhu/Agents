@@ -1797,3 +1797,11 @@ def test_a_header_line_cut_by_the_size_limit_names_no_other_identity(worker_tree
     whole_other = "note: " + "x" * (cut_inside - len("note: \n") - 40) + "\n" + renamed(own, "task", "another-task")
     assert len(whole_other) > MAX_RESULT_CHARS
     assert names_another_contract(contract, whole_other, [])
+    # Review round 5: a line ends where the header reader ends it, at any line break it knows,
+    # so a whole line ended by a carriage return alone is still read and a cut one still is not.
+    cr_other = "task: another-task\rnote: " + "x" * MAX_RESULT_CHARS
+    assert "\n" not in cr_other[:MAX_RESULT_CHARS]
+    assert names_another_contract(contract, cr_other, [])
+    cr_cut = "note: " + "x" * (cut_inside - len("note: \r")) + "\r" + own.replace("\n", "\r")
+    assert cr_cut[:MAX_RESULT_CHARS].endswith(f"task: {contract['task_id'][:2]}")
+    assert not names_another_contract(contract, cr_cut, [])
