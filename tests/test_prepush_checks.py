@@ -879,6 +879,9 @@ def test_a_pytest_the_reader_cannot_follow_is_reported_not_read_as_none():
                     "pip install 'x; pytest tests/test_b.py"):
         assert unread_pytest_commands(command) == [command], command
     assert unread_pytest_commands("echo 'x'; pytest tests/a.py\necho \"y; pytest\"") == []
+    # Only the command the open quote runs into loses its exemption, and a quote holds the other kind.
+    assert unread_pytest_commands('echo "pytest"; echo "x; pytest tests/a.py') == ['echo "x; pytest tests/a.py']
+    assert unread_pytest_commands("echo \"it's pytest\"") == []
     assert unread_pytest_commands("echo start\ntime pytest tests/a.py # x\nexec pytest") == [
         "time pytest tests/a.py", "exec pytest"]
 
@@ -1134,10 +1137,13 @@ def test_an_opening_after_text_is_a_comment_only_when_its_paragraph_closes_it(tm
         "[docs/old.md](new.md \"<!--\") with one in its title, and [docs/old.md](new.md) after it.\n\n"  # 11-12
         "text <!-- [docs/b.md](new.md)\nstill the paragraph --> [docs/old.md](new.md)\n\n"  # 13-15
         "text <!-- before a fence\n```\n-->\n```\n[docs/old.md](new.md) after it.\n\n"  # 16-21
-        "<!-- a comment that starts its line\n\n[docs/c.md](new.md)\n\nruns across blank lines -->\n",  # 22-26
+        "<!-- a comment that starts its line\n\n[docs/c.md](new.md)\n\nruns across blank lines -->\n\n"  # 22-27
+        "text <!-- [docs/d.md](new.md) --> closes on its line: [docs/old.md](new.md)\n\n"  # 28-29
+        "text <!-- before a fence\n```\ncode\n```\n[docs/old.md](new.md) and then -->\n\n"  # 30-35
+        "text [docs/<!--old.md](new.md) has one in its label, which is then no path.\n",  # 36
         encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == [
-        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (3, 7, 11, 11, 14, 20)]
+        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (3, 7, 11, 11, 14, 20, 28, 34)]
 
 
 def test_a_mismatch_is_reported_in_every_form_a_link_is_written_in(tmp_path):
