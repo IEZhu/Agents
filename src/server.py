@@ -1635,7 +1635,7 @@ async def validate_subagent_result(
     # The ledger line is all this tool ever writes: nothing of a workspace or a work map, bound
     # contract or not. The transcript is counted only when a line will hold the counters.
     if outcome is not None and subagent_ledger.enabled():
-        usage = await asyncio.to_thread(_counted_usage, output, response)
+        usage = await asyncio.to_thread(_counted_usage, output, contract, response)
         await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     return response
 
@@ -1655,14 +1655,16 @@ async def _stored_contract_and_result(contract, contract_revision, result, resul
     return contract, result, output
 
 
-def _counted_usage(output, response: ValidationResponse) -> dict | None:
+def _counted_usage(output, contract, response: ValidationResponse) -> dict | None:
     """The usage counters of the transcript a result was read from, None when it came from none.
 
-    None too when validation found the result to name another task, attempt or contract
-    (``names_another_contract``): that transcript is not known to be this contract's worker's,
-    so it is not counted and neither the ledger nor a work-map node keeps its counters under
-    this contract. The rejection is recorded as any other, by its codes (#1048)."""
-    if output is None or names_another_contract(response.errors):
+    None too when the result names another task, attempt, bundle or contract than ``contract``
+    (``names_another_contract``), whichever check rejected it first: the identity fields the
+    result gives decide, not only the diagnostics of the stage that failed. That transcript is
+    not known to be this contract's worker's, so it is not counted and neither the ledger nor a
+    work-map node keeps its counters under this contract. The rejection is recorded as any
+    other, by its codes (#1048)."""
+    if output is None or names_another_contract(contract, output.text, response.errors):
         return None
     return output.usage()
 
@@ -1706,7 +1708,7 @@ async def workmap_submit(
             "workmap_unbound", "This contract is not bound to a work-map node; check its result with "
             "validate_subagent_result.", "$.contract_revision"))).model_dump(mode="json"))
     response, outcome = assess_result(contract, result)
-    usage = await asyncio.to_thread(_counted_usage, output, response)
+    usage = await asyncio.to_thread(_counted_usage, output, contract, response)
     await asyncio.to_thread(subagent_ledger.record_validation, outcome, usage=usage)
     response = await asyncio.to_thread(workmap_binding.record_submission, contract, result, response,
                                        handback="full" if result_ref is not None else "line", usage=usage)

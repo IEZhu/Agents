@@ -335,10 +335,16 @@ tool input and no path.
   from such a transcript: a valid result, or an invalid submission that was counted. A
   submission the node refuses still writes nothing. It does so whether the usage ledger
   is on or off.
-- A submission whose result names another task, attempt or contract
-  (`identity_mismatch`) is counted as invalid and keeps no counters, neither on the node
-  nor in the ledger: its transcript is not known to be this attempt's worker's, and may
-  be another worker's handed in by mistake.
+- A submission whose result names another task, attempt, bundle or contract is counted
+  as invalid and keeps no counters, neither on the node nor in the ledger: its transcript
+  is not known to be this attempt's worker's, and may be another worker's handed in by
+  mistake. This holds whichever check rejected it. Validation reports the first stage that
+  failed, so a result that also breaks the text format, the schema or the size limit can
+  be rejected without `identity_mismatch`; the server therefore also reads the identity the
+  result gives itself, a text result's header lines and a JSON object's top-level fields as
+  far as they parse, and keeps no counters when any value there is not the contract's. A
+  field it cannot read names nothing, so a result whose identity cannot be read at all is
+  counted as before.
 - The result or the invalid count and the usage record are two writes. When the second
   fails, the submission stays recorded and its answer does not change. The same result
   again is a duplicate that records no second result and still offers its counters, which
@@ -387,7 +393,10 @@ while its budget still has 16 KiB free (`USAGE_RECORD_MAX`), more than the longe
 takes, so a spent budget refuses every further record alike, whatever its length. The
 submission is then recorded as ever and its answer does not change: the server logs the
 counters it did not keep under the code `usage_full`, and every node record of that map
-says `usage records: full, so this map keeps no further counters`. A record that would
+says `usage records: full, so this map keeps no further counters`. A spent budget refuses
+a valid result's record too: where an invalid submission's record was the last one the
+budget took, the node keeps showing it, so a valid submission's record comes first only
+among the records the log holds. A record that would
 take the file past the cap is refused with `store_full` and logged the same way. That
 happens only where everything else already fills more than the events' 19 MiB, as the
 previous version may leave a log ([rollback](#rollback)) or torn lines may leave a full
@@ -761,6 +770,20 @@ takes every event this version would take. It may take more, up to the whole cap
 this version returns, such a log is read as before, takes no further event because
 everything else already fills more than the events' share, and takes a usage record only
 while the file stays within the cap.
+
+An upgrade meets the same limit. This version takes an event only while everything in the
+log but its usage records stays within the events' 19 MiB, so a map whose log the
+previous version grew past them is read as before and takes no further event: no result,
+verdict, status change or closure. Nothing frees those bytes. The log is append-only, so
+settling or abandoning attempts changes nothing, and neither does a restart; only the
+previous version takes more events on such a log, up to its 20 MiB. Otherwise archive the
+map by hand, as the `store_full` refusal says, and start a new one, which does not carry
+the old map's history. The results' texts are kept in a file of their own beside the log
+and count toward neither budget. The events keep 19 MiB rather than the whole cap because
+the budgets' two other rules leave them no more: no usage record takes room from an
+event, so counters never make an active map refuse its next result, and no log grows past
+the 20 MiB the previous version reads. On a log that holds usage records, events allowed
+the whole cap would break one of those two rules.
 
 ## Cost
 

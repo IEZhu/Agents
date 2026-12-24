@@ -10,10 +10,12 @@ from pydantic import ValidationError
 import src.server as server
 from src import safe_store, transcript_usage
 from src.engine import config as engine_config
+from src.engine.subagent_validation import IDENTITY_FIELDS, diagnostic, names_another_contract
+from src.schemas.subagent import MAX_RESULT_CHARS
 from src.workmap import store as store_module
 from src.workmap.store import WorkmapStore, map_key
 from src.workmap.view import render_node
-from tests.test_subagent import request, worker_tree  # noqa: F401  (fixture)
+from tests.test_subagent import prepared, request, worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_artifacts import artifact_worker_tree  # noqa: F401  (fixture)
 from tests.test_subagent_exchange import COUNTED, SECRET, call, counted_transcript, text_result
 
@@ -1632,3 +1634,147 @@ async def test_a_result_that_names_another_task_attempt_or_contract_leaves_no_co
     assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
     assert [(entry["valid"], entry["counters"]) for entry in node_of(served)["usage"]] == [(True, COUNTED)]
     assert json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])["usage"] == COUNTED
+
+
+def revision_beside(revision):
+    """Another revision than ``revision``: the same with its first character changed."""
+    return ("0" if revision[0] != "0" else "1") + revision[1:]
+
+
+def json_result(contract, **identity):
+    """A completed generic JSON result for the stored ``contract``, with the identity fields in
+    ``identity`` instead of its own."""
+    return {**{field: contract[field] for field in IDENTITY_FIELDS}, **identity, "status": "completed",
+            "result": {"summary": "Checked the log path.", "items": []}, "evidence": [], "artifacts": [],
+            "checks": [], "limitations": [], "remaining_work": [], "question": None}
+
+
+ONE_SECTION_TOO_MANY = "\n\n## notes\n- A section the result format does not have"
+
+# Results that name another task, attempt, bundle or contract and also fail a check that
+# validation runs before it compares identity, so the response holds that check's codes alone:
+# how each is made from the attempt's own text result and its stored contract, and those codes.
+NAMED_PAST_AN_EARLIER_FAILURE = {
+    "task_and_the_schema": (lambda own, contract: renamed(own, "task", "another-task").replace(
+        "status: completed", "status: done"), ["literal_error"]),
+    "attempt_and_the_format": (lambda own, contract: renamed(own, "attempt", "2") + ONE_SECTION_TOO_MANY,
+                               ["unknown_section"]),
+    "contract_and_the_format": (lambda own, contract: renamed(own, "contract") + ONE_SECTION_TOO_MANY,
+                                ["unknown_section"]),
+    "task_on_a_repeated_line": (lambda own, contract: own.replace("\n", "\ntask: another-task\n", 1),
+                                ["duplicate_header"]),
+    "task_after_a_line_that_is_no_header": (lambda own, contract: "Result for the parent:\n" + renamed(
+        own, "task", "another-task"), ["invalid_header"]),
+    "task_past_the_size_limit": (lambda own, contract: renamed(own, "task", "another-task").replace(
+        "Checked the log path.", "x" * MAX_RESULT_CHARS), ["payload_too_large"]),
+    "attempt_and_a_list_too_long": (lambda own, contract: json.dumps({**json_result(contract, attempt_id="2"),
+                                                                      "limitations": ["A limitation"] * 101}),
+                                    ["array_too_large"]),
+    "bundle_and_the_schema": (lambda own, contract: json.dumps({**json_result(
+        contract, bundle_revision=revision_beside(contract["bundle_revision"])), "note": "A field too many"}),
+        ["extra_forbidden"]),
+    "task_in_a_fence": (lambda own, contract: "```json\n" + json.dumps(json_result(contract, task_id="another-task"))
+                        + "\n```", ["invalid_json"]),
+    "task_in_json_cut_short": (lambda own, contract: json.dumps(json_result(contract, task_id="another-task"))[:-40],
+                               ["invalid_json"]),
+    "task_in_json_past_the_size_limit": (lambda own, contract: json.dumps({**json_result(
+        contract, task_id="another-task"), "note": "x" * MAX_RESULT_CHARS}), ["payload_too_large"]),
+    "contract_on_a_repeated_key": (lambda own, contract: '{"contract_revision": "%s", ' % revision_beside(
+        contract["contract_revision"]) + json.dumps(json_result(contract))[1:], ["duplicate_key"]),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", list(NAMED_PAST_AN_EARLIER_FAILURE))
+async def test_a_result_naming_another_identity_keeps_no_counters_whatever_fails_first(worker_tree, served,
+                                                                                      tmp_path, ledger, case):
+    """#1048: validation reports the first stage that failed, so a result that names another
+    task, attempt, bundle or contract and also breaks the text format, the schema or the size
+    limit can be rejected by that stage's codes alone, without identity_mismatch. Its transcript's
+    counters are still kept neither in the ledger nor on the node: the server reads the result's
+    own identity fields, not only what the diagnostics say. The rejection is recorded by its codes."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code", complexity="low",
+                                                         client="claude"))
+    revision = receipt["contract_revision"]
+    make, codes = NAMED_PAST_AN_EARLIER_FAILURE[case]
+    text = make(text_result_for(receipt), server.subagent_exchange.load_contract(revision))
+    foreign = transcript_of(tmp_path, text, name="agent-other.jsonl")
+    checked = await call("validate_subagent_result", {"contract_revision": revision, "result_ref": foreign})
+    rejected = await call("workmap_submit", {"contract_revision": revision, "result_ref": foreign})
+    for answer in (checked, rejected):
+        assert answer["valid"] is False and [error["code"] for error in answer["errors"]] == codes, answer
+    workmap = WorkmapStore(served).load(TASK)
+    assert workmap.invalid == {revision: 1} and workmap.invalid_codes[revision] == codes
+    assert "usage" not in workmap.nodes["map-code"] and usage_records(served) == []
+    prepared, *validated = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    assert prepared["event"] == "prepared"
+    assert [(line["valid"], line["rejection_codes"], line["usage"]) for line in validated] == [
+        (False, codes, None)] * 2
+
+
+# The attempt's own results that fail a check before identity, the last naming its contract by a
+# prefix and its attempt by a number: none of them names another identity.
+OWN_PAST_AN_EARLIER_FAILURE = {
+    "text_and_the_schema": lambda own, contract: own.replace("status: completed", "status: done"),
+    "text_and_the_format": lambda own, contract: own + ONE_SECTION_TOO_MANY,
+    "json_in_a_fence": lambda own, contract: "```json\n" + json.dumps(json_result(contract)) + "\n```",
+    "json_cut_short": lambda own, contract: json.dumps(json_result(contract))[:-40],
+    "json_with_a_prefix_and_a_number": lambda own, contract: json.dumps(json_result(
+        contract, contract_revision=contract["contract_revision"][:12].upper(), attempt_id=1)),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", list(OWN_PAST_AN_EARLIER_FAILURE))
+async def test_a_result_naming_its_own_identity_is_counted_whatever_fails_first(worker_tree, served, tmp_path,
+                                                                               ledger, case):
+    """#1048: only an identity that differs withholds the counters. The attempt's own result that
+    breaks the format or the schema is counted as every invalid submission is, a contract named
+    by a prefix of its revision and an attempt given as a number included: such a value names no
+    other contract or attempt."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code", complexity="low",
+                                                         client="claude"))
+    revision = receipt["contract_revision"]
+    text = OWN_PAST_AN_EARLIER_FAILURE[case](text_result_for(receipt), server.subagent_exchange.load_contract(revision))
+    rejected = await call("workmap_submit", {"contract_revision": revision,
+                                             "result_ref": transcript_of(tmp_path, text)})
+    codes = list(dict.fromkeys(error["code"] for error in rejected["errors"]))
+    assert rejected["valid"] is False and codes and "identity_mismatch" not in codes
+    assert node_of(served)["usage"] == [{"attempt_id": "1", "contract_revision": revision, "valid": False,
+                                         "rejection_codes": codes, "counters": COUNTED}]
+    assert json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])["usage"] == COUNTED
+
+
+def test_only_a_readable_value_that_differs_names_another_identity(worker_tree):
+    """#1048: what the counter guard reads of a result itself. A value names another identity
+    when it is a string other than the contract's own, and a revision when it does not stand for
+    the contract's as a text result's prefix does. A value of another type names nothing, and
+    so does a field the result gives only after what can be read: past the first member of a
+    JSON object that does not parse, or past the first MAX_RESULT_CHARS characters. The
+    identity a result starts with is read whatever its length and however it ends."""
+    package = prepared()
+    contract = package.contract.model_dump(mode="json")
+    own, revision = text_result(package), contract["contract_revision"]
+
+    def names(result, errors=()):
+        return names_another_contract(contract, result, list(errors))
+
+    def as_json(**identity):
+        return json.dumps(json_result(contract, **identity))
+
+    assert not names(own) and not names(as_json()) and not names(renamed(own, "contract", revision.upper()))
+    assert names(renamed(own, "task", "another-task")) and names(as_json(protocol="agents-core/subagent/2"))
+    assert not names(as_json(attempt_id=1, task_id=None, contract_revision=revision[:12]))
+    assert names(as_json(contract_revision=revision[:11])) and names(as_json(bundle_revision="b" * 64))
+    for read_first in ('{"task_id": "another-task", "status": ', '{ "task_id" :\n"another-task" , oops',
+                       '{"task_id": "another-task", "deep": ' + "[" * 100_000,
+                       as_json(task_id="another-task", note="x" * MAX_RESULT_CHARS),
+                       renamed(own, "task", "another-task") + "x" * MAX_RESULT_CHARS):
+        assert names(read_first)
+    for unreadable in ("not a result", '["another-task"]', "{'task_id': 'another-task'}", '{"task_id" "another-task"}',
+                       '{"note": oops, "task_id": "another-task"}', '{1: 2, "task_id": "another-task"}',
+                       json.dumps({"note": "x" * MAX_RESULT_CHARS, **json_result(contract, task_id="another-task")})):
+        assert not names(unreadable)
+    # The diagnostics still decide on their own, and a contract that is no object compares nothing.
+    assert names(own, [diagnostic("$.result.task_id", "identity_mismatch", "Does not match.")])
+    assert not names_another_contract("not a contract", renamed(own, "task", "another-task"), [])
