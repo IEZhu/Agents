@@ -100,7 +100,7 @@ from src.local_inference import tools as local_inference_tools
 from src.artifacts import tools as artifact_tools
 from src.artifacts.store import ArtifactError
 from src.engine import protocol_text, readiness
-from src.engine import model_tiers, subagent_exchange, subagent_ledger
+from src.engine import model_tiers, subagent_exchange, subagent_ledger, subagent_preflight
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_validation import (ContractError, assess_result, bounded_object, diagnostics,
                                               wrapped_arguments)
@@ -1521,6 +1521,19 @@ async def get_subagent_context(
     model of that tier for the client, and spawn, the arguments for the host's launching tool.
     Floors may raise a tier, never lower it.
 
+    The brief is preflighted first, by fixed English patterns and read-only git, and a refusal
+    prepares nothing. With result_format text, an entry of task, acceptance_criteria, scope
+    or non_goals that bans the em dash (brief_forbids_separator), bans headings
+    (brief_forbids_headings) or demands a JSON reply (brief_demands_json) contradicts the
+    fixed result format: say in that entry that the result format is unchanged, which
+    settles it, or drop the rule. In task and scope, name a worktree as
+    `worktree <absolute path>` and its required parent in the same sentence as
+    `cut from <ref> <commit>`, or `cut from <ref>` alone: a worktree that git shows lacks
+    that commit, or without a commit holds nothing of that ref beyond the default branch, is
+    refused (worktree_base_mismatch), and one the server cannot read is not checked. A write
+    path that is not absolute still prepares, and the receipt's warnings name it
+    (relative_write_path).
+
     workspace is used only with workmap_node, to find the map as workmap_update does: a
     workspace outside the registered root is refused with workspace_mismatch, and nothing is
     written.
@@ -1535,6 +1548,10 @@ async def get_subagent_context(
                      non_goals=non_goals, result_type=result_type, max_skills=max_skills,
                      max_implants=max_implants, max_context_chars=max_context_chars,
                      complexity=complexity, client=client, result_format=result_format)
+    # Before the work map and the artifact store: a brief the preflight refuses publishes nothing.
+    preflight = await asyncio.to_thread(subagent_preflight.check_arguments, arguments)
+    if preflight is not None and preflight.refusals:
+        return PreparationResponse(PreparationError(errors=list(preflight.refusals)))
     workmap_root = None
     inputs_manifest = None
     pinned_inputs = None
@@ -1560,7 +1577,7 @@ async def get_subagent_context(
         except ArtifactError as error:
             return PreparationResponse(PreparationError(errors=diagnostics(
                 ContractError(error.code, error.message, "$.artifact_manifest"))))
-    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root)
+    result = await asyncio.to_thread(prepare_subagent, arguments, workmap_root=workmap_root, preflight=preflight)
     if not isinstance(result, PreparedPackage):
         return PreparationResponse(result)
     await asyncio.to_thread(subagent_ledger.record_prepared, result)

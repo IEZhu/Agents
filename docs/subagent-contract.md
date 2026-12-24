@@ -3,7 +3,8 @@
 This reference describes the implemented worker API; the ordinary persona protocol
 remains version 2. The mandatory delegation guidance was updated on 2026-10-11, the
 compact exchange added on 2026-10-24, text-result diagnostics collected on 2026-11-06,
-and the truncation marker and diagnostic order added on 2026-11-14.
+the truncation marker and diagnostic order added on 2026-11-14, and the brief preflight
+added on 2026-12-23.
 Tracking: [Issue #291](https://github.com/IEZhu/Agents/issues/291).
 
 ## Problem and goals
@@ -80,6 +81,100 @@ return a structured error, never a partial usable bundle. Bound individual input
 strings, list lengths and total request size; document the concrete bounds in the
 API reference. Do not coerce booleans into integer budgets or objects into text.
 
+## Brief preflight
+
+Part of the format rejections is created by the brief itself: a task text that bans the em
+dash, bans headings or demands JSON contradicts the fixed result format, and a worker that
+obeys it returns a result the validator rejects
+([issue #895](https://github.com/IEZhu/Agents/issues/895)). `get_subagent_context`
+therefore checks every valid request before it prepares anything
+(`src/engine/subagent_preflight.py`). The checks are deterministic: fixed English patterns
+over the brief's own words first, then read-only git queries about a worktree the brief
+names. No model reads the brief, so a pattern can miss a paraphrase or a brief in another
+language, and can match a sentence that only mentions the rule.
+
+A finding gets one of two answers, by what it leaves open. A **refusal** is a preparation
+error with the finding's own code, for a brief that has to change before a worker can
+succeed. A **warning** is an entry of `warnings` on the receipt (inline: on the package),
+for a package that may be right as it stands. Each is a diagnostic `{path, code, message}`
+whose `path` names the entry, such as `$.scope[1]`.
+
+| Code | Answer | Found when |
+|---|---|---|
+| `brief_forbids_separator` | refusal | `result_format` is `text` and an entry bans the em dash, which the format requires in its ` — ` separator |
+| `brief_forbids_headings` | refusal | `result_format` is `text` and an entry bans headings, which the format uses for its `## ` sections |
+| `brief_demands_json` | refusal | `result_format` is `text` and an entry demands a JSON reply |
+| `worktree_base_mismatch` | refusal | a worktree the brief names by absolute path is not cut from the parent the same sentence states |
+| `relative_write_path` | warning | a path the brief names for writing is not absolute |
+
+**The brief against the result format.** The entries of `task`, `acceptance_criteria`,
+`scope` and `non_goals` are read. `context` holds facts and references, which may quote
+such a rule without giving it, and is not read. A ban is a prohibition (such as "no",
+"never", "without", "avoid", "do not use", "must not contain", or "are not allowed" after
+the thing) whose object is the em dash (by that name, as "long dash", "dash separator",
+`U+2014` or the quoted character) or headings. A JSON demand is "JSON only", "only JSON",
+a sentence that opens with reply, respond or answer and names JSON, or a statement that
+"your answer" is to be JSON. A sentence that only mentions the thing, such as "keep the em
+dash separator", "no heading changes" or "the endpoint must return JSON", is no conflict.
+A JSON package has none of the three to contradict, so these three are not checked for
+`result_format="json"`; the path checks below apply to both formats. The separator rule
+is read from the format itself: it exists while the separator the format writes
+(`WRITE_SEPARATOR` in `src/engine/subagent_text.py`) holds an em dash.
+
+The patterns cannot tell a rule for the work product ("no em dashes in the page") from a
+rule for the reply. The audit the issue quotes does not say which kind its briefs held,
+only that five of six `separator_required` rejections followed a brief that banned the em
+dash. Such an entry is therefore refused either way, and an entry that names the result
+format (the words "result format", "result's format", "result template" or "format of the
+result") is taken to have settled its relation to it and is not refused, as in
+`No em dashes in the page; the result format is unchanged.` That is also the sentence a
+worker needs to read next to the ban. It settles its own entry only.
+
+**Write paths.** `task` and `scope` are read. A write path is the path after "worktree",
+after "output directory" (also `dir`, `folder`, `path`, `file`), or after "to", "into",
+"under" or "as" when a verb of writing (write, save, store, export, dump) governs that
+preposition in the same sentence with an object of at most six words. A word counts as a
+path when it holds a separator and a lowercase letter, which leaves out a date and a
+choice of formats such as `CSV/TSV`, and is not one of a few fixed choices such as
+`and/or` or `stdout/stderr`; a file name with an extension counts too, and after "in" and
+"inside" only a word with a separator does. A path is absolute when it is so on POSIX or
+on Windows; a path starting with `~` is not, because only a shell expands it, as for
+`result_ref`. A placeholder, a variable or a URL (`{dir}/x`, `$RUN/x`, `https://...`) is
+not judged. A relative write path is warned about and not refused: it is right whenever
+the worker runs where the parent expects, which the server cannot see.
+
+**The base of a named worktree.** A worktree is checked when the brief names it as
+`worktree <absolute path>` (a path with spaces goes between backticks) and the same
+sentence goes on to state its parent: `cut from <ref>`, `branched from`, `forked from`,
+`created from`, `based on`, `parent: <ref>` or `base: <ref>`, optionally followed by a
+commit, as in `worktree /repos/w1 (branch fix-7, cut from origin/dev 50ec1523)`. With a
+commit the check is exact: the worktree's `HEAD` has to contain it. With a ref alone, a
+worktree that contains the ref's tip passes, and so does one that is only behind it; it is
+refused when it holds none of the commits the ref has beyond the repository's default
+branch (`origin/HEAD`, else `origin/main`, `origin/master`, `main` or `master`), which is
+what a worktree cut from the default branch looks like. History cannot tell that from a
+worktree cut from the parent before the parent had those commits, or whose base the
+default branch has since taken in; there the brief is right, and the commit after the ref
+pins the check. A ref that is the default branch itself has no such commits, so under it
+only a commit can show a wrong base: state the commit whenever the base matters. The first
+three named worktrees are checked. Whatever git cannot answer leaves the worktree
+unchecked and the package prepared: a directory that is absent on the server's machine, is
+no repository or is one git distrusts, a parent the repository does not know, no default
+branch, no git, or a query that takes over three seconds. A worktree the host creates when
+it launches the worker does not exist at preparation and cannot be checked here.
+
+**Order and effect.** The patterns run first: a brief they refuse is answered without
+touching the disk, and git is asked only for a brief whose words pass. The MCP endpoint
+preflights before it resolves the work map, publishes `workmap_inputs` or verifies an
+`artifact_manifest`, so a refusal publishes no package, stores no contract, adds nothing
+to the tier ledger and leaves a bound node as it was. One refusal lists every entry it
+found, within the limit of 20 diagnostics. A request that is not valid is answered with
+its own diagnostics and is not preflighted. A brief without a finding prepares exactly as
+it did before the preflight existed: neither its receipt nor its package has a `warnings`
+field. Warnings are advice to the parent and appear in neither the contract nor
+`worker_context`. `prepare_subagent` runs the same check for a caller that does not go
+through the MCP endpoint, such as the autodev runner.
+
 ## Prepared package
 
 A successful response has `protocol: agents-core/subagent/1` and
@@ -109,6 +204,8 @@ package, which holds:
   component IDs and selection reasons. Do not call character estimates exact
   model tokens. Compact component counts are defaults to evaluate, not quality
   guarantees.
+- `warnings`, present only when the [brief preflight](#brief-preflight) found
+  something that does not refuse the package.
 
 The model-facing context must clearly name the worker role, task/attempt IDs,
 the contract revision (the text form states it whole and asks the worker to check its
@@ -137,10 +234,10 @@ invalid submissions (`attempt_reused`: prepare a new attempt with a new `attempt
 map it cannot read or write answers `workmap_unavailable`. `workmap_inputs` names up to
 ten nodes, each `validated`, `verified`, `accepted` or `disputed` with a stored result
 (`input_not_ready` otherwise), whose results the server publishes and pins as artifacts
-for the worker. The request's fields, the node and its inputs are checked first, before
-anything is published; the agent profile, the request's size and the context budget are
-checked after the inputs are published, so a request refused there can leave published
-input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
+for the worker. The brief is [preflighted](#brief-preflight) and the request's fields,
+the node and its inputs are checked first, before anything is published; the agent
+profile, the request's size and the context budget are checked after the inputs are
+published, so a request refused there can leave published input artifacts behind. `attempt_reused` needs the contract's revision, so it is found
 once the package is assembled. The node becomes `prepared` only after the contract is
 stored.
 
@@ -210,7 +307,9 @@ receipt of under 2,000 characters instead of the package: `protocol`, `status`,
 `context_chars`, `context_sha256`, `launch`, `descriptor`, with `complexity`,
 `execution`, and, when the context budget dropped components, `omitted`, their
 `<kind>/<id>` (the receipt carries no selection list, so nothing else would say
-a skill was traded for the budget). The parent starts the worker with `launch` as its prompt (the worker
+a skill was traded for the budget). A [brief preflight](#brief-preflight) warning
+adds `warnings`, which can take the receipt past that size.
+The parent starts the worker with `launch` as its prompt (the worker
 reads the package file itself), keeps `contract_revision`, and never holds the
 package or the contract. If the files cannot be written, file delivery returns
 `exchange_unwritable`. An unbound package can then retry with `delivery="inline"`; a
@@ -623,7 +722,10 @@ Preparation errors have `status: error` and bounded `errors`, with no usable
 partial bundle. Examples include `unknown_agent`, `compact_profile_missing`,
 `invalid_profile`, `component_not_allowed`, `missing_component_text`,
 `worker_rules_missing`, `context_budget_exceeded` and `invalid_source`, plus
-strict field-validation diagnostics. Invalid JSON or result identity failures
+strict field-validation diagnostics. A brief the [preflight](#brief-preflight)
+refuses returns `brief_forbids_separator`, `brief_forbids_headings`,
+`brief_demands_json` or `worktree_base_mismatch`, each at the entry that holds it.
+Invalid JSON or result identity failures
 instead return `valid: false` from the validation tool.
 Preparation can also return `invalid_delivery` or, for file delivery,
 `exchange_unwritable`. Validation by reference returns `valid: false` with

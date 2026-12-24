@@ -87,7 +87,8 @@ def store(package: PreparedPackage) -> PreparedReceipt:
         execution=package.execution, omitted=[f"{decision.kind}/{decision.id}"
                                               for decision in package.selection
                                               if not decision.selected
-                                              and decision.reason == CONTEXT_BUDGET_REASON] or None)
+                                              and decision.reason == CONTEXT_BUDGET_REASON] or None,
+        warnings=package.warnings)
 
 
 def load_contract(revision) -> dict:

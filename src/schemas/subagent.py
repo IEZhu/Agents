@@ -361,6 +361,12 @@ class SelectionDecision(StrictModel):
     reason: str
 
 
+# What the brief preflight found without refusing the package (src/engine/subagent_preflight.py):
+# advice to the parent, outside the contract and the worker's context. Absent when nothing was
+# found, so a package and a receipt for a clean brief are what they were before the preflight.
+Warnings = Annotated[list[Diagnostic], Field(max_length=MAX_ERRORS)]
+
+
 class PreparedPackage(StrictModel):
     protocol: Literal["agents-core/subagent/1"] = PROTOCOL
     status: Literal["prepared"] = "prepared"
@@ -375,10 +381,11 @@ class PreparedPackage(StrictModel):
     context_chars: int
     selection: list[SelectionDecision]
     execution: ExecutionPlan | None = None
+    warnings: Warnings | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_execution(self, handler):
-        return _omit_none(handler(self), "execution")
+        return _omit_none(handler(self), "execution", "warnings")
 
 
 class PreparedReceipt(StrictModel):
@@ -402,10 +409,11 @@ class PreparedReceipt(StrictModel):
     # "<kind>/<id>" of every component the context budget cost this package, absent when none was
     # dropped: the receipt carries no selection list, so without it the trade is invisible.
     omitted: list[str] | None = None
+    warnings: Warnings | None = None
 
     @model_serializer(mode="wrap")
     def omit_absent_execution(self, handler):
-        return _omit_none(handler(self), "execution", "omitted")
+        return _omit_none(handler(self), "execution", "omitted", "warnings")
 
 
 class PreparationError(StrictModel):
