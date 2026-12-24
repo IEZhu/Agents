@@ -15,7 +15,9 @@ history consistently instead of mixing two calibrations.
 A verdict may say how current it is (#875), in keys a version-1 line carries only
 when they were given, so a reader that predates them reads the line as before:
 ``observed_at`` and ``source_date`` date its evidence, ``valid_until`` ends what it
-vouches for, and ``supersedes`` names the claim that this one replaces.
+vouches for, and ``supersedes`` names the claim that this one replaces. Evidence dated
+before a claim's newest evidence, and not on its UTC day, is refused, so a claim's
+history comes in the order of its evidence and the filter reads it exactly.
 """
 from __future__ import annotations
 
@@ -273,6 +275,27 @@ def _evidence_at(event: dict) -> float | None:
     return min(given) if given else None
 
 
+def _in_order(claim: Claim, optional: dict) -> None:
+    """Refuse an evidence date before the newest evidence ``claim`` holds and not on its UTC day.
+
+    The filter only moves forward, so older evidence could not be put in its place, and every
+    rule that weighed it where the filter stands was an approximation. On the newest evidence's
+    UTC day a date is taken, and the filter reads it at that newest moment: a date alone is
+    00:00 UTC, and a reading a little before a verdict of the same day is that day's news.
+    """
+    given = _evidence_at(optional)
+    if given is None:
+        return
+    newest = max(verdict.evidence_time for verdict in claim.verdicts())
+    if given >= newest or given // model.SECONDS_PER_DAY == newest // model.SECONDS_PER_DAY:
+        return
+    dates = " and ".join(name for name in EVIDENCE_DATES if name in optional)
+    raise ClaimError("invalid_request", f"the evidence date {_iso(given)} is before {_iso(newest)}, the newest "
+                                        "evidence this claim holds, and not on its UTC day, so it cannot be put "
+                                        "in its place: check again and record the new reading, or record the "
+                                        f"same verdict without {dates}")
+
+
 def replacements(events: list[dict]) -> dict[str, dict]:
     """For each replaced claim's key, the verdict that replaces it now, in the store's order.
 
@@ -297,7 +320,7 @@ def _lifts(confirmation: dict, naming: dict) -> bool:
 
     Not when its evidence is dated before the replacement was recorded: that is what the
     replacement already took into account. The earlier of the verdict's two dates counts,
-    as it does for the discount, so a fresh reading of an older source does not lift
+    as it does for the filter, so a fresh reading of an older source does not lift
     either. A verdict that itself replaces another claim always lifts, which is what keeps
     the pointers free of cycles.
     """
@@ -436,8 +459,9 @@ class ClaimStore:
 
         A refused request appends nothing. Everything the request alone decides is checked
         before the store is opened for writing; the claim that ``supersedes`` names is looked
-        for in a read of its own, which is enough because the store only grows. Only the end
-        of validity is checked once more under the lock, against the time the verdict gets.
+        for in a read of its own, which is enough because the store only grows. Under the lock
+        come the checks against the claim as stored: its evidence order (``_in_order``) and the
+        end of validity against the time the verdict gets.
         """
         subject = _text("subject", subject, SUBJECT_MAX)
         claim = _text("claim", claim, CLAIM_MAX)
@@ -465,6 +489,7 @@ class ClaimStore:
             # Never earlier than the newest verdict, so the filter's time only moves forward.
             now = self.clock()
             if existing is not None:
+                _in_order(existing, optional)
                 now = max(now, _seconds(existing.events[-1]["at"]))
             if "valid_until" in optional and _seconds(optional["valid_until"]) <= now:
                 # ``now`` is the newest verdict's time when the clock is behind it.
@@ -483,7 +508,7 @@ class ClaimStore:
         result = {
             "status": "recorded",
             "event_id": event["id"],
-            "contradiction": after.contradicted,
+            "contradiction": after.contested,
             "predictive": round(after.surprise, 4),
             "previous": None if before is None else {"state": before.state,
                                                      "confidence": round(before.confidence, 3)},

@@ -2732,9 +2732,9 @@ async def claim_record(
                             "evidence from after that moment or one with its own valid_until; a "
                             "verdict's level never outlasts its own valid_until.") = None,
     supersedes: ta.opt_str("Optional key of the claim this one replaces, as claim_lookup returns it; "
-                           "with a confirmed verdict only. The replaced claim stays readable; a later "
-                           "confirmation of it whose evidence is not dated before this verdict makes "
-                           "it current again.") = None,
+                           "with a confirmed verdict only. claim_lookup then points from that claim "
+                           "here. The replaced claim stays readable; a later confirmation of it whose "
+                           "evidence is not dated before this verdict makes it current again.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -2753,9 +2753,10 @@ async def claim_record(
     again, not a ruling on which verdict is right.
 
     Date older evidence with ``observed_at`` or ``source_date``: it then counts for less.
-    A state read right after changing it is a reading, not a rule: record it with its
-    time and ``volatility: volatile``, or read again before generalising. ``supersedes``
-    names the claim this one replaces: claim_lookup then points from that one here.
+    A date before the UTC day of the claim's newest evidence is refused: check again and
+    record the new reading, or record the verdict without the date. A state read right
+    after changing it is a reading, not a rule: record it with its time and
+    ``volatility: volatile``, or read again before generalising.
 
     The store is append-only and local to the workspace (``data/claims/claims.jsonl``).
     It is for the parent session: give a worker a stored fact only as a pinned artifact.
