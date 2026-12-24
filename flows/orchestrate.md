@@ -22,15 +22,23 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    each node in it, call `get_subagent_context` with `task_id`, `workmap_node` and, when
    the stage builds on earlier ones, `workmap_inputs`; rate `complexity`. Launch the worker
    in the background with the receipt's `launch` text and `execution.spawn` arguments, and
-   keep working. Before preparing a stage, read each node it depends on that the view
-   shows `validated` below V3 with `workmap_view(task_id, node=<id>)`, whose record gives
-   its risk: a `load_bearing` or `critical` one needs the spot check that step 6 calls
-   for to have passed, with no miss and at least half of the sample checkable. After a
-   miss, or a check that does not settle the node, prepare the stage only once a new
-   attempt passes the check, a verifier makes the node `verified`, or the user accepts
-   the node (V4). The map keeps no trace of a spot check, so when you resume a task, or
-   no longer hold a node's spot-check report, check it again before you launch: the same
-   result gives the same sample.
+   keep working. Before preparing a stage, find the nodes it depends on in its line's
+   `(after …)` mark. `ready:` names every ready node, but a view that shows a
+   `… N more nodes` line left lines out, the stage's or a dependency's among them: read
+   the view again with a larger `budget` (up to 8000), and when a line you need is still
+   left out, read the stage with `workmap_view(task_id, node=<id>)`, whose `after` part
+   names them. Read each dependency that is `validated` or `accepted` below V3, or whose
+   line the view left out, with `workmap_view(task_id, node=<id>)`, whose record gives its
+   status, level and risk: a `load_bearing` or `critical` one needs the spot check that
+   step 6 calls for to have passed, with no miss and at least half of the sample
+   checkable. Step 6 samples only a `research`, `review` or null result type: a node whose
+   evidence view names another type has no spot check, and it does not hold the stage.
+   After a miss, or a check that does not settle the node, prepare the stage only once a
+   new attempt passes the check, a verifier makes the node `verified`, or the user
+   accepts the node (V4); an `accepted` node takes no verdict, so its way to a new attempt
+   is `status="planned"` (step 4). The map keeps no trace of a spot check, so when you
+   resume a task, or no longer hold a node's spot-check report, check it again before you
+   launch: the same result gives the same sample.
 3. **Read the node, not the result.** A bound worker submits its result with
    `workmap_submit` and hands back one line: `submitted <task>/<node> <sha> <status>`, or
    `not recorded <task>/<node> <code>` when the map refused a valid result for good
@@ -166,7 +174,7 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    step 6 calls for has passed or had its miss or unsettled outcome answered (a new
    attempt that passed, a verifier's verdict, the user's acceptance, or the node set
    aside with a reason) and is reported, or when a blocker needs the user; a map with a
-   single stage passes through this step once.
+   single stage that settles at its first attempt passes through this step once.
 8. **Report, and close only when done.** Report to the user from the view. `close` the
    map only when every stage and verifier is settled or set aside, or when the user
    cancels the task: a closed map refuses every later package and submission. When step 7

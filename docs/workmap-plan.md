@@ -393,13 +393,18 @@ description of `validate_subagent_result` states the exception for bound package
    readies, reporting it or accepting it, open the references of its sample, as data and
    only inside the repository or on a host the task allows, and report `k of n held` with
    the one-sided 95% upper bound on the miss rate, which a sample holding every evidence
-   item does not need; any miss, a result without evidence, an unreadable result and a
-   sample less than half checkable lead to a new attempt or a verifier, and a stage that
-   depends on the node waits until a new attempt passes the check, a verifier makes the
-   node `verified` or the user accepts it (V4). The map keeps no trace of the check, so a
-   parent that resumes the task, or no longer holds a check's report, repeats it before
-   launching a stage that depends on the node; the same result gives the same sample.
-7. Report to the user from the view, and close the map.
+   item does not need; any miss, a result without evidence and an unreadable result lead
+   to a new attempt or a verifier, a sample less than half checkable to a verifier, and a
+   stage that depends on the node waits until a new attempt passes the check, a verifier
+   makes the node `verified` or the user accepts it (V4). The map keeps no trace of the
+   check, so a parent that resumes the task, or no longer holds a check's report, repeats
+   it before launching a stage that depends on the node, an `accepted` one below V3
+   included, which takes no verdict and so goes to a new attempt after a miss; a view
+   that leaves lines out (`… N more nodes`) is read with a larger budget or node by node
+   until each such dependency is found. The same result gives the same sample, and a
+   result type other than research, review or null has no check to repeat.
+7. Once every stage and verifier is settled or set aside and every spot check of step 6
+   is answered, report to the user from the view, and close the map.
 
 By default the parent does not read results; `detail="result"` is a decision it states,
 and `detail="evidence"` reads only the spot-check sample of step 6.
