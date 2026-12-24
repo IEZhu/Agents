@@ -723,6 +723,8 @@ semantic read ranks its whole index and then arranges the rows (`src/memory/entr
   `prompt_id` nor a hook's key: nothing in them tells two turns of "continue" apart. The 15
   minutes are a default chosen without a measurement. To replace a folded turn, name its newest
   answer in `supersedes`: the row's own id, or the first of its `copies` when that is later.
+  When other answers share that newest time, name them all: the turn counts as current while any
+  of its newest answers is, so one id is enough only when that time is unique.
 - **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked below
   a row it replaces, directly or through a chain, moves up to that row's rank, and the rows
   tied to it by such chains move down within the ranks they hold between them, each row sorted
@@ -741,6 +743,14 @@ Measured on 2026-12-24 with 2 KB outcomes, a tenth of the entries copies and one
 replaced, that took 2 ms for 500 entries, 8 ms for 2,000 and 147 ms for 20,000, beside the time
 the query's own embedding takes. Without library sync the index holds `history.md` alone, which
 rotates at 512 KB.
+
+The rows come from the index, and the metadata both rules read (sessions, prompt ids, keys,
+`supersedes`) from a second read of the journal, which can change in between: a rotation moves
+entries out of `history.md`, which beside a pending rotation is all that read covers without
+library sync, and a keyed revision replaces an entry under its id at a later time. Metadata
+counts for a row only in the revision the row shows, with its id and its time. A row whose
+revision that read does not find is a copy of no other row and replaces nothing, though entries
+that name it in `supersedes` still replace it.
 
 **Memory notes.** `read_shared_memory` accepts `observed_at`, `valid_until`, `review_by` and
 `supersedes` under a note's frontmatter `metadata`, and ranks a replaced note below its

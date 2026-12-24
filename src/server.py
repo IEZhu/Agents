@@ -2577,9 +2577,10 @@ async def read_history(
                 # can rank anywhere below the page asked for.
                 with _history_stores.acquire(client) as store:
                     results = store.search(query, limit=entry_actuality.WHOLE_INDEX, machine=machine, tag=tag)
-                entries = reader.search_entries()
+                # The journal is read after the index: a row's metadata counts only in the revision it shows.
+                entries, unmatched = entry_actuality.evidence(results, reader.search_entries())
                 results = entry_actuality.arrange(results, entry_actuality.replacements(entries),
-                                                  turns=entry_actuality.turn_keys(entries))
+                                                  turns=entry_actuality.turn_keys(entries), apart=unmatched)
                 return listing("semantic", results[offset:offset + limit], workspace_report, offset)
             payload = await loop.run_in_executor(None, search)
         else:

@@ -17,7 +17,7 @@ import pytest
 
 from src.engine import config as engine_config
 from src.memory import entry_actuality, native, shared
-from src.memory.entry_actuality import arrange, exchange, replacements, stored, turn_keys, validate
+from src.memory.entry_actuality import arrange, evidence, exchange, replacements, stored, turn_keys, validate
 from src.memory.history import HistoryReader, HistoryWriter, MachineHistory, set_sync
 
 
@@ -561,6 +561,25 @@ def test_copies_of_one_second_stay_current_while_one_of_them_is():
     assert ids(arrange(rows, {B: (C,)})) == [A]
 
 
+# How docs/memory.md tells a caller to replace a folded turn (#876, review 4). The test below keeps
+# the page on these words and checks the rule they state.
+REPLACE_A_TURN = ("When other answers share that newest time, name them all: the turn counts as current while any "
+                  "of its newest answers is, so one id is enough only when that time is unique.")
+
+
+def test_the_page_says_to_name_every_newest_answer_of_a_folded_turn():
+    """Of two answers logged in a turn's last second, naming one leaves the turn current: its row
+    stays above the replacement, unmarked. Naming both puts the row below it, marked."""
+    page = (Path(__file__).resolve().parents[1] / "docs" / "memory.md").read_text(encoding="utf-8")
+    assert REPLACE_A_TURN in " ".join(page.split())
+    rows = [row(A, "2026-12-07T10:00:00+00:00"), row(B, "2026-12-07T10:00:00+00:00"),
+            row(C, "2026-12-08T09:00:00+00:00", "the request, answered again")]
+    one = arrange(rows, {A: (C,)})
+    assert ids(one) == [B, C] and "superseded_by" not in one[0]
+    both = arrange(rows, {A: (C,), B: (C,)})
+    assert ids(both) == [C, B] and both[1]["superseded_by"] == [C]
+
+
 def test_of_replaced_copies_of_one_second_the_one_no_copy_replaces_stays():
     """A and B were logged in one second, B replaced A and C replaced B: the row is B, below C,
     whichever of the two is nearer the query."""
@@ -642,6 +661,17 @@ def test_a_long_run_of_copies_lists_the_newest_and_counts_the_rest():
     assert len(only["copies"]) == entry_actuality.MAX_LISTED
 
 
+def test_copies_are_listed_newest_first_by_the_moment_they_stand_for():
+    """A journal time keeps its offset (#876, review 4): 10:05 at +02:00 is 08:05 in UTC, older than
+    08:10 in UTC though its text sorts after it. Each copy keeps its time as written."""
+    rows = [row(A, "2026-12-07T08:00:00+00:00"), row(B, "2026-12-07T10:05:00+02:00"),
+            row(C, "2026-12-07T08:10:00+00:00")]
+    [only] = arrange(rows, {})
+    assert only["id"] == A
+    assert only["copies"] == [{"id": C, "timestamp": "2026-12-07T08:10:00+00:00"},
+                              {"id": B, "timestamp": "2026-12-07T10:05:00+02:00"}]
+
+
 def test_folding_and_exchanging_work_together():
     rows = [row(A, "2026-12-07T10:00:00+00:00", "the old plan"),
             row("1" * 12, "2026-12-07T11:00:00+00:00", "something else"),
@@ -662,6 +692,31 @@ def test_the_rows_given_are_left_as_they_were():
     assert arranged[0] is not rows[0] and arranged[1] is not rows[2]  # a marked row is a copy
     assert arrange(rows[2:], {}) == rows[2:] and arrange(rows[2:], {})[0] is rows[2]
     assert arrange([], {A: (B,)}) == []
+
+
+def test_a_row_counts_with_the_revision_it_shows_or_with_nothing():
+    """A search reads the journal after the index (#876, review 4). A rotation between the two
+    reads leaves a row without its entry, a keyed revision leaves it with another revision of its
+    id. Either row is unmatched: it folds with no other row, declares nothing and names no turn,
+    and a declaration naming it is judged by the time the row shows. An entry no row shows counts."""
+    rotated, revised, plan, outside, early = (digit * 12 for digit in "13579")
+    rows = [row(rotated, "2026-12-07T10:00:00+00:00", "continue"),
+            row(revised, "2026-12-07T10:04:00+00:00", "continue"),
+            row(plan, "2026-12-07T10:00:00+00:00", "the plan")]
+    journal = [entry(revised, "2026-12-07T10:30:00+00:00", [plan], session_id="s-2"),  # the revision under its key
+               entry(plan, "2026-12-07T10:00:00+00:00", session_id="s-1"),
+               entry(outside, "2026-12-07T11:00:00+00:00", [rotated]),  # a filter kept it out of the rows
+               entry(early, "2026-12-07T10:02:00+00:00", [revised])]  # written before the revision the row shows
+    kept, unmatched = evidence(rows, journal)
+    assert unmatched == {rotated, revised}
+    relation, keys = replacements(kept), turn_keys(kept)
+    assert relation == {rotated: (outside,)} and keys == {plan: ("s-1",)}
+    arranged = arrange(rows, relation, turns=keys, apart=unmatched)
+    assert ids(arranged) == [rotated, revised, plan]
+    assert arranged[0]["superseded_by"] == [outside] and "superseded_by" not in arranged[2]
+    assert all("copies" not in found for found in arranged)
+    matching = [entry(found["id"], found["timestamp"]) for found in rows]
+    assert evidence(rows, matching) == (matching, set())  # nothing changed between the reads
 
 
 # --- the journal --------------------------------------------------------------------------------
@@ -844,6 +899,64 @@ async def test_a_search_keeps_hook_turns_without_prompt_ids_apart(searched):
     assert ids(result["entries"]) == [E[1], E[2], E[3], E[4], E[5]]
     assert all("copies" not in found for found in result["entries"][:4])
     assert result["entries"][4]["copies"] == [{"id": E[6], "timestamp": "2026-12-07T12:06:00+00:00"}]
+
+
+@pytest.mark.asyncio
+async def test_a_rotation_between_the_two_reads_folds_no_two_sessions(searched, monkeypatch):
+    """#876 review 4: a search reads the journal for its rows' metadata after the index. A rotation
+    in between moves two sessions' "continue" out of that read: their rows fold with no other row,
+    while rows whose entries the read finds fold as before."""
+    root = Path(os.environ["AGENTS_CLIENT_REPO_ROOT"])
+    rotated = "".join([
+        block(E[1], "2026-12-07T10:00:00+00:00", "continue", "step one is done angle=5",
+              logged_by="stop_hook", session_id="s-1"),
+        block(E[2], "2026-12-07T10:04:00+00:00", "continue", "step two is done angle=10",
+              logged_by="stop_hook", session_id="s-2"),
+    ])
+    left = "".join([block(E[3], "2026-12-07T11:00:00+00:00", "what is left", "a status angle=20"),
+                    block(E[4], "2026-12-07T11:05:00+00:00", "what is left", "the full answer angle=30")])
+    put(root / "history.md", rotated + left)
+    read = HistoryReader.search_entries
+
+    def rotating(reader):
+        (root / "history").mkdir(exist_ok=True)
+        put(root / "history" / "2026-12.md", rotated)
+        put(root / "history.md", left)
+        return read(reader)
+
+    monkeypatch.setattr(HistoryReader, "search_entries", rotating)
+    result = json.loads(await searched.read_history(query="steps"))
+    assert ids(result["entries"]) == [E[1], E[2], E[3]]
+    assert all("copies" not in found for found in result["entries"][:2])
+    assert result["entries"][2]["copies"] == [{"id": E[4], "timestamp": "2026-12-07T11:05:00+00:00"}]
+
+
+@pytest.mark.asyncio
+async def test_a_revision_between_the_two_reads_replaces_nothing_for_the_answer_shown(searched, monkeypatch):
+    """#876 review 4: a keyed revision between the index read and the journal read keeps the
+    entry's id at a later time, and here it adds a ``supersedes``. The row shows the revision the
+    index ranked, which declared nothing, so nothing moves; the next search ranks the revision and
+    reads its declaration."""
+    root = Path(os.environ["AGENTS_CLIENT_REPO_ROOT"])
+    plan = block(E[1], "2026-12-07T09:00:00+00:00", "the release plan", "the old plan angle=5")
+    put(root / "history.md", plan + block(E[2], "2026-12-08T13:00:00+00:00", "the release plan, revised",
+                                          "a first draft angle=20"))
+    read, revised = HistoryReader.search_entries, []
+
+    def revising(reader):
+        if not revised:
+            revised.append(True)
+            put(root / "history.md", plan + block(E[2], "2026-12-08T13:00:01+00:00", "the release plan, revised",
+                                                  "the new plan angle=20", actuality={"supersedes": [E[1]]}))
+        return read(reader)
+
+    monkeypatch.setattr(HistoryReader, "search_entries", revising)
+    first = json.loads(await searched.read_history(query="plan"))
+    assert ids(first["entries"]) == [E[1], E[2]]
+    assert all("superseded_by" not in found for found in first["entries"])
+    assert first["entries"][1]["outcome"] == "a first draft angle=20"  # the revision the index ranked
+    again = json.loads(await searched.read_history(query="plan"))
+    assert ids(again["entries"]) == [E[2], E[1]] and again["entries"][1]["superseded_by"] == [E[2]]
 
 
 @pytest.mark.asyncio

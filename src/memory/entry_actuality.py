@@ -34,6 +34,10 @@ A semantic search then arranges its rows (``arrange``):
    rank. The replaced row names its replacements in ``superseded_by``, also one that is not
    among the rows. Nothing is hidden.
 
+A search takes its rows from an index and their metadata from a second read of the journal
+(``evidence``): a row whose revision that read does not find, after a rotation or a keyed
+revision between the two, is a copy of no other row and replaces nothing.
+
 ``exchange`` knows nothing of journals: shared memory uses it for notes whose frontmatter
 names the notes they replace (``src/memory/shared.py``).
 
@@ -47,7 +51,8 @@ from __future__ import annotations
 import datetime as _dt
 import re
 import sys
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
+from types import SimpleNamespace
+from typing import AbstractSet, Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from src.memory import record as turn_record
 
@@ -235,6 +240,25 @@ def turn_keys(entries: Iterable[Any]) -> Dict[str, Tuple[str, ...]]:
     return keys
 
 
+def evidence(rows: Sequence[Mapping[str, Any]], entries: Iterable[Any]) -> Tuple[List[Any], Set[str]]:
+    """``(entries, unmatched)``: what ``replacements`` and ``turn_keys`` read for ranked ``rows``, and
+    the ids of the rows whose revision ``entries`` lack.
+
+    A search ranks an index, then reads the journal for the metadata its rows lack, and the journal
+    can change between the two reads: a rotation moves entries out of what the second read covers,
+    and a keyed revision replaces an entry under its id at a later time. So an entry counts for a
+    row only in the revision the row shows, with its id and its time; another revision of that id
+    is left out. A row without its revision is unmatched: it stands for an entry at the row's own
+    time that declares nothing and names no turn, and ``arrange`` folds it with no other row.
+    Entries no row shows count as read: a filter or a later write kept them out of the rows.
+    """
+    shown = {row.get("id"): row.get("timestamp") for row in rows}
+    kept = [entry for entry in entries if entry.id not in shown or entry.timestamp == shown[entry.id]]
+    unmatched = set(shown) - {entry.id for entry in kept}
+    kept.extend(SimpleNamespace(id=entry_id, timestamp=shown[entry_id], metadata=None) for entry_id in unmatched)
+    return kept, unmatched
+
+
 def exchange(stands_for: Sequence[Sequence[str]], replaced_by: Mapping[str, Sequence[str]]) -> List[int]:
     """The order of ranked rows in which no row ranks above a row that replaces it.
 
@@ -321,18 +345,19 @@ def exchange(stands_for: Sequence[Sequence[str]], replaced_by: Mapping[str, Sequ
     return order
 
 
-def _clusters(rows: Sequence[Mapping[str, Any]], window: float,
-              turns: Mapping[str, Any]) -> List[List[Tuple[float, int]]]:
+def _clusters(rows: Sequence[Mapping[str, Any]], window: float, turns: Mapping[str, Any],
+              apart: AbstractSet[Any]) -> List[List[Tuple[float, int]]]:
     """The rows that are copies of one turn: per turn of two or more, ``(time, index)`` oldest first.
 
     An intent is compared as the journal stores it, on one line; only rows that share one are
     dated. A turn spans ``window`` from its first copy, so a request repeated for an hour is
-    several turns, never one; rows whose entries ``turns`` gives different keys are apart.
+    several turns, never one; rows whose entries ``turns`` gives different keys are apart, and so
+    is every row whose id ``apart`` holds.
     """
     same: Dict[Tuple[Any, str, Any], List[int]] = {}
     for index, row in enumerate(rows):
         intent = row.get("intent")
-        if intent and isinstance(intent, str):
+        if intent and isinstance(intent, str) and row.get("id") not in apart:
             same.setdefault((row.get("machine"), intent, turns.get(row.get("id"))), []).append(index)
     clusters: List[List[Tuple[float, int]]] = []
     for indices in same.values():
@@ -354,11 +379,13 @@ def _clusters(rows: Sequence[Mapping[str, Any]], window: float,
 
 def arrange(rows: Sequence[Mapping[str, Any]], replaced_by: Mapping[str, Sequence[str]],
             window: float = COPY_WINDOW_SECONDS,
-            turns: Optional[Mapping[str, Any]] = None) -> List[Mapping[str, Any]]:
+            turns: Optional[Mapping[str, Any]] = None,
+            apart: AbstractSet[Any] = frozenset()) -> List[Mapping[str, Any]]:
     """Ranked search rows with the copies of one turn folded and replaced entries below their replacements.
 
     ``rows`` are best first, each with ``id``, ``timestamp``, ``intent`` and ``machine``;
-    ``replaced_by`` is what ``replacements`` returned and ``turns`` what ``turn_keys`` did. A
+    ``replaced_by`` is what ``replacements`` returned, ``turns`` what ``turn_keys`` did and
+    ``apart`` the ids of rows that fold with no other, those ``evidence`` left unmatched. A
     folded row gains ``copies`` (``[{id, timestamp}]``, newest first, at most ``MAX_LISTED``;
     ``copies_total`` when there are more), a replaced one ``superseded_by`` (ids, newest first,
     at most ``MAX_LISTED``; a replacement that a filter kept out of the rows is named all the
@@ -368,7 +395,7 @@ def arrange(rows: Sequence[Mapping[str, Any]], replaced_by: Mapping[str, Sequenc
     folded: Dict[int, List[int]] = {}  # the row that stays -> the rows folded into it
     place: Dict[int, int] = {}  # the row that stays -> the best rank of its turn
     dropped: Set[int] = set()
-    for cluster in _clusters(rows, window, turns or {}):
+    for cluster in _clusters(rows, window, turns or {}, apart):
         indices = [index for _, index in cluster]
         current = [index for index in indices if rows[index].get("id") not in replaced_by]
         newest = [index for moment, index in cluster if moment == cluster[-1][0]]
@@ -402,7 +429,8 @@ def arrange(rows: Sequence[Mapping[str, Any]], replaced_by: Mapping[str, Sequenc
             continue
         marks: Dict[str, Any] = {}
         if copies:
-            copies = sorted(copies, key=lambda copy: str(rows[copy].get("timestamp")), reverse=True)
+            # By the moment each copy stands for, as its turn was dated: a time's text keeps its offset.
+            copies = sorted(copies, key=lambda copy: _seconds(rows[copy].get("timestamp")), reverse=True)
             marks["copies"] = [{"id": rows[copy].get("id"), "timestamp": rows[copy].get("timestamp")}
                                for copy in copies[:MAX_LISTED]]
             if len(copies) > MAX_LISTED:
@@ -415,5 +443,5 @@ def arrange(rows: Sequence[Mapping[str, Any]], replaced_by: Mapping[str, Sequenc
 
 __all__ = [
     "COPY_WINDOW_SECONDS", "FIELDS", "KEY", "MAX_LISTED", "MAX_SUPERSEDES", "MOMENTS", "WHOLE_INDEX",
-    "arrange", "describe", "exchange", "replacements", "stored", "turn_keys", "validate",
+    "arrange", "describe", "evidence", "exchange", "replacements", "stored", "turn_keys", "validate",
 ]
