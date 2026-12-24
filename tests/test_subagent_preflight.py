@@ -1,19 +1,26 @@
 """The brief preflight of get_subagent_context (#895): what is refused, what is warned about, what passes."""
+import builtins
 import os
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import jsonschema
+from pydantic import ValidationError
 import pytest
 
 import src.server as server
+from src.artifacts.store import ArtifactError
+from src.engine import config as engine_config
 from src.engine import subagent, subagent_exchange, subagent_ledger, subagent_preflight, subagent_text
 from src.engine.subagent import prepare_subagent
 from src.engine.subagent_text import Separator
-from src.schemas.subagent import MAX_ERRORS, PreparationRequest
+from src.schemas.subagent import MAX_ERRORS, PreparationRequest, PreparedPackage
 from tests.test_subagent import codes, prepared, request, worker_tree  # noqa: F401
+from tests.test_subagent_artifacts import manifest
 from tests.test_subagent_exchange import call
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +61,25 @@ def relative_paths(text, field="scope"):
     warnings, _ = subagent_preflight.named_paths(PreparationRequest.model_validate(brief(field, text)))
     assert {warning.code for warning in warnings} <= WARNINGS
     return [warning.message.split("'")[1] for warning in warnings]
+
+
+def prepare_in(workspace, arguments):
+    """prepare_subagent with the preflight the MCP endpoint gives a caller whose workspace is ``workspace``."""
+    preflight = subagent_preflight.check(PreparationRequest.model_validate(arguments), str(workspace))
+    return prepare_subagent(arguments, preflight=preflight)
+
+
+def prepared_in(workspace, arguments):
+    result = prepare_in(workspace, arguments)
+    assert isinstance(result, PreparedPackage), result
+    return result
+
+
+def join_inspections():
+    """Wait for inspection threads a test left running, so that none outlives its patches."""
+    for thread in threading.enumerate():
+        if thread.name == "brief-preflight":
+            thread.join(10)
 
 
 # --- the brief against the result format (ac-1) ---------------------------------------------------
@@ -194,6 +220,12 @@ def test_every_message_fits_a_diagnostic_whole():
     ("Export the list to ~/out/list.csv.", "~/out/list.csv"),
     ("Write one file per question into out\\answers.", "out\\answers"),
     ("Save it as output.json.", "output.json"),
+    # A one-character stem or the character before the extension (CR #1056).
+    ("Write the answer to a.py.", "a.py"),
+    ("Save it as report-1.md.", "report-1.md"),
+    # The path as written: a typographic apostrophe is part of it, typographic quotes are quotes.
+    ("Write the answer to out/O\N{RIGHT SINGLE QUOTATION MARK}Neil.md.", "out/O\N{RIGHT SINGLE QUOTATION MARK}Neil.md"),
+    ("Save it to \N{LEFT SINGLE QUOTATION MARK}out/q.md\N{RIGHT SINGLE QUOTATION MARK}.", "out/q.md"),
 ])
 def test_a_relative_write_path_is_warned_about_and_the_package_is_still_prepared(worker_tree, field, text, path):
     package = prepared(**brief(field, text))
@@ -210,6 +242,11 @@ def test_a_relative_write_path_is_warned_about_and_the_package_is_still_prepared
     "Write your answer to /repos/out/answers/q17.md.", "Output directory: /repos/out",
     "Write one file per question into C:\\Users\\dev\\out.", "Work in the worktree `/repos/my trees/w1` only.",
     "Read and edit files in /repos/project only.",
+    "Write your answer to \N{LEFT SINGLE QUOTATION MARK}/repos/out/q.md\N{RIGHT SINGLE QUOTATION MARK}.",
+    "Work in the worktree \N{LEFT DOUBLE QUOTATION MARK}/repos/w1\N{RIGHT DOUBLE QUOTATION MARK} only.",
+    "Work in the worktree /repos/O\N{RIGHT SINGLE QUOTATION MARK}Neil only.",
+    # Abbreviations are no file names.
+    "Save it as e.g. a table.", "Write the summary to i.e. the parent.", "Export the list to U.S. offices.",
     # Where it points cannot be told from the brief.
     "Write the report to $RUN/report.md.", "Write the report to {exchange_dir}/report.md.",
     "Save the page to https://example.com/x/y",
@@ -290,7 +327,7 @@ def named(path, parent):
 @pytest.mark.parametrize("field", ["task", "scope"])
 def test_a_worktree_cut_from_the_default_branch_where_another_parent_is_required_is_refused(worker_tree, trees,
                                                                                             field):
-    response = prepare_subagent(brief(field, named(trees.on_default, "cut from feature")))
+    response = prepare_in(trees.main, brief(field, named(trees.on_default, "cut from feature")))
     assert response.status == "error" and found(response) == [(entry(field), "worktree_base_mismatch")]
     assert set(response.model_dump()) == {"protocol", "status", "errors"}
     message = response.errors[0].message
@@ -301,30 +338,71 @@ def test_a_worktree_cut_from_the_default_branch_where_another_parent_is_required
 @pytest.mark.parametrize("statement", ["cut from feature", "branched from feature", "based on feature",
                                        "base branch is feature", "parent: feature"])
 def test_a_worktree_cut_from_the_required_parent_passes(worker_tree, trees, statement):
-    assert prepared(scope=[named(trees.on_feature, statement)]).warnings is None
-    assert codes(prepare_subagent(request(scope=[named(trees.on_default, statement)]))) == {"worktree_base_mismatch"}
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, statement)])).warnings is None
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, statement)]))) == {
+        "worktree_base_mismatch"}
 
 
 def test_a_parent_pinned_to_a_commit_is_checked_exactly(worker_tree, trees):
     pinned = f"cut from feature {trees.feature_commit[:10]}"
-    assert prepared(scope=[named(trees.on_feature, pinned)]).warnings is None
-    response = prepare_subagent(request(scope=[named(trees.on_default, pinned)]))
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, pinned)])).warnings is None
+    response = prepare_in(trees.main, request(scope=[named(trees.on_default, pinned)]))
     assert found(response) == [("$.scope[0]", "worktree_base_mismatch")]
     message = response.errors[0].message
     assert f"does not contain {trees.feature_commit[:10]}" in message and len(message) < MESSAGE_MAX
     # The commit alone states the parent as well.
-    assert codes(prepare_subagent(request(scope=[named(trees.on_default, f"cut from {trees.feature_commit}")]))) == {
-        "worktree_base_mismatch"}
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, f"cut from {trees.feature_commit}")]))) \
+        == {"worktree_base_mismatch"}
     commit(trees.on_feature, "work.txt")  # a worktree with commits of its own still contains its base
-    assert prepared(scope=[named(trees.on_feature, pinned)]).warnings is None
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, pinned)])).warnings is None
 
 
 def test_a_parent_is_stated_after_the_worktree_it_describes(worker_tree, trees):
     """What stands before the worktree in the sentence describes something else."""
     scope = [f"A change based on feature notes goes into the worktree `{trees.on_default}`."]
-    assert prepared(scope=scope).warnings is None
-    assert codes(prepare_subagent(request(scope=[named(trees.on_default, "based on feature")]))) == {
+    assert prepared_in(trees.main, request(scope=scope)).warnings is None
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, "based on feature")]))) == {
         "worktree_base_mismatch"}
+
+
+def test_a_parent_describes_only_the_worktree_it_follows(worker_tree, trees):
+    """A parent stated after a second worktree is that worktree's, not the first one's too (CR #1056)."""
+    both = "Compare the worktree `{}` with the worktree `{}` (cut from feature)."
+    assert prepared_in(trees.main, request(scope=[both.format(trees.on_default, trees.on_feature)])).warnings is None
+    assert codes(prepare_in(trees.main, request(scope=[both.format(trees.on_feature, trees.on_default)]))) == {
+        "worktree_base_mismatch"}
+    # The word alone names no other worktree: the parent stays with the path before it.
+    scope = [f"Work in the worktree `{trees.on_default}`, the worktree cut from feature."]
+    assert codes(prepare_in(trees.main, request(scope=scope))) == {"worktree_base_mismatch"}
+
+
+def test_the_parent_is_the_whole_ref_git_allows(worker_tree, trees):
+    """git allows feature+api as a branch name: the check asks about it, not about feature (CR #1056)."""
+    git(trees.main, "checkout", "-q", "-b", "feature+api", "main")
+    commit(trees.main, "api.txt")
+    git(trees.main, "checkout", "-q", "main")
+    on_api = trees.main.parent / "on-api"
+    git(trees.main, "worktree", "add", "-q", "-b", "work-3", str(on_api), "feature+api")
+    assert prepared_in(trees.main, request(scope=[named(on_api, "cut from feature+api")])).warnings is None
+    response = prepare_in(trees.main, request(scope=[named(trees.on_feature, "cut from feature+api")]))
+    assert found(response) == [("$.scope[0]", "worktree_base_mismatch")]
+    assert "holds nothing of feature+api beyond the default branch main" in response.errors[0].message
+
+
+@pytest.mark.parametrize("statement", ["cut from feature~1", "cut from feature^", "cut from feature@{upstream}",
+                                       "cut from feature#1"])
+def test_a_parent_the_check_cannot_read_whole_leaves_the_worktree_unchecked(worker_tree, trees, statement):
+    """A ref in revision syntax is not cut down to the name it starts with (CR #1056)."""
+    assert prepared_in(trees.main, request(scope=[named(trees.on_default, statement)])).warnings is None
+
+
+def test_a_typographic_apostrophe_stays_in_a_worktree_path(worker_tree, trees):
+    """The path is the brief's own: O’Neil is checked, not O'Neil (CR #1056)."""
+    apostrophe = trees.main.parent / "O\N{RIGHT SINGLE QUOTATION MARK}Neil"
+    git(trees.main, "worktree", "add", "-q", "-b", "work-4", str(apostrophe), "main")
+    for text in (named(apostrophe, "cut from feature"), f"Work in the worktree {apostrophe} (cut from feature)."):
+        response = prepare_in(trees.main, request(scope=[text]))
+        assert found(response) == [("$.scope[0]", "worktree_base_mismatch")], text
 
 
 def test_a_worktree_behind_its_parent_is_still_cut_from_it(worker_tree, trees):
@@ -332,35 +410,37 @@ def test_a_worktree_behind_its_parent_is_still_cut_from_it(worker_tree, trees):
     git(trees.main, "checkout", "-q", "feature")
     commit(trees.main, "later.txt")
     git(trees.main, "checkout", "-q", "main")
-    assert prepared(scope=[named(trees.on_feature, "cut from feature")]).warnings is None
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, "cut from feature")])).warnings is None
     commit(trees.on_feature, "work.txt")  # and the worker's own commits change nothing
-    assert prepared(scope=[named(trees.on_feature, "cut from feature")]).warnings is None
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, "cut from feature")])).warnings is None
     commit(trees.on_default, "work.txt")
-    assert codes(prepare_subagent(request(scope=[named(trees.on_default, "cut from feature")]))) == {
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))) == {
         "worktree_base_mismatch"}
 
 
 def test_under_the_default_branch_only_a_commit_shows_a_wrong_base(worker_tree, trees):
     newer = commit(trees.main, "newer.txt")  # the default branch moves on: the worktree cut from it is behind
-    assert prepared(scope=[named(trees.on_default, "cut from main")]).warnings is None
-    assert prepared(scope=[named(trees.on_feature, "cut from main")]).warnings is None  # no commits to miss
+    assert prepared_in(trees.main, request(scope=[named(trees.on_default, "cut from main")])).warnings is None
+    # No commits to miss.
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, "cut from main")])).warnings is None
     for path in (trees.on_default, trees.on_feature):
-        response = prepare_subagent(request(scope=[named(path, f"cut from main {newer[:12]}")]))
+        response = prepare_in(trees.main, request(scope=[named(path, f"cut from main {newer[:12]}")]))
         assert found(response) == [("$.scope[0]", "worktree_base_mismatch")]
 
 
 def test_the_default_branch_is_the_one_the_remote_names(worker_tree, trees):
     """origin/HEAD decides before a local branch called main does."""
     scope = [named(trees.on_default, "cut from feature")]
-    assert codes(prepare_subagent(request(scope=scope))) == {"worktree_base_mismatch"}
+    assert codes(prepare_in(trees.main, request(scope=scope))) == {"worktree_base_mismatch"}
     # The remote's default branch is its `develop`, which holds everything feature has.
     git(trees.main, "update-ref", "refs/remotes/origin/develop", "feature")
     git(trees.main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop")
-    assert prepared(scope=scope).warnings is None  # feature is no other parent than that default branch
+    # feature is no other parent than that default branch
+    assert prepared_in(trees.main, request(scope=scope)).warnings is None
     git(trees.main, "checkout", "-q", "-b", "topic", "feature")
     commit(trees.main, "topic.txt")
     git(trees.main, "checkout", "-q", "main")
-    response = prepare_subagent(request(scope=[named(trees.on_default, "cut from topic")]))
+    response = prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from topic")]))
     assert found(response) == [("$.scope[0]", "worktree_base_mismatch")]
     assert "holds nothing of topic beyond the default branch origin/develop" in response.errors[0].message
 
@@ -368,7 +448,7 @@ def test_the_default_branch_is_the_one_the_remote_names(worker_tree, trees):
 def test_a_long_ref_is_quoted_short_enough_to_keep_the_message_whole(worker_tree, trees):
     long = "topic/" + "x" * 60
     git(trees.main, "branch", long, "feature")
-    response = prepare_subagent(request(scope=[named(trees.on_default, f"cut from {long}")]))
+    response = prepare_in(trees.main, request(scope=[named(trees.on_default, f"cut from {long}")]))
     message = response.errors[0].message
     assert codes(response) == {"worktree_base_mismatch"} and long not in message
     assert len(message) < MESSAGE_MAX and message.endswith("then prepare again.")
@@ -376,12 +456,12 @@ def test_a_long_ref_is_quoted_short_enough_to_keep_the_message_whole(worker_tree
 
 @pytest.mark.parametrize("statement", ["cut from nowhere/else", "cut from the default branch", "cut from 0000000"])
 def test_a_parent_git_does_not_know_leaves_the_worktree_unchecked(worker_tree, trees, statement):
-    assert prepared(scope=[named(trees.on_default, statement)]).warnings is None
+    assert prepared_in(trees.main, request(scope=[named(trees.on_default, statement)])).warnings is None
 
 
 def test_a_directory_git_cannot_read_is_not_checked(worker_tree, trees, tmp_path):
     for path in (tmp_path / "absent", tmp_path):  # no such directory; a directory that is no repository
-        assert prepared(scope=[named(path, "cut from feature")]).warnings is None
+        assert prepared_in(trees.main, request(scope=[named(path, "cut from feature")])).warnings is None
 
 
 def test_without_a_working_git_the_base_is_not_checked(worker_tree, trees, monkeypatch):
@@ -395,12 +475,12 @@ def test_without_a_working_git_the_base_is_not_checked(worker_tree, trees, monke
 
     with monkeypatch.context() as patch:
         patch.setattr(subagent_preflight.executables, "path", missing)
-        assert prepared(scope=scope).warnings is None
+        assert prepared_in(trees.main, request(scope=scope)).warnings is None
     with monkeypatch.context() as patch:
         patch.setattr(subagent_preflight.subprocess, "run", expired)
-        assert prepared(scope=scope).warnings is None
+        assert prepared_in(trees.main, request(scope=scope)).warnings is None
     subagent_preflight.executables.reset()  # a probe that ran out is remembered as "no git"
-    assert codes(prepare_subagent(request(scope=scope))) == {"worktree_base_mismatch"}  # once git answers
+    assert codes(prepare_in(trees.main, request(scope=scope))) == {"worktree_base_mismatch"}  # once git answers
 
 
 def test_git_is_asked_without_inherited_variables_or_the_servers_stdin(worker_tree, trees, monkeypatch):
@@ -413,13 +493,128 @@ def test_git_is_asked_without_inherited_variables_or_the_servers_stdin(worker_tr
 
     monkeypatch.setenv("GIT_DIR", str(trees.main / "elsewhere"))
     monkeypatch.setattr(subagent_preflight.subprocess, "run", record)
-    assert prepared(scope=[named(trees.on_feature, "cut from feature")]).warnings is None
+    assert prepared_in(trees.main, request(scope=[named(trees.on_feature, "cut from feature")])).warnings is None
     queries = [(command, options) for command, options in calls if "-C" in command]  # not the search for git
     assert queries
     for command, options in queries:
         assert command[1:4] == ["--no-optional-locks", "-C", str(trees.on_feature)]
-        assert options["stdin"] is subprocess.DEVNULL and options["timeout"] == subagent_preflight.GIT_TIMEOUT
+        assert options["stdin"] is subprocess.DEVNULL and 0 < options["timeout"] <= subagent_preflight.GIT_TIMEOUT
         assert "GIT_DIR" not in options["env"] and options["env"]["GIT_TERMINAL_PROMPT"] == "0"
+
+
+# --- only the workspace's repository, and only for so long (CR #1056) -----------------------------
+
+def spy_on_the_inspection(monkeypatch):
+    """Record every git query and every file the preflight opens."""
+    queried, opened = [], []
+    real_run = subprocess.run
+
+    def run(command, **options):
+        queried.append(command)
+        return real_run(command, **options)
+
+    def spy_open(path, *args, **kwargs):
+        opened.append(os.path.realpath(path))
+        return builtins.open(path, *args, **kwargs)
+
+    monkeypatch.setattr(subagent_preflight.subprocess, "run", run)
+    monkeypatch.setattr(subagent_preflight, "open", spy_open, raising=False)
+    return queried, opened
+
+
+def test_a_worktree_of_another_repository_is_never_inspected(worker_tree, trees, tmp_path, monkeypatch):
+    """The caller's workspace is another repository: nothing of trees is read, git never runs there,
+    and no diagnostic names one of its refs."""
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    git(mine, "init", "-q", "-b", "main")
+    commit(mine, "mine.txt")
+    git(mine, "worktree", "add", "-q", "-b", "mine-1", str(tmp_path / "mine-1"))  # a list of worktrees to read
+    queried, opened = spy_on_the_inspection(monkeypatch)
+    arguments = request(scope=[named(trees.on_default, "cut from feature")])
+    assert prepared_in(mine, arguments).warnings is None  # no diagnostic, so none that names a ref
+    assert not [command for command in queried if "-C" in command]
+    other = [os.path.realpath(path) for path in (trees.main, trees.on_default, trees.on_feature)]
+    assert opened and not [path for path in opened if any(path.startswith(root + os.sep) for root in other)]
+    # The same brief from the repository's own workspace is inspected.
+    assert codes(prepare_in(trees.main, arguments)) == {"worktree_base_mismatch"}
+    # A workspace that is no checkout, even one inside the repository's, or none at all, inspects nothing.
+    plain, inside = tmp_path / "plain", trees.main / "inside"
+    plain.mkdir()
+    inside.mkdir()
+    assert prepared_in(plain, arguments).warnings is None
+    assert prepared_in(inside, arguments).warnings is None
+    assert subagent_preflight.check(PreparationRequest.model_validate(arguments)).refusals == ()
+
+
+def test_a_git_file_that_points_into_the_repository_does_not_make_a_checkout(worker_tree, trees, tmp_path,
+                                                                             monkeypatch):
+    """Only the checkout that the repository's own worktree list names is one of its worktrees."""
+    entry = (trees.on_default / ".git").read_text(encoding="utf-8").split(":", 1)[1].strip()
+    rogue = tmp_path / "rogue"
+    rogue.mkdir()
+    (rogue / ".git").write_text(f"gitdir: {entry}\n", encoding="utf-8")
+    queried, _ = spy_on_the_inspection(monkeypatch)
+    assert prepared_in(trees.main, request(scope=[named(rogue, "cut from feature")])).warnings is None
+    assert not [command for command in queried if "-C" in command]
+
+
+def test_a_stalled_filesystem_is_given_up_after_the_deadline(worker_tree, trees, monkeypatch):
+    """A lookup that never returns costs the caller DEADLINE seconds and leaves the worktree unchecked."""
+    release = threading.Event()
+
+    def stalled(*args):
+        release.wait(10)
+        return True
+
+    monkeypatch.setattr(subagent_preflight, "DEADLINE", 0.5)
+    monkeypatch.setattr(subagent_preflight, "_belongs", stalled)
+    started = time.monotonic()
+    try:
+        result = prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))
+        elapsed = time.monotonic() - started
+    finally:
+        release.set()
+        join_inspections()
+    assert isinstance(result, PreparedPackage) and result.warnings is None
+    assert elapsed < 5, elapsed
+
+
+def test_no_git_query_outlasts_the_deadline(worker_tree, trees, monkeypatch):
+    timeouts = []
+    real = subprocess.run
+
+    def run(command, **options):
+        timeouts.append(options["timeout"])
+        return real(command, **options)
+
+    monkeypatch.setattr(subagent_preflight, "DEADLINE", 2)
+    monkeypatch.setattr(subagent_preflight.subprocess, "run", run)
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))) == {
+        "worktree_base_mismatch"}
+    assert timeouts and max(timeouts) <= 2
+
+
+def test_nothing_is_inspected_while_every_slot_is_held(worker_tree, trees, monkeypatch):
+    """Threads that a stalled filesystem holds do not pile up: with all slots taken nothing starts."""
+    slots, started = threading.BoundedSemaphore(1), []
+    slots.acquire()
+    monkeypatch.setattr(subagent_preflight, "_SLOTS", slots)
+    monkeypatch.setattr(subagent_preflight, "_inspected", lambda *args: started.append(args) or [])
+    assert prepared_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")])).warnings is None
+    join_inspections()
+    assert started == []
+
+
+def test_an_inspection_that_fails_leaves_the_worktree_unchecked(worker_tree, trees, monkeypatch, caplog):
+    def broken(workspace):
+        raise ValueError("unexpected")
+
+    monkeypatch.setattr(subagent_preflight, "_common_dir", broken)
+    started = time.monotonic()
+    assert prepared_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")])).warnings is None
+    assert time.monotonic() - started < subagent_preflight.DEADLINE
+    assert "could not inspect" in caplog.text
 
 
 # --- cheap first, and nothing published (ac-3) ----------------------------------------------------
@@ -429,15 +624,18 @@ def test_a_brief_the_patterns_refuse_is_answered_without_asking_git_or_reading_a
     def unexpected(*args, **kwargs):
         pytest.fail("A brief refused by its words reached an expensive step")
 
-    monkeypatch.setattr(subagent_preflight, "_git", unexpected)
+    inspected = []
+    monkeypatch.setattr(subagent_preflight, "_inspected", lambda *args: inspected.append(args) or [])
     monkeypatch.setattr(subagent, "read_profile", unexpected)
-    response = prepare_subagent(request(scope=["No em dashes.", named(trees.on_default, "cut from feature")]))
+    response = prepare_in(trees.main, request(scope=["No em dashes.", named(trees.on_default, "cut from feature")]))
     assert found(response) == [("$.scope[0]", "brief_forbids_separator")]
+    join_inspections()
+    assert inspected == []
 
 
 def test_a_worktree_refusal_comes_before_any_source_is_read(worker_tree, trees, monkeypatch):
     monkeypatch.setattr(subagent, "read_profile", lambda name: pytest.fail("A refused brief read the profile"))
-    assert codes(prepare_subagent(request(scope=[named(trees.on_default, "cut from feature")]))) == {
+    assert codes(prepare_in(trees.main, request(scope=[named(trees.on_default, "cut from feature")]))) == {
         "worktree_base_mismatch"}
 
 
@@ -447,6 +645,18 @@ def test_an_invalid_request_keeps_the_diagnostics_it_always_had(worker_tree):
     response = prepare_subagent(invalid)
     assert response.status == "error" and not codes(response) & REFUSALS
     assert [error.path for error in response.errors] == ["$.task"]
+
+
+@pytest.fixture
+def workspace_of(monkeypatch):
+    """Make a directory the workspace that the MCP endpoint resolves for its caller."""
+    def use(path):
+        monkeypatch.setenv("AGENTS_CLIENT_REPO_ROOT", str(path))
+        monkeypatch.delenv("AGENTS_TRANSPORT", raising=False)
+        engine_config._reset_client_repo_root_cache()
+
+    yield use
+    engine_config._reset_client_repo_root_cache()
 
 
 def exchange_files():
@@ -475,16 +685,56 @@ async def refused(monkeypatch, arguments, code):
 @pytest.mark.parametrize("extra", [
     {}, {"delivery": "inline"},
     # Before the work map and the artifact store are touched: nothing of theirs is published either.
-    {"workmap_node": "stage-1", "workmap_inputs": ["input-1"]}, {"artifact_manifest": {"manifest_id": "m"}},
+    {"workmap_node": "stage-1", "workmap_inputs": ["input-1"]}, {"artifact_manifest": manifest()},
 ], ids=["file", "inline", "work-map", "manifest"])
 async def test_a_refused_brief_publishes_no_package_and_stores_no_contract(worker_tree, monkeypatch, extra):
     await refused(monkeypatch, request(scope=["No em dashes anywhere."], **extra), "brief_forbids_separator")
 
 
 @pytest.mark.asyncio
-async def test_a_refused_worktree_publishes_no_package_and_stores_no_contract(worker_tree, trees, monkeypatch):
+async def test_a_refused_worktree_publishes_no_package_and_stores_no_contract(worker_tree, trees, monkeypatch,
+                                                                              workspace_of):
+    workspace_of(trees.main)
     await refused(monkeypatch, request(scope=[named(trees.on_default, "cut from feature")]),
                   "worktree_base_mismatch")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra,code", [
+    ({"workmap_node": "stage-1", "task_id": None}, "invalid_request"),
+    ({"workmap_node": "stage-1", "workmap_inputs": ["input-1", "input-1"]}, None),
+    ({"artifact_manifest": {"manifest_id": "m"}}, "artifact_unavailable"),
+], ids=["work-map-without-task", "repeated-input", "malformed-manifest"])
+async def test_an_invalid_request_keeps_its_own_error_at_the_endpoint(worker_tree, monkeypatch, extra, code):
+    """The whole request is validated before the preflight answers (CR #1056), as prepare_subagent does."""
+    async def unavailable(ctx, value):
+        raise ArtifactError("artifact_unavailable", "The artifact manifest is unavailable.")
+
+    monkeypatch.setattr(server.artifact_tools, "verify_preparation", unavailable)
+    arguments = {key: value for key, value in request(scope=["No headings, no em dashes."], **extra).items()
+                 if value is not None}
+    with pytest.raises(ValidationError):
+        PreparationRequest.model_validate(arguments)  # invalid as a whole, valid without the extra fields
+    PreparationRequest.model_validate({key: value for key, value in arguments.items() if key not in extra})
+    response = await call("get_subagent_context", arguments)
+    found_codes = {error["code"] for error in response["errors"]}
+    assert response["status"] == "error" and not found_codes & REFUSALS
+    assert code is None or found_codes == {code}
+
+
+@pytest.mark.asyncio
+async def test_the_endpoint_inspects_only_worktrees_of_the_callers_workspace(worker_tree, trees, tmp_path,
+                                                                             workspace_of):
+    arguments = request(scope=[named(trees.on_default, "cut from feature")])
+    elsewhere = tmp_path / "elsewhere"  # another repository
+    elsewhere.mkdir()
+    git(elsewhere, "init", "-q", "-b", "main")
+    commit(elsewhere, "other.txt")
+    workspace_of(elsewhere)
+    assert (await call("get_subagent_context", arguments))["status"] == "prepared"
+    workspace_of(trees.main)
+    response = await call("get_subagent_context", arguments)
+    assert {error["code"] for error in response["errors"]} == {"worktree_base_mismatch"}
 
 
 @pytest.mark.asyncio
@@ -507,19 +757,45 @@ async def test_a_warning_reaches_the_receipt_and_the_inline_package(worker_tree)
 
 
 @pytest.mark.asyncio
-async def test_the_endpoint_checks_a_brief_once(worker_tree, trees, monkeypatch):
+async def test_the_endpoint_checks_a_brief_once(worker_tree, trees, monkeypatch, workspace_of):
     """The tool preflights before it publishes anything and hands the finding on, so git is asked once."""
-    checks = []
-    real = subagent_preflight.check
+    checks, inspected = [], []
+    real_check, real_mismatch = subagent_preflight.check, subagent_preflight.base_mismatch
 
     def counted(request_):
         checks.append(request_.scope)
-        return real(request_)
+        return real_check(request_)
+
+    def mismatch(named_, deadline):
+        inspected.append(named_.path)
+        return real_mismatch(named_, deadline)
 
     monkeypatch.setattr(subagent_preflight, "check", counted)
+    monkeypatch.setattr(subagent_preflight, "base_mismatch", mismatch)
+    workspace_of(trees.main)
     scope = [named(trees.on_feature, "cut from feature")]
     assert (await call("get_subagent_context", request(scope=scope)))["status"] == "prepared"
-    assert checks == [scope]
+    assert checks == [scope] and inspected == [str(trees.on_feature)]
+
+
+@pytest.mark.asyncio
+async def test_the_workspace_is_resolved_only_for_a_worktree_to_inspect(worker_tree, trees, monkeypatch,
+                                                                         workspace_of):
+    """A brief that names no worktree to check costs no workspace lookup, which may ask the client."""
+    workspace_of(trees.main)
+    resolved = []
+    real = server.resolve_client_context
+
+    async def counted(ctx, workspace, **options):
+        resolved.append(workspace)
+        return await real(ctx, workspace, **options)
+
+    monkeypatch.setattr(server, "resolve_client_context", counted)
+    await call("get_subagent_context", request(scope=["Write your answer to /repos/out/q17.md."]))
+    assert resolved == []
+    await call("get_subagent_context", request(scope=[named(trees.on_feature, "cut from feature")],
+                                               workspace=str(trees.main)))
+    assert resolved == [str(trees.main)]
 
 
 # --- the codes are documented ---------------------------------------------------------------------

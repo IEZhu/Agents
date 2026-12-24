@@ -1486,6 +1486,15 @@ async def _with_drift_warnings(response: str) -> str:
         return response
 
 
+async def _preflight_workspace(ctx, workspace) -> str | None:
+    """The caller's workspace root, whose repository alone the brief preflight inspects; None when none resolves."""
+    try:
+        client = await resolve_client_context(ctx, workspace, allow_install_fallback=False)
+        return str(client.workspace_root())
+    except (WorkspaceError, OSError, RuntimeError):
+        return None
+
+
 @protocol_tool("get_subagent_context")
 async def get_subagent_context(
     agent_name: ta.unparsed_arg("string", "Required canonical existing persona name; at most 80 characters."),
@@ -1530,13 +1539,13 @@ async def get_subagent_context(
     `worktree <absolute path>` and its required parent in the same sentence as
     `cut from <ref> <commit>`, or `cut from <ref>` alone: a worktree that git shows lacks
     that commit, or without a commit holds nothing of that ref beyond the default branch, is
-    refused (worktree_base_mismatch), and one the server cannot read is not checked. A write
-    path that is not absolute still prepares, and the receipt's warnings name it
-    (relative_write_path).
+    refused (worktree_base_mismatch); one that is no checkout of the workspace's repository,
+    or that the server cannot read, is not checked. A write path that is not absolute still
+    prepares, and the receipt's warnings name it (relative_write_path).
 
-    workspace is used only with workmap_node, to find the map as workmap_update does: a
-    workspace outside the registered root is refused with workspace_mismatch, and nothing is
-    written.
+    workspace finds that repository and, with workmap_node, the map as workmap_update does:
+    there a workspace outside the registered root is refused with workspace_mismatch, and
+    nothing is written.
     """
     if delivery not in ("file", "inline"):
         return PreparationResponse(PreparationError(errors=diagnostics(
@@ -1549,7 +1558,13 @@ async def get_subagent_context(
                      max_implants=max_implants, max_context_chars=max_context_chars,
                      complexity=complexity, client=client, result_format=result_format)
     # Before the work map and the artifact store: a brief the preflight refuses publishes nothing.
-    preflight = await asyncio.to_thread(subagent_preflight.check_arguments, arguments)
+    # The request is validated whole, so one that is invalid keeps its own diagnostics.
+    supplied = {name: value for name, value in (("workmap_node", workmap_node), ("workmap_inputs", workmap_inputs),
+                                                ("artifact_manifest", artifact_manifest)) if value is not None}
+    preflight = await asyncio.to_thread(subagent_preflight.check_arguments, {**arguments, **supplied})
+    if preflight is not None and preflight.worktrees:
+        preflight = await asyncio.to_thread(subagent_preflight.inspect_worktrees, preflight,
+                                            await _preflight_workspace(ctx, workspace))
     if preflight is not None and preflight.refusals:
         return PreparationResponse(PreparationError(errors=list(preflight.refusals)))
     workmap_root = None

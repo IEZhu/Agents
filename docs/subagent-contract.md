@@ -136,21 +136,29 @@ after "output directory" (also `dir`, `folder`, `path`, `file`), or after "to", 
 preposition in the same sentence with an object of at most six words. A word counts as a
 path when it holds a separator and a lowercase letter, which leaves out a date and a
 choice of formats such as `CSV/TSV`, and is not one of a few fixed choices such as
-`and/or` or `stdout/stderr`; a file name with an extension counts too, and after "in" and
-"inside" only a word with a separator does. A path is absolute when it is so on POSIX or
-on Windows; a path starting with `~` is not, because only a shell expands it, as for
-`result_ref`. A placeholder, a variable or a URL (`{dir}/x`, `$RUN/x`, `https://...`) is
-not judged. A relative write path is warned about and not refused: it is right whenever
-the worker runs where the parent expects, which the server cannot see.
+`and/or` or `stdout/stderr`; a file name with an extension counts too, `a.py` and
+`report-1.md` included but not an abbreviation such as `e.g.`, and after "in" and
+"inside" only a word with a separator does. Paths are read from the brief as written: a
+typographic apostrophe stays in a path (`/repos/O’Neil`), and typographic quotes around
+one are quotes. A path is absolute when it is so on POSIX or on Windows; a path starting
+with `~` is not, because only a shell expands it, as for `result_ref`. A placeholder, a
+variable or a URL (`{dir}/x`, `$RUN/x`, `https://...`) is not judged. A relative write
+path is warned about and not refused: it is right whenever the worker runs where the
+parent expects, which the server cannot see.
 
 **The base of a named worktree.** A worktree is checked when the brief names it as
 `worktree <absolute path>` (a path with spaces goes between backticks) and the same
 sentence goes on to state its parent: `cut from <ref>`, `branched from`, `forked from`,
 `created from`, `based on`, `parent: <ref>` or `base: <ref>`, optionally followed by a
-commit, as in `worktree /repos/w1 (branch fix-7, cut from origin/dev 50ec1523)`. With a
-commit the check is exact: the worktree's `HEAD` has to contain it. With a ref alone, a
-worktree that contains the ref's tip passes, and so does one that is only behind it; it is
-refused when it holds none of the commits the ref has beyond the repository's default
+commit, as in `worktree /repos/w1 (branch fix-7, cut from origin/dev 50ec1523)`. The
+parent belongs to the worktree it follows, up to the next worktree the sentence names:
+in `worktree /repos/base and worktree /repos/fix (cut from feature)` it is stated for
+`/repos/fix` only. The ref is the whole word, as git allows `feature+api`; a word in
+revision syntax, such as `feature~1` or `feature@{upstream}`, leaves the worktree
+unchecked rather than being cut down to the name it starts with. With a commit the check
+is exact: the worktree's `HEAD` has to contain it. With a ref alone, a worktree that
+contains the ref's tip passes, and so does one that is only behind it; it is refused
+when it holds none of the commits the ref has beyond the repository's default
 branch (`origin/HEAD`, else `origin/main`, `origin/master`, `main` or `master`), which is
 what a worktree cut from the default branch looks like. History cannot tell that from a
 worktree cut from the parent before the parent had those commits, or whose base the
@@ -160,20 +168,40 @@ only a commit can show a wrong base: state the commit whenever the base matters.
 three named worktrees are checked. Whatever git cannot answer leaves the worktree
 unchecked and the package prepared: a directory that is absent on the server's machine, is
 no repository or is one git distrusts, a parent the repository does not know, no default
-branch, no git, or a query that takes over three seconds. A worktree the host creates when
-it launches the worker does not exist at preparation and cannot be checked here.
+branch, no git, a query that takes over three seconds, or an inspection that has not
+finished within five seconds in all. The inspection, from the first directory lookup to
+the last git query, runs in a thread of its own that the preparation stops waiting for at
+that deadline, so a stalled filesystem holds no shared worker; at most four such threads
+run at once, and while four are held nothing more is inspected. A worktree the host
+creates when it launches the worker does not exist at preparation and cannot be checked
+here.
+
+**Only the workspace's repository.** A worktree is inspected only when it is a checkout of
+the caller's workspace repository: its main checkout, whose `.git` directory is the
+repository's, or a linked worktree, wherever it lies, that the repository's own list
+(`.git/worktrees/*/gitdir`) names and whose `.git` file names that entry back. The
+workspace is the root the call resolves, with `workspace` read as the work-map tools read
+it, and its repository is the one that root is a checkout of, never one above it; a
+workspace argument outside the registered root does not widen it. Any other directory is
+skipped without a diagnostic: git never runs in it, and of a directory the repository's
+list does not name no file is read, so no answer tells anything about another
+repository's refs. A caller whose workspace does not resolve, or is no checkout, gets no
+worktree inspected.
 
 **Order and effect.** The patterns run first: a brief they refuse is answered without
 touching the disk, and git is asked only for a brief whose words pass. The MCP endpoint
 preflights before it resolves the work map, publishes `workmap_inputs` or verifies an
 `artifact_manifest`, so a refusal publishes no package, stores no contract, adds nothing
 to the tier ledger and leaves a bound node as it was. One refusal lists every entry it
-found, within the limit of 20 diagnostics. A request that is not valid is answered with
-its own diagnostics and is not preflighted. A brief without a finding prepares exactly as
+found, within the limit of 20 diagnostics. A request that is not valid, its
+`workmap_node`, `workmap_inputs` and `artifact_manifest` included, is answered with its
+own diagnostics and is not preflighted. A brief without a finding prepares exactly as
 it did before the preflight existed: neither its receipt nor its package has a `warnings`
 field. Warnings are advice to the parent and appear in neither the contract nor
-`worker_context`. `prepare_subagent` runs the same check for a caller that does not go
-through the MCP endpoint, such as the autodev runner.
+`worker_context`. `prepare_subagent` runs the same patterns for a caller that does not go
+through the MCP endpoint, such as the autodev runner; having no workspace, it inspects no
+worktree unless that caller passes the preflight of one
+(`subagent_preflight.check(request, workspace)`).
 
 ## Prepared package
 

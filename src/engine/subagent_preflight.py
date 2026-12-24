@@ -17,19 +17,24 @@ There are two answers, chosen by what the finding leaves open:
   parent expects.
 
 Everything here is deterministic: patterns over the brief's own English words first, then
-read-only git queries about a worktree the brief names. No model reads the brief, so a
-pattern can miss a paraphrase and can match a sentence that only mentions the rule. An
-entry that names the result format is therefore taken to have settled its relation to it
-and is not refused; that is also the sentence a worker needs to read next to the ban.
+read-only git queries about a worktree the brief names, when it is a checkout of the
+caller's workspace repository. No model reads the brief, so a pattern can miss a
+paraphrase and can match a sentence that only mentions the rule. An entry that names the
+result format is therefore taken to have settled its relation to it and is not refused;
+that is also the sentence a worker needs to read next to the ban.
 """
 from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
+from itertools import islice
+import logging
 import os
 from pathlib import PurePosixPath, PureWindowsPath
 import re
 import subprocess
+import threading
+import time
 
 from pydantic import ValidationError
 
@@ -44,16 +49,28 @@ FORMAT_FIELDS = ("task", "acceptance_criteria", "scope", "non_goals")
 # Where a brief says where the work happens and where its output goes.
 PATH_FIELDS = ("task", "scope")
 GIT_TIMEOUT = 3  # seconds for one query; a query that fails or runs out leaves the check undone
+DEADLINE = 5  # seconds for the whole inspection: finding the repositories and every git query
+MAX_INSPECTIONS = 4  # inspections running at once; one that a stalled filesystem holds keeps its slot
 MAX_WORKTREES = 3  # named worktrees whose base is checked; a brief names one
+MAX_LINKED_WORKTREES = 64  # entries of a repository's worktree list read to find a named worktree
+MAX_POINTER_BYTES = 4096  # a .git file, a gitdir or a commondir holds one path
 NAME_CHARS = 28  # of a ref quoted in a message: two of them fit a message of 240 characters
 PATH_CHARS = 64  # of a path quoted in a message
+
+logger = logging.getLogger(__name__)
+_SLOTS = threading.BoundedSemaphore(MAX_INSPECTIONS)
 
 
 @dataclass(frozen=True)
 class Preflight:
-    """What the checks found: ``refusals`` stop the preparation, ``warnings`` travel with it."""
+    """What the checks found: ``refusals`` stop the preparation, ``warnings`` travel with it.
+
+    ``worktrees`` are the named worktrees whose base is still to be checked, which
+    ``inspect_worktrees`` does for the workspace they have to belong to.
+    """
     refusals: tuple[Diagnostic, ...] = ()
     warnings: tuple[Diagnostic, ...] = ()
+    worktrees: tuple[NamedWorktree, ...] = ()
 
 
 # --- the brief against the result format ---------------------------------------------------------
@@ -195,7 +212,14 @@ def format_conflicts(request: PreparationRequest) -> list[Diagnostic]:
 # --- the paths a brief names ---------------------------------------------------------------------
 
 # A path may hold spaces only between backticks: an apostrophe opens no path ("the worktree's base").
-_PATH = r"(?:`(?P<tick>[^`\n]+)`|'(?P<single>[^'\s]+)'|\"(?P<double>[^\"\s]+)\"|(?P<bare>[^\s`'\"<>|]+))"
+# Paths are read from the brief as written, so a typographic apostrophe stays in one (/repos/O’Neil),
+# and typographic quotes around one are quotes.
+_PATH = (r"(?:`(?P<tick>[^`\n]+)`|'(?P<single>[^'\s]+)'|\"(?P<double>[^\"\s]+)\""
+         r"|\N{LEFT SINGLE QUOTATION MARK}(?P<curly>[^\N{RIGHT SINGLE QUOTATION MARK}\s]+)"
+         r"\N{RIGHT SINGLE QUOTATION MARK}"
+         r"|\N{LEFT DOUBLE QUOTATION MARK}(?P<curlies>[^\N{RIGHT DOUBLE QUOTATION MARK}\s]+)"
+         r"\N{RIGHT DOUBLE QUOTATION MARK}"
+         r"|(?P<bare>[^\s`'\"<>|\N{LEFT SINGLE QUOTATION MARK}\N{LEFT DOUBLE QUOTATION MARK}][^\s`'\"<>|]*))")
 _AT = r"[\s:=(]*(?:(?:is|at|in|under|path|root|dir|directory|folder)\b[\s:=]*)*"
 _WORKTREE = re.compile(rf"\bworktrees?\b{_AT}{_PATH}", re.IGNORECASE)
 _OUTPUT = re.compile(rf"\bout(?:put)?[ _-]?(?:directory|dir|folder|path|file)\b{_AT}{_PATH}", re.IGNORECASE)
@@ -215,15 +239,26 @@ _NOT_A_TARGET = frozenset({
 _SENTENCE = re.compile(r"(?<=[.!?;])\s+|\n+")
 # A placeholder, a variable or a URL: nothing here can say where it points.
 _UNKNOWN = re.compile(r"[$%{}<>]|://")
-_FILE_NAME = re.compile(r"[\w.-]*\w{2}\.[A-Za-z][A-Za-z0-9]{0,7}")  # report.md, not e.g or v1.2
+_FILE_NAME = re.compile(r"[\w.-]*\w\.[A-Za-z][A-Za-z0-9]{0,7}")  # a.py, report-1.md; v1.2 has no extension
+# Abbreviations that look like a file name with an extension, as a brief writes them.
+_ABBREVIATIONS = frozenset({"a.k.a", "a.m", "e.g", "i.e", "n.b", "p.m", "p.s", "u.k", "u.s", "w.r.t"})
 # Two words around a slash that offer a choice. Capitals alone (CSV/TSV) are read the same way.
 _ALTERNATIVES = frozenset({"and/or", "either/or", "read/write", "input/output", "i/o", "n/a", "w/o", "stdout/stderr",
                            "stderr/stdout", "true/false", "yes/no", "on/off", "pass/fail", "client/server"})
+_QUOTE_MARKS = ("`'\"\N{LEFT SINGLE QUOTATION MARK}\N{RIGHT SINGLE QUOTATION MARK}"
+                "\N{LEFT DOUBLE QUOTATION MARK}\N{RIGHT DOUBLE QUOTATION MARK}")
+# The parent is the whole word after the statement, up to a space and without its quotes; a
+# commit may follow it (origin/dev 50ec1523, origin/dev@50ec1523), then at most three marks
+# that end the clause. The word is judged whole (``_REF``), never cut down to a shorter ref.
 _PARENT = re.compile(
     r"\b(?:(?:cut|branched|forked|created)\s+(?:from|off)|based\s+on"
     r"|(?:parent|base)(?:\s+(?:branch|ref|commit))?\s*(?:[:=]|\bis\b))\s*"
-    r"[`'\"]?(?P<ref>[A-Za-z0-9][\w./-]*)[`'\"]?"
-    r"(?:[\s(,:@]+(?:(?:at|commit)\s+)?[`'\"]?(?P<commit>[0-9a-f]{7,40})\b)?", re.IGNORECASE)
+    rf"[{_QUOTE_MARKS}]?(?P<ref>[^\s{_QUOTE_MARKS}]+?)[{_QUOTE_MARKS}]?"
+    rf"(?:[\s(,:@]{{1,8}}(?:(?:at|commit)\s+)?[{_QUOTE_MARKS}]?(?P<commit>[0-9a-f]{{7,40}})\b[{_QUOTE_MARKS}]?)?"
+    r"[.,;:!?)\]]{0,3}(?!\S)", re.IGNORECASE)
+# The refs the check asks git about: a name of these characters (git allows feature+api) or a
+# commit. Revision syntax such as feature~1 or feature@{upstream} leaves the worktree unchecked.
+_REF = re.compile(r"[A-Za-z0-9][\w./+-]*")
 _COMMIT = re.compile(r"[0-9a-f]{7,40}", re.IGNORECASE)
 
 
@@ -238,7 +273,8 @@ class NamedWorktree:
 
 def _token(match: re.Match[str]) -> str:
     """The path a pattern captured: whole when quoted, without trailing punctuation when bare."""
-    quoted = match.group("tick") or match.group("single") or match.group("double")
+    quoted = next((match.group(name) for name in ("tick", "single", "double", "curly", "curlies")
+                   if match.group(name)), None)
     return quoted.strip() if quoted else match.group("bare").rstrip(".,;:!?)]}")
 
 
@@ -256,14 +292,16 @@ def _relative(token: str, *, needs_separator: bool = False) -> bool:
 
     A word is a path when it holds a separator and a lowercase letter, which a date
     (2026/12/24) and a choice of formats (CSV/TSV) do not, or, where a separator is not
-    required, when it is a file name with an extension. ``needs_separator`` is for "in",
-    which as often names a language or a style: "write it in Node.js".
+    required, when it is a file name with an extension and no abbreviation (e.g., i.e.).
+    ``needs_separator`` is for "in", which as often names a language or a style: "write it
+    in Node.js".
     """
     if not token or _UNKNOWN.search(token) or is_absolute(token):
         return False
     if "/" in token or "\\" in token:
         return any(character.islower() for character in token) and token.casefold() not in _ALTERNATIVES
-    return not needs_separator and _FILE_NAME.fullmatch(token) is not None
+    return (not needs_separator and token.casefold() not in _ABBREVIATIONS
+            and _FILE_NAME.fullmatch(token) is not None)
 
 
 def _governed(sentence: str, verb: re.Match[str], target: re.Match[str]) -> bool:
@@ -284,7 +322,8 @@ def named_paths(request: PreparationRequest) -> tuple[list[Diagnostic], list[Nam
     A write path is what follows "worktree", "output directory" (or file, path, folder), or a
     preposition that a verb of writing governs in the same sentence. A worktree counts for the
     base check when its path is absolute and its sentence goes on to state the parent, as in
-    ``worktree /repos/w1 (cut from origin/dev 50ec1523)``.
+    ``worktree /repos/w1 (cut from origin/dev 50ec1523)``, before it names another worktree.
+    Paths are read from the text as written, which ``_plain`` would change.
     """
     warned: dict[tuple[str, str], Diagnostic] = {}
     worktrees: list[NamedWorktree] = []
@@ -296,16 +335,22 @@ def named_paths(request: PreparationRequest) -> tuple[list[Diagnostic], list[Nam
             "directory, which the host chooses. Name the absolute path."))
 
     for entry, text in _entries(request, PATH_FIELDS):
-        for sentence in _SENTENCE.split(_plain(text)):
-            for match in _WORKTREE.finditer(sentence):
-                token = _token(match)
-                if _relative(token):
+        for sentence in _SENTENCE.split(text):
+            named = [(match, _token(match)) for match in _WORKTREE.finditer(sentence)]
+            named = [(match, token) for match, token in named if is_absolute(token) or _relative(token)]
+            for index, (match, token) in enumerate(named):
+                if not is_absolute(token):
                     warn(entry, token)
-                parent = _PARENT.search(sentence, match.end()) if is_absolute(token) else None
-                if parent is not None:
-                    ref, commit = parent.group("ref").rstrip("./"), parent.group("commit")
-                    if commit is None and _COMMIT.fullmatch(ref):
-                        commit = ref
+                    continue
+                # A parent stated after the next worktree describes that one.
+                end = named[index + 1][0].start() if index + 1 < len(named) else len(sentence)
+                parent = _PARENT.search(sentence, match.end(), end)
+                if parent is None:
+                    continue
+                ref, commit = parent.group("ref"), parent.group("commit")
+                if commit is None and _COMMIT.fullmatch(ref):
+                    commit = ref
+                if _REF.fullmatch(ref):
                     worktrees.append(NamedWorktree(entry, token, ref, commit.lower() if commit else None))
             for match in _OUTPUT.finditer(sentence):
                 if _relative(_token(match)):
@@ -319,6 +364,79 @@ def named_paths(request: PreparationRequest) -> tuple[list[Diagnostic], list[Nam
     return list(warned.values()), worktrees
 
 
+# --- the workspace a named worktree belongs to ---------------------------------------------------
+
+def _pointer(path: str) -> str | None:
+    """The path that ``path``, a .git file, a gitdir or a commondir, holds; None when it holds none."""
+    try:
+        if not os.path.isfile(path):  # a pipe would block the read
+            return None
+        with open(path, "rb") as stream:
+            data = stream.read(MAX_POINTER_BYTES + 1)
+        if len(data) > MAX_POINTER_BYTES:
+            return None
+        return data.decode("utf-8").strip() or None
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _gitdir(checkout: str) -> str | None:
+    """The git directory that the .git file of ``checkout`` names, or None."""
+    pointer = _pointer(os.path.join(checkout, ".git"))
+    if pointer is None or not pointer.startswith("gitdir:"):
+        return None
+    return os.path.join(checkout, pointer[len("gitdir:"):].strip())
+
+
+def _same(first: str, second: str) -> bool:
+    try:
+        return os.path.samefile(first, second)
+    except (OSError, ValueError):
+        return False
+
+
+def _common_dir(workspace: str) -> str | None:
+    """The git common directory of the repository whose checkout ``workspace`` is, or None.
+
+    Read from git's own files: a main checkout's .git directory is the common one, and a
+    linked worktree's .git file names its gitdir, whose commondir leads there. A directory
+    above the workspace is not searched, so an enclosing repository is not the workspace's.
+    """
+    if os.path.isdir(os.path.join(workspace, ".git")):
+        return os.path.join(workspace, ".git")
+    gitdir = _gitdir(workspace)
+    if gitdir is None or not os.path.lexists(os.path.join(gitdir, "commondir")):
+        return gitdir  # a separate git directory is its own common one
+    common = _pointer(os.path.join(gitdir, "commondir"))
+    return os.path.join(gitdir, common) if common else None
+
+
+def _belongs(path: str, common: str) -> bool:
+    """Whether ``path`` is a checkout of the repository whose common directory is ``common``.
+
+    The path comes from a brief, so of it only what this repository names is read: the main
+    checkout's .git is ``common`` itself, and each linked worktree's entry in ``common``
+    names the .git file of its checkout (``gitdir``), which is then read to confirm that it
+    names that entry back. Another directory is told apart by file identity, without a read.
+    """
+    dot_git = os.path.join(path, ".git")
+    if os.path.isdir(dot_git):
+        return _same(dot_git, common)
+    if not os.path.isfile(dot_git):
+        return False
+    try:
+        with os.scandir(os.path.join(common, "worktrees")) as listing:
+            entries = [entry.path for entry in islice(listing, MAX_LINKED_WORKTREES)]
+    except OSError:
+        return False
+    for entry in entries:
+        named = _pointer(os.path.join(entry, "gitdir"))  # absolute, or relative to the entry
+        if named is not None and _same(os.path.join(entry, named), dot_git):
+            gitdir = _gitdir(path)
+            return gitdir is not None and _same(gitdir, entry)
+    return False
+
+
 # --- the base of a named worktree ----------------------------------------------------------------
 
 # Where a repository says which branch is its default, most telling first.
@@ -326,20 +444,24 @@ _DEFAULT_REFS = ("refs/remotes/origin/HEAD", "refs/remotes/origin/main", "refs/r
                  "refs/heads/main", "refs/heads/master")
 
 
-def _git(worktree: str, *arguments: str) -> subprocess.CompletedProcess | None:
+def _git(worktree: str, deadline: float, *arguments: str) -> subprocess.CompletedProcess | None:
     """One read-only git query in ``worktree``; None when git is missing, cannot start or runs out.
 
+    A query runs at most GIT_TIMEOUT seconds and never past ``deadline`` (``time.monotonic``).
     The path comes from a brief, so the repository is not declared safe: git's own ownership
     check stays in force, and a repository it distrusts is left unchecked. The queries read
     refs and history only, which run no hook, and a partial clone is never asked to fetch.
     """
+    timeout = min(GIT_TIMEOUT, deadline - time.monotonic())
+    if timeout <= 0:
+        return None
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     environment.update(GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1")
     try:
         # Never the server's stdin: under stdio it is the MCP pipe, where git for Windows blocks.
         return subprocess.run(
             [executables.path("git"), "--no-optional-locks", "-C", worktree, *arguments], capture_output=True,
-            stdin=subprocess.DEVNULL, text=True, timeout=GIT_TIMEOUT, check=False, env=environment,
+            stdin=subprocess.DEVNULL, text=True, timeout=timeout, check=False, env=environment,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except (OSError, subprocess.SubprocessError, UnicodeError, ValueError):
         return None
@@ -349,22 +471,23 @@ def _output(done: subprocess.CompletedProcess | None) -> str:
     return done.stdout.strip() if done is not None and done.returncode == 0 else ""
 
 
-def _commit(worktree: str, name: str) -> str | None:
+def _commit(worktree: str, deadline: float, name: str) -> str | None:
     """The commit ``name`` resolves to in the worktree's repository, or None."""
-    value = _output(_git(worktree, "rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}"))
+    value = _output(_git(worktree, deadline, "rev-parse", "--verify", "--quiet", "--end-of-options",
+                         f"{name}^{{commit}}"))
     return value if re.fullmatch(r"[0-9a-f]{40,64}", value) else None
 
 
-def _count(worktree: str, *revisions: str) -> int | None:
+def _count(worktree: str, deadline: float, *revisions: str) -> int | None:
     """How many commits ``revisions`` select, or None when git could not say."""
-    value = _output(_git(worktree, "rev-list", "--count", *revisions))
+    value = _output(_git(worktree, deadline, "rev-list", "--count", *revisions))
     return int(value) if value.isdigit() else None
 
 
-def _default_branch(worktree: str) -> tuple[str, str] | None:
+def _default_branch(worktree: str, deadline: float) -> tuple[str, str] | None:
     """The default branch as this repository knows it, as (name, commit); None when it names none."""
     listed = {}
-    for line in _output(_git(worktree, "for-each-ref", "--format=%(refname) %(objectname) %(symref)",
+    for line in _output(_git(worktree, deadline, "for-each-ref", "--format=%(refname) %(objectname) %(symref)",
                              *_DEFAULT_REFS)).splitlines():
         name, _, rest = line.partition(" ")
         commit, _, target = rest.partition(" ")
@@ -376,7 +499,7 @@ def _default_branch(worktree: str) -> tuple[str, str] | None:
     return None
 
 
-def base_mismatch(named: NamedWorktree) -> Diagnostic | None:
+def base_mismatch(named: NamedWorktree, deadline: float = float("inf")) -> Diagnostic | None:
     """The refusal for a worktree that is not cut from the parent its brief states, else None.
 
     A parent pinned to a commit is exact: the worktree's HEAD contains that commit or it does
@@ -388,15 +511,15 @@ def base_mismatch(named: NamedWorktree) -> Diagnostic | None:
     the brief is right, and a commit after the ref pins the check. A ref that is the default
     branch itself has no such commits, so only a commit can show a wrong base under it.
     Whatever git cannot answer (no such directory, no repository, an unknown ref, no default
-    branch) leaves the worktree unchecked.
+    branch, no answer before ``deadline``) leaves the worktree unchecked.
     """
     if not os.path.isdir(named.path):
         return None
-    head = _commit(named.path, "HEAD")
-    parent = _commit(named.path, named.commit or named.ref) if head else None
+    head = _commit(named.path, deadline, "HEAD")
+    parent = _commit(named.path, deadline, named.commit or named.ref) if head else None
     if parent is None or parent == head:
         return None
-    contained = _git(named.path, "merge-base", "--is-ancestor", parent, head)
+    contained = _git(named.path, deadline, "merge-base", "--is-ancestor", parent, head)
     if contained is None or contained.returncode != 1:
         return None  # 0: the worktree holds the parent; anything else: git could not say
     if named.commit:
@@ -404,12 +527,12 @@ def base_mismatch(named: NamedWorktree) -> Diagnostic | None:
                           f"The worktree named here does not contain {_clip(named.commit, 12)}, the commit this "
                           "entry says it is cut from. Cut it from that commit or state the base it has, then "
                           "prepare again.")
-    default = _default_branch(named.path)
+    default = _default_branch(named.path, deadline)
     if default is None:
         return None
     name, tip = default
-    own = _count(named.path, parent, f"^{tip}")
-    if not own or _count(named.path, parent, f"^{tip}", f"^{head}") != own:
+    own = _count(named.path, deadline, parent, f"^{tip}")
+    if not own or _count(named.path, deadline, parent, f"^{tip}", f"^{head}") != own:
         return None  # the parent adds nothing to the default branch, or the worktree holds some of it
     return diagnostic(named.entry, "worktree_base_mismatch",
                       f"The worktree named here holds nothing of {_clip(named.ref)} beyond the default branch "
@@ -417,21 +540,68 @@ def base_mismatch(named: NamedWorktree) -> Diagnostic | None:
                       "after the ref, then prepare again.")
 
 
+def _inspected(worktrees: tuple[NamedWorktree, ...], workspace: str, deadline: float) -> list[Diagnostic]:
+    """The refusals for those of ``worktrees`` that are checkouts of the workspace's repository."""
+    common = _common_dir(workspace)
+    found = []
+    for named in worktrees if common is not None else ():
+        if time.monotonic() >= deadline:
+            break
+        if _belongs(named.path, common) and (refusal := base_mismatch(named, deadline)) is not None:
+            found.append(refusal)
+    return found
+
+
+def inspect_worktrees(preflight: Preflight, workspace: str | None) -> Preflight:
+    """``preflight`` with the base of its worktrees checked, of those in the workspace's repository.
+
+    ``workspace`` is the directory the caller is granted. A named worktree is inspected only
+    when it is a checkout of the repository holding it (``_belongs``); any other is skipped
+    without a diagnostic, and so is every worktree when there is no workspace. The inspection
+    reads the disk and asks git about paths a brief chose, so it runs in a thread of its own
+    and is given up after DEADLINE seconds in all: a stalled filesystem then holds that thread
+    and no shared worker, and the worktrees stay unchecked. While MAX_INSPECTIONS such threads
+    are running, nothing more is inspected.
+    """
+    unchecked = Preflight(preflight.refusals, preflight.warnings)
+    if not preflight.worktrees or preflight.refusals or workspace is None or not _SLOTS.acquire(blocking=False):
+        return unchecked
+    deadline, done, found = time.monotonic() + DEADLINE, threading.Event(), []
+
+    def run() -> None:
+        try:
+            found.extend(_inspected(preflight.worktrees, workspace, deadline))
+        except Exception:  # advisory: whatever goes wrong leaves the worktrees unchecked
+            logger.warning("The brief preflight could not inspect the named worktrees", exc_info=True)
+        finally:
+            _SLOTS.release()
+            done.set()
+
+    try:
+        threading.Thread(target=run, name="brief-preflight", daemon=True).start()
+    except RuntimeError:  # no thread to be had
+        _SLOTS.release()
+        return unchecked
+    if not done.wait(DEADLINE):
+        return unchecked
+    return Preflight(tuple(found[:MAX_ERRORS]), preflight.warnings)
+
+
 # --- the whole preflight -------------------------------------------------------------------------
 
-def check(request: PreparationRequest) -> Preflight:
+def check(request: PreparationRequest, workspace: str | None = None) -> Preflight:
     """Every finding for one valid request, the cheap checks first.
 
     The patterns over the brief run before anything touches the disk, and a brief they refuse
     is answered without asking git: a worktree is inspected only for a brief whose words
-    already pass.
+    already pass, and only for a caller that names its ``workspace`` (``inspect_worktrees``).
+    Without one the worktrees to check are returned in ``worktrees``, unchecked.
     """
     refusals = format_conflicts(request)
     warnings, worktrees = named_paths(request)
-    if not refusals:
-        checked = (base_mismatch(named) for named in list(dict.fromkeys(worktrees))[:MAX_WORKTREES])
-        refusals = [found for found in checked if found is not None]
-    return Preflight(tuple(refusals[:MAX_ERRORS]), tuple(warnings[:MAX_ERRORS]))
+    found = Preflight(tuple(refusals[:MAX_ERRORS]), tuple(warnings[:MAX_ERRORS]),
+                      () if refusals else tuple(dict.fromkeys(worktrees))[:MAX_WORKTREES])
+    return inspect_worktrees(found, workspace) if workspace is not None else found
 
 
 def check_arguments(arguments: dict) -> Preflight | None:
