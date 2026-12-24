@@ -241,16 +241,18 @@ open or closed, and never writes it.
   its result is recorded in the map it was prepared in, or refused for good once that map
   is closed, and never reaches the copy. So first wait for the attempts still running
   there, or decide what to do with them; accept there what only waits for acceptance;
-  then carry, read `was` and `replan` before launching anything, and close the other map
-  with `close` and `expected_revision` set to the answer's `carried.revision`, so that no
-  reader takes it for the day's live work. That is the revision the copy read, and every
-  write to the other map advances it, a package prepared there or a result recorded
-  there included, so the close is refused with `revision_conflict` when the map changed
-  after the copy: an attempt prepared there in between would otherwise be stranded, its
-  result refused on the closed map while this map holds no contract for it. Then read
-  the other map, settle what changed as before the carry, bring this map's copies of the
-  nodes it changed in line, and close it at its new revision before launching anything
-  here.
+  then carry, read `was` and `replan` before launching anything, and, when `closed` says
+  the other map is still open, close it with `close` and `expected_revision` set to the
+  answer's `carried.revision`, so that no reader takes it for the day's live work. That
+  is the revision the copy read, and every write to the other map advances it, a package
+  prepared there or a result recorded there included, so the close is refused with
+  `revision_conflict` when the map changed after the copy: an attempt prepared there in
+  between would otherwise be stranded, its result refused on the closed map while this
+  map holds no contract for it. Then read the other map, settle what changed as before
+  the carry, bring this map's copies of the nodes it changed in line, and close it at its
+  new revision before launching anything here. After a carry in parts (below), close it
+  at the first part's `carried.revision`, the lowest, so that a write made between the
+  parts is refused as well.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
   `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
   a copied id this map already has (name it in `except`), a carry that would copy
@@ -779,10 +781,10 @@ any other.
   measured the two existing worker tools at about 11,300 of 43,500 characters of that list
   (#329). The two new descriptions are held to about 1,500 characters each and measured
   with the context-size audit before merging.
-  `carry` took the `workmap_update` description to about 1,960 characters, counted with
-  the docstring indent an interpreter before Python 3.13 keeps; a test holds it below the
-  2,048 at which Claude Code cuts a description, so a further sentence there needs one
-  taken out.
+  `carry` and its close precondition took the `workmap_update` description to about 2,030
+  characters, counted with the docstring indent an interpreter before Python 3.13 keeps,
+  and to 2,044 by the count of the test that holds it below the 2,048 at which Claude Code
+  cuts a description, so no further sentence fits there unless one is taken out.
 - **Views.** A full view is up to 3,000 characters; reading it after every hand-back
   would cost what the results did. `since` keeps a routine re-read to the changed nodes.
 - **Workers.** A worker now makes at least one more tool call. Its correction rounds move
