@@ -249,16 +249,23 @@ open or closed, and never writes it.
   nothing, and a call that carries and would write more than 1 MiB, a twentieth of the
   log's 20 MiB cap: all `invalid_request` unless a code is given. Carry such a map in
   parts: part of it with the rest named in `except`, then the rest in another call that
-  names the first part in `except`; a node whose edge the split cuts arrives blocked and
-  is named in `replan`. As with every operation, a refused call changes no map.
+  names the first part in `except`. No edge between the two parts is copied, of any
+  type, and the answers only count them in `edges_left_out`; a node that loses a
+  dependency or the node it verifies to the other part arrives blocked and is named in
+  `replan`, as in "Edges that are cut", while a `contradicts` or `supersedes` edge is
+  simply gone. Once both parts are in the map, read those edges in the other map and add
+  them again with `add_edge`. As with every operation, a refused call changes no map.
 
 The store writes a carry as the events the parent's own operations write (`add_node` with
 the origin, `update_node` for a blocked node, `add_edge`) in one commit, so a torn write
 applies none of it and a reader that knows no `carry` folds the map all the same. A torn
-write still leaves its bytes in the log, and only archiving the log by hand frees them,
-while the parent's other operations write at most one event each, 50 to a call, so the
-1 MiB bound keeps what one carry, written or torn, can take from the room the map's
-running attempts need for their results.
+write still leaves its bytes in the log, and only archiving the log by hand frees them.
+The parent's other operations write at most one event each, 50 to a call, while a carry
+writes one per copied node and edge, so the 1 MiB bound limits what one carrying call,
+written or torn, takes from the room the map's running attempts need for their results.
+It reserves no room: a carry within the bound into a map near its cap can still take the
+last of it, as any write can, and a result then refused with `store_full` survives only
+in the worker's full hand-back.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
