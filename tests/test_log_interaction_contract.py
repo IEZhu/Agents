@@ -597,7 +597,7 @@ async def test_the_listing_stays_small_and_points_to_the_rest_of_the_contract():
     from pathlib import Path
     tool = {t.name: t for t in await server.mcp.list_tools()}["log_interaction"]
     size = len(tool.description) + len(json.dumps(tool.inputSchema, separators=(",", ":")))
-    # 4,500 until #876, whose `actuality` argument takes 254 characters, its five field names included:
+    # 4,500 until #876, whose `actuality` argument takes 228 characters, its five field names included:
     # the description is the only place they reach a model.
     assert size <= 4700, size
     pointer = "docs/memory-acceptance.md#the-log_interaction-call"

@@ -150,8 +150,8 @@ def stored(metadata: Any) -> Dict[str, Any]:
 
 def describe() -> str:
     """The tool argument's description, kept short because every tool listing carries it."""
-    return ("How current the answer is: {observed_at, source_date, valid_until, review_by, supersedes: "
-            "[entry ids it replaces]}; docs/memory.md#actuality. If refused, nothing is logged.")
+    return ("How current: {observed_at, source_date, valid_until, review_by, supersedes: [entry ids]}; "
+            "docs/memory.md#actuality. If refused, nothing is logged.")
 
 
 def _seconds(timestamp: Any) -> Optional[float]:
