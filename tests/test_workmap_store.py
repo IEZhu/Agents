@@ -456,8 +456,13 @@ def test_keeping_a_result_does_not_parse_the_results_file(store, monkeypatch):
 
 
 def test_an_oversized_map_is_an_unsafe_store(store, tmp_path, monkeypatch):
+    """A log may hold its events' budget and its usage records' own beside it (#1048): it is
+    read up to the two together and unsafe past them."""
     plan(store)
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(contents(map_file(tmp_path))) - 1)
+    monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", 10)
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(contents(map_file(tmp_path))) - 10)
+    assert store.load(TASK).revision == 5
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(contents(map_file(tmp_path))) - 11)
     with pytest.raises(WorkmapError) as raised:
         store.load(TASK)
     assert raised.value.code == "unsafe_store"

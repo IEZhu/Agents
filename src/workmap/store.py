@@ -12,7 +12,11 @@ Beside the events the log holds usage records (#893): what the server counted of
 submission, the usage counters of the worker's transcript it was read from, with the codes an
 invalid one was rejected with. A usage record is a line without a revision. It is no event, so
 it changes no status, level or revision, and a server that predates it skips the line as it
-skips any other line that is no event; the fold gives it to its node as ``usage``.
+skips any other line that is no event; the fold gives it to its node as ``usage``. An attempt's
+usage never moves backwards: of its records the node shows the one read furthest into the
+transcript (``_usage_rank``), and a record that is not further on is not written. The records
+have a size budget of their own, ``USAGE_MAX_BYTES``, beside the events' ``MAX_STORE_BYTES``:
+an event is charged only for what is no usage record, so none ever takes room from an event.
 """
 from __future__ import annotations
 
@@ -33,6 +37,15 @@ from src.safe_store import StoreError
 
 FORMAT_VERSION = 1
 MAX_STORE_BYTES = 20 * 1024 * 1024
+# The usage records of a log have a budget of their own beside MAX_STORE_BYTES, which bounds
+# everything else the log holds. An event is charged only for the bytes that are no usage record,
+# so it fits exactly when it would fit the log without them, and the file may grow to the sum.
+USAGE_MAX_BYTES = 1024 * 1024
+# No usage record is longer than this: the longest the writer admits takes just over 10,000
+# bytes (twenty codes of eighty characters that each take six bytes). A record is written only
+# while the budget has room for one of this size, so whether the budget is spent never depends
+# on which record asks, and a view can say so from the log alone.
+USAGE_RECORD_MAX = 16 * 1024
 DIRECTORY = ("data", "workmap")
 MAX_OPS = 50
 LIST_LIMIT = 20  # maps the list view reads, the most recently written first
@@ -140,6 +153,8 @@ class WorkMap:
     # Every contract prepared on the map, in order: its revision -> (node id, attempt id). The node
     # keeps only its current attempt in ``refs``; a usage record names any attempt it ever ran.
     contracts: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # The bytes the log's usage records hold, which their budget is measured by (``usage_spent``).
+    usage_bytes: int = 0
     # The index of ``edges``: the set, targets by (source, type) and sources by (target, type), each in
     # edge order. ``_indexed`` is how many edges it covers; a map built with an edge list rebuilds it.
     _set: set = field(default_factory=set, init=False, repr=False, compare=False)
@@ -342,6 +357,43 @@ def _is_usage_record(record: object) -> bool:
             and isinstance(record.get("valid"), bool) and _codes_ok(record.get("rejection_codes"))
             and not (record["valid"] and record["rejection_codes"])
             and transcript_usage.is_usage(record.get("counters")))
+
+
+def _usage_rank(valid: bool, counters: dict) -> tuple:
+    """How far on a usage record is, for telling which of two a node shows: its counters as a
+    later read of the same transcript raises them, the responses first, then the other counts
+    in the order they are stored, then the duration; and at equal counters a valid submission
+    after an invalid one, since a contract takes no invalid submission once it has its result."""
+    duration = counters["duration_s"]
+    return (*(counters[name] for name in transcript_usage.COUNT_FIELDS), -1 if duration is None else duration, valid)
+
+
+def _line(record: dict) -> str:
+    """One record as a line of the log."""
+    return json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
+
+
+def _usage_bytes(records: list) -> int:
+    """The bytes the usage records among ``records`` hold in their log, each counted as the line
+    the writer wrote for it; a line of another spelling counts as its record written that way."""
+    total = 0
+    for record in records:
+        if _is_usage_record(record):
+            try:
+                total += len(_line(record).encode("utf-8", "surrogatepass"))
+            except RecursionError:  # a foreign line nested too deep to write again: it counts nothing
+                continue
+    return total
+
+
+def _log_limit() -> int:
+    """The most a map's log may hold: the events' budget and the usage records' own."""
+    return MAX_STORE_BYTES + USAGE_MAX_BYTES
+
+
+def usage_spent(workmap: WorkMap) -> bool:
+    """Whether the map's usage records have spent their budget, so that it keeps no further one."""
+    return workmap.usage_bytes + USAGE_RECORD_MAX > USAGE_MAX_BYTES
 
 
 # The worker's own status a result keeps (Report.status in src/schemas/subagent.py), and the keys
@@ -740,13 +792,18 @@ def _attach_usage(workmap: WorkMap, records: list) -> None:
     """Give each node the usage its records hold, as ``usage``: one entry per attempt that has a
     record, in the order the attempts were prepared.
 
-    An entry is {attempt_id, contract_revision, valid, rejection_codes, counters}: the attempt's
-    last record, since a later read of the same transcript holds everything an earlier one did.
+    An entry is {attempt_id, contract_revision, valid, rejection_codes, counters}: of the
+    attempt's records the one furthest on (``_usage_rank``), the first of them among equals, since
+    a later read of the same transcript holds everything an earlier one did. The order of the
+    lines does not decide: two submissions write their usage apart from their events, so an
+    earlier read can land after a later one, and it must not take its place.
     ``counters`` are that transcript's usage counters; ``valid`` and ``rejection_codes`` describe
     the submission they were recorded with, not the node's result. A record for a contract its
     node never ran is a damaged or foreign line and is skipped. A node without a record gets no
-    ``usage`` at all, so none is never read as zero.
+    ``usage`` at all, so none is never read as zero. The map also learns how many bytes its
+    usage records hold (``usage_bytes``).
     """
+    workmap.usage_bytes = _usage_bytes(records)
     found: dict[str, dict[str, dict]] = {}
     for record in records:
         if not _is_usage_record(record):
@@ -755,7 +812,12 @@ def _attach_usage(workmap: WorkMap, records: list) -> None:
         node_id, attempt_id = workmap.contracts.get(contract, (None, None))
         if node_id != record["id"]:
             continue
-        found.setdefault(node_id, {})[contract] = {
+        entries = found.setdefault(node_id, {})
+        kept = entries.get(contract)
+        if kept is not None and _usage_rank(record["valid"], record["counters"]) <= _usage_rank(
+                kept["valid"], kept["counters"]):
+            continue
+        entries[contract] = {
             "attempt_id": attempt_id, "contract_revision": contract, "valid": record["valid"],
             "rejection_codes": list(record["rejection_codes"]), "counters": dict(record["counters"])}
     if not found:
@@ -955,15 +1017,17 @@ class WorkmapStore:
 
     # --- files ---------------------------------------------------------------------
 
-    def _read(self, name: str) -> list:
+    def _read(self, name: str, limit: int | None = None) -> list:
+        """The records of one file, refused above ``limit`` bytes: a map's log by default, which
+        may hold its usage records' budget beside the events'."""
+        limit = _log_limit() if limit is None else limit
         with safe_store.store_directory(self.root, DIRECTORY, create=False, private=False) as directory:
             if directory is None:
                 return []
             with safe_store.store_file(directory, name, os.O_RDONLY, "rb", private=False) as handle:
                 if handle is None:
                     return []
-                return safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES,
-                                               self.directory / name)
+                return safe_store.read_records(handle.read(limit + 1), limit, self.directory / name)
 
     @contextlib.contextmanager
     def _locked(self, name: str):
@@ -974,25 +1038,34 @@ class WorkmapStore:
                 safe_store.exclusive(handle, self.directory / name):
             yield handle
 
+    def _held(self, handle, name: str) -> list:
+        """The records a map's log holds, read through its open handle."""
+        handle.seek(0)
+        return safe_store.read_records(handle.read(_log_limit() + 1), _log_limit(), self.directory / name)
+
     @contextlib.contextmanager
     def _writing(self, name: str):
-        """The open file under its exclusive lock, and the records it held when the lock was taken."""
+        """A map's log, open under its exclusive lock, and the records it held when the lock was taken."""
         with self._locked(name) as handle:
-            handle.seek(0)
-            yield handle, safe_store.read_records(handle.read(MAX_STORE_BYTES + 1), MAX_STORE_BYTES,
-                                                  self.directory / name)
+            yield handle, self._held(handle, name)
 
     @staticmethod
     def _encode(records: list[dict]) -> bytes:
-        return "".join(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n"
-                       for record in records).encode("utf-8")
+        return "".join(_line(record) for record in records).encode("utf-8")
 
     def _append(self, handle, name: str, records: list[dict]) -> None:
         safe_store.append_line(handle, self._encode(records), MAX_STORE_BYTES, self.directory / name)
 
-    def _commit(self, handle, name: str, events: list[dict], *, first: Callable[[], None] | None = None) -> int:
+    def _commit(self, handle, name: str, events: list[dict], *, records: list | None = None,
+                first: Callable[[], None] | None = None) -> int:
         """Stamp numbered events and append them in one write; returns the last revision.
 
+        The events are charged only for what is no usage record: they may fill the log up to
+        ``MAX_STORE_BYTES`` and the bytes its usage records hold, so they are taken or refused
+        exactly as on a log without those records, and no usage record takes room from an event.
+        The records' own budget bounds what is added, so the log stays within ``_log_limit`` and
+        readable. ``records`` is what the log held when its lock was taken (``_writing``), read
+        here when the caller does not pass it.
         ``first`` runs once the map is known to have room for the events, so what it writes
         elsewhere is never left without the events that refer to it.
         """
@@ -1000,10 +1073,12 @@ class WorkmapStore:
         for event in events:
             event.update(v=FORMAT_VERSION, at=now, commit=events[-1]["rev"])
         data = self._encode(events)
+        held = _usage_bytes(self._held(handle, name) if records is None else records)
+        limit = MAX_STORE_BYTES + min(held, USAGE_MAX_BYTES)
         if first is not None:
-            safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.directory / name)
+            safe_store.require_room(handle, len(data), limit, self.directory / name)
             first()
-        safe_store.append_line(handle, data, MAX_STORE_BYTES, self.directory / name)
+        safe_store.append_line(handle, data, limit, self.directory / name)
         return events[-1]["rev"]
 
     @staticmethod
@@ -1159,7 +1234,7 @@ class WorkmapStore:
         sha256 = node["refs"].get("result_sha256")
         if sha256 is None:
             return None
-        for record in reversed(self._read(f"{map_key(task_id)}.results.jsonl")):
+        for record in reversed(self._read(f"{map_key(task_id)}.results.jsonl", MAX_STORE_BYTES)):
             if (isinstance(record, dict) and record.get("sha256") == sha256
                     and record.get("node") == node["id"] and _text_sha256(record.get("text")) == sha256):
                 return record["text"]  # only a text that still hashes to what the map recorded
@@ -1197,7 +1272,7 @@ class WorkmapStore:
                 event["rev"] = revision
                 _apply_event(draft, event)
                 events.append(event)
-            self._commit(handle, name, events)
+            self._commit(handle, name, events, records=records)
         changed = sorted({value for event in events for key in ("id", "from", "to")
                           if isinstance(value := event.get(key), str)})
         return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed}
@@ -1277,7 +1352,7 @@ class WorkmapStore:
             if inputs:
                 event["inputs"] = dict(inputs)
             _would_apply(workmap, [event])
-            return self._commit(handle, name, [event])
+            return self._commit(handle, name, [event], records=records)
 
     def _keep_text(self, task_id: str, node_id: str, contract_revision: str, sha256: str, text: str) -> None:
         name = f"{map_key(task_id)}.results.jsonl"
@@ -1360,7 +1435,7 @@ class WorkmapStore:
             _would_apply(workmap, events)  # before the text is kept: a refused write leaves no orphan
             # The text is kept first, so the event never names a missing text, and only once the
             # map has room for the events, so a full map leaves no orphan text either.
-            revision = self._commit(handle, name, events, first=lambda: self._keep_text(
+            revision = self._commit(handle, name, events, records=records, first=lambda: self._keep_text(
                 task_id, node["id"], contract_revision, sha256, text))
         return {"task_id": task_id, "node": node["id"], "status": event["status"], "level": event["level"],
                 "revision": revision, "duplicate": False}
@@ -1395,7 +1470,7 @@ class WorkmapStore:
                      "status": "needs_attention" if node["status"] == "prepared" and count >= INVALID_LIMIT
                      else None}
             _would_apply(workmap, [event])
-            self._commit(handle, name, [event])
+            self._commit(handle, name, [event], records=records)
         return count
 
     def record_usage(self, task_id: object, node_id: object, *, contract_revision: str, valid: bool,
@@ -1404,9 +1479,16 @@ class WorkmapStore:
         transcript's usage counters, whether it was valid and the codes it was rejected with.
 
         The record is a line without a revision: it changes no status, level, count or revision,
-        and an identical one is not written twice, so the attempt's ``usage`` entry is all it
-        moves. It is kept for any attempt the node ever ran while the map is open; returns
-        whether a line was written.
+        so the attempt's ``usage`` entry is all it moves, and it moves it forwards only. A record
+        that is no further on than the one the node shows (``_usage_rank``) is not written: the
+        same one again, or a read of the transcript from before the one shown, which a submission
+        that wrote its event first can deliver last. So the call is safe to repeat. It is kept
+        for any attempt the node ever ran while the map is open; returns whether a line was
+        written.
+
+        The records have their own budget and take no room from the events (``_commit``). Once
+        it has no room left for a record of the longest kind, the map takes no further one:
+        ``usage_full``, which ``usage_spent`` tells a view from the log alone.
         """
         task_id = _task_id(task_id)
         # Each code as one line of at most CODE_MAX characters, as record_invalid keeps them.
@@ -1429,8 +1511,13 @@ class WorkmapStore:
                 raise WorkmapError("invalid_request", f"node {node['id']} never ran this contract")
             shown = next((entry for entry in node.get("usage", ())
                           if entry["contract_revision"] == contract_revision), None)
-            if shown is not None and (shown["valid"], shown["rejection_codes"], shown["counters"]) == (
-                    valid, record["rejection_codes"], counters):
+            if shown is not None and _usage_rank(valid, counters) <= _usage_rank(shown["valid"], shown["counters"]):
                 return False
-            self._append(handle, name, [{**record, "v": FORMAT_VERSION, "at": _iso(self.clock())}])
+            data = self._encode([{**record, "v": FORMAT_VERSION, "at": _iso(self.clock())}])
+            if len(data) > USAGE_RECORD_MAX:  # the room the budget keeps is for the longest record there is
+                raise WorkmapError("invalid_request", f"a usage record is at most {USAGE_RECORD_MAX} bytes")
+            if usage_spent(workmap):
+                raise WorkmapError("usage_full", f"the usage records of this map fill their {USAGE_MAX_BYTES} "
+                                                 "bytes; it keeps no further counters")
+            safe_store.append_line(handle, data, _log_limit(), self.directory / name)
         return True
