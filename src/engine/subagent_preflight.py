@@ -261,7 +261,9 @@ _QUOTE_MARKS = ("`'\"\N{LEFT SINGLE QUOTATION MARK}\N{RIGHT SINGLE QUOTATION MAR
 _PARENT = re.compile(
     r"\b(?:(?:cut|branched|forked|created)\s+(?:from|off)|based\s+on"
     r"|(?:parent|base)(?:\s+(?:branch|ref|commit))?\s*(?:[:=]|\bis\b))\s*"
-    rf"[{_QUOTE_MARKS}]?(?P<ref>[^\s{_QUOTE_MARKS}]+?)[{_QUOTE_MARKS}]?"
+    # A ref is at most 255 characters, so a run of parent keywords costs linear time; a longer token
+    # leaves the worktree unchecked.
+    rf"[{_QUOTE_MARKS}]?(?P<ref>[^\s{_QUOTE_MARKS}]{{1,255}}?)[{_QUOTE_MARKS}]?"
     rf"(?:[\s(,:@]{{1,8}}(?:(?:at|commit)\s+)?[{_QUOTE_MARKS}]?(?P<commit>[0-9a-f]{{7,40}})\b[{_QUOTE_MARKS}]?)?"
     r"[.,;:!?)\]]{0,3}(?!\S)", re.IGNORECASE)
 # The refs the check asks git about: a name of these characters (git allows feature+api) or a

@@ -1035,3 +1035,12 @@ async def test_the_tool_description_and_the_contract_document_name_every_code():
         assert f"`{code}`" in document, code
     assert "say in that entry that the result format is unchanged" in description
     assert "`worktree <absolute path>`" in description and "`cut from <ref> <commit>`" in description
+
+
+def test_a_parent_ref_is_read_up_to_255_characters_so_a_run_of_keywords_stays_linear():
+    # Each parent keyword starts a search for the ref; a bound on the ref keeps a long run of
+    # keywords linear, and a longer token leaves the worktree unchecked rather than read.
+    parent = subagent_preflight._PARENT
+    assert parent.search("cut from " + "a" * 255 + ".").group("ref") == "a" * 255
+    assert parent.search("cut from " + "a" * 256 + " and more") is None
+    assert parent.search("Work in /repos/w1 (cut from feature+api).").group("ref") == "feature+api"
