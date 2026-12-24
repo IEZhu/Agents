@@ -1768,8 +1768,11 @@ def test_a_carry_is_one_commit_of_events_every_reader_knows(store, tmp_path):
     assert {event["commit"] for event in events} == {21} and {event["by"] for event in events} == {"parent"}
     # A write torn anywhere applies none of it: the map is not there at all.
     assert store_module.fold(events[:-1]) is None
-    steps = store.history(NEXT).steps["docs"]
+    history = store.history(NEXT)
+    steps = history.steps["docs"]
     assert [(step["status"], step["op"]) for step in steps] == [("planned", "add_node"), ("blocked", "update_node")]
+    # The commit names a node in its add_node, its update_node and its edges: touched lists it once.
+    assert history.touched == ["goal", "write", "docs", "release", "survey", "bench", "notes", "api", "gate"]
 
 
 def test_a_carry_leaves_out_the_nodes_it_is_told_to(store):
