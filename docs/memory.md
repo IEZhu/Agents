@@ -715,14 +715,15 @@ its whole index and then arranges the rows (`src/memory/entry_actuality.py`):
   in `supersedes`: the row's own id, or the first of its `copies` when that is later.
 - **A replaced entry ranks below a listed entry that replaces it.** A replacement ranked below
   a row it replaces, directly or through a chain, moves up to that row's rank, and the rows
-  tied to it by such chains move down within the ranks they hold between them: each row counts
-  as ranking where the best-ranked of itself and the rows it replaces ranked, a replacement
-  comes before what it replaces, and otherwise the old order holds. Rows that are in order
-  stay, and a row tied to no other row keeps its rank. The replaced row names its replacements
-  in `superseded_by` (ids, newest first, at most ten), also one that `tag` or `machine` kept
-  out of the rows, which then moves nothing. Nothing is hidden. Entries that replace one
-  another in a circle, which dated entries cannot, keep their ranks, and so do the rows they
-  replace.
+  tied to it by such chains move down within the ranks they hold between them, each row sorted
+  by one key: the best of its own rank and the ranks of the listed ones it replaces, then the
+  length of the longest chain of replacements leading from it up to a listed one that replaces
+  it, zero when none does, the shorter first, then its own rank. Rows that are in order stay,
+  and a row tied to no other row keeps its rank. The replaced row names its replacements in
+  `superseded_by` (ids, newest first, at most ten), also one that `tag` or `machine` kept out
+  of the rows, which then moves nothing unless a listed entry replaces it in turn. Nothing is
+  hidden. Entries that replace one another in a circle, which dated entries cannot, keep their
+  ranks, and so do the rows they replace.
 
 After either rule the rows are no longer strictly ordered by `distance`. Pages (`offset`, `limit`)
 are cut from the arranged ranking, so a search ranks every indexed entry instead of one page.

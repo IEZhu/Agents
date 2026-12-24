@@ -220,6 +220,27 @@ def test_an_entry_that_is_not_among_the_rows_ties_no_rows_together():
     assert arranged[3]["superseded_by"] == [B, "f" * 12]
 
 
+def test_of_rows_with_one_best_rank_the_shorter_chain_comes_first():
+    """W1 and W2 replaced X and V replaced W2 (#876, review 3): the four count as ranking where X
+    ranked. V and W1, which no row replaces, keep their old order; W2, one replacement below V,
+    follows them; X, two below, comes last. U and U2 are tied to none of them and stay."""
+    X, V, U, W2, U2, W1 = (digit * 12 for digit in "012345")
+    ranked = [[X], [V], [U], [W2], [U2], [W1]]
+    assert rows_of(exchange(ranked, {X: (W1, W2), W2: (V,)}), ranked) == [V, W1, U, W2, U2, X]
+
+
+def test_an_entry_that_no_row_replaces_lengthens_no_chain():
+    """W1 and W2 replaced X; Z, which no row answers for, replaced W2 (#876, review 3). No row
+    replaces Z, so it ends no chain up to a row and W2 keeps its place before W1. A row that
+    replaces Z in turn carries the chain on, and W2 is then two replacements below it."""
+    X, W2, W1, Z, R = (digit * 12 for digit in "01279")
+    ranked = [[X], [W2], [W1]]
+    assert rows_of(exchange(ranked, {X: (W1, W2)}), ranked) == [W2, W1, X]
+    assert rows_of(exchange(ranked, {X: (W1, W2), W2: (Z,)}), ranked) == [W2, W1, X]
+    ranked = [[X], [W2], [W1], [R]]
+    assert rows_of(exchange(ranked, {X: (W1, W2), W2: (Z,), Z: (R,)}), ranked) == [W1, R, W2, X]
+
+
 def test_unrelated_replacements_are_settled_apart():
     ranked = [[A], [C], [B], [D]]
     assert rows_of(exchange(ranked, {A: (B,), C: (D,)}), ranked) == [B, D, A, C]
@@ -295,6 +316,79 @@ def test_an_exchange_is_a_reordering_that_moves_only_tied_rows():
         assert exchange([[entry_id] for entry_id in result], replaced_by) == list(range(len(ids)))
         moved += result != ids
     assert 100 < moved < 500  # the inputs exercise both a change and none
+
+
+# How the rows that chains tie together share out their ranks, in the words the docstring of
+# ``exchange``, docs/memory.md and docs/shared-memory.md share: three reviews found the prose of
+# ``exchange`` apart from its order (#876). The first test below keeps the three texts on these
+# words, the second checks the code against them.
+SORT_KEY = ("sorted by one key: the best of its own rank and the ranks of the listed ones it replaces, then the "
+            "length of the longest chain of replacements leading from it up to a listed one that replaces it, "
+            "zero when none does, the shorter first, then its own rank.")
+
+
+def test_the_three_texts_state_the_key_in_the_same_words():
+    root = Path(__file__).resolve().parents[1]
+    texts = {"exchange": exchange.__doc__,
+             **{name: (root / name).read_text(encoding="utf-8") for name in ("docs/memory.md", "docs/shared-memory.md")}}
+    for name, text in texts.items():
+        assert SORT_KEY in " ".join(text.split()), name
+
+
+def test_tied_rows_take_their_ranks_in_the_order_of_the_stated_key():
+    """Over random rankings and relations, with entries that are not among the rows: the key of
+    SORT_KEY, computed here from the relation alone, orders each group of rows that chains tie
+    together within the ranks the group holds; and an entry that no row replaces moves nothing."""
+    randomness = random.Random(1876)
+    for _ in range(600):
+        entries = [f"{index:012x}" for index in range(randomness.randint(1, 12))]  # a later id is a later entry
+        replaced_by = {}
+        for index, entry_id in enumerate(entries):
+            later = entries[index + 1:]
+            chosen = randomness.sample(later, randomness.randint(0, min(2, len(later))))
+            if chosen:
+                replaced_by[entry_id] = tuple(chosen)
+        ids = randomness.sample(entries, randomness.randint(1, len(entries)))  # the rows, best first
+        rank = {entry_id: index for index, entry_id in enumerate(ids)}
+
+        def above(entry_id):  # every entry that replaces it, directly or through a chain
+            found, queue = set(), [entry_id]
+            while queue:
+                for replacer in replaced_by.get(queue.pop(), ()):
+                    if replacer not in found:
+                        found.add(replacer)
+                        queue.append(replacer)
+            return found
+
+        def chain(entry_id):  # the longest chain of replacements from it up to a row; None without one
+            lengths = [1 + length for replacer in replaced_by.get(entry_id, ())
+                       if (length := chain(replacer)) is not None]
+            return max(lengths, default=0 if entry_id in rank else None)
+
+        replacing = {entry_id: above(entry_id) & set(ids) for entry_id in ids}
+        best = {entry_id: min([rank[entry_id], *(rank[other] for other in ids if entry_id in replacing[other])])
+                for entry_id in ids}
+        expected, grouped = list(ids), set()
+        for start in ids:
+            if start in grouped:
+                continue
+            group, queue = {start}, [start]
+            while queue:
+                current = queue.pop()
+                for other in ids:
+                    if other not in group and (other in replacing[current] or current in replacing[other]):
+                        group.add(other)
+                        queue.append(other)
+            grouped |= group
+            in_order = sorted(group, key=lambda entry_id: (best[entry_id], chain(entry_id), rank[entry_id]))
+            for position, entry_id in zip(sorted(rank[member] for member in group), in_order):
+                expected[position] = entry_id
+        ranked = [[entry_id] for entry_id in ids]
+        assert rows_of(exchange(ranked, replaced_by), ranked) == expected, (ids, replaced_by)
+        outside = dict(replaced_by)
+        for entry_id in randomness.sample(entries, randomness.randint(1, min(3, len(entries)))):
+            outside[entry_id] = (*outside.get(entry_id, ()), "f" * 12)  # no row answers for it or replaces it
+        assert exchange(ranked, outside) == exchange(ranked, replaced_by), (ids, outside)
 
 
 # --- copies of one turn -------------------------------------------------------------------------
@@ -427,6 +521,67 @@ def test_of_replaced_copies_of_one_second_the_one_no_copy_replaces_stays():
         arranged = arrange(ranked, {A: (B,), B: (C,)})
         assert ids(arranged) == [C, "1" * 12, B], ids(arranged)
         assert arranged[2]["superseded_by"] == [C]
+
+
+def test_of_chained_answers_of_one_second_the_latest_speaks_for_the_turn():
+    """A, M and B were logged in one second, A and B answering one request: M replaced A, B
+    replaced M, and a day later C replaced B (#876, review 3). B is the latest of the three in
+    the order one second gives them, so its row stands below C and M below it, whichever copy is
+    nearer the query and also when M is filtered out, never A's row above both."""
+    second, day_later = "2026-12-07T10:00:00+00:00", "2026-12-08T10:00:00+00:00"
+    middle = "a" + "b" * 11  # between A and B: an entry replaces one of its own second only when that id is lower
+    relation = replacements([entry(A, second), entry(middle, second, [A]), entry(B, second, [middle]),
+                             entry(C, day_later, [B])])
+    assert relation == {A: (middle,), middle: (B,), B: (C,)}
+    copies = [row(A, second, "the request"), row(B, second, "the request")]
+    correction, again = row(middle, second, "a correction"), row(C, day_later, "the request, answered again")
+    for ranked in ([copies[0], correction, copies[1], again], [copies[1], correction, copies[0], again]):
+        arranged = arrange(ranked, relation)
+        assert ids(arranged) == [C, B, middle], ids(arranged)
+        assert arranged[1]["copies"] == [{"id": A, "timestamp": second}]
+        assert arranged[1]["superseded_by"] == [C] and arranged[2]["superseded_by"] == [B]
+    for ranked in (copies + [again], copies[::-1] + [again]):
+        arranged = arrange(ranked, relation)
+        assert ids(arranged) == [C, B], ids(arranged)
+        assert arranged[1]["copies"] == [{"id": A, "timestamp": second}]
+
+
+def test_no_row_stands_for_an_answer_that_its_own_copies_replace():
+    """Over random journals whose answers mostly share one second, with the relation that
+    replacements derives from them: no row stands for an answer that one of its copies replaces,
+    directly or through a chain, and no row ranks above a row that replaces it as exchange reads
+    a chain, from a row's own id on."""
+    randomness = random.Random(876)
+    times = ("2026-12-07T10:00:00+00:00", "2026-12-07T10:00:00+00:00", "2026-12-08T09:00:00+00:00")
+    for _ in range(600):
+        names = randomness.sample([f"{index:012x}" for index in range(16)], randomness.randint(3, 6))
+        journal = [entry(entry_id, randomness.choice(times),
+                         randomness.sample([other for other in names if other != entry_id], randomness.randint(1, 2)))
+                   for entry_id in names]
+        relation = replacements(journal)
+        intents = {entry_id: randomness.choice(("the request", "a correction")) for entry_id in names}
+        listed = randomness.sample(journal, randomness.randint(1, len(journal)))
+        arranged = arrange([row(found.id, found.timestamp, intents[found.id]) for found in listed], relation)
+        position = {found["id"]: index for index, found in enumerate(arranged)}
+        holder = {copy["id"]: found["id"] for found in arranged for copy in found.get("copies", ())}
+        holder.update((found["id"], found["id"]) for found in arranged)
+        for found in arranged:
+            own, copies = found["id"], {copy["id"] for copy in found.get("copies", ())}
+            chained, queue = set(), [own]
+            while queue:
+                for replacer in relation.get(queue.pop(), ()):
+                    if replacer not in chained:
+                        chained.add(replacer)
+                        queue.append(replacer)
+            assert not chained & copies, (journal, listed, arranged)
+            seen, queue = {own}, [own]
+            while queue:
+                for replacer in relation.get(queue.pop(), ()):
+                    step = holder.get(replacer, replacer)  # a copy carries the chain on by its row's own id
+                    if step not in seen:
+                        seen.add(step)
+                        queue.append(step)
+                        assert position.get(step, -1) < position[own], (journal, listed, arranged)
 
 
 def test_a_long_run_of_copies_lists_the_newest_and_counts_the_rest():
@@ -714,6 +869,14 @@ def test_a_moment_of_a_note_is_never_longer_than_a_time_can_be():
     assert native.actuality({"metadata": {"observed_at": long, "valid_until": exact}}) == {"valid_until": exact}
 
 
+def test_a_moment_of_a_note_is_tested_for_its_type_before_it_becomes_text():
+    """An integer of more than 4,300 digits cannot become text (#876, review 3): such a moment is
+    left out and the note's other keys are kept."""
+    huge = 16 ** 4000  # what YAML makes of an unquoted hexadecimal number of 4,000 digits
+    moments = {"observed_at": huge, "valid_until": 20270131, "review_by": "2027-01-15"}
+    assert native.actuality({"metadata": moments}) == {"review_by": "2027-01-15"}
+
+
 def test_a_fact_shows_what_its_note_says_and_what_replaced_it(memory):
     facts = {fact["name"]: fact for fact in memory()["facts"]}
     assert facts["deploy-new"]["actuality"] == {
@@ -747,6 +910,21 @@ def test_a_note_that_names_itself_replaces_nothing(tmp_path):
     [fact] = shared.read(root=root, stores=[native.Store(claude.resolve(), "claude", "~/.claude")], index=index,
                          semantic=False)["facts"]
     assert fact["actuality"] == {"supersedes": ["plan.md"]} and "superseded_by" not in fact
+
+
+def test_a_note_with_a_huge_number_for_a_moment_is_served_without_it(tmp_path):
+    """The note is a fact without that key, not a file counted unreadable (#876, review 3)."""
+    root = tmp_path / "work" / "alpha"
+    claude = tmp_path / "home" / ".claude"
+    own = claude / "projects" / native.project_name(root) / "memory"
+    for directory in (root, own):
+        directory.mkdir(parents=True)
+    put(own / "plan.md", note("plan", "the plan", observed_at="0x" + "f" * 4000, review_by="2027-01-15"))
+    index = shared.SharedMemoryIndex(str(tmp_path / "index"), embed_texts=pytest.fail, embed_query=pytest.fail)
+    payload = shared.read(root=root, stores=[native.Store(claude.resolve(), "claude", "~/.claude")], index=index,
+                          semantic=False)
+    assert [(fact["name"], fact["actuality"]) for fact in payload["facts"]] == [("plan", {"review_by": "2027-01-15"})]
+    assert not payload.get("skipped"), payload.get("skipped")
 
 
 def test_a_note_replaces_only_notes_of_its_own_memory_directory(memory):

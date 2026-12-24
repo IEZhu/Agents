@@ -217,9 +217,16 @@ def actuality(meta: dict) -> dict:
     metadata = metadata_of(meta)
     out = {}
     for name in ACTUALITY_MOMENTS:
-        text = (field_text(metadata.get(name)) or "").strip()
-        if text and len(text) <= MOMENT_CHARS and timestamp_of(metadata.get(name)) is not None:
-            out[name] = text
+        value = metadata.get(name)
+        if isinstance(value, str):
+            value = value.strip()
+            if len(value) > MOMENT_CHARS:
+                continue
+        # The type is tested before the value becomes text: ``timestamp_of`` takes only a date, a
+        # time or a string, and the text of another value can fail, as that of an integer of more
+        # than 4,300 digits does (``ValueError``), which would make the whole note unreadable.
+        if timestamp_of(value) is not None:
+            out[name] = field_text(value)
     named = metadata.get("supersedes")
     names = []
     for item in [named] if isinstance(named, str) else named if isinstance(named, list) else []:
