@@ -176,12 +176,14 @@ def record_submission(contract: dict, result, response: ValidationResponse, *, h
     """Record a submission against a contract the server stored; a refusal leaves the result's validity alone.
 
     ``usage`` is the usage counters of the transcript the result was read from, None when it came
-    from none. They are kept only with a submission the node took: a result it refused still
-    writes nothing. No other tool puts counters on a node. The event and the usage are two
-    writes, and the second can fail, or land after another submission's. So the same result
-    again, which records no second result, still offers its counters, and the store keeps them
-    only when the node holds none for the attempt or holds an earlier read: a retry restores
-    what a failed write lost, and an earlier read never replaces a later one.
+    from none, and None from the server when the result named another task, attempt or contract,
+    whose transcript is not known to be this attempt's. They are kept only with a submission the
+    node took: a result it refused still writes nothing. No other tool puts counters on a node.
+    The event and the usage are two writes, and the second can fail, or land after another
+    submission's. So the same result again, which records no second result, still offers its
+    counters, and the store keeps them only when they would take the place of what the node
+    shows for the attempt: a retry restores what a failed write lost, an earlier read never
+    replaces a later one, and an invalid submission's counters never replace the result's.
     """
     binding = contract["workmap"]
     store = WorkmapStore(binding["root"])
@@ -213,10 +215,10 @@ def _keep_usage(contract: dict, response: ValidationResponse, usage: dict | None
     from, with the rejection codes of an invalid one (#893); nothing when it came from none.
 
     The record changes no status and no revision, and the call is safe to repeat: the store
-    writes a record only when it is further on than the one the node shows. A map that does not
-    take it never changes the submission's answer: the refusal is logged by its code, such as
-    usage_full once the map's usage records have spent their budget, which the node record
-    then says too.
+    writes a record only when it would take the place of the one the node shows. A map that
+    does not take it never changes the submission's answer: the refusal is logged by its code,
+    such as usage_full once the map's usage records have spent their budget, which the node
+    record then says too.
     """
     if usage is None:
         return

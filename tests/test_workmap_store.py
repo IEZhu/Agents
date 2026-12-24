@@ -411,10 +411,17 @@ def contents(path):
     return path.read_bytes() if path.exists() else None
 
 
+def cap(monkeypatch, limit):
+    """Cap every file of the store at ``limit`` bytes and leave the usage records no share of it,
+    so a map's events have the whole cap, as they had before usage records (#1048)."""
+    monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", 0)
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", limit)
+
+
 def test_a_full_map_refuses_an_apply_and_changes_nothing(store, tmp_path, monkeypatch):
     plan(store)
     before = contents(map_file(tmp_path))
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(before) + 50)
+    cap(monkeypatch, len(before) + 50)
     with pytest.raises(WorkmapError) as raised:
         store.apply(TASK, [{"op": "add_node", "id": "late", "title": "One node too many"}])
     assert raised.value.code == "store_full"
@@ -433,7 +440,7 @@ def test_a_full_store_refuses_a_result_and_changes_neither_file(store, tmp_path,
     # results: the long text no longer fits its file, though the event would fit the map.
     limit = len(before[0]) + 50 if full == "map" else len(before[1]) + len(text) // 2
     assert limit > max(len(before[0]), 2 * len(before[1]) if full == "map" else len(before[1]))
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", limit)
+    cap(monkeypatch, limit)
     with pytest.raises(WorkmapError) as raised:
         submit(store, node="write", revision=SECOND, text=text)
     assert raised.value.code == "store_full"
@@ -456,16 +463,21 @@ def test_keeping_a_result_does_not_parse_the_results_file(store, monkeypatch):
 
 
 def test_an_oversized_map_is_an_unsafe_store(store, tmp_path, monkeypatch):
-    """A log may hold its events' budget and its usage records' own beside it (#1048): it is
-    read up to the two together and unsafe past them."""
+    """A log is read up to the store's cap and is unsafe one byte past it. The usage records'
+    budget is a share of that cap and no room beside it (#1048): it widens no read, and a write
+    refuses such a log as a read does."""
     plan(store)
-    monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", 10)
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(contents(map_file(tmp_path))) - 10)
+    before = contents(map_file(tmp_path))
+    assert store_module.USAGE_MAX_BYTES > 0
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(before))
     assert store.load(TASK).revision == 5
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(contents(map_file(tmp_path))) - 11)
-    with pytest.raises(WorkmapError) as raised:
-        store.load(TASK)
-    assert raised.value.code == "unsafe_store"
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", len(before) - 1)
+    for touch in (lambda: store.load(TASK), lambda: store.history(TASK),
+                  lambda: store.apply(TASK, [{"op": "update_node", "id": "write", "summary": "One more"}])):
+        with pytest.raises(WorkmapError) as raised:
+            touch()
+        assert raised.value.code == "unsafe_store"
+    assert contents(map_file(tmp_path)) == before
 
 
 def test_concurrent_writers_number_every_revision_once(tmp_path):

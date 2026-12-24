@@ -9,7 +9,9 @@ execution and per validation of such a contract, in the installation's
 contract by the first 16 characters of its revision.
 A validation also keeps the codes an invalid result was rejected with and, when the result was
 read from a worker's transcript, that transcript's usage counters (``src/transcript_usage.py``,
-#893): numbers and a model id, never the text they were counted from. A write failure is logged
+#893): numbers and a model id, never the text they were counted from. The server passes none
+for a result that named another task, attempt or contract, so a transcript that is not known
+to be this contract's worker's is never counted under it. A write failure is logged
 and never fails the tool call. ``summarize`` shows per client, tier and model how often light
 workers were accepted without escalation, counting one outcome per contract (its last
 validation, so a worker's own self-checks before the parent's do not count again), both as
@@ -97,8 +99,9 @@ def record_prepared(package) -> None:
 
 def record_validation(outcome, *, usage: dict | None = None) -> None:
     """One line for a validation of a tiered contract. ``usage`` is the usage counters of the
-    transcript the result was read from, None when it came from no transcript; ``model`` beside
-    it stays the model the tier planned, ``usage.model`` the one the transcript names."""
+    transcript the result was read from, None when it came from no transcript or the server
+    withheld them from a result that named another contract; ``model`` beside it stays the model
+    the tier planned, ``usage.model`` the one the transcript names."""
     if outcome is None:
         return
     escalation = outcome.escalation

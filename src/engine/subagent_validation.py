@@ -140,6 +140,17 @@ def rejection_codes(errors: list[Diagnostic]) -> list[str]:
     return list(dict.fromkeys(error.code for error in errors))
 
 
+def names_another_contract(errors: list[Diagnostic]) -> bool:
+    """Whether a response's diagnostics say the result carries another identity than the retained
+    contract's: another task, attempt, bundle or contract (``identity_mismatch``, which ``capped``
+    reports first, so the cap does not drop it).
+
+    A transcript such a result was read from is not known to be this contract's worker's: it
+    may be another worker's, handed in by mistake. So its usage counters are kept nowhere
+    under this contract, neither in the tier ledger nor on a work-map node (#1048)."""
+    return any(error.code == "identity_mismatch" for error in errors)
+
+
 def decides_next_action(reported: Diagnostic) -> bool:
     """Whether this diagnostic is an identity or a status one, which outrank the per-line ones."""
     return reported.path in DECIDING_PATHS or reported.code in DECIDING_CODES

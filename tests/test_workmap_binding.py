@@ -8,7 +8,7 @@ import pytest
 from pydantic import ValidationError
 
 import src.server as server
-from src import transcript_usage
+from src import safe_store, transcript_usage
 from src.engine import config as engine_config
 from src.workmap import store as store_module
 from src.workmap.store import WorkmapStore, map_key
@@ -1022,13 +1022,15 @@ def test_the_store_keeps_a_usage_record_only_for_a_contract_its_node_ran(served)
             store.record_usage(TASK, node, **{**kept, **changes})
         assert getattr(error.value, "code", None) == code, (node, changes)
     assert map_bytes(served) == before
-    # An invalid result keeps its codes with its counters, each cut to one line as the invalid event's are.
+    # An invalid result keeps its codes with its counters, each cut to one line as the invalid
+    # event's are: here that of a second attempt, since the first one's entry is its result's.
+    store.record_prepared(TASK, "map-code", contract_revision="c" * 64, attempt_id="2", complexity=None)
     later = {**COUNTED, "responses": 4}
-    assert store.record_usage(TASK, "map-code", contract_revision="a" * 64, valid=False,
+    assert store.record_usage(TASK, "map-code", contract_revision="c" * 64, valid=False,
                               rejection_codes=["schema forged:\nline", "x" * 200, 7], counters=later) is True
-    entry = store.load(TASK).nodes["map-code"]["usage"][0]
-    assert (entry["valid"], entry["rejection_codes"], entry["counters"]) == (
-        False, ["schema forged: line", "x" * 80], later)
+    entry = store.load(TASK).nodes["map-code"]["usage"][1]
+    assert (entry["attempt_id"], entry["valid"], entry["rejection_codes"], entry["counters"]) == (
+        "2", False, ["schema forged: line", "x" * 80], later)
     store.apply(TASK, [{"op": "close"}])
     with pytest.raises(Exception) as error:
         store.record_usage(TASK, "map-code", **{**kept, "counters": {**COUNTED, "responses": 9}})
@@ -1166,17 +1168,20 @@ async def test_an_invalid_submission_sent_again_restores_counters_whose_write_fa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("last", ["valid", "invalid"])
-@pytest.mark.parametrize("later", ["valid", "invalid"])
-async def test_usage_writes_that_interleave_leave_the_later_read_on_the_node(worker_tree, served, tmp_path,
-                                                                             monkeypatch, later, last):
+@pytest.mark.parametrize("larger", ["valid", "invalid"])
+async def test_usage_writes_that_interleave_leave_the_results_counters_on_the_node(worker_tree, served, tmp_path,
+                                                                                   monkeypatch, larger, last):
     """#1048: a submission's event and its usage are two writes, so the usage writes of two
     submissions of one contract can land in either order. Whichever lands last, the node keeps
-    the counters of the later read of the transcript, with the submission they came with."""
+    the counters of the transcript its result was read from, also when the invalid submission
+    came from a transcript with more responses, such as another worker's: a record names no
+    transcript, so more responses do not make it a later read of the accepted one."""
     receipt = await call("get_subagent_context", request(workmap_node="map-code"))
     revision = receipt["contract_revision"]
     texts = {"valid": text_result_for(receipt), "invalid": "not a result"}
-    refs = {kind: (grown_transcript if kind == later else transcript_of)(tmp_path, text, name=f"agent-{kind}.jsonl")
+    refs = {kind: (grown_transcript if kind == larger else transcript_of)(tmp_path, text, name=f"agent-{kind}.jsonl")
             for kind, text in texts.items()}
+    counted = {kind: GROWN if kind == larger else COUNTED for kind in texts}
     held = {}
     keep = server.workmap_binding._keep_usage
     monkeypatch.setattr(server.workmap_binding, "_keep_usage",
@@ -1189,21 +1194,22 @@ async def test_usage_writes_that_interleave_leave_the_later_read_on_the_node(wor
     # Then the two usage writes, the one ``last`` names after the other.
     for valid in ((False, True) if last == "valid" else (True, False)):
         keep(*held[valid])
-    codes = list(dict.fromkeys(error["code"] for error in rejected["errors"]))
     assert node_of(served)["usage"] == [{
-        "attempt_id": "1", "contract_revision": revision, "valid": later == "valid",
-        "rejection_codes": [] if later == "valid" else codes, "counters": GROWN}]
+        "attempt_id": "1", "contract_revision": revision, "valid": True, "rejection_codes": [],
+        "counters": counted["valid"]}]
     assert WorkmapStore(served).history(TASK).workmap.nodes["map-code"]["usage"] == node_of(served)["usage"]
-    # The earlier read is written only when it came first: after the later one it tells the node nothing.
-    assert [record["counters"] for record in usage_records(served)] == ([COUNTED, GROWN] if last == later
-                                                                         else [GROWN])
+    # The invalid submission's record is written only when it came first: after the result's it
+    # tells the node nothing, however many responses it counts.
+    assert [(record["valid"], record["counters"]) for record in usage_records(served)] == (
+        [(False, counted["invalid"]), (True, counted["valid"])] if last == "valid" else [(True, counted["valid"])])
     assert node_of(served)["status"] == "validated"
 
 
 def test_a_contracts_usage_never_moves_backwards(served):
-    """#1048: of an attempt's records the node shows the one whose counters are furthest on, the
-    responses first, then the other counts, then the duration, and at equal counters a valid
-    submission's before an invalid one's. A record that is not further on is not written."""
+    """#1048: of an attempt's records the node shows a valid submission's before any invalid
+    one's, and of two alike the one whose counters are further on: the responses first, then the
+    other counts, then the duration. A record that would not take the shown one's place is not
+    written."""
     store = WorkmapStore(served)
     store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
     valid, invalid = {"valid": True, "rejection_codes": []}, {"valid": False, "rejection_codes": ["schema"]}
@@ -1215,31 +1221,42 @@ def test_a_contracts_usage_never_moves_backwards(served):
         entry = store.load(TASK).nodes["map-code"]["usage"][0]
         return entry["counters"], entry["valid"]
 
-    assert record(GROWN, invalid) is True
-    before = map_bytes(served)
     earlier = (COUNTED, {**GROWN, "responses": 3, "output_tokens": 9000}, {**GROWN, "output_tokens": 361},
                {**GROWN, "tool_calls": 1}, {**GROWN, "duration_s": 1199}, {**GROWN, "duration_s": None})
+    further = {**GROWN, "responses": 5, "input_tokens": 1, "duration_s": None}
+    # Among invalid submissions the counters decide, and only forwards.
+    assert record(GROWN, invalid) is True
+    before = map_bytes(served)
     for counters in earlier:
-        for label in (valid, invalid):
-            assert record(counters, label) is False, (counters, label)
+        assert record(counters, invalid) is False, counters
     assert record(GROWN, {"valid": False, "rejection_codes": ["other"]}) is False  # the same read again
     assert map_bytes(served) == before and shown() == (GROWN, False)
-    # At equal counters a valid submission's record takes an invalid one's place, never the reverse.
-    assert record(GROWN, valid) is True and shown() == (GROWN, True)
-    assert record(GROWN, invalid) is False and shown() == (GROWN, True)
-    # More responses are a later read whatever the other counts say, with a valid result or not.
-    further = {**GROWN, "responses": 5, "input_tokens": 1, "duration_s": None}
+    # More responses are a later read whatever the other counts say.
     assert record(further, invalid) is True and shown() == (further, False)
+    # The result's record takes an invalid one's place whatever the two count: the invalid
+    # submission may have come from another worker's transcript, with more responses.
+    assert record(COUNTED, valid) is True and shown() == (COUNTED, True)
+    # No invalid one takes its place again, with the same counters or with more.
+    before = map_bytes(served)
+    for counters in (COUNTED, GROWN, further, {**further, "responses": 50}):
+        assert record(counters, invalid) is False, counters
+    assert map_bytes(served) == before and shown() == (COUNTED, True)
+    # The result's own records are reads of one transcript: among them the counters decide again.
+    assert record(GROWN, valid) is True and shown() == (GROWN, True)
+    for counters in earlier:
+        assert record(counters, valid) is False, counters
+    assert record(GROWN, valid) is False and shown() == (GROWN, True)
     # The fold holds a log to the same rule: lines a server without it wrote in another order, one
     # of them with a field of a later version that no UTF-8 line could hold unescaped.
     line = {"v": 1, "op": "usage", "by": "server", "at": "2026-12-08T10:00:00Z", "id": "map-code",
-            "contract_revision": "a" * 64, "valid": True, "rejection_codes": []}
+            "contract_revision": "a" * 64}
     with (served / "data" / "workmap" / f"{map_key(TASK)}.jsonl").open("a", encoding="utf-8") as stream:
-        for counters in (COUNTED, GROWN, {**further, "responses": 4}):
-            stream.write(json.dumps({**line, "counters": counters, "note": "\ud800"}) + "\n")
-    assert shown() == (further, False)
-    assert WorkmapStore(served).history(TASK).workmap.nodes["map-code"]["usage"][0]["counters"] == further
-    assert record(GROWN, valid) is False and len(usage_records(served)) == 6
+        for label, counters in ((invalid, {**further, "responses": 9}), (valid, COUNTED), (invalid, GROWN)):
+            stream.write(json.dumps({**line, **label, "counters": counters, "note": "\ud800"}) + "\n")
+    assert shown() == (GROWN, True)
+    assert WorkmapStore(served).history(TASK).workmap.nodes["map-code"]["usage"] == store.load(TASK).nodes[
+        "map-code"]["usage"]
+    assert record({**further, "responses": 99}, invalid) is False and len(usage_records(served)) == 7
 
 
 def commit_alone(store):
@@ -1268,10 +1285,11 @@ EVENTS = {
 @pytest.mark.parametrize("kind", list(EVENTS))
 def test_an_event_fits_a_log_exactly_when_it_fits_that_log_without_its_usage_records(tmp_path, monkeypatch, kind,
                                                                                      torn):
-    """#1048: usage records are charged to a budget of their own, so none takes room from an
-    event. The same event is refused one byte short of its room and taken at exactly its room, on
-    a log that holds usage records as on its twin that holds none, also where a torn line made
-    the first write after it add the newline that ends it."""
+    """#1048: usage records are charged to their own share of the log's cap, so none takes room
+    from an event: the events have what the cap leaves beside that share, whatever the usage
+    records hold. The same event is refused one byte short of its room and taken at exactly its
+    room, on a log that holds usage records as on its twin that holds none, also where a torn
+    line made the first write after it add the newline that ends it."""
     def log(name):
         return tmp_path / name / "data" / "workmap" / f"{map_key(TASK)}.jsonl"
 
@@ -1302,8 +1320,12 @@ def test_an_event_fits_a_log_exactly_when_it_fits_that_log_without_its_usage_rec
     event = EVENTS[kind]
     event(probe)  # how much room the event takes on the log without usage records, measured on a third twin
     room = size("probe") - size("bare")
+    # After a torn line the first usage record added the newline that ends it, which is no usage.
+    usage = size("counted") - size("bare") - (1 if torn else 0)
+    assert usage == counted.load(TASK).usage_bytes
+    budget = size("bare") + room  # the events' budget that leaves this event exactly its room
     for short, fits in ((1, False), (0, True)):
-        monkeypatch.setattr(store_module, "MAX_STORE_BYTES", size("bare") + room - short)
+        monkeypatch.setattr(store_module, "MAX_STORE_BYTES", store_module.USAGE_MAX_BYTES + budget - short)
         for name, store in (("bare", bare), ("counted", counted)):
             before = size(name)
             if fits:
@@ -1313,7 +1335,8 @@ def test_an_event_fits_a_log_exactly_when_it_fits_that_log_without_its_usage_rec
                     event(store)
                 assert refused.value.code == "store_full" and size(name) == before, name
     assert events(counted) == events(bare) == events(probe)
-    assert size("bare") == store_module.MAX_STORE_BYTES < size("counted")
+    assert size("bare") == budget == store_module.MAX_STORE_BYTES - store_module.USAGE_MAX_BYTES
+    assert size("counted") == budget + usage <= store_module.MAX_STORE_BYTES
     # The events' budget is spent on both now. The usage records' own still takes one, and the
     # events are refused on both as before it.
     assert counted_usage({**GROWN, "responses": 5}) is True
@@ -1323,6 +1346,7 @@ def test_an_event_fits_a_log_exactly_when_it_fits_that_log_without_its_usage_rec
             store.apply(TASK, [{"op": "update_node", "id": "write", "summary": "One more event"}])
         assert refused.value.code == "store_full" and size(name) == before, name
     assert counted.load(TASK).nodes["map-code"]["usage"][0]["counters"]["responses"] == 5
+    assert budget < size("counted") <= store_module.MAX_STORE_BYTES
 
 
 def test_a_usage_line_too_deep_to_write_again_counts_no_bytes(monkeypatch):
@@ -1343,7 +1367,8 @@ def test_a_usage_line_too_deep_to_write_again_counts_no_bytes(monkeypatch):
 def test_the_usage_records_have_a_budget_of_their_own(tmp_path, monkeypatch):
     """#1048: usage records fill their own budget and no more. One is written only while that
     budget has room for a record of the longest kind, so a spent budget refuses every further
-    record alike, the node record says so, and the events keep their room."""
+    record alike, the node record says so, and the events keep their room. The budget is a share
+    of the log's cap, so the log stays within what a read accepts."""
     store = WorkmapStore(tmp_path, clock=lambda: 1_800_000_000.0)
     store.apply(TASK, [{"op": "add_node", "id": "map-code", "title": "Map the code"}])
     store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
@@ -1376,24 +1401,24 @@ def test_the_usage_records_have_a_budget_of_their_own(tmp_path, monkeypatch):
     assert log.stat().st_size - events == 3 * line == store.load(TASK).usage_bytes
     assert store.load(TASK).nodes["map-code"]["usage"][0]["counters"]["responses"] == 5
     assert record(5) is False and record(4) is False  # nothing new is no refusal, full or not
-    # A full usage budget refuses no event, and the log stays within both budgets together.
+    # A full usage budget refuses no event.
     assert store.record_invalid(TASK, "map-code", contract_revision="a" * 64, codes=["schema"]) == 1
-    assert log.stat().st_size <= store_module.MAX_STORE_BYTES + store_module.USAGE_MAX_BYTES
-    # A budget set below what the records already hold still bounds the file: the events pay for
-    # the excess, so the log never grows past what a read accepts.
-    held = log.stat().st_size - 3 * line
-    monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", line)
-    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", held + 2 * line + 10)
-    assert log.stat().st_size + 10 == store_module.MAX_STORE_BYTES + store_module.USAGE_MAX_BYTES
-    with pytest.raises(store_module.WorkmapError) as refused:
-        store.record_invalid(TASK, "map-code", contract_revision="a" * 64, codes=["schema"])
-    assert refused.value.code == "store_full" and store.load(TASK).invalid == {"a" * 64: 1}
+    assert log.stat().st_size <= store_module.MAX_STORE_BYTES
     # A record longer than the room kept for one is never written, whatever the budget holds.
     monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", 100 * line)
     monkeypatch.setattr(store_module, "USAGE_RECORD_MAX", line - 1)
     with pytest.raises(store_module.WorkmapError) as refused:
         record(7)
     assert refused.value.code == "invalid_request"
+    # A budget set below what the records already hold still bounds the file: the events pay for
+    # the excess, so the log never grows past the cap, which is all a read accepts.
+    full = log.stat().st_size
+    monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", line)
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", full + 10)
+    with pytest.raises(store_module.WorkmapError) as refused:
+        store.record_invalid(TASK, "map-code", contract_revision="a" * 64, codes=["schema"])
+    assert refused.value.code == "store_full" and log.stat().st_size == full
+    assert store.load(TASK).invalid == {"a" * 64: 1}
 
 
 def test_the_longest_usage_record_the_store_admits_fits_the_room_kept_for_one(tmp_path):
@@ -1432,3 +1457,178 @@ async def test_a_submission_is_recorded_without_counters_once_the_usage_records_
     assert "usage" not in node_of(served) and usage_records(served) == []
     assert "usage_full" in caplog.text
     assert USAGE_FULL in await node_view()
+
+
+# --- one cap for the whole log, and no counters of another contract's transcript (#1048) ---------
+
+
+def prepared_twin(root):
+    """A map with one node prepared, and its log, written by a clock that stands still: two of
+    them hold the same bytes, so a write measured on one takes as many on the other."""
+    root.mkdir()
+    store = WorkmapStore(root, clock=lambda: 1_800_000_000.0)
+    store.apply(TASK, [{"op": "add_node", "id": "map-code", "title": "Map the code"}])
+    store.record_prepared(TASK, "map-code", contract_revision="a" * 64, attempt_id="1", complexity=None)
+    return store, root / "data" / "workmap" / f"{map_key(TASK)}.jsonl"
+
+
+def test_a_log_filled_to_both_budgets_is_within_the_20_mib_every_version_reads(tmp_path):
+    """#1048, with the sizes an installation has. The usage records fill their megabyte, with
+    the longest records there are, and everything else the nineteen beside it. The log then
+    holds no more than the 20 MiB a read accepts, in this version and in the one before usage
+    records, which refuses a larger log whole. An event that fits the events' budget is taken
+    with the usage budget spent, and after it neither budget takes a byte more."""
+    mib = 1024 * 1024
+    assert (store_module.MAX_STORE_BYTES, store_module.USAGE_MAX_BYTES) == (20 * mib, mib)
+    (store, log), (probe, probe_log) = prepared_twin(tmp_path / "filled"), prepared_twin(tmp_path / "probe")
+    bare = log.stat().st_size
+
+    def record(responses):
+        return store.record_usage(TASK, "map-code", contract_revision="a" * 64, valid=False,
+                                  rejection_codes=["\x00" * 80] * 20, counters={**COUNTED, "responses": responses})
+
+    def last_event(target):
+        return target.apply(TASK, [{"op": "update_node", "id": "map-code", "summary": "The last event that fits"}])
+
+    with pytest.raises(store_module.WorkmapError) as refused:
+        for responses in range(1, 200):  # each just under ten kilobytes: the budget has room for about a hundred
+            record(responses)
+    assert refused.value.code == "usage_full"
+    usage = log.stat().st_size - bare
+    assert mib - store_module.USAGE_RECORD_MAX < usage <= mib and usage == store.load(TASK).usage_bytes
+    # Whatever is no usage record is charged as the events are, so a line that no version parses
+    # stands in for nineteen megabytes of them, short of their budget by exactly one event, whose
+    # bytes the twin measures.
+    last_event(probe)
+    room = probe_log.stat().st_size - bare
+    budget = store_module.MAX_STORE_BYTES - store_module.USAGE_MAX_BYTES
+    with log.open("ab") as stream:
+        stream.write(b"#" * (budget - bare - room - 1) + b"\n")
+    last_event(store)
+    size = log.stat().st_size
+    assert size == budget + usage and 20 * mib - store_module.USAGE_RECORD_MAX < size <= 20 * mib
+    with pytest.raises(store_module.WorkmapError) as refused:
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "summary": "One more"}])
+    assert refused.value.code == "store_full"
+    with pytest.raises(store_module.WorkmapError) as refused:
+        record(responses)
+    assert refused.value.code == "usage_full" and log.stat().st_size == size
+    node = store.load(TASK).nodes["map-code"]
+    assert node["summary"] == "The last event that fits" and node["usage"][0]["counters"]["responses"] == responses - 1
+    # The version before usage records reads every byte of it within its 20 MiB, and skips the
+    # lines without a revision: the events it folds are those of the twin that holds no usage.
+    records = safe_store.read_records(log.read_bytes(), 20 * mib, log)
+    assert [record for record in records if "rev" in record] == probe._read(probe_log.name)
+
+
+def test_a_log_filled_past_the_events_share_takes_usage_only_within_the_cap(tmp_path, monkeypatch):
+    """#1048: a server without usage records fills a log up to the whole cap, past the share
+    this one leaves its events. Such a log is read as before and takes no further event. It
+    takes a usage record only while the file stays within the cap: the records' own budget has
+    room, and still the log never grows past what either version reads."""
+    store, log = prepared_twin(tmp_path / "old")
+    events = log.stat().st_size
+
+    def record(responses):
+        return store.record_usage(TASK, "map-code", contract_revision="a" * 64, valid=True, rejection_codes=[],
+                                  counters={**COUNTED, "responses": responses})
+
+    assert record(3) is True
+    line = log.stat().st_size - events  # one record's bytes: each record here is as long
+    monkeypatch.setattr(store_module, "USAGE_RECORD_MAX", line)
+    monkeypatch.setattr(store_module, "USAGE_MAX_BYTES", 10 * line)  # the budget has room for ten records
+    monkeypatch.setattr(store_module, "MAX_STORE_BYTES", events + 2 * line + 5)  # and the file for two
+    assert events > store_module.MAX_STORE_BYTES - store_module.USAGE_MAX_BYTES  # past the events' share
+    with pytest.raises(store_module.WorkmapError) as refused:
+        store.apply(TASK, [{"op": "update_node", "id": "map-code", "summary": "One more"}])
+    assert refused.value.code == "store_full"
+    assert record(4) is True and store_module.usage_spent(store.load(TASK)) is False
+    held = log.read_bytes()
+    with pytest.raises(store_module.WorkmapError) as refused:
+        record(5)
+    assert refused.value.code == "store_full" and log.read_bytes() == held
+    assert len(held) <= store_module.MAX_STORE_BYTES
+    assert store.load(TASK).nodes["map-code"]["usage"][0]["counters"]["responses"] == 4
+
+
+def test_a_usage_write_cut_short_is_paid_for_by_the_events_and_a_retry_restores_the_counters(tmp_path,
+                                                                                            monkeypatch):
+    """#1048, a limit that stays: a crash during a usage write leaves a fragment that no reader
+    parses. It is no usage record, so the usage budget does not count it and the events' budget
+    does, as it counts any torn line: at most the one record it was cut from. The submission
+    sent again writes the record whole."""
+    (store, log), (probe, probe_log) = prepared_twin(tmp_path / "torn"), prepared_twin(tmp_path / "probe")
+    bare = log.stat().st_size
+    kept = {"contract_revision": "a" * 64, "valid": True, "rejection_codes": [], "counters": COUNTED}
+
+    def event(target):
+        return target.apply(TASK, [{"op": "update_node", "id": "map-code", "summary": "An event"}])
+
+    assert probe.record_usage(TASK, "map-code", **kept) is True
+    whole = probe_log.read_bytes()[bare:]  # the record's line as the store writes it
+    event(probe)
+    room = probe_log.stat().st_size - bare - len(whole)  # and an event's, on a log that ends in a newline
+    fragment = whole[:-2]  # cut before the brace and the newline that end the line
+    with log.open("ab") as stream:
+        stream.write(fragment)
+    torn = store.load(TASK)
+    assert "usage" not in torn.nodes["map-code"] and torn.usage_bytes == 0
+    assert len(fragment) < len(whole) <= store_module.USAGE_RECORD_MAX
+    # The events pay for the fragment and for the newline that ends it: the event that fit the log
+    # before the crash is refused until their budget is larger by as much.
+    for extra, fits in ((len(fragment), False), (len(fragment) + 1, True)):
+        monkeypatch.setattr(store_module, "MAX_STORE_BYTES", store_module.USAGE_MAX_BYTES + bare + room + extra)
+        if fits:
+            event(store)
+        else:
+            with pytest.raises(store_module.WorkmapError) as refused:
+                event(store)
+            assert refused.value.code == "store_full"
+    assert store.record_usage(TASK, "map-code", **kept) is True
+    restored = store.load(TASK)
+    assert restored.nodes["map-code"]["usage"][0]["counters"] == COUNTED and restored.usage_bytes == len(whole)
+
+
+def renamed(text, key, value=None):
+    """A text result whose ``key:`` header line names ``value``, or for the contract a prefix of
+    another revision, instead of its own."""
+    lines = text.splitlines()
+    [index] = [index for index, line in enumerate(lines) if line.startswith(f"{key}: ")]
+    if value is None:
+        own = lines[index].split(": ", 1)[1]
+        value = ("0" if own[0] != "0" else "1") + own[1:]
+    lines[index] = f"{key}: {value}"
+    return "\n".join(lines)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, value", [("task", "another-task"), ("attempt", "2"), ("contract", None)])
+async def test_a_result_that_names_another_task_attempt_or_contract_leaves_no_counters(worker_tree, served,
+                                                                                       tmp_path, ledger, key,
+                                                                                       value):
+    """#1048: a transcript whose result names another task, attempt or contract is not known to
+    be this attempt's worker's: it may be another worker's, handed in by mistake. The rejection
+    is recorded as any other, by its code, in the ledger and as an invalid submission of the
+    node, and the transcript's counters are kept in neither."""
+    receipt = await call("get_subagent_context", request(workmap_node="map-code", complexity="low",
+                                                         client="claude"))
+    revision = receipt["contract_revision"]
+    own = text_result_for(receipt)
+    foreign = transcript_of(tmp_path, renamed(own, key, value), name="agent-other.jsonl")
+    checked = await call("validate_subagent_result", {"contract_revision": revision, "result_ref": foreign})
+    rejected = await call("workmap_submit", {"contract_revision": revision, "result_ref": foreign})
+    for answer in (checked, rejected):
+        assert answer["valid"] is False and [error["code"] for error in answer["errors"]] == ["identity_mismatch"]
+    workmap = WorkmapStore(served).load(TASK)
+    assert workmap.invalid == {revision: 1} and workmap.invalid_codes[revision] == ["identity_mismatch"]
+    assert "usage" not in workmap.nodes["map-code"] and usage_records(served) == []
+    assert not any(line.startswith("usage") for line in await node_view())
+    prepared, *validated = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    assert prepared["event"] == "prepared"
+    assert [(line["valid"], line["rejection_codes"], line["usage"]) for line in validated] == [
+        (False, ["identity_mismatch"], None)] * 2
+    # The attempt's own result, read from its worker's transcript, is counted as ever.
+    recorded = await call("workmap_submit", {"contract_revision": revision, "result_ref": transcript_of(tmp_path, own)})
+    assert recorded["valid"] is True and recorded["workmap"]["status"] == "validated"
+    assert [(entry["valid"], entry["counters"]) for entry in node_of(served)["usage"]] == [(True, COUNTED)]
+    assert json.loads(ledger.read_text(encoding="utf-8").splitlines()[-1])["usage"] == COUNTED
