@@ -219,12 +219,12 @@ open or closed, and never writes it.
   from <task_id> at revision <n>, where it was <status>, without <ids>: decide there, plan
   it again, then set it to planned` for a node that waited for the parent, and `Carried
   from <task_id> at revision <n> without <ids>, which it needed there, and blocked there:
-  <reason>` for one the parent had blocked, its reason cut with `…` to the room the ids
-  leave; the map it came from keeps that reason whole. When not even one id fits, a reason
-  gives their count. So the map itself keeps every node to plan again, past the answer's
-  cap and after the other map moves on. The answer names those nodes in `replan`: re-plan
-  them, or add the edge again with `add_edge` when this map has the node, then set them
-  to `planned`.
+  <reason>` for one the parent had blocked, its reason cut with `…` to the room left
+  beside the first lost id and the count of the rest; the map it came from keeps that
+  reason whole. When not even one id fits, a reason gives their count. So the map itself
+  keeps every node to plan again, past the answer's cap and after the other map moves on.
+  The answer names those nodes in `replan`: re-plan them, or add the edge again with
+  `add_edge` when this map has the node, then set them to `planned`.
 - **What it records.** Each copied node holds `carried`: the map it came from, that map's
   revision, and the node's status and complexity there; `workmap_view` shows the first
   three on the node's record. A node carried again names the map it was copied from last,
