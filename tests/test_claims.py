@@ -243,7 +243,7 @@ def test_assess_needs_a_verdict():
     ({"observed_at": "yesterday"}, "observed_at"),
     ({"source_date": 20261207}, "source_date"),
     ({"observed_at": "2030-01-01"}, "in the future"),
-    ({"source_date": "2027-01-17T08:00:01Z"}, "in the future"),  # one second past the day of tolerance
+    ({"source_date": "2027-01-17T08:00:00Z"}, "in the future"),  # two days ahead of the clock
     ({"observed_at": "0001-01-01T00:00:00+14:00"}, "observed_at"),  # before the first year in UTC
     ({"source_date": "x" * 500}, "got 'x{79}$"),  # a refused value is repeated in part only
     ({"valid_until": "2020-01-01"}, "not in the future"),
@@ -615,16 +615,103 @@ def test_old_evidence_is_weak_evidence_not_a_contradiction():
     assert moves == sorted(moves, reverse=True) and moves[0] > moves[-1] > -1e-9
 
 
-@pytest.mark.parametrize("level, days, count", [("V2", 40, 2), ("V2", 40, 8), ("V3", 60, 8), ("V3", 120, 200)])
-def test_dated_verdicts_of_one_family_end_where_on_time_ones_would(level, days, count):
-    # Repeated verdicts average a route's noise away, so without a bound they would climb to the
-    # family's cap as fresh ones do. They stop at what the family could have known then.
-    late = model.assess([dated(START, evidence_at=START - days * DAY, level=level)] * count, START)
-    on_time = model.assess([dated(START - days * DAY, level=level)] * count, START)
-    family_then = model.aged(model.FAMILIES[model.ROUTES[level].family], days, model.VOLATILITY["normal"])
-    assert on_time.confidence <= late.confidence <= family_then + 1e-12
-    assert late.confidence == pytest.approx(on_time.confidence, abs=2e-3)
-    assert late.usable_for == on_time.usable_for == ()
+@pytest.mark.parametrize("level, days, count, volatility, verdict", [
+    ("V2", 40, 2, "normal", "confirmed"), ("V2", 40, 8, "normal", "confirmed"),
+    ("V3", 60, 8, "normal", "confirmed"), ("V3", 120, 200, "normal", "confirmed"),
+    ("V3", 0.9, 12, "volatile", "confirmed"), ("V3", 60, 8, "normal", "refuted"),
+])
+def test_verdicts_on_evidence_of_one_age_read_as_if_recorded_then(level, days, count, volatility, verdict):
+    # They do not climb to the family's cap as fresh ones would: the family could not know more then.
+    then = START - days * DAY
+    late = model.assess([dated(START, evidence_at=then, level=level, volatility=volatility, verdict=verdict)] * count,
+                        START)
+    on_time = model.assess([dated(then, level=level, volatility=volatility, verdict=verdict)] * count, START)
+    family_then = model.aged(model.FAMILIES[model.ROUTES[level].family], days, model.VOLATILITY[volatility])
+    assert late.confidence == pytest.approx(on_time.confidence, abs=1e-12)
+    assert 1.0 - family_then - 1e-12 <= late.confidence <= family_then + 1e-12
+    assert (late.state, late.usable_for, late.level, late.revalidate_at) == (
+        on_time.state, on_time.usable_for, on_time.level, on_time.revalidate_at)
+
+
+def test_a_history_with_evidence_in_order_reads_as_if_recorded_on_time():
+    # Whatever the verdicts, levels, volatilities and delays: recording late changes nothing but `at`.
+    import random
+
+    random.seed(875)
+    for _ in range(300):
+        at, newest, late, on_time = START, START - 500 * DAY, [], []
+        for _ in range(random.randint(1, 6)):
+            at += random.choice([0, 3_600, DAY, 30 * DAY]) * random.random()
+            read = newest + (at - newest) * random.random()  # after the evidence before it, before `at`
+            newest = read
+            verdict = (random.choice(["confirmed", "confirmed", "refuted"]), random.choice(model.LEVEL_ORDER),
+                       random.choice(model.VOLATILITY_ORDER), random.choice(model.IMPORTANCE_ORDER))
+            late.append(model.Verdict(at, *verdict, evidence_at=read))
+            on_time.append(model.Verdict(read, *verdict))
+        got, wanted = model.assess(late, at + DAY), model.assess(on_time, at + DAY)
+        assert got.confidence == pytest.approx(wanted.confidence, abs=1e-12)
+        assert got.settled == pytest.approx(wanted.settled, abs=1e-12)
+        assert (got.state, got.level, got.families, got.usable_for, got.contested, got.revalidate_at) == (
+            wanted.state, wanted.level, wanted.families, wanted.usable_for, wanted.contested, wanted.revalidate_at)
+        assert got.last_at == at and wanted.last_at == newest  # only the recording time differs
+
+
+def test_late_verdicts_of_one_family_stop_at_what_the_family_could_have_known():
+    # Evidence older than what is already folded is applied late and weakened. Repetition averages a
+    # route's noise away, so without a bound eight of them would climb to the family's cap.
+    rate = model.VOLATILITY["normal"]
+    held = model.assess([dated(START, level="V1")], START).confidence
+    same_family = [dated(START, level="V1"), *[dated(START, evidence_at=START - 60 * DAY, level="V3")] * 8]
+    assert model.aged(model.FAMILIES["model"], 60, rate) < held
+    assert model.assess(same_family, START).confidence == pytest.approx(held)  # already past the limit
+    # Of another family, five days late: up to that family's certain reading, relaxed five days.
+    v2, model_family = model.route_accuracy("V2"), model.FAMILIES["model"]
+    odds = v2 / (1 - v2) * model_family / (1 - model_family)
+    limit = model.aged(odds / (1 + odds), 5, rate)
+    other_family = [dated(START), *[dated(START, evidence_at=START - 5 * DAY, level="V3")] * 8]
+    assert model.assess(other_family, START).confidence == pytest.approx(limit)
+    assert limit < model.assess([dated(START), *[dated(START, level="V3")] * 8], START).confidence
+    # A gap of hours is bounded like any other.
+    hours = [dated(START, level="V1", volatility="volatile"),
+             *[dated(START, evidence_at=START - 0.9 * DAY, level="V3", volatility="volatile")] * 12]
+    assert model.assess(hours, START).confidence == pytest.approx(
+        model.aged(model_family, 0.9, model.VOLATILITY["volatile"]))
+    # Refutations are bounded the same way, from the other side.
+    refuted = [dated(START, level="V1"), *[dated(START, evidence_at=START - 60 * DAY, verdict="refuted",
+                                                level="V3")] * 8]
+    assert model.assess(refuted, START).confidence == pytest.approx(1 - model.aged(model_family, 60, rate), abs=0.02)
+    assert model.assess(refuted, START).state != "refuted"
+
+
+def test_a_late_confirmation_older_than_a_refutation_gives_nothing_back():
+    refuted = [dated(START, verdict="refuted", level="V4"), dated(START + DAY, level="V1")]
+    before = model.assess(refuted, START + DAY)
+    answered = model.assess([*refuted, dated(START + DAY, evidence_at=START - 5 * DAY, level="V4")], START + DAY)
+    assert answered.confidence == before.confidence and answered.level == before.level == "V1"
+    assert answered.confirmed == 2 and answered.checks == 3  # counted all the same
+    # Read after the refutation, the same late confirmation is weighed and counts for the level.
+    since = model.assess([*refuted, dated(START + DAY, evidence_at=START + DAY / 2, level="V4")], START + DAY)
+    assert since.confidence > before.confidence and since.level == "V4"
+
+
+def test_the_bound_and_the_deciding_age_use_the_verdicts_own_volatility():
+    # Eight volatile V3 on three-day evidence add nothing to a fresh stable V2: at the stable rate
+    # of the verdict before them they would have added nearly all a fresh V3 does.
+    held = model.assess([dated(START, volatility="stable")], START).confidence
+    volatile = [dated(START, evidence_at=START - 3 * DAY, level="V3", volatility="volatile")] * 8
+    assert model.assess([dated(START, volatility="stable"), *volatile], START).confidence == pytest.approx(held)
+    # A stable V2 on 100-day evidence still decides alone, whatever the volatility before it said.
+    after_normal = model.assess([dated(START, level="V1"),
+                                 dated(START, evidence_at=START - 100 * DAY, volatility="stable")], START)
+    assert after_normal.level == "V2" and after_normal.families == ("model", "execution")
+
+
+def test_a_dated_verdict_against_a_reading_the_belief_rules_out_changes_nothing():
+    # After this many confirmations the owner family's other reading has no mass left to condition on.
+    sure = [dated(START, level="V4")] * 200
+    before = model.assess(sure, START)
+    after = model.assess([*sure, dated(START, evidence_at=START - DAY, verdict="refuted", level="V4")], START)
+    assert after.confidence == pytest.approx(before.confidence) and after.refuted == 1
 
 
 def test_a_dated_verdict_of_another_family_adds_what_it_could_have_known():
@@ -658,6 +745,7 @@ def test_evidence_too_old_to_decide_alone_changes_neither_flags_nor_levels():
     # A confirmation that teaches nothing does not clear the contradiction or grant a level.
     stale_yes = model.assess([*contested, dated(START + DAY, evidence_at=START - 730 * DAY)], START + DAY)
     assert stale_yes.contested and stale_yes.level is None and stale_yes.usable_for == ()
+    assert stale_yes.families == () and not stale_yes.contradicted
     assert stale_yes.confirmed == 3 and stale_yes.checks == 4  # it is still counted
     # A fresh one of the same kind does clear it.
     assert not model.assess([*contested, dated(START + DAY)], START + DAY).contested
@@ -666,8 +754,38 @@ def test_evidence_too_old_to_decide_alone_changes_neither_flags_nor_levels():
     stale_no = model.assess([*earned, dated(START, evidence_at=START - 400 * DAY, verdict="refuted", level="V1")],
                             START)
     assert stale_no.level == "V2" and stale_no.usable_for == ("routine", "load_bearing")
+    assert stale_no.families == ("execution",)
     assert stale_no.confidence == pytest.approx(model.assess(earned, START).confidence, abs=1e-3)
     assert model.assess([*earned, dated(START, verdict="refuted", level="V1")], START).level is None
+
+
+def test_a_verdict_does_not_undo_what_was_recorded_after_its_evidence_was_read():
+    refuted_at = START + DAY
+    contested = [dated(START, level="V3"), dated(START, level="V4"), dated(refuted_at, verdict="refuted")]
+    assert model.assess(contested, refuted_at).contested
+    # A confirmation that decides alone, read 20 days before the contradiction: it answers nothing.
+    early = model.assess([*contested, dated(refuted_at, evidence_at=refuted_at - 20 * DAY)], refuted_at)
+    assert early.contested and early.level is None and early.families == () and early.usable_for == ()
+    # Read at the contradiction or later, or undated, it does.
+    for answer in (dated(refuted_at + DAY, evidence_at=refuted_at), dated(refuted_at)):
+        answered = model.assess([*contested, answer], answer.at)
+        assert not answered.contested and answered.level == "V2" and answered.families == ("execution",)
+    # A contradiction raised by a confirmation is not answered by an older refutation either.
+    surprised = [dated(START, verdict="refuted", level="V3"), dated(START, verdict="refuted", level="V4"),
+                 dated(refuted_at)]
+    assert model.assess(surprised, refuted_at).contested
+    older = model.assess([*surprised, dated(refuted_at, evidence_at=refuted_at - 5 * DAY, verdict="refuted")],
+                         refuted_at)
+    newer = model.assess([*surprised, dated(refuted_at + DAY, verdict="refuted")], refuted_at + DAY)
+    assert older.contested and not newer.contested
+    # Without a contradiction the same holds for the level: a confirmation read before the last
+    # refutation is not a confirmation since it.
+    plain = [dated(START), dated(START + 200 * DAY, verdict="refuted")]
+    before_it = model.assess([*plain, dated(START + 200 * DAY, evidence_at=START + 190 * DAY, level="V4")],
+                             START + 200 * DAY)
+    since_it = model.assess([*plain, dated(START + 201 * DAY, evidence_at=START + 200 * DAY, level="V4")],
+                            START + 201 * DAY)
+    assert before_it.level is None and since_it.level == "V4"
 
 
 @pytest.mark.parametrize("level, volatility, days", [("V1", "normal", 16.4), ("V2", "normal", 32.8),
@@ -709,6 +827,59 @@ def test_an_end_of_validity_stands_until_a_verdict_states_another_or_comes_after
     assert renewed.valid_until is None and not renewed.expired and renewed.state == "supported"
 
 
+def test_passing_an_end_takes_a_deciding_check_made_after_it_and_levels_are_earned_anew():
+    until = START + 3 * DAY
+    accepted = dated(START, level="V4", valid_until=until)
+    after = until + DAY
+    # Evidence too old to decide, or read before the end, leaves the end where it is.
+    for late in (dated(after, evidence_at=after - 400 * DAY, verdict="refuted", level="V1"),
+                 dated(after, evidence_at=after - 20 * DAY, verdict="refuted", level="V1"),
+                 dated(after, evidence_at=until - DAY, level="V4")):
+        kept = model.assess([accepted, late], after)
+        assert kept.valid_until == until and kept.expired and kept.state == "stale" and kept.usable_for == ()
+    # A check made after it lifts it, and only that check counts for the level.
+    weak = model.assess([accepted, dated(after, level="V1")], after)
+    assert weak.valid_until is None and weak.level == "V1" and weak.families == ("model",)
+    assert weak.usable_for == ("routine",)
+    strong = model.assess([accepted, dated(after, level="V4")], after)
+    assert strong.level == "V4" and strong.usable_for == ("routine", "load_bearing", "critical")
+    # Also a level that named no end of its own was given under the end that has passed.
+    under_it = model.assess([accepted, dated(START + DAY, level="V3"), dated(after, level="V1")], after)
+    assert under_it.level == "V1" and under_it.families == ("model",)
+    # Evidence too old to decide cannot move the end either.
+    moved = model.assess([accepted, dated(START + DAY, evidence_at=START - 400 * DAY, level="V1",
+                                          valid_until=START + 300 * DAY)], START + 10 * DAY)
+    assert moved.valid_until == until and moved.expired and moved.usable_for == ()
+
+
+def test_a_level_never_outlasts_its_own_verdicts_end():
+    until = START + 3 * DAY
+    accepted = dated(START, level="V4", valid_until=until)
+    # A weaker check names a later end: the claim's end moves, the stronger level does not.
+    weaker = [accepted, dated(START + DAY, level="V1", valid_until=START + 30 * DAY)]
+    early, later = model.assess(weaker, START + 2 * DAY), model.assess(weaker, START + 10 * DAY)
+    assert early.level == "V4" and early.valid_until == START + 30 * DAY
+    # Recorded for routine use, either level will do, so the claim is due with its own end; recorded
+    # for load-bearing use, it is due when the one verdict that gives that level ends.
+    assert early.revalidate_at == START + 30 * DAY
+    for_load = [model.Verdict(START, "confirmed", "V4", "normal", "load_bearing", valid_until=until),
+                model.Verdict(START + DAY, "confirmed", "V1", "normal", "routine", valid_until=START + 30 * DAY)]
+    assert model.assess(for_load, START + 2 * DAY).revalidate_at == until
+    assert model.assess(for_load, START + 10 * DAY).revalidate_at == START + DAY  # due at once by then
+    assert later.level == "V1" and later.families == ("model",) and later.usable_for == ("routine",)
+    assert not later.expired
+    # The same end named by an equally strong check keeps the level.
+    renewed = model.assess([accepted, dated(START + DAY, level="V4", valid_until=START + 30 * DAY)], START + 10 * DAY)
+    assert renewed.level == "V4" and "load_bearing" in renewed.usable_for
+    # The claim's own end is a due date also when the level that is needed has none.
+    assert model.assess([dated(START, level="V4"), dated(START, level="V1", valid_until=until)],
+                        START).revalidate_at == until
+    # A level given without an end holds while the claim's end moves.
+    open_ended = [dated(START, level="V4"), dated(START, level="V1", valid_until=until),
+                  dated(START + DAY, level="V1", valid_until=START + 9 * DAY)]
+    assert model.assess(open_ended, START + 5 * DAY).level == "V4"
+
+
 def test_a_contested_claim_stays_contested_past_its_valid_until():
     verdicts = [dated(START, level="V3"), dated(START, level="V4"),
                 dated(START + DAY, verdict="refuted", valid_until=START + 2 * DAY)]
@@ -743,7 +914,17 @@ def read_by_the_reader_before_875(event):
     from datetime import datetime
 
     def text(value, limit):
-        return isinstance(value, str) and bool(value.strip()) and len(value) <= limit
+        if not isinstance(value, str) or not value.strip() or len(value) > limit:
+            return False
+        try:
+            value.encode("utf-8")
+        except UnicodeEncodeError:
+            return False
+        return True
+
+    def hex64(value):
+        return value is None or (isinstance(value, str) and len(value) == 64
+                                 and all(character in "0123456789abcdef" for character in value))
 
     if not isinstance(event, dict) or event.get("v") != 1 or not isinstance(event.get("at"), str):
         return False
@@ -761,7 +942,8 @@ def read_by_the_reader_before_875(event):
             and isinstance(evidence, list) and len(evidence) <= 10 and all(text(item, 500) for item in evidence)
             and "attestation" in event
             and (attestation is None or (isinstance(attestation, dict)
-                                         and set(attestation) == {"contract_revision", "result_sha256"})))
+                                         and set(attestation) == {"contract_revision", "result_sha256"}
+                                         and all(hex64(value) for value in attestation.values()))))
 
 
 def test_the_reader_before_875_reads_every_line_the_writer_produces(store, clock):
@@ -772,7 +954,11 @@ def test_the_reader_before_875_reads_every_line_the_writer_produces(store, clock
     written = lines(store)
     assert len(written) == 3 and all(read_by_the_reader_before_875(event) for event in written)
     assert set(written[1]) == VERSION_1_KEYS | ACTUALITY_KEYS
-    assert not read_by_the_reader_before_875({**written[1], "v": 2})  # the frozen check can fail
+    # The frozen check can fail, as the reader before the change did.
+    assert not read_by_the_reader_before_875({**written[1], "v": 2})
+    assert not read_by_the_reader_before_875({**written[1], "attestation": {"contract_revision": "XYZ",
+                                                                           "result_sha256": 7}})
+    assert not read_by_the_reader_before_875({**written[0], "evidence": ["\ud800"]})
 
 
 def test_a_version_1_reader_reads_lines_with_keys_it_does_not_know(store, clock):
@@ -816,8 +1002,11 @@ def test_a_dated_verdict_counts_for_less_in_the_store(store, clock):
                                               abs=1e-4)
     # The verdict ages from the earlier of the two dates.
     assert both["confidence"] == old["confidence"] and both["evidence_as_of"] == iso(clock() - 14 * DAY)
+    # Old enough, it reads as the same verdict left alone since then: decided once, stale now.
     ancient = record(store, subject="a", claim="ancient", source_date=iso(clock() - 400 * DAY))["claim"]
-    assert ancient["state"] == "uncertain" and ancient["usable_for"] == []
+    assert ancient["state"] == "stale" and ancient["usable_for"] == []
+    assert ancient["confidence_at_last_check"] == pytest.approx(model.route_accuracy("V2"), abs=1e-4)
+    assert ancient["revalidate_at"] < ancient["last_checked"]
     assert fresh["evidence_as_of"] is None and fresh["valid_until"] is None and fresh["expired"] is False
     assert fresh["superseded_by"] is None
 
@@ -835,12 +1024,12 @@ def test_an_evidence_date_just_ahead_of_the_clock_is_taken(store, clock):
 def test_a_date_without_an_offset_is_utc_wherever_the_server_runs(store, monkeypatch):
     import time
 
-    monkeypatch.setenv("TZ", "Asia/Tokyo")
-    time.tzset()
     try:
-        record(store, observed_at="2026-12-07T09:30:00", source_date="2026-12-01")
+        with monkeypatch.context() as zone:  # its own patch object: the test's other patches stay
+            zone.setenv("TZ", "Asia/Tokyo")
+            time.tzset()
+            record(store, observed_at="2026-12-07T09:30:00", source_date="2026-12-01")
     finally:
-        monkeypatch.undo()
         time.tzset()
     [event] = lines(store)
     assert event["observed_at"] == "2026-12-07T09:30:00Z" and event["source_date"] == "2026-12-01T00:00:00Z"
@@ -849,10 +1038,22 @@ def test_a_date_without_an_offset_is_utc_wherever_the_server_runs(store, monkeyp
 def test_an_end_that_is_not_after_the_newest_verdict_is_refused(store, clock):
     record(store)
     clock.advance(-2)  # the clock stepped back: the next verdict keeps the newest verdict's time
-    with pytest.raises(ClaimError, match="not after the claim's newest verdict") as raised:
-        record(store, valid_until=iso(clock() + DAY))
-    assert raised.value.code == "invalid_request" and len(lines(store)) == 1
-    assert record(store, valid_until=iso(clock() + 3 * DAY))["claim"]["expired"] is False
+    for end in (clock() + DAY, START):  # before the newest verdict's time, and exactly at it
+        with pytest.raises(ClaimError, match="not after the time this verdict gets") as raised:
+            record(store, valid_until=iso(end))
+        assert raised.value.code == "invalid_request" and len(lines(store)) == 1
+    assert record(store, valid_until=iso(START + 1))["claim"]["expired"] is False
+
+
+def test_a_verdict_too_old_to_decide_is_not_reported_as_the_contradiction(store, clock):
+    record(store, level="V3")
+    record(store, level="V4")
+    clock.advance(1)
+    assert record(store, verdict="refuted")["contradiction"]
+    weightless = record(store, source_date=iso(clock() - 730 * DAY))
+    # The claim is still contested, but this verdict is not what contradicted it.
+    assert weightless["claim"]["state"] == "contested" and not weightless["contradiction"]
+    assert weightless["previous"]["state"] == "contested" and weightless["claim"]["usable_for"] == []
 
 
 def test_the_store_reads_a_claim_past_its_valid_until_as_stale(store, clock):

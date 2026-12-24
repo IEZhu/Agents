@@ -18,9 +18,10 @@ Markov model:
   split of time: two predicts of seven days equal one of fourteen;
 * update: a verdict multiplies every combination by ``b`` when it agrees with its
   family's reading and by ``1 - b`` when it does not, then the belief is normalised.
-  A verdict whose evidence is older than the verdict reads with a smaller ``b``
-  (``evidence_accuracy``) and adds no more than its family could have known then
-  (``_bounded``): it keeps its place in time, and only its weight changes.
+  A verdict is folded at the moment its evidence speaks of, which may be earlier than
+  the verdict. Evidence in order is exact that way. Evidence older than what is already
+  folded reads with a smaller ``b`` (``evidence_accuracy``) and adds no more than its
+  family could have known then (``_bounded``): only its weight changes, never the past.
 
 It is exact under its model. Two consequences are the point of it:
 
@@ -46,7 +47,7 @@ VOLATILITY is a property of claims, not of verifiers, and needs a different meas
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import product
 import math
 
@@ -171,27 +172,26 @@ def predict(belief: dict[Cell, float], days: float, rate: float) -> dict[Cell, f
 
 
 def evidence_accuracy(level: str, evidence_days: float, rate: float) -> float:
-    """A route's accuracy ``b`` for a verdict whose evidence is ``evidence_days`` old.
+    """A route's accuracy ``b`` for evidence ``evidence_days`` older than the filter's time.
 
-    The evidence read the claim as it was then, and the claim has switched since at
-    ``rate`` per day, so as a reading of the claim now it relaxes towards a coin flip
-    the way an unchecked confidence does (``aged``). For a claim's first verdict that
-    is exact: its confidence is the one the same verdict would have had if it had been
-    recorded when its evidence was read. After other verdicts it is an approximation
-    that never moves the filter's time back, which exact smoothing could not do without
-    recomputing the history. The relaxed ``b`` alone is not enough there: repeated
-    verdicts average a route's noise away whatever ``b`` is, so ``_bounded`` limits what
-    they add together.
+    Such evidence read the claim as it was then, and the claim has switched since at
+    ``rate`` per day, so as a reading of the claim at the filter's time it relaxes
+    towards a coin flip the way an unchecked confidence does (``aged``). It is an
+    approximation that never moves the filter's time back, which exact smoothing could
+    not do without recomputing the history, and it is used only for evidence that comes
+    late: evidence in order is folded at its own moment, with the route's full accuracy.
+    The relaxed ``b`` alone is not enough: repeated verdicts average a route's noise away
+    whatever ``b`` is, so ``_bounded`` limits what they add together.
     """
     return aged(ROUTES[level].accuracy, evidence_days, rate)
 
 
 def decides_alone(level: str, evidence_days: float, rate: float) -> bool:
-    """Whether a verdict would decide a claim by itself, with evidence ``evidence_days`` old.
+    """Whether a verdict would decide a claim by itself, on evidence ``evidence_days`` late.
 
     One that would not is too old to carry a verdict's consequences: it still moves the
-    belief by its small weight, but it neither raises nor clears a contradiction and
-    neither grants nor resets the level and families that reuse rests on.
+    belief by its small weight, but it changes nothing of what stands besides the belief
+    (``_Standing``): the contradiction, the levels and families, the end of validity.
     """
     return aged(route_accuracy(level), evidence_days, rate) >= DECIDED
 
@@ -205,8 +205,9 @@ def update(belief: dict[Cell, float], confirmed: bool, level: str, evidence_days
            rate: float = 0.0) -> tuple[dict[Cell, float], float]:
     """Fold in one verdict: the new belief and the verdict's predictive probability.
 
-    ``evidence_days`` is how long before the verdict its evidence was read, and ``rate``
-    the claim's volatility then; together they discount the route (``evidence_accuracy``).
+    ``evidence_days`` is how much older the evidence is than the filter's time, and
+    ``rate`` the volatility the verdict states; together they discount the route
+    (``evidence_accuracy``). Evidence in order has no such gap.
     """
     accuracy = evidence_accuracy(level, evidence_days, rate)
     weighted = {cell: weight * _likelihood(cell, confirmed, level, accuracy) for cell, weight in belief.items()}
@@ -234,15 +235,20 @@ def _given_reading(belief: dict[Cell, float], level: str, reading: int) -> float
 
 def _bounded(before: dict[Cell, float], after: dict[Cell, float], confirmed: bool, level: str,
              evidence_days: float, rate: float) -> dict[Cell, float]:
-    """Keep a verdict on dated evidence from adding more than its family could have known then.
+    """Keep a verdict on late evidence from adding more than its family could have known then.
 
-    Certain knowledge of the family's reading, ``evidence_days`` ago, would be worth
-    ``aged(_given_reading(...))`` now. A dated verdict moves the confidence at most to
-    that, or leaves it where it was when it is already past it, by mixing the belief
-    before and after. So any number of verdicts on evidence of one age end where the
-    same verdicts would have ended if they had been recorded when the evidence was read,
-    instead of climbing to the family's cap as fresh ones do. A first verdict is within
-    the bound as it is, and with ``evidence_days`` at zero the bound is the cap itself.
+    The limit is ``aged(_given_reading(...))``: what the family's reading would establish
+    at the filter's time, relaxed for how late the evidence is. A late verdict moves the
+    confidence at most to that, or leaves it where it was when it is already past it, by
+    mixing the belief before and after. So any number of late verdicts of one family stop
+    where that family's certain reading, that long ago, would leave the claim, instead of
+    climbing to the family's cap as verdicts in order do. With ``evidence_days`` at zero
+    there is nothing to bound: the update is the filter's own.
+
+    It is a bound, not smoothing. The whole conditional is aged, including what newer
+    verdicts of other families established, so a late verdict adds nothing once that
+    aged value is at or below the confidence held. It leans towards a fresh check without
+    guaranteeing it: a late refutation weighs less than it would have in its place.
     """
     if evidence_days <= 0:
         return after
@@ -276,18 +282,16 @@ class Verdict:
     level: str
     volatility: str
     importance: str
-    # The moment the evidence speaks of, when the verdict gave one; the verdict is
-    # discounted for the time from it to ``at``.
+    # The moment the evidence speaks of, when the verdict gave one: the filter folds the
+    # verdict there (``evidence_time``), not at ``at``.
     evidence_at: float | None = None
     # The moment after which the verdict no longer vouches for the claim.
     valid_until: float | None = None
 
     @property
-    def evidence_days(self) -> float:
-        """Days from the evidence to the verdict; 0 without a date or with one that is not earlier."""
-        if self.evidence_at is None:
-            return 0.0
-        return max(0.0, self.at - self.evidence_at) / SECONDS_PER_DAY
+    def evidence_time(self) -> float:
+        """The moment the evidence speaks of: its date when it has an earlier one, else ``at``."""
+        return self.at if self.evidence_at is None else min(self.at, self.evidence_at)
 
 
 @dataclass(frozen=True)
@@ -315,6 +319,81 @@ class Assessment:
     evidence_at: float | None = None
     valid_until: float | None = None
     expired: bool = False
+    # Whether the newest verdict itself raised the contradiction that ``contested`` reports.
+    contradicted: bool = False
+
+
+@dataclass(frozen=True)
+class _Grant:
+    """What one confirmation gives reuse: its level and family, no longer than its own end."""
+
+    level: str
+    family: str
+    until: float | None
+
+    def holds(self, now: float) -> bool:
+        return self.until is None or now < self.until
+
+
+@dataclass
+class _Standing:
+    """What a claim's verdicts leave standing besides the belief.
+
+    That is the contradiction, the grants that reuse rests on and the end of validity. One
+    rule governs them: old evidence can take reuse away, but it cannot give back what was
+    taken after it was read. A verdict too old to decide a claim alone changes none of
+    them. A deciding one raises a contradiction when it is surprising, and a refutation
+    takes the grants away; but it clears a contradiction, grants after a refutation or
+    passes an end only when its evidence is not older than the evidence of that
+    contradiction or refutation, or than that end. A verdict folded in its place, on
+    evidence in order, meets all three by construction.
+
+    The end of validity is the claim's: the newest stated one, standing until a deciding
+    verdict states another or rests on evidence from after it. Passing it takes the
+    earlier grants away, so levels are earned anew, and a grant never outlasts its own
+    verdict's end, so a weaker check cannot extend what a stronger one limited.
+    """
+
+    grants: list[_Grant] = field(default_factory=list)
+    contested: bool = False
+    contradicted: bool = False
+    # The evidence times of the standing contradiction and of the newest deciding refutation.
+    contested_at: float = -math.inf
+    refuted_at: float = -math.inf
+    valid_until: float | None = None
+
+    def apply(self, verdict: Verdict, surprising: bool, deciding: bool) -> None:
+        self.contradicted = deciding and surprising
+        if not deciding:
+            return
+        evidence_time = verdict.evidence_time
+        if surprising:
+            self.contested, self.contested_at = True, max(self.contested_at, evidence_time)
+        elif evidence_time >= self.contested_at:
+            self.contested = False
+        if self.valid_until is not None and evidence_time >= self.valid_until:
+            self.grants, self.valid_until = [], None
+        if verdict.valid_until is not None:
+            self.valid_until = verdict.valid_until
+        if verdict.verdict != "confirmed":
+            # Only confirmations on evidence since this refutation's count for reuse: ``assess``
+            # keeps a late one that is older from deciding anything.
+            self.grants, self.refuted_at = [], max(self.refuted_at, evidence_time)
+        else:
+            self.grants.append(_Grant(verdict.level, ROUTES[verdict.level].family, verdict.valid_until))
+
+    def level(self, now: float) -> str | None:
+        """The strongest level among the grants that hold at ``now``."""
+        held = [grant.level for grant in self.grants if grant.holds(now)]
+        return max(held, key=LEVEL_ORDER.index) if held else None
+
+    def families(self, now: float) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(grant.family for grant in self.grants if grant.holds(now)))
+
+    def level_until(self, needed: str, now: float) -> float | None:
+        """When the grants that give ``needed`` at ``now`` end; None while one of them has no end."""
+        ends = [grant.until for grant in self.grants if grant.holds(now) and _at_least(grant.level, needed)]
+        return None if not ends or None in ends else max(ends)
 
 
 def _at_least(level: str | None, needed: str) -> bool:
@@ -327,51 +406,42 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
         raise ValueError("a claim has at least one verdict")
     verdicts = sorted(verdicts, key=lambda verdict: verdict.at)  # stable: same-time verdicts keep their order
     belief = prior_belief()
-    at = verdicts[0].at
+    at = verdicts[0].evidence_time  # the filter's time: the newest evidence folded so far
     volatility = verdicts[0].volatility
-    level: str | None = None
-    families: list[str] = []
+    standing = _Standing()
     importance = "routine"
-    contested = False
     predictive = 1.0
     confirmed = refuted = 0
-    valid_until: float | None = None
     for verdict in verdicts:
-        belief = predict(belief, (verdict.at - at) / SECONDS_PER_DAY, VOLATILITY[volatility])
-        at = max(at, verdict.at)
+        # A verdict is folded at the moment its evidence speaks of. When that is not before
+        # the filter's time, the belief is carried there and the verdict applied in full,
+        # which is exact: the claim reads as if the verdict had been recorded on time.
+        # Evidence older than what is already folded cannot be put in its place without
+        # recomputing the history; it is applied late, discounted and bounded for the gap.
+        belief = predict(belief, (verdict.evidence_time - at) / SECONDS_PER_DAY, VOLATILITY[volatility])
+        at = max(at, verdict.evidence_time)
+        late_days = (at - verdict.evidence_time) / SECONDS_PER_DAY
         agrees = verdict.verdict == "confirmed"
         own_rate = VOLATILITY[verdict.volatility]
-        updated, predictive = update(belief, agrees, verdict.level, verdict.evidence_days, own_rate)
-        belief = _bounded(belief, updated, agrees, verdict.level, verdict.evidence_days, own_rate)
-        # Evidence too old to decide a claim alone leaves the flags and the levels as they were.
-        weighty = decides_alone(verdict.level, verdict.evidence_days, own_rate)
-        if weighty:
-            contested = predictive < SURPRISE
+        updated, predictive = update(belief, agrees, verdict.level, late_days, own_rate)
+        # A late confirmation whose evidence is older than a refutation's was answered by that
+        # refutation already: it is counted, and gives nothing back.
+        answered = late_days > 0 and agrees and verdict.evidence_time < standing.refuted_at
+        if not answered:
+            belief = _bounded(belief, updated, agrees, verdict.level, late_days, own_rate)
+        standing.apply(verdict, surprising=predictive < SURPRISE,
+                       deciding=not answered and decides_alone(verdict.level, late_days, own_rate))
         volatility = verdict.volatility
         if IMPORTANCE_ORDER.index(verdict.importance) > IMPORTANCE_ORDER.index(importance):
             importance = verdict.importance
-        if agrees:
-            confirmed += 1
-            if weighty:
-                if not _at_least(level, verdict.level):
-                    level = verdict.level
-                family = ROUTES[verdict.level].family
-                if family not in families:
-                    families.append(family)
-        else:
-            refuted += 1
-            if weighty:
-                level, families = None, []  # only confirmations since the last refutation count for reuse
-        # An end of validity stands until a later verdict states its own or is recorded past it:
-        # a verdict that says nothing about an end, while one is still ahead, does not lift it.
-        if verdict.valid_until is not None:
-            valid_until = verdict.valid_until
-        elif valid_until is not None and verdict.at >= valid_until:
-            valid_until = None
+        confirmed += agrees
+        refuted += not agrees
     rate = VOLATILITY[volatility]
     settled = truth(belief)
     now = max(now, at)
     confidence = aged(settled, (now - at) / SECONDS_PER_DAY, rate)
+    contested, valid_until = standing.contested, standing.valid_until
+    level = standing.level(now)
     if contested:
         state = "contested"
     elif confidence >= DECIDED:
@@ -385,26 +455,30 @@ def assess(verdicts: list[Verdict], now: float) -> Assessment:
     usable = () if contested else tuple(
         name for name in IMPORTANCE_ORDER
         if _at_least(level, NEEDS[name].level) and confidence >= NEEDS[name].confidence)
-    # A due date fixed at the last verdict, the same whenever it is read.
+    # A due date fixed at the last verdict, the same whenever it is read before it comes:
+    # the first of the confidence falling to the need, the grants that give the needed level
+    # ending, and the claim's own end.
     need = NEEDS[importance]
     if contested or not _at_least(level, need.level):
         revalidate_at = at
     else:
         days = days_until_below(settled, need.confidence, rate)
-        revalidate_at = None if days is None else at + days * SECONDS_PER_DAY
+        ends = [None if days is None else at + days * SECONDS_PER_DAY, standing.level_until(need.level, now)]
+        revalidate_at = min((end for end in ends if end is not None), default=None)
     last = verdicts[-1]
     # The standing end of validity: from then on nothing vouches for the claim, so it is due,
     # usable for nothing and no longer decided, whatever the filter's confidence says.
     expired = valid_until is not None and now >= valid_until
-    if valid_until is not None:
-        revalidate_at = valid_until if revalidate_at is None else min(revalidate_at, valid_until)
+    if valid_until is not None and (revalidate_at is None or valid_until < revalidate_at):
+        revalidate_at = valid_until
     if expired:
         usable = ()
         if state in ("supported", "refuted"):
             state = "stale"
     return Assessment(confidence=confidence, settled=settled, state=state, level=level,
-                      families=tuple(families), importance=importance, usable_for=usable,
+                      families=standing.families(now), importance=importance, usable_for=usable,
                       revalidate_at=revalidate_at, contested=contested, surprise=predictive,
                       checks=len(verdicts), confirmed=confirmed, refuted=refuted,
                       last_verdict=last.verdict, last_at=last.at, as_of=now,
-                      evidence_at=last.evidence_at, valid_until=valid_until, expired=expired)
+                      evidence_at=last.evidence_at, valid_until=valid_until, expired=expired,
+                      contradicted=standing.contradicted)

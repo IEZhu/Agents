@@ -295,9 +295,11 @@ def replacements(events: list[dict]) -> dict[str, dict]:
 def _lifts(confirmation: dict, naming: dict) -> bool:
     """Whether a confirmation of a replaced claim says that it holds again.
 
-    Not when its evidence was read before the replacement was recorded: that reading is
-    what the replacement already took into account. A verdict that itself replaces another
-    claim always lifts, which is what keeps the pointers free of cycles.
+    Not when its evidence is dated before the replacement was recorded: that is what the
+    replacement already took into account. The earlier of the verdict's two dates counts,
+    as it does for the discount, so a fresh reading of an older source does not lift
+    either. A verdict that itself replaces another claim always lifts, which is what keeps
+    the pointers free of cycles.
     """
     if "supersedes" in confirmation:
         return True
@@ -467,7 +469,7 @@ class ClaimStore:
             if "valid_until" in optional and _seconds(optional["valid_until"]) <= now:
                 # ``now`` is the newest verdict's time when the clock is behind it.
                 raise ClaimError("invalid_request", f"valid_until {optional['valid_until']} is not after "
-                                                    f"the claim's newest verdict, {_iso(now)}")
+                                                    f"the time this verdict gets, {_iso(now)}")
             before = existing.assess(now) if existing is not None else None
             event = {"v": FORMAT_VERSION, "id": uuid.uuid4().hex[:12], "key": key, "at": _iso(now),
                      "subject": subject, "claim": claim, "verdict": verdict, "level": level,
@@ -481,7 +483,7 @@ class ClaimStore:
         result = {
             "status": "recorded",
             "event_id": event["id"],
-            "contradiction": after.contested,
+            "contradiction": after.contradicted,
             "predictive": round(after.surprise, 4),
             "previous": None if before is None else {"state": before.state,
                                                      "confidence": round(before.confidence, 3)},

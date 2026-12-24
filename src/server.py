@@ -2728,12 +2728,13 @@ async def claim_record(
                             "The verdict counts for less the older the earlier of the two dates is.") = None,
     valid_until: ta.opt_str("Optional: the moment, in the future, after which this verdict no longer "
                             "vouches for the claim: an expiry, an end date. Same format. From then the "
-                            "claim reads stale and is usable for nothing, until a verdict recorded "
-                            "after that moment or one with its own valid_until.") = None,
+                            "claim reads stale and is usable for nothing, until a verdict on "
+                            "evidence from after that moment or one with its own valid_until; a "
+                            "verdict's level never outlasts its own valid_until.") = None,
     supersedes: ta.opt_str("Optional key of the claim this one replaces, as claim_lookup returns it; "
                            "with a confirmed verdict only. The replaced claim stays readable; a later "
-                           "confirmation of it on evidence read after this verdict makes it current "
-                           "again.") = None,
+                           "confirmation of it whose evidence is not dated before this verdict makes "
+                           "it current again.") = None,
     ctx: Context | None = None,
     workspace: ta.opt_str(ta.WORKSPACE_DESC) = None,
 ) -> str:
@@ -2748,7 +2749,7 @@ async def claim_record(
 
     A verdict the store found unlikely (predictive probability below about 0.13) is a
     contradiction: the result says ``contradiction: true`` and the claim is
-    ``contested`` until a later verdict is not surprising. That is a reason to validate
+    ``contested`` until a later verdict answers it. That is a reason to validate
     again, not a ruling on which verdict is right.
 
     Date older evidence with ``observed_at`` or ``source_date``: it then counts for less.
@@ -2827,14 +2828,14 @@ async def claim_lookup(
     outside it is not followed, and ``workspace_note`` says so.
 
     A claim: {key, subject, claim, state, confidence (probability it holds now),
-    confidence_at_last_check, level (the strongest confirming level since the last
-    refutation), families (of those confirmations), importance (the highest it was
+    confidence_at_last_check, level (the strongest confirming level that counts since the
+    last refutation), families (of those confirmations), importance (the highest it was
     recorded for), usable_for, revalidate_at, checks, confirmed, refuted, last_verdict,
     last_checked, last_surprise (the last verdict's predictive probability),
     evidence_as_of (the date its last evidence speaks of), valid_until, expired,
     superseded_by}. States: supported (confidence at least 0.75), refuted (at most 0.25),
     stale (decided at its last check, and time or valid_until moved it back), contested
-    (the last verdict was a contradiction), uncertain. A claim with ``superseded_by``
+    (a contradiction stands unanswered), uncertain. A claim with ``superseded_by``
     {key, subject, claim, at} was replaced: listed last, usable for nothing; read that one.
 
     Returns JSON: {mode (claim or listing), total, claims, verdicts? (claim mode, newest
