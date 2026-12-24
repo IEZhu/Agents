@@ -70,12 +70,22 @@ RECORD_ADVICE = "remove it from KNOWN_PARTLY_RUN in tests/test_prepush_checks.py
 FILTERED_EVENTS = ("pull_request", "pull_request_target", "push")
 # pytest options whose value is left out of the run: a path, a glob or a node ID.
 EXCLUDING_OPTIONS = ("--deselect", "--ignore", "--ignore-glob")
-# Options of pytest and of the interpreter whose next word is a value, never a path to collect.
-VALUE_OPTIONS = ("--basetemp", "--confcutdir", "--rootdir", "-W", "-c", "-k", "-m", "-o", "-p")
+# pytest options whose next word is a value, never a path to collect. One missing here lets its
+# value count as a path, which matters only where that value spells a test file.
+VALUE_OPTIONS = ("--basetemp", "--capture", "--color", "--confcutdir", "--durations", "--durations-min",
+                 "--import-mode", "--junit-prefix", "--junitxml", "--log-cli-level", "--log-date-format",
+                 "--log-file", "--log-file-level", "--log-format", "--log-level", "--maxfail", "--override-ini",
+                 "--rootdir", "--tb", "-W", "-c", "-k", "-m", "-n", "-o", "-p")
+# Interpreter options whose next word is a value, so `python -W error -m pytest` still runs pytest.
+PYTHON_VALUE_OPTIONS = ("-W", "-X", "-c", "-m")
 _GLOB_CHARACTERS = frozenset("*?[")
-_PYTEST = re.compile(r"(?<![\w.-])pytest(?![\w-])")
+_PYTEST_PROGRAM = re.compile(r"(?:\S*/)?pytest")
+_PYTHON_PROGRAM = re.compile(r"(?:\S*/)?python[\d.]*")
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 # Where one shell command ends and the next begins.
 _COMMAND_BREAK = re.compile(r"&&|\|\||[;|&\n]")
+# After these, or at the start of a line, an unquoted `#` begins a comment.
+_WORD_BOUNDARY = frozenset(" \t;&|()")
 _UNSUPPORTED_FILTER_SYNTAX = re.compile(r"[?+\[\]{}!\\]")
 
 
@@ -83,21 +93,25 @@ def filter_pattern(pattern: str) -> re.Pattern[str]:
     """A `paths:` filter pattern as a regular expression over a repository path.
 
     `*` stays inside one path segment, `**` crosses segments and `**/` also matches no directory
-    at all, as GitHub documents them. Any other special character raises ``ValueError``: this
-    repository's filters use none, and a guess about one would silently change what the check
-    believes a workflow starts for.
+    at all, as GitHub documents them; consecutive `**` fragments become one. Any other special
+    character raises ``ValueError``: this repository's filters use none, and a guess about one
+    would silently change what the check believes a workflow starts for.
     """
     if _UNSUPPORTED_FILTER_SYNTAX.search(pattern):
         raise ValueError(f"unsupported filter syntax: {pattern}")
     parts: list[str] = []
     position = 0
     while position < len(pattern):
-        if pattern.startswith("**/", position):
-            parts.append("(?:.*/)?")
-            position += 3
-        elif pattern.startswith("**", position):
-            parts.append(".*")
-            position += 2
+        if pattern.startswith("**", position):
+            crosses = pattern.startswith("**/", position)
+            part = "(?:.*/)?" if crosses else ".*"
+            position += 3 if crosses else 2
+            # Consecutive fragments match what one does; each kept would be another unbounded
+            # quantifier for `fullmatch` to backtrack through.
+            if parts and parts[-1] in ("(?:.*/)?", ".*"):
+                parts[-1] = part if parts[-1] == part else ".*"
+            else:
+                parts.append(part)
         elif pattern[position] == "*":
             parts.append("[^/]*")
             position += 1
@@ -161,11 +175,68 @@ def workflow_scripts(document: Mapping) -> list[str]:
     return scripts
 
 
+def without_comment(line: str) -> str:
+    """A script line without its shell comment: from an unquoted, unescaped `#` that begins a word.
+
+    Quotes are tracked within the line only, which is all a pytest command here needs.
+    """
+    quote = None
+    at_word_start = True
+    position = 0
+    while position < len(line):
+        character = line[position]
+        if quote:
+            if character == quote:
+                quote = None
+            elif character == "\\" and quote == '"':
+                position += 1
+        elif character in "'\"":
+            quote = character
+        elif character == "\\":
+            position += 1
+        elif character == "#" and at_word_start:
+            return line[:position]
+        at_word_start = quote is None and character in _WORD_BOUNDARY
+        position += 1
+    return line
+
+
+def pytest_arguments(words: Sequence[str]) -> list[str] | None:
+    """pytest's own arguments when a command's words invoke it, otherwise None.
+
+    The program in command position decides: `pytest` or a path ending in it, or a Python
+    interpreter whose `-m` names pytest. Stepped over first are an opening parenthesis, leading
+    `NAME=value` assignments, `env`, `uvx` and `uv run`, the prefixes
+    ``tests/test_content_checks_workflow.py`` accepts too. `echo pytest` and `pip install pytest`
+    run another program, so the words after them name nothing.
+    """
+    index = 0
+    while index < len(words):
+        word = words[index].lstrip("(")
+        if not word or _ASSIGNMENT.match(word) or word in ("env", "uvx"):
+            index += 1
+        elif word == "uv" and words[index + 1:index + 2] == ["run"]:
+            index += 2
+        else:
+            break
+    program = words[index].lstrip("(").strip("'\"") if index < len(words) else ""
+    if _PYTEST_PROGRAM.fullmatch(program):
+        return list(words[index + 1:])
+    if not _PYTHON_PROGRAM.fullmatch(program):
+        return None
+    index += 1
+    while index < len(words) and words[index] != "-m":
+        if not words[index].startswith("-"):
+            return None
+        index += 2 if words[index] in PYTHON_VALUE_OPTIONS else 1
+    return list(words[index + 2:]) if words[index + 1:index + 2] == ["pytest"] else None
+
+
 def pytest_commands(script: str) -> list[list[str]]:
-    """The words of each command of a step's script that invokes pytest; comment lines are dropped."""
-    lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
-    commands = (command.split() for command in _COMMAND_BREAK.split("\n".join(lines).replace("\\\n", " ")))
-    return [words for words in commands if any(_PYTEST.search(word) for word in words)]
+    """pytest's arguments in each command of a step's script that invokes it; comments are dropped."""
+    lines = "\n".join(without_comment(line) for line in script.splitlines())
+    commands = (pytest_arguments(command.split()) for command in _COMMAND_BREAK.split(lines.replace("\\\n", " ")))
+    return [arguments for arguments in commands if arguments is not None]
 
 
 def _path_of(word: str) -> str:
@@ -283,7 +354,7 @@ def check_test_wiring(root: Path, known_partly_run: Mapping[str, Iterable[str]])
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
 # A fence may open on the line of a list item's marker; it never closes on one.
 _FENCE_OPENING = re.compile(r"^\s*(?:(?:[-*+]|\d+[.)])\s+)?(`{3,}|~{3,})(.*)$")
-_INLINE_LINK = re.compile(r"(?<!!)\[([^\[\]]+)\]\(\s*<?([^()\s<>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
+_INLINE_LINK = re.compile(r"(?<!!)\[([^\[\]]+)\]\(\s*<?([^()\s<>]+)>?(?:\s+(?:\"[^\"]*\"|'[^']*'|\([^()]*\)))?\s*\)")
 _CODE_SPAN = re.compile(r"(`+)(?!`).+?(?<!`)\1(?!`)")
 _LINE_REFERENCE = re.compile(r":\d+(?:-\d+)?$")
 _PATH_WITH_DIRECTORY = re.compile(r"[\w.@-]+(?:/[\w.@-]+)+\.[A-Za-z][A-Za-z0-9]*")
@@ -339,11 +410,23 @@ def path_label(text: str) -> str | None:
     return None
 
 
+def _escaped(line: str, position: int) -> bool:
+    """Whether a backslash escapes the character at ``position``: an odd number of them before it."""
+    before = line[:position]
+    return (len(before) - len(before.rstrip("\\"))) % 2 == 1
+
+
 def _inline_links(line: str) -> list[tuple[str, str]]:
-    """The (label, destination) pairs of a line's inline links, without the ones shown as code."""
+    """The (label, destination) pairs of a line's inline links.
+
+    Left out are the ones shown as code and the ones whose opening bracket is escaped, which
+    Markdown renders as literal text.
+    """
     spans = [match.span() for match in _CODE_SPAN.finditer(line)]
     links = []
     for match in _INLINE_LINK.finditer(line):
+        if _escaped(line, match.start()):
+            continue
         if not any(start < match.start() and match.end() < end for start, end in spans):
             links.append((match.group(1), match.group(2)))
     return links
@@ -547,6 +630,35 @@ def test_only_a_path_handed_to_pytest_counts_as_named():
     assert named_test_files("lint-pytest tests/test_a.py", tests) == set()
 
 
+def test_only_a_command_whose_program_is_pytest_names_files():
+    """The program in command position decides, not the word pytest anywhere in the command."""
+    tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    for command in ("echo pytest tests/test_b.py", "pip install pytest tests/test_b.py",
+                    "python -m pip install pytest tests/test_b.py", "python -c pytest tests/test_b.py",
+                    "python tests/test_b.py -m pytest", "uv pip install pytest tests/test_b.py"):
+        assert named_test_files(command, tests) == set(), command
+    for command in ("LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_b.py -q",
+                    "env A=1 B=2 uv run pytest tests/test_b.py", "uvx pytest tests/test_b.py",
+                    "python3.11 -W error -X dev -B -m pytest tests/test_b.py", "( pytest tests/test_b.py )",
+                    "'pytest' tests/test_b.py"):
+        assert named_test_files(command, tests) == {"tests/test_b.py"}, command
+
+
+def test_a_shell_comment_hands_nothing_after_it_to_pytest():
+    tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
+    for command in ("python -m pytest tests/test_a.py # tests/test_b.py",
+                    "python -m pytest tests/test_a.py #tests/test_b.py && pytest tests/test_c.py",
+                    "pytest tests/test_a.py # a comment ends the line \\\n  tests/test_b.py",
+                    "pytest tests/test_a.py;# tests/test_b.py"):
+        assert named_test_files(command, tests) == {"tests/test_a.py"}, command
+    # A `#` inside quotes, escaped, or inside a word begins no comment.
+    assert named_test_files('pytest -k "x #y" tests/test_a.py', tests) == {"tests/test_a.py"}
+    assert named_test_files("pytest -k 'x #y' tests/test_a.py", tests) == {"tests/test_a.py"}
+    assert named_test_files("pytest -k x \\#y tests/test_a.py", tests) == {"tests/test_a.py"}
+    assert named_test_files("pytest -k x#y tests/test_a.py", tests) == {"tests/test_a.py"}
+    assert without_comment("pytest -k \"a \\\" #b\" tests/test_a.py # c") == "pytest -k \"a \\\" #b\" tests/test_a.py "
+
+
 def test_what_a_command_leaves_out_follows_pytest():
     """Checked against pytest 9.2.0: --ignore applies to a directory it walks, --deselect to any file."""
     tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
@@ -574,8 +686,13 @@ def test_a_quoted_glob_and_the_value_of_an_option_name_nothing():
     tests = ["tests/test_a.py", "tests/test_b.py", "tests/test_c.py"]
     # The shell hands a quoted glob to pytest as it is, and pytest finds no such file.
     assert named_test_files("pytest 'tests/test_[ab].py' \"tests/test_*.py\" 'tests/test_?.py'", tests) == set()
-    for option in ("--basetemp", "--confcutdir", "--rootdir", "-W", "-c", "-k", "-m", "-o", "-p"):
+    for option in ("--basetemp", "--capture", "--color", "--confcutdir", "--durations", "--durations-min",
+                   "--import-mode", "--junit-prefix", "--junitxml", "--log-cli-level", "--log-date-format",
+                   "--log-file", "--log-file-level", "--log-format", "--log-level", "--maxfail", "--override-ini",
+                   "--rootdir", "--tb", "-W", "-c", "-k", "-m", "-n", "-o", "-p"):
         assert named_test_files(f"pytest {option} tests tests/test_a.py", tests) == {"tests/test_a.py"}, option
+        assert named_test_files(f"pytest {option} tests/test_b.py tests/test_a.py", tests) == {
+            "tests/test_a.py"}, option
 
 
 def test_a_paths_filter_is_read_the_way_github_documents_it():
@@ -586,6 +703,17 @@ def test_a_paths_filter_is_read_the_way_github_documents_it():
     assert not filter_matches(["tests/test_queue.py"], "tests/test_queue.pyc")
     assert not filter_matches(["tests/**", "!tests/test_slow.py"], "tests/test_slow.py")
     assert filter_matches(["!tests/test_slow.py", "tests/**"], "tests/test_slow.py")
+
+
+def test_consecutive_double_stars_become_one_quantifier():
+    """Each `**` kept would be another unbounded quantifier for fullmatch to backtrack through."""
+    assert filter_pattern("**/**/a.py").pattern == r"(?:.*/)?a\.py"
+    assert filter_pattern("docs/**/**").pattern == filter_pattern("docs/******").pattern == "docs/.*"
+    assert filter_pattern("**/" * 40 + "x").pattern == "(?:.*/)?x"
+    assert filter_pattern("a/**/b/**").pattern == "a/(?:.*/)?b/.*"
+    for path in ("a.py", "x/a.py", "x/y/a.py"):
+        assert filter_matches(["**/**/a.py"], path), path
+    assert not filter_matches(["**/**/a.py"], "x/ba.py")
 
 
 def test_a_file_that_a_negated_pattern_takes_out_is_no_gap(tmp_path):
@@ -667,6 +795,7 @@ def test_labels_that_spell_the_destination_in_any_accepted_form_pass(tmp_path):
         "[`src/engine/config.py:571`](../src/engine/config.py) with a line,\n"
         "[../flows/pr-review.md](../flows/pr-review.md) from this directory,\n"
         "[./records/audit.md](records/audit.md \"The audit\") with a title,\n"
+        "[./records/audit.md](records/audit.md 'The audit') and [records/audit.md](records/audit.md (The audit)),\n"
         "[docs/guide.md](gu%69de.md) percent-encoded,\n"
         "[the review flow](../flows/pr-review.md) and [Node.js](runtime.md) as ordinary text.\n",
         encoding="utf-8")
@@ -681,6 +810,7 @@ def test_links_the_check_does_not_read_are_left_alone(tmp_path):
         "[docs/old.md](mailto:docs@example.invalid) by mail,\n"
         "[docs/old.md](#section) inside this document, [docs/old.md](../../outside/new.md) outside the tree,\n"
         "`[docs/old.md](new.md)` shown as code, and an image ![docs/figure.md](figure.png).\n"
+        "An escaped bracket is literal text: \\[docs/old.md](new.md) and \\\\\\[docs/old.md](new.md).\n"
         "```markdown\n[docs/old.md](new.md)\n```\n"
         "~~~\n[docs/old.md](new.md)\n```\n[docs/old.md](new.md)\n~~~\n"
         "````markdown\n```\n[docs/old.md](new.md)\n```\n[docs/old.md](new.md)\n````\n", encoding="utf-8")
@@ -696,9 +826,12 @@ def test_a_mismatch_is_reported_in_every_form_a_link_is_written_in(tmp_path):
         "[./docs/old.md](new.md) with a leading dot,\n"
         "~~~\nfenced\n~~~\n"
         "[docs/old.md](new.md) after a closed fence,\n"
-        "```` ``` ```` is an inline code span, and [docs/old.md](new.md) follows it.\n", encoding="utf-8")
+        "```` ``` ```` is an inline code span, and [docs/old.md](new.md) follows it.\n"
+        "[docs/old.md](new.md 'The new one') with a single-quoted title,\n"
+        "[docs/old.md](new.md (The new one)) with a title in parentheses,\n"
+        "an escaped backslash leaves the bracket open: \\\\[docs/old.md](new.md).\n", encoding="utf-8")
     assert check_link_labels(tmp_path, [document]) == [
-        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (1, 2, 3, 7, 8)]
+        _mismatch(f"docs/guide.md:{number}", "docs/old.md", "docs/new.md") for number in (1, 2, 3, 7, 8, 9, 10, 11)]
 
 
 def test_each_mismatched_label_on_a_line_is_reported_with_its_line(tmp_path):

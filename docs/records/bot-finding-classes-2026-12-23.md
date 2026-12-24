@@ -79,12 +79,16 @@ host-dependent test. No class of those repeats in a form a deterministic check c
 of the 530 findings (0.8%): the three wiring findings on #748, #850 and #935, and the link label
 on #762. Their two classes hold at least 17 findings (3%). The measure for the pull requests
 that follow is the share of bot findings in those two forms, against this baseline of 4 in 530.
-Two of the four, on #748 and #850, are of a form that cannot recur: both pull requests merged
-before `full-suite.yml` existed (added 2026-12-07), and since then every test file is collected
-by its `pytest tests/` step. The measure therefore rests on the forms that can still occur: a
-focused step that leaves out a file its workflow starts for (#935), a step that names a file
-its workflow's filter does not start for (the other half of the finding on #748) and a stale
-link label (#762).
+Two of the four, on #748 and #850, are of a form that cannot recur on a pull request into `dev`
+or `main`: both merged before `full-suite.yml` existed (added 2026-12-07), and since then its
+`pytest tests/` step collects every test file on every pull request into those two branches. A
+pull request into another branch, such as a stacked autodev branch (one in this baseline), starts
+no full suite, so there a new test can still run in no step until the pull request is retargeted;
+the wiring check reads only the tree and does not report that. The measure therefore rests on the
+forms that can still occur: a focused step that leaves out a file its workflow starts for (#935),
+a step that names a file its workflow's filter does not start for (the other half of the finding
+on #748), a stale link label (#762), and, counted apart because no check decides it, a test that
+no step runs on a pull request into a branch other than `dev` or `main`.
 
 That share is small, and the record should be read that way: in these four weeks the bots
 repeated classes that need a reader, so a local deterministic check removes few review rounds.
@@ -101,7 +105,10 @@ Read the same three endpoints for the new window, keep the bot comments without
 `in_reply_to_id`, and count the findings in the three forms the checks decide today: a test file
 that a workflow starts for and none of its steps names, a test file that a step names and the
 workflow's `paths:` filter does not start for, and a link label that differs from its
-destination. The class table above needs the titles read again; the
+destination. For the first form, record two numbers: all its findings, and the subset the check
+would report, which leaves out a file under a pattern recorded in `KNOWN_PARTLY_RUN` (today
+`tests/test_cooperation*.py` among six); compare check coverage on the subset. Count a test that
+no step runs on a pull request into a branch other than `dev` or `main` separately as well. The class table above needs the titles read again; the
 phrase searches behind the "at least" counts were "still says" with its variants (describes,
 states, tells, names, lists, omits, links, points) and "compact profile", "standard tier" and
 "`compiled`".
