@@ -978,6 +978,21 @@ def test_evidence_older_than_the_claims_newest_is_refused_naming_the_old_dates_a
     assert record(store, subject="s", claim="new", source_date=iso(START - 400 * DAY))["status"] == "recorded"
 
 
+def test_a_refused_confirmation_is_sent_to_a_fresh_check_and_never_told_to_drop_its_dates(store, clock):
+    # Without its dates a confirmation would lift a replacement or renew a validity that ended, on old evidence;
+    # a refutation can only make the claim less usable, so it alone may go in without them.
+    record(store)
+    clock.advance(1)
+    reading, page = iso(START - DAY), iso(START - 30 * DAY)
+    for dates, ways in (({"observed_at": reading}, "check again and record the new reading"),
+                        ({"source_date": page}, "reading that source again returns the same date, so check the "
+                                                "claim another way and record that")):
+        with pytest.raises(ClaimError) as raised:
+            record(store, **dates)
+        assert str(raised.value).endswith(f"cannot be put in its place: {ways}") and len(lines(store)) == 1
+        assert "without" not in str(raised.value)
+
+
 def test_an_old_source_date_is_named_alone_beside_a_reading_in_order(store, clock):
     record(store)  # evidence at START, 08:00 UTC
     clock.advance(1)
@@ -1032,7 +1047,8 @@ def test_the_reviews_late_evidence_examples_read_as_recorded_on_time(store, cloc
     # Blocker 1 of the last review of #875: V3 and V2 refute at one moment, a V4 confirmation read an hour
     # earlier is recorded a minute later, and a V4 confirms again 27 days on. Its evidence on the newest
     # evidence's UTC day, the V4 is taken and read with the refutations; read before that day's midnight, it
-    # is refused and goes in without its date. Either way the claim reads as the on-time history does.
+    # is refused, and the owner's check made again a minute later goes in. Either way the claim reads as the
+    # on-time history does.
     for start in (START, START - START % DAY + 1_800):  # 08:00 UTC, and 00:30 UTC of that day
         clock.now = start
         claim = {"subject": f"blocker 1 at {start}", "claim": "c"}
@@ -1055,13 +1071,13 @@ def test_the_reviews_late_evidence_examples_read_as_recorded_on_time(store, cloc
         assert got["state"] == on_time.state == "uncertain" and got["usable_for"] == []
         assert got["confidence"] == pytest.approx(on_time.confidence, abs=0.005)
     # Blocker 2: a V2 now, and an hour later a V1 from a page dated 21 days ago that names an end three
-    # days ahead. Refused with its date, it goes in without it, and its end holds.
+    # days ahead. Refused with its date; checked another way, the same end goes in and holds.
     clock.now = START
     claim = {"subject": "blocker 2", "claim": "c"}
     record(store, **claim)
     clock.now = START + 3_600
     end = iso(clock() + 3 * DAY)
-    with pytest.raises(ClaimError, match="without source_date"):
+    with pytest.raises(ClaimError, match="check the claim another way"):
         record(store, **claim, level="V1", source_date=iso(START - 21 * DAY), valid_until=end)
     key = record(store, **claim, level="V1", valid_until=end)["claim"]["key"]
     day_5 = store.get(key).assess(START + 5 * DAY)
@@ -1164,6 +1180,20 @@ def test_replacing_back_lifts_the_pointer_whatever_its_evidence_date(store, cloc
     # Read two days before the replacement was recorded: a plain confirmation of that reading would not lift it.
     record(store, subject="s", claim="old", supersedes=new, observed_at=iso(clock() - 3 * DAY))
     assert store.get(old).replaced_by is None and store.get(new).replaced_by["key"] == old
+
+
+def test_a_confirmation_dated_ahead_of_a_clock_that_stepped_back_lifts_only_as_the_filter_reads_it(store, clock):
+    old = record(store, subject="s", claim="old")["claim"]["key"]  # at START
+    clock.advance(1)
+    new = record(store, subject="s", claim="new", supersedes=old)["claim"]["key"]  # at START + 24h
+    clock.now = START + 12 * 3_600  # the clock stepped back
+    # Dated an hour after the replacement but within the future tolerance: the filter reads it at its own time,
+    # twelve hours before the replacement, so it does not say the old claim holds again.
+    record(store, subject="s", claim="old", source_date=iso(START + 25 * 3_600))
+    assert store.get(old).replaced_by["key"] == new
+    clock.now = START + 2 * DAY
+    record(store, subject="s", claim="old", observed_at=iso(clock() - 3_600))
+    assert store.get(old).replaced_by is None
 
 
 def test_the_newest_naming_verdict_is_the_pointer_and_a_chain_is_followed_one_step_at_a_time(store, clock):

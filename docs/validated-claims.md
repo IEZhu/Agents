@@ -193,12 +193,15 @@ only moves forward cannot put such evidence in its place without recomputing the
 history, and any rule that weighs it where the filter stands instead is an
 approximation with corner cases, so the store keeps every claim's evidence in order.
 The refusal names only the dates that are too old, so that a date in order is not
-dropped with them, and says how to go on. For an old `observed_at`: check again and
-record the new reading, or record the same verdict without it. Checking again cannot
-help an old `source_date`, since reading the source again returns the same date: a
-source whose own date is that old goes in without `source_date`. A verdict without its
-dates is read at `at`. Do not drop a refused verdict, a refutation least of all: the
-claim would read as if that check had never been made. A claim's first verdict may
+dropped with them, and says how to go on. A verdict without its dates is read at
+`at`: it says the claim was checked when it was recorded. A refused refutation may go
+in without its old dates, since it can only make the claim less usable: for an old
+`observed_at`, check again or record the same verdict without it, and a source whose
+own date is that old goes in without `source_date`. Do not drop a refused refutation:
+the claim would read as if that check had never been made. A refused confirmation goes
+in only after a fresh check: without its dates it would lift a replacement or renew a
+validity that ended, on evidence that is old. For an old `source_date` the fresh check
+takes another route, since reading the source again returns the same date. A claim's first verdict may
 carry any evidence date that is not in the future.
 
 On the newest evidence's UTC day an earlier date is taken: a date alone is 00:00 UTC,

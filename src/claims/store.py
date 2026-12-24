@@ -277,7 +277,7 @@ def _evidence_at(event: dict) -> float | None:
     return min(given) if given else None
 
 
-def _in_order(claim: Claim, optional: dict) -> None:
+def _in_order(claim: Claim, optional: dict, verdict: str) -> None:
     """Refuse an evidence date before the newest evidence ``claim`` holds and not on its UTC day.
 
     The filter only moves forward, so older evidence could not be put in its place, and every
@@ -285,8 +285,12 @@ def _in_order(claim: Claim, optional: dict) -> None:
     UTC day a date is taken, and the filter reads it at that newest moment: a date alone is
     00:00 UTC, and a reading a little before a verdict of the same day is that day's news.
     The refusal names only the dates that are too old, so that a caller who follows it keeps a
-    date that is in order. Checking again cannot help an old ``source_date``: reading the source
-    again returns the same date, so such a source goes in without it.
+    date that is in order. A verdict without dates says the claim was checked when it was
+    recorded. A refutation may still go in without its old dates: it can only make the claim
+    less usable, and dropping it would hide the check. A confirmation may not, since without
+    its dates it would lift a replacement or renew a validity that ended on evidence that is
+    old; it goes in after a fresh check, which for an old ``source_date`` means another route
+    than that source, because reading the source again returns the same date.
     """
     given = {name: _seconds(optional[name]) for name in EVIDENCE_DATES if name in optional}
     if not given:
@@ -298,9 +302,12 @@ def _in_order(claim: Claim, optional: dict) -> None:
         return
     ways = []
     if "observed_at" in old:
-        ways.append("check again and record the new reading, or record the same verdict without observed_at")
+        ways.append("check again and record the new reading" if verdict == "confirmed" else
+                    "check again and record the new reading, or record the same verdict without observed_at")
     if "source_date" in old:
-        ways.append("a source whose own date is that old goes in without source_date, since reading it again "
+        ways.append("reading that source again returns the same date, so check the claim another way and record "
+                    "that" if verdict == "confirmed" else
+                    "a source whose own date is that old goes in without source_date, since reading it again "
                     "returns the same date")
     named = " and ".join(f"{name} {optional[name]}" for name in old)
     raise ClaimError("invalid_request", f"{named} {'is' if len(old) == 1 else 'are'} before {_iso(newest)}, the "
@@ -332,14 +339,16 @@ def _lifts(confirmation: dict, naming: dict) -> bool:
 
     Not when its evidence is dated before the replacement was recorded: that is what the
     replacement already took into account. The earlier of the verdict's two dates counts,
-    as it does for the filter, so a fresh reading of an older source does not lift
-    either. A verdict that itself replaces another claim always lifts, which is what keeps
+    and a date after the verdict's own time counts as that time, as the filter reads them,
+    so a fresh reading of an older source does not lift either. A verdict that itself replaces another claim always lifts, which is what keeps
     the pointers free of cycles.
     """
     if "supersedes" in confirmation:
         return True
     evidence_at = _evidence_at(confirmation)
-    return evidence_at is None or evidence_at >= _seconds(naming["at"])
+    if evidence_at is None:
+        return True
+    return min(evidence_at, _seconds(confirmation["at"])) >= _seconds(naming["at"])
 
 
 def _pointer(replaced_by: dict | None) -> dict | None:
@@ -501,7 +510,7 @@ class ClaimStore:
             # Never earlier than the newest verdict, so the filter's time only moves forward.
             now = self.clock()
             if existing is not None:
-                _in_order(existing, optional)
+                _in_order(existing, optional, verdict)
                 now = max(now, _seconds(existing.events[-1]["at"]))
             if "valid_until" in optional and _seconds(optional["valid_until"]) <= now:
                 # ``now`` is the newest verdict's time when the clock is behind it.
