@@ -528,6 +528,9 @@ class TestSemanticStore:
 
     def test_a_range_inside_the_index_or_no_range_says_nothing_of_archives(self, rotated):
         assert rotated(since="2026-12-07") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
+        # The archive of November holds nothing later than November, so a range from 2 December
+        # is covered although it starts before the oldest indexed entry.
+        assert rotated(since="2026-12-02") == (["ccccccccccc3", "ddddddddddd4"], {"range_excluded": 0})
         assert rotated(since="2026-12-08", until="2026-12-31") == (["ddddddddddd4"], {"range_excluded": 1})
         assert rotated() == (["ccccccccccc3", "ddddddddddd4"], {})
 
@@ -579,10 +582,25 @@ class TestSemanticStore:
         assert store.search("release plan", limit=5, until="2026-11-30", counts=counts,
                             embed_query=embedder.embed_query, embed_texts=embedder.embed_texts) == []
         assert counts == {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"}
-        counts = {}  # a range that starts inside the index still says nothing
+        counts = {}  # the pending file's reach is not read, so a range inside the index is announced too
         store.search("release plan", limit=5, since="2026-12-07", counts=counts,
                      embed_query=embedder.embed_query, embed_texts=embedder.embed_texts)
-        assert counts == {"range_excluded": 0}
+        assert counts == {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"}
+
+    def test_an_adopted_older_entry_does_not_hide_the_archives(self, tmp_path, history_path):
+        """CodeRabbit on #1050: a turn moved in from the fallback journal keeps its time, so
+        history.md can start on 1 November while 14 November lies in the archive."""
+        (tmp_path / "history").mkdir()
+        (tmp_path / "history" / "2026-11.md").write_text(_block("bbbbbbbbbbb2", "2026-11-14T09:00:00+00:00"))
+        Path(history_path).write_text("---\nrepo: r\n---\n" + "".join((
+            _block("ccccccccccc3", "2026-12-07T00:00:00+00:00"),
+            _block("aaaaaaaaaaa1", "2026-11-01T08:00:00+00:00"))))  # adopted last, with its own time
+        store = HistoryStore(history_path=history_path, data_dir=str(tmp_path / "memory_data"))
+        embedder = FakeEmbedder(["anything"])
+        counts = {}
+        assert store.search("anything", limit=5, since="2026-11-10", until="2026-11-30", counts=counts,
+                            embed_query=embedder.embed_query, embed_texts=embedder.embed_texts) == []
+        assert counts == {"range_excluded": 2, "unsearched_before": "2026-11-01T08:00:00"}
 
     def test_a_merged_history_searches_its_archives_and_says_nothing(self, rotated, history_path):
         class Sync:
@@ -600,13 +618,18 @@ class TestSemanticStore:
             set_sync(previous)
 
     def test_an_archive_directory_that_cannot_be_listed_does_not_fail_a_search(self, rotated, tmp_path, monkeypatch):
+        """CodeRabbit on #1050: its reach is unknown, and a recency read reports it as an error, so
+        the search answers and says that it covers history.md alone, even for a range inside it."""
         import src.memory.history as history
 
         def refused(directory, **options):
             raise PermissionError("journal archive directory must not be a link")
 
         monkeypatch.setattr(history, "_archive_names", refused)
-        assert rotated(until="2026-12-08") == (["ccccccccccc3"], {"range_excluded": 1})
+        assert rotated(until="2026-12-08") == (["ccccccccccc3"],
+                                               {"range_excluded": 1, "unsearched_before": "2026-12-07T00:00:00"})
+        assert rotated(since="2026-12-07") == (["ccccccccccc3", "ddddddddddd4"],
+                                               {"range_excluded": 0, "unsearched_before": "2026-12-07T00:00:00"})
 
     def test_an_empty_index_excludes_nothing(self, tmp_path, history_path):
         Path(history_path).write_text("---\nrepo: r\n---\n")

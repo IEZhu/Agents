@@ -2435,13 +2435,14 @@ async def write_repo_summary(
 
 
 def _unsearched_note(oldest: str) -> str:
-    """What a bounded search says when its range reaches into archives or a pending rotation the
-    semantic index does not hold: an empty or short page must not read as "nothing was recorded
+    """What a bounded search says when entries in its range may lie in archives or a pending rotation
+    the semantic index does not hold: an empty or short page must not read as "nothing was recorded
     then" (#867). ``oldest`` is the clock reading of the index's first entry, or "" when it holds
-    none."""
+    none. A recency read applies ``offset`` to its own order, so the repeat starts at offset 0."""
     held = f"whose entries start at {oldest}Z" if oldest else "which holds no entry now"
-    return (f"This search covers history.md alone, {held}: the range reaches further back, into entries that "
-            "rotation moved out of history.md and no search covers. Repeat the call without query to list them.")
+    return (f"This search covers history.md alone, {held}: entries in the range may also lie in what rotation "
+            "moved out of history.md, which no search covers. Repeat the call without query and with offset 0 "
+            "to list them.")
 
 
 def _server_clock() -> tuple[float, dict]:

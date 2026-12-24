@@ -2226,10 +2226,10 @@ class HistoryStore:
         and ``until`` filter as in ``HistoryReader.read_recent``. With a bound,
         ``counts`` (when given) receives ``range_excluded``: how many entries
         that ``machine`` and ``tag`` keep lie outside the range. It also
-        receives ``unsearched_before`` when the range reaches into archives or
-        a pending rotation this index does not hold: without a merged history
-        the index is ``history.md`` alone, and the value is the clock reading
-        of its oldest entry, or "" when it holds none.
+        receives ``unsearched_before`` when entries in the range may lie in
+        archives or a pending rotation this index does not hold: without a
+        merged history the index is ``history.md`` alone, and the value is the
+        clock reading of its oldest entry, or "" when it holds none.
         """
         from src.engine.embedder import model_fingerprint
         first, last = range_bounds(since, until)
@@ -2242,8 +2242,10 @@ class HistoryStore:
 
             def unsearched(oldest: str) -> None:
                 # Called only after ``_ensure`` read history.md: a rotation that finished before that
-                # read has written its archive or pending file by then, so the check sees it.
-                if local and (not first or not oldest or first < oldest) and self._has_unindexed_journal():
+                # read has written its archive or pending file by then, so the check sees it. One that
+                # finishes after the read is seen too, although the index already holds its entries:
+                # the note then asks for a repeat that was not needed, which is the safe side.
+                if local and self._unindexed_may_reach(first):
                     counts["unsearched_before"] = oldest
 
             checked = model_fingerprint()
@@ -2297,19 +2299,25 @@ class HistoryStore:
                 unsearched(oldest)
             return out
 
-    def _has_unindexed_journal(self) -> bool:
-        """Whether rotation has moved entries out of ``history.md``: to ``history/YYYY-MM.md``, or
-        to the pending ``history.md.rotating`` that an interrupted rotation leaves, possibly before
-        the first archive exists. The pending file is checked first, because rotation moves the
-        archive into place before it discards the pending file: in that order, once history.md
-        has been moved aside, no step of a rotation answers False. An archive directory that
-        cannot be listed counts as none, since a search never reads it."""
+    def _unindexed_may_reach(self, first: Optional[str]) -> bool:
+        """Whether entries at or after ``first`` (None: from the start) may lie where rotation moved
+        them out of ``history.md``, beyond this index.
+
+        An archive ``history/YYYY-MM.md`` holds nothing later than its month, so the newest one
+        bounds them. The index's oldest entry bounds nothing: adoption from the fallback journal
+        appends entries to ``history.md`` with their earlier times. Coverage that cannot be read
+        reaches every range: the pending ``history.md.rotating`` that an interrupted rotation
+        leaves, possibly before the first archive exists, and an archive directory that cannot be
+        listed, which a recency read reports as an error. The pending file is checked first,
+        because rotation moves the archive into place before it discards the pending file: in
+        that order, once history.md has been moved aside, no step of a rotation hides its entries."""
         if os.path.lexists(self.history_path + ".rotating"):
             return True
         try:
-            return bool(_archive_names(self.archive_dir))
+            names = _archive_names(self.archive_dir)
         except OSError:
-            return False
+            return True
+        return bool(names) and (first is None or first < _month_after(names[-1][:7]))
 
     def ensure_index(self, embed_texts=None):
         """Build / refresh the vector index when its content fingerprint changes.
