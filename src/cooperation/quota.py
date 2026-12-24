@@ -161,12 +161,16 @@ class WaitRule:
 
 
 #: Ordered: reviewer-specific rows first, then wordings any reviewer may use.
-#: Observed on this repository's pull requests in 2026-09, 2026-10 and 2026-11.
+#: Observed on this repository's pull requests from 2026-09 to 2026-12.
 WAIT_RULES: tuple[WaitRule, ...] = (
     WaitRule("coderabbit_included_review", reviewer="coderabbitai",
              pattern=r"next included review available in\s*(\d{1,9})\s*minutes?", unit_seconds=60.0),
+    # Neither wording states a reset, so the day is the flow's re-request interval,
+    # not a promised return. A refusal that offers a lower effort level is no
+    # exhausted quota (a Lite review can still run) and gets the default backoff.
     WaitRule("copilot_account_quota", reviewer="copilot",
-             pattern=r"reached their quota limit", fixed_seconds=86400.0),
+             pattern=r"reached their quota limit|insufficient remaining quota(?!.*lower effort)",
+             fixed_seconds=86400.0),
     WaitRule("stated_seconds", unit_seconds=1.0,
              pattern=r"(?:retry after|retry in|try again in|available in|wait)\s*(\d{1,9})\s*seconds?"),
     WaitRule("stated_minutes", unit_seconds=60.0,

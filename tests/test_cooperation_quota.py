@@ -7,6 +7,12 @@ from src.cooperation.models import Checkpoint, ExternalQuotaObservation
 # Deliberately not a reviewer this source knows anything about.
 UNKNOWN = "Nebula-Reviewer[bot]"
 
+# Copilot's refusals, verbatim from review bodies on this repository's pull requests.
+_COPILOT_REFUSAL = "Copilot was unable to review this pull request because the user who requested the review has "
+COPILOT_LIMIT_REACHED = _COPILOT_REFUSAL + "reached their quota limit."  # 2026-09 and 2026-10
+COPILOT_INSUFFICIENT = _COPILOT_REFUSAL + "insufficient remaining quota."  # since 2026-12-20
+COPILOT_LOWER_EFFORT = COPILOT_INSUFFICIENT + " Try requesting a review at a lower effort level."  # 2026-12-19 and -20
+
 
 @pytest.mark.parametrize("host,account,reviewer", [
     ("github.com", "IEZhu", "coderabbitai[bot]"),
@@ -61,6 +67,8 @@ def test_an_unknown_reviewer_that_states_its_wait_is_believed():
     ("copilot-pull-request-reviewer[bot]", "Copilot: the user who requested the review has reached their quota limit.",
      "copilot_account_quota", 86400.0, "rule"),
     ("Copilot", "...has reached their quota limit.", "copilot_account_quota", 86400.0, "rule"),
+    ("copilot-pull-request-reviewer[bot]", COPILOT_LIMIT_REACHED, "copilot_account_quota", 86400.0, "rule"),
+    ("copilot-pull-request-reviewer[bot]", COPILOT_INSUFFICIENT, "copilot_account_quota", 86400.0, "rule"),
     (UNKNOWN, "Rate limited: retry after 90 seconds.", "stated_seconds", 90.0, "stated"),
     (UNKNOWN, "Out of budget, available in 2 hours.", "stated_hours", 7200.0, "stated"),
 ])
@@ -192,6 +200,28 @@ def test_a_wait_the_reviewer_states_beats_a_fixed_reset():
     assert ({rule.rule_id for rule in quota._STATED_RULES} | {rule.rule_id for rule in quota._FIXED_RULES}
             == {rule.rule_id for rule in quota.WAIT_RULES})
     assert not {rule.rule_id for rule in quota._STATED_RULES} & {rule.rule_id for rule in quota._FIXED_RULES}
+
+
+def test_a_refusal_that_offers_a_lower_effort_is_not_an_exhausted_quota():
+    # On #1013 a Lite review started four minutes after this refusal, so a day's
+    # pause would give up a reviewer that still answers. It states no wait and no
+    # rule knows one: the default pause, with the offer quoted for the next session.
+    pause = quota.observed_pause("copilot-pull-request-reviewer[bot]", COPILOT_LOWER_EFFORT, observed_at=0.0)
+    assert (pause.rule_id, pause.wait_seconds, pause.source) == (None, quota.DEFAULT_BACKOFF_SECONDS, "default")
+    assert pause.quote == COPILOT_LOWER_EFFORT
+
+
+@pytest.mark.parametrize("review", [
+    "<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nNo actionable issues were found in the reviewed "
+    "changes.\n\n**No open issues** 🎉\n\n<sub>Review effort: Lite</sub>",
+    "<!-- ccr-overview-v2 -->\n\n### 🔵 Needs a closer look\n\nThe change warrants human assessment because a "
+    "regression assertion may still pass if the header reverts, leaving coverage insufficient to rule out the issue."
+    "\n\n**No open issues** 🎉\n\n<sub>Review effort: Lite</sub>",
+])
+def test_an_ordinary_copilot_review_matches_no_wait_rule(review):
+    rules = [rule for rule in quota.WAIT_RULES if rule.matches_reviewer("copilot")]
+    assert "copilot_account_quota" in {rule.rule_id for rule in rules}
+    assert [rule.rule_id for rule in rules if rule.wait(review)] == []
 
 
 def test_a_consumed_record_publishes_no_wait_at_all():
