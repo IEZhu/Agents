@@ -23,13 +23,14 @@ stays with the workers, the server and, where the risk warrants one, a verifier.
    the stage builds on earlier ones, `workmap_inputs`; rate `complexity`. Launch the worker
    in the background with the receipt's `launch` text and `execution.spawn` arguments, and
    keep working. Before preparing a stage, find the nodes it depends on in its line's
-   `(after …)` mark. `ready:` is computed from every node, also those whose lines the
-   view left out, but a view read with `since` (step 3) leaves out every unchanged line,
-   and one that shows a `… N more nodes` line left lines out too, the stage's or a
-   dependency's among them: read the view without `since` and with a larger `budget` (up
-   to 8000), and when a line you need is still left out, read the stage with
-   `workmap_view(task_id, node=<id>)`, whose `after` part names them (the first ten and a
-   count; the `depends_on` edges you wrote for the stage name the rest). Read each
+   `(after …)` mark, which names the first ten and counts the rest (the `depends_on`
+   edges you wrote for the stage name them all). `ready:` is computed from every node,
+   also those whose lines the view left out, but a view read with `since` (step 3) leaves
+   out every unchanged line, and one that shows a `… N more nodes` line left lines out
+   too, the stage's or a dependency's among them: read the view without `since` (your
+   `since` cursor stays where it was) and with a larger `budget` (up to 8000), and when a
+   line you need is still left out, read the stage with
+   `workmap_view(task_id, node=<id>)`, whose `after` part names them the same way. Read each
    dependency that is `validated` or `accepted` below V3, or whose line the view left
    out, with `workmap_view(task_id, node=<id>)`, whose record gives its status, level and
    risk: a `load_bearing` or `critical` one needs the spot check that step 6 calls for to
