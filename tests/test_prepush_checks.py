@@ -699,7 +699,7 @@ def test_only_a_command_whose_program_is_pytest_names_files():
     for command in ("echo pytest tests/test_b.py", "pip install pytest tests/test_b.py",
                     "python -m pip install pytest tests/test_b.py", "python -c pytest tests/test_b.py",
                     "python tests/test_b.py -m pytest", "uv pip install pytest tests/test_b.py",
-                    "python -c pass -m pytest tests/test_b.py"):
+                    "python -c pass -m pytest tests/test_b.py", "python -c -m pytest tests/test_b.py"):
         assert named_test_files(command, tests) == set(), command
     for command in ("LANGFUSE_TRACING_ENABLED=false .venv/bin/python -m pytest tests/test_b.py -q",
                     "env A=1 B=2 uv run pytest tests/test_b.py", "uvx pytest tests/test_b.py",
