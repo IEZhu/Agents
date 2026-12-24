@@ -1907,6 +1907,41 @@ def test_a_refused_carry_names_ten_of_the_ids_the_map_already_has(store):
     assert "no node to carry (12 except, 0 settled, 0 refuted, 0 superseded)" in str(raised.value)
 
 
+def test_a_carry_writes_at_most_its_bound_and_a_longer_one_writes_nothing(tmp_path, monkeypatch):
+    def carried_map(root):
+        return root / "data" / "workmap" / f"{map_key(NEXT)}.jsonl"
+    probe, real = tmp_path / "probe", tmp_path / "real"
+    probe.mkdir()
+    real.mkdir()
+    clock = lambda: 1_800_000_000.0  # noqa: E731: both stores stamp the same time, so their commits match
+    worked(WorkmapStore(probe, clock=clock))
+    WorkmapStore(probe, clock=clock).apply(NEXT, [{"op": "carry", "from": TASK}])
+    length = len(carried_map(probe).read_bytes())  # the whole file is the carry's one commit
+    store = WorkmapStore(real, clock=clock)
+    worked(store)
+    monkeypatch.setattr(store_module, "CARRY_MAX_BYTES", length - 1)
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(NEXT, [{"op": "carry", "from": TASK}])
+    assert raised.value.code == "invalid_request" and str(raised.value).startswith(
+        f"ops[0]: this call would write {length} bytes, more than the {length - 1} a call that carries may write")
+    # Refused before the write: no byte of it reaches the log, so nothing is left to take room.
+    assert store.load(NEXT) is None and carried_map(real).read_bytes() == b""
+    monkeypatch.setattr(store_module, "CARRY_MAX_BYTES", length)
+    # The bound counts the call's whole commit, the other operations beside the carry included.
+    with pytest.raises(WorkmapError) as raised:
+        store.apply(NEXT, [{"op": "add_node", "id": "own", "title": "Mine"}, {"op": "carry", "from": TASK}])
+    assert str(raised.value).startswith("ops[1]: this call would write") and store.load(NEXT) is None
+    assert store.apply(NEXT, [{"op": "carry", "from": TASK}])["carried"]["nodes"] == 9
+    assert carried_map(real).read_bytes() == carried_map(probe).read_bytes()
+    # A call that does not carry is not bounded by it.
+    monkeypatch.setattr(store_module, "CARRY_MAX_BYTES", 1)
+    assert store.apply(NEXT, [{"op": "add_node", "id": "own", "title": "Mine"}])["revision"] == 22
+
+
+def test_the_carry_bound_is_a_twentieth_of_the_log_cap():
+    assert store_module.CARRY_MAX_BYTES == store_module.MAX_STORE_BYTES // 20 == 1024 * 1024
+
+
 def test_a_carry_names_the_copied_verifier_of_a_node_left_behind(store):
     store.apply(TASK, [
         {"op": "add_node", "id": "done", "title": "Finished stage", "risk": "routine"},

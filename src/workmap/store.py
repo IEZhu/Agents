@@ -68,6 +68,12 @@ OPERATIONS = {
 # counts every id of a list and names at most CARRY_LISTED of them.
 LEFT_OUT = ("except", "settled", "refuted", "superseded")
 CARRY_LISTED = 50
+# The most bytes the one commit of a call that carries may hold: a twentieth of the log's cap. The
+# parent's other operations write at most one event each, MAX_OPS to a call, while a carry writes one
+# per copied node and edge. A write torn part-way applies none of its events but leaves its bytes in
+# the log, so this bounds what one carry, written or torn, takes from the room the map's running
+# attempts record their results in.
+CARRY_MAX_BYTES = MAX_STORE_BYTES // 20
 CARRY_NAMED = 10  # the ids a carry's refusal names before it counts the rest
 # The statuses that wait for the parent's decision. A carry copies such a node blocked, with a reason
 # that names where it was, so that no view offers it as ready before the parent has looked.
@@ -1081,16 +1087,20 @@ class WorkmapStore:
     def _append(self, handle, name: str, records: list[dict]) -> None:
         safe_store.append_line(handle, self._encode(records), MAX_STORE_BYTES, self.directory / name)
 
-    def _commit(self, handle, name: str, events: list[dict], *, first: Callable[[], None] | None = None) -> int:
+    def _commit(self, handle, name: str, events: list[dict], *, first: Callable[[], None] | None = None,
+                check: Callable[[int], None] | None = None) -> int:
         """Stamp numbered events and append them in one write; returns the last revision.
 
-        ``first`` runs once the map is known to have room for the events, so what it writes
-        elsewhere is never left without the events that refer to it.
+        ``check`` gets the length of that write in bytes before anything is written, and refuses it
+        by raising. ``first`` runs once the map is known to have room for the events, so what it
+        writes elsewhere is never left without the events that refer to it.
         """
         now = _iso(self.clock())
         for event in events:
             event.update(v=FORMAT_VERSION, at=now, commit=events[-1]["rev"])
         data = self._encode(events)
+        if check is not None:
+            check(len(data))
         if first is not None:
             safe_store.require_room(handle, len(data), MAX_STORE_BYTES, self.directory / name)
             first()
@@ -1301,7 +1311,8 @@ class WorkmapStore:
 
         A carry adds ``carried`` to the answer: whether the map it read is closed, counts, the ids
         it left out by reason, the copied nodes to plan again (``replan``) and the copied nodes by
-        the status the copy replaced (``was``). Its nodes are not listed in ``changed``."""
+        the status the copy replaced (``was``). Its nodes are not listed in ``changed``. A call that
+        carries writes at most CARRY_MAX_BYTES; a longer one is refused before anything is written."""
         task_id = _task_id(task_id)
         if not isinstance(ops, list) or not 1 <= len(ops) <= MAX_OPS:
             raise WorkmapError("invalid_request", f"ops is a list of 1 to {MAX_OPS} operations")
@@ -1320,7 +1331,7 @@ class WorkmapStore:
                 revision += 1
                 events.append({"op": "open", "by": "parent", "task_id": task_id, "rev": revision})
             named: list[dict] = []  # the events of the operations that name their nodes
-            carried = None
+            carried = carry_at = None
             for index, op in enumerate(ops):
                 where = f"ops[{index}]"
                 kind = _operation(draft, op, where)
@@ -1328,6 +1339,7 @@ class WorkmapStore:
                     if carried is not None:
                         raise WorkmapError("invalid_request", f"{where}: one call carries from one map")
                     written, carried = self._carry(draft, op, where)
+                    carry_at = where
                 else:
                     written = [_parent_event(draft, kind, op, where)]
                     named.extend(written)
@@ -1336,7 +1348,14 @@ class WorkmapStore:
                     event["rev"] = revision
                     _apply_event(draft, event)
                     events.append(event)
-            self._commit(handle, name, events)
+
+            def bounded(length: int) -> None:
+                if length > CARRY_MAX_BYTES:
+                    raise WorkmapError("invalid_request", f"{carry_at}: this call would write {length} bytes, more "
+                                                          f"than the {CARRY_MAX_BYTES} a call that carries may write; "
+                                                          "carry part of the map, naming the rest in except, then "
+                                                          "the rest in another call that names this part in except")
+            self._commit(handle, name, events, check=bounded if carried is not None else None)
         changed = sorted({value for event in named for key in ("id", "from", "to")
                           if isinstance(value := event.get(key), str)})
         return {"status": "applied", "task_id": task_id, "revision": revision, "changed": changed,

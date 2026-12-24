@@ -245,13 +245,20 @@ open or closed, and never writes it.
   with `close`, so that no reader takes it for the day's live work.
 - **What it refuses.** A `from` that names no map (`unknown_map`) or this map itself, an
   `except` id the other map does not have (`unknown_node`), a second `carry` in one call,
-  a copied id this map already has (name it in `except`), and a carry that would copy
-  nothing: all `invalid_request` unless a code is given. As with every operation, a
-  refused call changes no map.
+  a copied id this map already has (name it in `except`), a carry that would copy
+  nothing, and a call that carries and would write more than 1 MiB, a twentieth of the
+  log's 20 MiB cap: all `invalid_request` unless a code is given. Carry such a map in
+  parts: part of it with the rest named in `except`, then the rest in another call that
+  names the first part in `except`; a node whose edge the split cuts arrives blocked and
+  is named in `replan`. As with every operation, a refused call changes no map.
 
 The store writes a carry as the events the parent's own operations write (`add_node` with
 the origin, `update_node` for a blocked node, `add_edge`) in one commit, so a torn write
-applies none of it and a reader that knows no `carry` folds the map all the same.
+applies none of it and a reader that knows no `carry` folds the map all the same. A torn
+write still leaves its bytes in the log, and only archiving the log by hand frees them,
+while the parent's other operations write at most one event each, 50 to a call, so the
+1 MiB bound keeps what one carry, written or torn, can take from the room the map's
+running attempts need for their results.
 
 **`workmap_view(task_id?, node?, since?, detail?, budget?, workspace?)`** renders text,
 never the raw event log.
